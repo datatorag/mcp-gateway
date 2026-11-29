@@ -71,6 +71,13 @@ services:
       PLAYGROUND_MODEL: ${PLAYGROUND_MODEL:-claude-sonnet-5-5}
       PLAYGROUND_MESSAGE_CAP: ${PLAYGROUND_MESSAGE_CAP:-20}
       SLACK_CHANNEL_FEEDBACK: ${SLACK_CHANNEL_FEEDBACK:-}
+      # Scraping (SCRUM-510). Without the token or the hash key the scrape
+      # tools are not served. The ceiling's fallback is the schema's default:
+      # an empty value would not parse, and the gateway would not start.
+      APIFY_API_TOKEN: ${APIFY_API_TOKEN:-}
+      SCRAPE_HOST_HASH_KEY: ${SCRAPE_HOST_HASH_KEY:-}
+      SCRAPE_DAILY_CEILING_USD: ${SCRAPE_DAILY_CEILING_USD:-25}
+      SCRAPE_FETCH_PROXY: ${SCRAPE_FETCH_PROXY:-none}
       # SCRUM-76: the salt for every hashed IP (a lead's, the auth-failure
       # peer, the discovery join keys). Empty means no hash is made at all,
       # and /health says ip_salt "missing".

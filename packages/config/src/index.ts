@@ -142,6 +142,23 @@ const envSchema = z.object({
    * for the registry ground-truth check. */
   PLUGIN_MCP_URLS: z.string().default(""),
   INTERNAL_EXCLUDE_IDS: z.string().default(""),
+  /** Scraping (SCRUM-510): the company's Apify token, sent only to Apify's
+   * API host. Optional: without it, or without the host hash key below, the
+   * scrape tools are neither listed nor callable. */
+  APIFY_API_TOKEN: z.string().default(""),
+  /** The key the target host of a scrape is hashed under (HMAC-SHA256, hex)
+   * in `scrape_runs`. Empty, or at least 32 characters. */
+  SCRAPE_HOST_HASH_KEY: z
+    .string()
+    .default("")
+    .refine((v) => v === "" || v.length >= 32, "SCRAPE_HOST_HASH_KEY must be empty or at least 32 characters"),
+  /** The whole scraping service's spend a UTC day, in US dollars; at it,
+   * every scrape refuses until midnight UTC. */
+  SCRAPE_DAILY_CEILING_USD: z.coerce.number().positive().default(25),
+  /** How `scrape_fetch`'s actor reaches a page: from Apify's own addresses,
+   * or through a residential proxy, which is billed by data transferred.
+   * Never the agent's choice. */
+  SCRAPE_FETCH_PROXY: z.enum(["none", "residential"]).default("none"),
   // Dashboard playground (capped LLM chat). Empty ANTHROPIC_API_KEY = playground disabled.
   ANTHROPIC_API_KEY: z.string().default(""),
   PLAYGROUND_MODEL: z.string().default("claude-sonnet-5-5"),

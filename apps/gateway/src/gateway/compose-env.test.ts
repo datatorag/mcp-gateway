@@ -47,6 +47,31 @@ describe("the production compose file passes the config through (SCRUM-76)", () 
     expect(passed("LEADS_IP_SALT")).toBe("${LEADS_IP_SALT:-}");
   });
 
+  /* SCRUM-510. A compose fallback overrides the schema's default, so the
+   * ceiling and the proxy fall back to the schema's own values, and the two
+   * secrets to nothing. */
+  it("passes the scrape settings, with the schema's defaults as fallbacks", () => {
+    expect(passed("APIFY_API_TOKEN")).toBe("${APIFY_API_TOKEN:-}");
+    expect(passed("SCRAPE_HOST_HASH_KEY")).toBe("${SCRAPE_HOST_HASH_KEY:-}");
+    expect(passed("SCRAPE_DAILY_CEILING_USD")).toBe("${SCRAPE_DAILY_CEILING_USD:-25}");
+    expect(passed("SCRAPE_FETCH_PROXY")).toBe("${SCRAPE_FETCH_PROXY:-none}");
+  });
+
+  it("the scrape settings' schema: optional secrets, a positive ceiling of 25, a proxy of none or residential", () => {
+    const parse = (key: "APIFY_API_TOKEN" | "SCRAPE_HOST_HASH_KEY" | "SCRAPE_DAILY_CEILING_USD" | "SCRAPE_FETCH_PROXY", value: string | undefined) =>
+      envSchema.shape[key].safeParse(value);
+    expect(parse("APIFY_API_TOKEN", undefined)).toMatchObject({ success: true, data: "" });
+    expect(parse("SCRAPE_HOST_HASH_KEY", undefined)).toMatchObject({ success: true, data: "" });
+    expect(parse("SCRAPE_HOST_HASH_KEY", "short").success).toBe(false);
+    expect(parse("SCRAPE_HOST_HASH_KEY", "k".repeat(32)).success).toBe(true);
+    expect(parse("SCRAPE_DAILY_CEILING_USD", undefined)).toMatchObject({ success: true, data: 25 });
+    expect(parse("SCRAPE_DAILY_CEILING_USD", "7.5")).toMatchObject({ success: true, data: 7.5 });
+    expect(parse("SCRAPE_DAILY_CEILING_USD", "0").success).toBe(false);
+    expect(parse("SCRAPE_FETCH_PROXY", undefined)).toMatchObject({ success: true, data: "none" });
+    expect(parse("SCRAPE_FETCH_PROXY", "residential")).toMatchObject({ success: true, data: "residential" });
+    expect(parse("SCRAPE_FETCH_PROXY", "datacenter").success).toBe(false);
+  });
+
   it("falls back to the gateway's own base URL for the links in emails, never the localhost default", () => {
     expect(passed("PUBLIC_APP_URL")).toBe("${PUBLIC_APP_URL:-${GATEWAY_BASE_URL:-http://localhost}}");
   });

@@ -352,6 +352,13 @@ export async function checkSend(
 ): Promise<SendCheck> {
   const name = toolSuffix(tool);
 
+  // SCRUM-510: a scrape is a paid run, and no case can scrape a page of our
+  // own (the address guard refuses the gateway's host by name). Until a case
+  // has a fixed input this rule allows and nothing else, a test run starts none.
+  if (tool === "scrape_fetch") {
+    return { ok: false, reason: "send refused: scrape_fetch starts a paid run, and no test case has a fixed input it may use" };
+  }
+
   // Before anything keyed on the bare name: a vendor's own tools are known
   // by their whole name, and one with no rule is refused.
   if (vendorServed(toolPrefix(tool))) return checkVendorTool(tool, args);

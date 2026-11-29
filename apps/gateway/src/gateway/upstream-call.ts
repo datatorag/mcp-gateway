@@ -92,8 +92,9 @@ function namesMissingTool(result: CallToolResult, toolName: string): boolean {
   return text.includes(`Tool ${toolName} not found`);
 }
 
-/** An answer cut to the cap, the text parts only, with the marker. */
-function capUpstreamResult(result: CallToolResult): CallToolResult {
+/** An answer cut to the cap, the text parts only, with the marker. Also the
+ * cap on a scrape's answer (SCRUM-510). */
+export function capUpstreamResult(result: CallToolResult): CallToolResult {
   if (JSON.stringify(result).length <= UPSTREAM_MAX_RESPONSE_CHARS) return result;
   let budget = UPSTREAM_MAX_RESPONSE_CHARS;
   const content = [];

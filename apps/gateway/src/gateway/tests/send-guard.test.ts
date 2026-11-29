@@ -985,3 +985,21 @@ describe("the SCRUM-428 tools are held to what a run may touch", () => {
     expect((await checkSend(tool, { file_id: "f", email: READER, role: "reader", notify: false }, opts({ readerEmail: null }))).ok).toBe(false);
   });
 });
+
+/* SCRUM-510: a scrape spends the company's money on every run, and no case
+ * can scrape a page of our own (the address guard refuses the gateway's own
+ * host by name), so a test run may start none. scrape_result starts nothing
+ * and reads only the run's own scrapes, of which there are none. */
+describe("the scrape tools in a test run", () => {
+  it("refuses scrape_fetch whatever it is given", async () => {
+    for (const args of [{ url: "https://example.com/" }, {}, { url: "https://example.com/", render: "never", max_chars: 500 }]) {
+      const result = await check("scrape_fetch", args);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.reason).toMatch(/scrape_fetch/);
+    }
+  });
+
+  it("lets scrape_result through, which starts nothing", async () => {
+    expect((await check("scrape_result", { handle: "x" })).ok).toBe(true);
+  });
+});

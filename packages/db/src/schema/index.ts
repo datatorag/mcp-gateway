@@ -35,3 +35,4 @@ export { testRuns, TEST_ENVIRONMENTS, TEST_RUN_TRIGGERS, TEST_RUN_STATUSES } fro
 export type { TestEnvironment, TestRunTrigger, TestRunStatus, TestRunScope, TestRunTotals } from "./test-runs";
 export { testResults, TEST_RESULT_KINDS, TEST_RESULT_STATUSES, TEST_CLEANUPS } from "./test-results";
 export type { TestResultKind, TestResultStatus, TestCleanup } from "./test-results";
+export { scrapeRuns } from "./scrape-runs";

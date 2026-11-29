@@ -71,6 +71,11 @@ vi.mock("./tests/read", () => ({
 }));
 
 import { createMcpServer, BUILT_IN_TOOLS } from "./mcp-server";
+
+/** The entries a session is served: everything but an entry whose
+ * `available` says no (the scrape tools without their settings, SCRUM-510,
+ * which have their own suite, mcp-server.scrape.test.ts). */
+const SERVED = BUILT_IN_TOOLS.filter((t) => !t.available || t.available());
 import type { ConnectionPool } from "./pool";
 
 const selectLimit = vi.fn();
@@ -141,10 +146,15 @@ describe("built-in tools", () => {
     expect(names).toContain("list_connected_accounts");
   });
 
-  it("every registry entry is served in tools/list", async () => {
+  it("every registry entry is served in tools/list, unless it says it is unavailable", async () => {
     const client = await connectedClient();
     const listed = (await client.listTools()).tools.map((t) => t.name);
-    for (const t of BUILT_IN_TOOLS) {
+    // Not vacuous: the scrape tools are unavailable here, and everything else is served.
+    expect(SERVED.length).toBeGreaterThan(BUILT_IN_TOOLS.length / 2);
+    for (const t of BUILT_IN_TOOLS.filter((entry) => !SERVED.includes(entry))) {
+      expect(listed).not.toContain(t.definition.name);
+    }
+    for (const t of SERVED) {
       expect(listed).toContain(t.definition.name);
     }
   });
@@ -152,7 +162,7 @@ describe("built-in tools", () => {
   it("every built-in call emits tool_call — builtin, unmetered surface props intact", async () => {
     const client = await connectedClient();
     // The metered built-in is the one exception and has its own test below.
-    for (const t of BUILT_IN_TOOLS.filter((entry) => !entry.metered)) {
+    for (const t of SERVED.filter((entry) => !entry.metered)) {
       trackToolCall.mockClear();
       const result = await client.callTool({
         name: t.definition.name,
@@ -187,12 +197,13 @@ describe("built-in tools", () => {
     }
   });
 
-  it("exactly the two file links are metered, and the download link says so on the event with its own outcome (SCRUM-420)", async () => {
+  it("exactly the two file links and the scrape are metered, and the download link says so on the event with its own outcome (SCRUM-420)", async () => {
     // The exception is declared on the entry. If another entry ever
     // declares it, this fails and somebody decides that on purpose.
     // The two that move a file through the gateway's memory: the download
     // link, and the upload link (SCRUM-437), each one call when made.
-    expect(BUILT_IN_TOOLS.filter((t) => t.metered).map((t) => t.definition.name)).toEqual(["file_download_link", "file_upload_link"]);
+    // And a scrape (SCRUM-510), which spends the company's money per run.
+    expect(BUILT_IN_TOOLS.filter((t) => t.metered).map((t) => t.definition.name)).toEqual(["file_download_link", "file_upload_link", "scrape_fetch"]);
     const upload = BUILT_IN_TOOLS.find((t) => t.definition.name === "file_upload_link")!;
     expect({ approval: upload.approval, attended: upload.attended }).toEqual({ approval: "write", attended: true });
 
