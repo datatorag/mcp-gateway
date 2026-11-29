@@ -35,6 +35,7 @@ import {
   ClipboardListIcon,
   CodeIcon,
   DownloadIcon,
+  GlobeIcon,
   UploadIcon,
   PlayIcon,
   Link2Icon,
@@ -94,6 +95,15 @@ export const INTERNAL_TOOL_DISPLAY: Record<
   tests_results: {
     label: "Reading the test results",
     icon: ClipboardListIcon,
+  },
+  // SCRUM-510: scraping, admin-only, so most readers never see these cards.
+  scrape_fetch: {
+    label: "Fetching a web page",
+    icon: GlobeIcon,
+  },
+  scrape_result: {
+    label: "Checking a page fetch",
+    icon: GlobeIcon,
   },
   skills_search: {
     label: "Searching the skill catalogue",

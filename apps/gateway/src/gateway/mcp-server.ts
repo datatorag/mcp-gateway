@@ -84,6 +84,8 @@ import { issueConnectLink, type ConnectLinkPath } from "./connect-links";
 import { isDuplicateProvider } from "./connect-duplicate";
 import { CONNECT_TOOL, CONNECT_TOOL_DESCRIPTION, connectToolResult } from "./connect-tool";
 import { promptConnect, supportsUrlElicitation, type CallExtra } from "./connect-elicitation";
+import { SCRAPE_TOOLS } from "./scrape/tools";
+import { runScrapeTool, scrapeConfig, scrapeResult } from "./scrape/run";
 
 const ACCOUNT_PARAM_SCHEMA = {
   type: "string",
@@ -194,6 +196,16 @@ type BuiltinResult = {
   content: { type: "text"; text: string }[];
   structuredContent?: Record<string, unknown>;
   isError?: boolean;
+  /** A metered built-in's failure that is ours or a provider's carries the
+   * plugins' marker (`datatorag.com/error`), read the same way (SCRUM-510). */
+  _meta?: Record<string, unknown>;
+};
+
+/** The scrape tools' answer when their settings are absent. Not reached
+ * through a session, which neither lists nor dispatches them then. */
+const SCRAPE_OFF: BuiltinResult = {
+  content: [{ type: "text", text: "Scraping is not configured on this service." }],
+  isError: true,
 };
 
 /**
@@ -274,6 +286,10 @@ export const BUILT_IN_TOOLS: {
    * is MCP only (SCRUM-466): the agent has its own connect card. Applied with
    * `attended`, to the listing and the call lookup alike. */
   surfaces?: Surface[];
+  /** Served only while this answers true, read when a session is built:
+   * absent means always. The scrape tools (SCRUM-510) are off without their
+   * token and host hash key, neither listed nor callable. */
+  available?: () => boolean;
   handler: (
     args: Record<string, unknown> | undefined,
     /** `pool` is here for the test runner (SCRUM-303), which builds a second
@@ -797,6 +813,46 @@ export const BUILT_IN_TOOLS: {
     },
     handler: async (args, ctx) => createUploadLink({ userId: ctx.userId, args, baseUrl: ctx.baseUrl }) as BuiltinResult,
   },
+  /* SCRUM-510: scraping as our own service, one entry per record in
+   * scrape/tools.ts. Admin-only; a write, because it spends the company's
+   * money and reads any public page; metered, one call per scrape; attended,
+   * kept out of unattended skill runs. Served only when configured. */
+  ...SCRAPE_TOOLS.map((record) => ({
+    approval: "write" as const,
+    audience: "admin" as const,
+    metered: true as const,
+    attended: true as const,
+    available: () => scrapeConfig() !== null,
+    definition: { name: record.name, description: record.description, inputSchema: record.inputSchema },
+    handler: async (args: Record<string, unknown> | undefined, ctx: { db: Database; userId: string }) => {
+      const config = scrapeConfig();
+      return config ? runScrapeTool(record, args, { db: ctx.db, userId: ctx.userId, config }) : SCRAPE_OFF;
+    },
+  })),
+  /* The other half of a scrape that was still going when its tool answered.
+   * A read, unmetered: the scrape was counted when it started. */
+  {
+    approval: "read",
+    audience: "admin",
+    attended: true,
+    available: () => scrapeConfig() !== null,
+    definition: {
+      name: "scrape_result",
+      description:
+        "Read a scrape that was still going when its tool answered, by the handle that tool gave. Answers that it is still running, or the page once it has finished. Reads only scrapes you started.",
+      inputSchema: {
+        type: "object" as const,
+        properties: {
+          handle: { type: "string", description: "The handle a scrape tool answered with." },
+        },
+        required: ["handle"],
+      },
+    },
+    handler: async (args, ctx) => {
+      const config = scrapeConfig();
+      return config ? scrapeResult(args, { db: ctx.db, userId: ctx.userId, config }) : SCRAPE_OFF;
+    },
+  },
   {
     approval: "read",
     definition: {
@@ -1051,7 +1107,10 @@ export function createMcpServer(
   /** The built-ins this session has at all. The listing filter and the call
    * lookup below both read this one list, so the two cannot disagree. */
   const builtinEntries = BUILT_IN_TOOLS.filter(
-    (t) => !(opts?.unattended && t.attended) && (!t.surfaces || t.surfaces.includes(surface))
+    (t) =>
+      !(opts?.unattended && t.attended) &&
+      (!t.surfaces || t.surfaces.includes(surface)) &&
+      (!t.available || t.available())
   );
   const server = new Server(
     MCP_SERVER_INFO,
@@ -1228,6 +1287,9 @@ export function createMcpServer(
             toolName: name,
             builtin: true,
             meteredBuiltin: builtin.metered,
+            // A metered built-in's own statement that a failure was ours or a
+            // provider's, as a plugin's is read (SCRUM-510).
+            failure: builtin.metered ? pluginFailureOf(result) : undefined,
           },
         });
         return result;

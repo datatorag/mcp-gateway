@@ -35,6 +35,8 @@ describe("a skill run's tool list", () => {
       "tests_results",
       "file_upload_link",
       "file_download_link",
+      "scrape_fetch",
+      "scrape_result",
     ]) {
       expect(offered, excluded).not.toContain(excluded);
     }

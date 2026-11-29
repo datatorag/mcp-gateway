@@ -139,7 +139,14 @@ async function resolve() {
 
 describe("the approval boundary (SCRUM-188)", () => {
   it("every tool the model can see carries an approval requirement, fail-closed", async () => {
-    const tools = await resolve();
+    // The scrape tools (SCRUM-510) are served only when configured; this
+    // configures them, so they are held to their declared approval too.
+    vi.stubEnv("APIFY_API_TOKEN", "test-token-not-real");
+    vi.stubEnv("SCRAPE_HOST_HASH_KEY", "k".repeat(64));
+    const tools = await resolve().finally(() => vi.unstubAllEnvs());
+    // A scrape spends money on every run, so the agent asks first.
+    expect(tools.scrape_fetch!.requireApproval).toBe(true);
+    expect(tools.scrape_result!.requireApproval).toBe(false);
 
     // Plugin tools: read unprompted, write gated, stranger gated.
     expect(tools["gws-mcp__gmail_search"]!.requireApproval).toBe(false);

@@ -137,7 +137,7 @@ export function isWriteTool(name: string): boolean {
   return builtin ? builtin.approval === "write" : classifyWrite(name);
 }
 
-export const ADMIN_TOOL_NAMES = ["tests_run", "tests_status", "tests_results"];
+export const ADMIN_TOOL_NAMES = ["tests_run", "tests_status", "tests_results", "scrape_fetch", "scrape_result"];
 export const UNREGISTERED_PROBE_NAME = "zz_never_registered_probe";
 
 export type NonAdminView = {
