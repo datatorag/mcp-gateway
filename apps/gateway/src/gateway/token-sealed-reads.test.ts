@@ -4,6 +4,9 @@
  *
  * Real Postgres: each case builds the rows a resolver or a refresh reads, so
  * what is proven is what the sealed columns serve, not what a stub returns.
+ *
+ * SCRUM-505, release 3: the plain columns are gone, so the sealed ones are
+ * the only copy there is.
  */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +16,7 @@ vi.mock("@/lib/google-revoke", () => ({
 }));
 
 import { randomBytes, randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { connectedAccounts, serviceConnections, type Database } from "@datatorag-mcp/db";
 import { revokeGoogleToken } from "@/lib/google-revoke";
 import { getTestDb, stopTestDb, insertTestUser, isDockerAvailable } from "../test-utils/db";
@@ -55,6 +58,14 @@ describe.skipIf(!isDockerAvailable())("SCRUM-442: provider tokens are read seale
     process.env = { ...savedEnv };
   });
 
+  it("the plain token columns no longer exist once the migrations have run (SCRUM-505)", async () => {
+    const rows = (await db.execute(
+      sql`SELECT column_name FROM information_schema.columns
+          WHERE table_name = 'service_connections' AND column_name IN ('access_token', 'refresh_token')`
+    )) as unknown as Array<{ column_name: string }>;
+    expect(rows.map((r) => r.column_name)).toEqual([]);
+  });
+
   function provider(body: Record<string, unknown>) {
     vi.stubGlobal(
       "fetch",
@@ -79,25 +90,14 @@ describe.skipIf(!isDockerAvailable())("SCRUM-442: provider tokens are read seale
     return { userId, rowId: row.id };
   }
 
-  /** Make a row's plain columns disagree with its sealed ones, so a read of
-   * the wrong column shows. */
-  async function scramblePlain(rowId: string) {
-    await db
-      .update(serviceConnections)
-      .set({ accessToken: "plain-not-served", refreshToken: "plain-refresh-not-used" })
-      .where(eq(serviceConnections.id, rowId));
-  }
-
   describe("resolveServiceToken", () => {
     it("serves the opened sealed token through the default account", async () => {
-      const { userId, rowId } = await connect("google-workspace", { access_token: "at-1", refresh_token: "rt-1" });
-      await scramblePlain(rowId);
+      const { userId } = await connect("google-workspace", { access_token: "at-1", refresh_token: "rt-1" });
       expect(await resolveServiceToken(db, userId, "google-workspace")).toMatchObject({ token: "at-1" });
     });
 
     it("serves it when an account is named", async () => {
-      const { userId, rowId } = await connect("atlassian", { access_token: "at-1" });
-      await scramblePlain(rowId);
+      const { userId } = await connect("atlassian", { access_token: "at-1" });
       expect(await resolveServiceToken(db, userId, "atlassian", `atlassian-${userId}@example.com`)).toMatchObject({
         token: "at-1",
       });
@@ -110,7 +110,6 @@ describe.skipIf(!isDockerAvailable())("SCRUM-442: provider tokens are read seale
         id,
         userId,
         service: "google-workspace",
-        accessToken: "plain-not-served",
         ...sealedColumns("service_connections", { userId, rowId: id }, { accessToken: "at-legacy" }),
       });
       expect(await resolveServiceToken(db, userId, "google-workspace")).toMatchObject({ token: "at-legacy" });
@@ -155,13 +154,11 @@ describe.skipIf(!isDockerAvailable())("SCRUM-442: provider tokens are read seale
       ["notion", { access_token: "at-2", refresh_token: "rt-2" }],
     ] as const) {
       it(`${service} sends the provider the opened refresh token`, async () => {
-        const { userId, rowId } = await connect(service, { access_token: "at-1", refresh_token: "rt-1" }, expired());
-        await scramblePlain(rowId);
+        const { userId } = await connect(service, { access_token: "at-1", refresh_token: "rt-1" }, expired());
         provider(body);
         expect(await resolveServiceToken(db, userId, service)).toMatchObject({ token: "at-2" });
         expect(fetchBodies).toHaveLength(1);
         expect(fetchBodies[0]).toContain("rt-1");
-        expect(fetchBodies[0]).not.toContain("plain-refresh-not-used");
       });
     }
 
@@ -179,7 +176,6 @@ describe.skipIf(!isDockerAvailable())("SCRUM-442: provider tokens are read seale
 
     it("Notion hands back the stored, opened access token when another caller already rotated", async () => {
       const { userId, rowId } = await connect("notion", { access_token: "at-1", refresh_token: "rt-1" });
-      await scramblePlain(rowId);
       provider({ access_token: "never", refresh_token: "never" });
       expect(await refreshNotionToken(db, { id: rowId, userId }, "rt-old")).toEqual({ token: "at-1" });
       expect(fetchBodies).toHaveLength(0);
@@ -206,8 +202,7 @@ describe.skipIf(!isDockerAvailable())("SCRUM-442: provider tokens are read seale
 
     it("a disconnect revokes with the opened token, read from the sealed columns", async () => {
       vi.mocked(revokeGoogleToken).mockClear();
-      const { userId, rowId } = await connect("google-workspace", { access_token: "at-1", refresh_token: "rt-1" });
-      await scramblePlain(rowId);
+      const { userId } = await connect("google-workspace", { access_token: "at-1", refresh_token: "rt-1" });
       const { disconnectService } = await import("./connected-accounts");
       await disconnectService(db, userId, "google-workspace", "service_wide");
       expect(revokeGoogleToken).toHaveBeenCalledWith("rt-1");
