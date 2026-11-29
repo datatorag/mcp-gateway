@@ -9,13 +9,8 @@ export const serviceConnections = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     service: text("service").notNull(), // e.g. "google-workspace"
-    // SCRUM-505: the plain copies. No code reads or writes them since
-    // release 1 (nullable so a new row can leave them empty); release 2
-    // empties them on every row and release 3 drops them. Never use them.
-    accessToken: text("access_token"),
-    refreshToken: text("refresh_token"),
     // SCRUM-442: the tokens, sealed (apps/gateway token-crypto.ts). The only
-    // copy the gateway reads and writes.
+    // copy there is: the plain columns were dropped (SCRUM-505).
     accessTokenSealed: text("access_token_sealed"),
     refreshTokenSealed: text("refresh_token_sealed"),
     scopes: text("scopes"),

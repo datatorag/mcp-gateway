@@ -5,8 +5,9 @@
  *
  * A static scan of every source file that can reach the database: the
  * gateway's own source (tests and test utilities aside), its scripts, the
- * repository's scripts, and the db package (its schema and migrations
- * aside, which must keep naming the columns until they are dropped).
+ * repository's scripts, and the db package's source, its schema included
+ * (the columns were dropped in release 3; the migrations, which are outside
+ * the scanned source, keep their history).
  *
  * What it refuses, each a way the plain copy could come back:
  * - a drizzle field: `serviceConnections.accessToken` or `.refreshToken`;
@@ -16,10 +17,11 @@
  *   the `sealedFor(...)` / `sealedColumns(...)` call that seals them;
  * - a whole-row read or return (`.select().from(serviceConnections)`,
  *   `.returning()` on a write), which would load the plain columns;
- * - raw SQL that names `access_token` or `refresh_token` (not `_sealed`).
+ * - raw SQL that names `access_token` or `refresh_token` (not `_sealed`);
+ * - a schema column of that name coming back (`text("access_token")`).
  *
- * The write path's behavior is checked too: `storedTokens` (test-utils)
- * fails any test whose write left a plain column non-empty.
+ * The database side is checked too: a DB test holds that the columns no
+ * longer exist once the migrations have run.
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -41,8 +43,6 @@ const SKIP = [
   /\.test\.tsx?$/,
   /[\\/]test-utils[\\/]/,
   /[\\/]node_modules[\\/]/,
-  // The schema keeps the columns until release 3 drops them.
-  /packages[\\/]db[\\/]src[\\/]schema[\\/]service-connections\.ts$/,
 ];
 
 function files(root: string): string[] {
@@ -131,6 +131,9 @@ function violations(file: string, text: string): string[] {
   if (/sql\.identifier\(\s*["'](access_token|refresh_token)["']\s*\)/.test(text)) {
     found.push(`${where}: sql.identifier names a plain token column`);
   }
+  if (/\b(text|varchar)\(\s*["'](access_token|refresh_token)["']/.test(text)) {
+    found.push(`${where}: a schema column is named for a plain token (release 3 dropped them)`);
+  }
   if (/\.(sql|sh)$/.test(file) && /service_connections[\s\S]*\b(access_token|refresh_token)\b(?!_sealed)/.test(text)) {
     found.push(`${where}: a script names a plain token column of service_connections`);
   }
@@ -159,6 +162,7 @@ describe("SCRUM-505: nothing reads or writes the plain token columns", () => {
       returning: "await db.update(serviceConnections).set({ scopes }).where(w).returning();",
       rawSql: "await db.execute(sql`UPDATE service_connections SET access_token = ${v}`);",
       identifier: "sql.identifier(\"refresh_token\")",
+      schemaColumn: "accessToken: text(\"access_token\"),",
     };
     for (const [name, code] of Object.entries(cases)) {
       expect(violations("/x.ts", code), name).not.toEqual([]);

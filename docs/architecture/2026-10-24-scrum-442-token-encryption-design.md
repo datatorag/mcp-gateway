@@ -10,7 +10,13 @@ its own, and without `restore`:
    `restore` commands are removed. Every row already had a sealed copy of
    each token it held, checked by a counts-only query before the change.
 2. Data: the two columns are emptied on every row, by HQ.
-3. Migration B drops them.
+3. Migration B (`0035_service_connections_drop_plain_tokens`) drops them,
+   and the schema object stops naming them. Order: the image first, then the
+   migration. Drizzle writes every schema column into an insert's column list
+   (a field left unset is sent as `default`), so an image whose schema still
+   names the columns fails every new connection once they are gone. The image
+   built from this change names them nowhere, and runs against the table with
+   or without them.
 
 `restore` existed so a rollback could reach an image that read the plain
 columns. Every image since reads moved reads only the sealed ones, so a
