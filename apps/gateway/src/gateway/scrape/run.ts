@@ -177,11 +177,13 @@ function shapeItem(record: ScrapeToolRecord, item: Record<string, unknown>): Scr
   }
   parts.push(JSON.stringify(facts));
   if (typeof item.text === "string") parts.push(item.text);
-  if (Array.isArray(item.links) && item.links.length > 0) {
+  // The actor sends `links` only when it was asked for them, so an empty list
+  // is an answer ("none"), told apart from links not asked for (no section).
+  if (Array.isArray(item.links)) {
     const lines = item.links
       .filter((l): l is { url: string; text?: unknown } => !!l && typeof (l as { url?: unknown }).url === "string")
       .map((l) => (typeof l.text === "string" && l.text ? `${l.text} ${l.url}` : l.url));
-    parts.push(`Links:\n${lines.join("\n")}`);
+    parts.push(lines.length > 0 ? `Links:\n${lines.join("\n")}` : "Links: none");
   }
   return capUpstreamResult({ content: text(parts.join("\n\n")) }) as ScrapeAnswer;
 }
