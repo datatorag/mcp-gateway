@@ -188,6 +188,12 @@ It does not render the env file (step 2b) and does not touch plugins (step 5).
      done.
    - Rendering changes the file, not the running gateway: the new values take
      effect at the next start (a deploy, or a restart).
+   - It writes only declared names: those the config schema declares and those
+     the compose file reads, listed in the script (`render-env.test.ts` holds
+     the list equal to both). Any other parameter under the path is left out
+     and named on stderr. A value with a line break refuses the whole render
+     and leaves the old file. So a new config key is also a line in the
+     script's list, and the host copy is reinstalled after that change.
    - Secrets live in SSM Parameter Store under `/datatorag-mcp/prd/*` (us-west-2). Hand-editing `.env` on the server is retired — edit the parameter (`aws ssm put-parameter ... --overwrite` with the datatorag profile) and re-render.
    - The server reads via the `ssm-read` AWS profile (read-only IAM user `datatorag-mcp-server`).
    - The server runs AWS CLI v2 (installed via the official installer — the apt `awscli` package no longer exists on Ubuntu 24.04).
