@@ -134,7 +134,7 @@ The dashboard Agent is for trying things out. For day-to-day use, connect your o
 
 The DataToRAG MCP server is a remote MCP server. When your agent calls a tool like `gmail_search`, the server calls the Google API with your connected account's OAuth token and returns the answer.
 
-DataToRAG passes the content of your connected accounts through to your agent and does not keep it, but it does store each connection's OAuth tokens (encrypted), a usage record for each call (no arguments or response bodies), the error text of a failed call (which can quote your own data), and your conversations with the dashboard Agent (messages and tool results), and it holds a file you upload in memory for up to ten minutes. [Usage & Metrics](/docs/usage) covers what a usage record holds and how long it is kept, and the [privacy policy](/privacy) has the full picture.
+DataToRAG passes the content of your connected accounts through to your agent and does not keep it, but it does store each connection's OAuth tokens (encrypted), a usage record for each call (the names of its arguments, but no argument values or response bodies), the error text of a failed call (which can quote your own data), and your conversations with the dashboard Agent (messages and tool results), and it holds a file you upload in memory for up to ten minutes. [Usage & Metrics](/docs/usage) covers what a usage record holds and how long it is kept, and the [privacy policy](/privacy) has the full picture.
 
 ## One DataToRAG account per sign-in email
 

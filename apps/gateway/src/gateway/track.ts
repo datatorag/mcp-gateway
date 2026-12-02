@@ -67,6 +67,10 @@ export async function trackToolCall(
     /** For gws_run only (SCRUM-419): the comma-joined names of the params
      * and body keys passed, never their values. Null for every other tool. */
     paramNames?: string | null;
+    /** Every tool (SCRUM-520): the comma-joined names of the call's
+     * top-level arguments as the caller sent them, `account` included, never
+     * a value (`usage/argument-names.ts`). Null when it passed none. */
+    argumentNames?: string | null;
   }
 ): Promise<void> {
   // Metering + analytics run fire-and-forget off the tool-response path (see the
@@ -111,6 +115,7 @@ export async function trackToolCall(
           method: props.method ?? null,
           resource: props.resource ?? null,
           param_names: props.paramNames ?? null,
+          argument_names: props.argumentNames ?? null,
           ...identityProps(userEmail),
         },
       });
@@ -182,6 +187,7 @@ export async function trackToolCall(
         method: props.method ?? null,
         resource: props.resource ?? null,
         paramNames: props.paramNames ?? null,
+        argumentNames: props.argumentNames ?? null,
         client: props.clientName ?? null,
       }).then((result) => {
         if (!result.ok) {

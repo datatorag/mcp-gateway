@@ -1,0 +1,1 @@
+ALTER TABLE "usage_events" ADD COLUMN "argument_names" text;
