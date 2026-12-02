@@ -1,3 +1,4 @@
+import { ConnectorFaultError } from "../error-meta.js";
 import { NotionApiError, type NotionClient } from "../notion-client.js";
 import { notionId } from "../notion-id.js";
 import { READ, type ToolDef } from "./annotations.js";
@@ -28,6 +29,10 @@ export const MEETING_NOTES_TOOL = "notion_list_meeting_notes";
 /** Notion's own ceiling on one query. */
 const MAX_LIMIT = 50;
 const DEFAULT_LIMIT = 10;
+/** Notion's limit on one rich text content (its request limits). A title
+ * filter past it is the caller's input, refused before sending, so a refusal
+ * for its length is never recorded as the connector's fault. */
+export const MAX_TITLE_CHARS = 2000;
 /** The text of one answer, all notes together: like gmail_read_thread's
  * budget, the newest notes keep their text and the oldest are left out. */
 export const DEFAULT_BODY_CHARS = 100_000;
@@ -51,11 +56,10 @@ export const NO_MEETING_NOTES_PLAN =
 export const MEETING_QUERY_REFUSED =
   "Notion refused the meeting notes query as sent. This is a fault in the connector's query, not in the workspace.";
 
-/** A query Notion refused for its shape (SCRUM-519). Its own class so the
- * error meta says the failure is ours (`errorMetaFor`), not the caller's: a
- * 400 the connector caused is not a bad argument. Its message carries the
- * query's shape, so the next refusal says which query it was. */
-export class MeetingQueryRefusedError extends Error {
+/** A query Notion refused for its shape (SCRUM-519): a connector fault, so the
+ * error meta says the failure is ours, not the caller's. Its message carries
+ * the query's shape, so the next refusal says which query it was. */
+export class MeetingQueryRefusedError extends ConnectorFaultError {
   constructor(message: string) {
     super(message);
     this.name = "MeetingQueryRefusedError";
@@ -65,7 +69,7 @@ export class MeetingQueryRefusedError extends Error {
 /** The structure of a query, never its values: which property each filter
  * reads, with which operator and which kind of value, then the sort and the
  * limit. A title the user typed is not in it. */
-export function queryShape(query: Obj): string {
+function queryShape(query: Obj): string {
   const filter = isObj(query.filter) ? query.filter : {};
   const conditions = list(filter.filters)
     .filter(isObj)
@@ -139,7 +143,10 @@ export function dateValue(arg: unknown, name: string): Obj {
   if (typeof arg !== "string" || arg.trim() === "") throw new Error(`${name} must be ${DATE_WORDS}.`);
   const v = arg.trim();
   if ((RELATIVE_DATES as readonly string[]).includes(v)) return { type: "relative", value: v };
-  if (/^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`))) {
+  // A day that does not exist (2026-02-30) is not rolled forward to one
+  // that does: it is refused here, so Notion never refuses it as our fault.
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(v) ? Date.parse(`${v}T00:00:00Z`) : NaN;
+  if (!Number.isNaN(day) && new Date(day).toISOString().slice(0, 10) === v) {
     return { type: "exact", value: { type: "date", start_date: v } };
   }
   throw new Error(`${name} must be ${DATE_WORDS}; got "${v}".`);
@@ -148,16 +155,23 @@ export function dateValue(arg: unknown, name: string): Obj {
 /** An exact date value's day, for comparing two of them. */
 const startDate = (v: Obj): string => (isObj(v.value) ? str(v.value.start_date) ?? "" : "");
 
+/** The title argument as it is sent: trimmed, or "" for none. */
+const titleArg = (args: Obj): string => (typeof args.title === "string" ? args.title.trim() : "");
+
 /** The query body Notion is sent. */
 export function meetingQuery(args: Obj): Obj {
   const since = dateValue(args.since ?? "yesterday", "since");
   const until = args.until !== undefined && args.until !== null && args.until !== "" ? dateValue(args.until, "until") : null;
   const filters: Obj[] = [{ property: "created_time", filter: { operator: "date_is_on_or_after", value: since } }];
   if (until) filters.push({ property: "created_time", filter: { operator: "date_is_on_or_before", value: until } });
-  if (typeof args.title === "string" && args.title.trim() !== "") {
+  const title = titleArg(args);
+  if (title.length > MAX_TITLE_CHARS) {
+    throw new Error(`title is at most ${MAX_TITLE_CHARS.toLocaleString("en-US")} characters; got ${title.length.toLocaleString("en-US")}. Nothing was sent.`);
+  }
+  if (title !== "") {
     filters.push({
       property: "title",
-      filter: { operator: "string_contains", value: { type: "exact", value: args.title.trim() } },
+      filter: { operator: "string_contains", value: { type: "exact", value: title } },
     });
   }
   if (since.type === "exact" && until?.type === "exact" && startDate(until) < startDate(since)) {
@@ -371,7 +385,11 @@ export async function handleMeetingNotes(client: NotionClient, _name: string, ar
   } catch (err) {
     if (err instanceof NotionApiError && err.status === 400) {
       if (PLAN_REFUSAL.test(err.message)) throw new Error(`${NO_MEETING_NOTES_PLAN} Notion said: ${err.message}`);
-      throw new MeetingQueryRefusedError(`${MEETING_QUERY_REFUSED} Notion said: ${err.message} The query sent: ${queryShape(query)}.`);
+      // Notion's words may echo the value it refused; the title is the
+      // caller's text and stays out of the message, as it does from the shape.
+      const title = titleArg(args);
+      const said = title ? err.message.split(title).join("[title]") : err.message;
+      throw new MeetingQueryRefusedError(`${MEETING_QUERY_REFUSED} Notion said: ${said} The query sent: ${queryShape(query)}.`);
     }
     throw err;
   }

@@ -77,6 +77,8 @@ function conditionViolations(c: unknown): string[] {
   if (property === "title") {
     if (!TEXT_OPERATORS.includes(op)) return [`title: ${op} is not a text operator`];
     if (!isObj(v) || v.type !== "exact" || typeof v.value !== "string" || v.value === "") return ["title: value is not {type: exact, value: <text>}"];
+    // Notion's request limits: one rich text content is at most 2,000 characters.
+    if ((v.value as string).length > 2000) return ["title: value is longer than 2,000 characters"];
     return [];
   }
   return [`${property}: the tool does not filter on this property, so the check has no rule for it`];
@@ -84,9 +86,9 @@ function conditionViolations(c: unknown): string[] {
 
 /** Every combination of the tool's optional inputs, in the forms its schema takes. */
 function* argumentCombinations(): Generator<Obj> {
-  const sinces = [undefined, "yesterday", "today", "one_week_ago", "2026-11-01"];
+  const sinces = [undefined, "today", "one_week_ago", "2026-11-01"]; // undefined is "yesterday"
   const untils = [undefined, "today", "2026-11-30"];
-  const titles = [undefined, "planning", "  weekly sync  "];
+  const titles = [undefined, "planning", "  weekly sync  ", "x".repeat(2000)];
   const limits = [undefined, 1, 50, 0, 99, 7.5, "10"];
   for (const since of sinces)
     for (const until of untils)
@@ -110,24 +112,16 @@ describe("the meeting notes query against Notion's reference", () => {
     expect(violations({ sort: [{ property: "meeting_start", direction: "descending" }] })).not.toEqual([]);
     expect(violations({ filter: { operator: "and", filters: [{ property: "title", filter: { operator: "date_is", value: { type: "relative", value: "today" } } }] } })).not.toEqual([]);
     expect(violations({ filter: { operator: "and", filters: [{ property: "created_time", filter: { operator: "date_is_on_or_after", value: { type: "relative", value: "last_week" } } }] } })).not.toEqual([]);
+    expect(violations({ filter: { operator: "and", filters: [{ property: "title", filter: { operator: "string_contains", value: { type: "exact", value: "x".repeat(2001) } } }] } })).not.toEqual([]);
     expect(violations({})).toEqual([]);
   });
 
   it("every combination of the tool's inputs sends a body the reference allows", () => {
     const bad: string[] = [];
-    let checked = 0;
     for (const args of argumentCombinations()) {
-      let body: Obj;
-      try {
-        body = meetingQuery(args);
-      } catch {
-        continue; // refused in words before anything is sent
-      }
-      checked++;
-      const v = violations(body);
+      const v = violations(meetingQuery(args));
       if (v.length) bad.push(`${JSON.stringify(args)}: ${v.join("; ")}`);
     }
-    expect(checked).toBeGreaterThan(300);
     expect(bad).toEqual([]);
   });
 });

@@ -21,6 +21,7 @@ import {
   children,
 } from "../fixtures/meeting-notes-documented.js";
 import {
+  MAX_TITLE_CHARS,
   MAX_USER_LOOKUPS,
   MEETING_NOTES_TOOL,
   MEETING_QUERY_REFUSED,
@@ -86,6 +87,21 @@ describe("the query Notion is sent", () => {
     expect(() => dateValue("last tuesday", "since")).toThrow(/since must be a date as YYYY-MM-DD/);
     expect(() => dateValue("2026-13-45", "until")).toThrow(/until must be/);
     expect(dateValue("one_week_ago", "since")).toEqual({ type: "relative", value: "one_week_ago" });
+  });
+
+  it("refuses a day that does not exist rather than rolling it forward (SCRUM-519)", () => {
+    expect(() => dateValue("2026-02-30", "since")).toThrow(/since must be .*got "2026-02-30"/);
+    expect(() => dateValue("2026-04-31", "until")).toThrow(/until must be/);
+    expect(dateValue("2028-02-29", "since")).toEqual({ type: "exact", value: { type: "date", start_date: "2028-02-29" } });
+  });
+
+  it("refuses a title longer than Notion takes, in words, and sends nothing (SCRUM-519)", async () => {
+    const { sent } = fakeFetch([]);
+    await expect(handleMeetingNotes(client(), MEETING_NOTES_TOOL, { title: "a".repeat(MAX_TITLE_CHARS + 1) })).rejects.toThrow(
+      /title is at most 2,000 characters; got 2,001\. Nothing was sent/
+    );
+    expect(sent).toEqual([]);
+    expect(() => meetingQuery({ title: ` ${"a".repeat(MAX_TITLE_CHARS)} ` })).not.toThrow();
   });
 });
 
@@ -195,7 +211,14 @@ describe("the answer", () => {
     const message =
       "This endpoint requires a plan with AI meeting notes enabled. Please upgrade your plan to use this feature: https://www.notion.com/pricing";
     fakeFetch([{ status: 400, body: { object: "error", status: 400, code: "validation_error", message } }]);
-    await expect(handleMeetingNotes(client(), MEETING_NOTES_TOOL, {})).rejects.toThrow(NO_MEETING_NOTES_PLAN);
+    const err = await handleMeetingNotes(client(), MEETING_NOTES_TOOL, {}).then(
+      () => null,
+      (e: unknown) => e
+    );
+    expect((err as Error).message).toContain(NO_MEETING_NOTES_PLAN);
+    // An answer about the workspace, not a fault of the connector (SCRUM-519).
+    expect(err).not.toBeInstanceOf(MeetingQueryRefusedError);
+    expect(errorMetaFor(err)).toEqual({ kind: "refused" });
   });
 
   it("a query Notion refuses for its shape says the fault is the query, not the workspace", async () => {
@@ -234,15 +257,15 @@ describe("the answer", () => {
     expect(said).not.toContain("Quarterly");
   });
 
-  it("the plan refusal stays an answer about the workspace, not a fault of the connector", async () => {
-    const message = "This endpoint requires a plan with AI meeting notes enabled.";
+  it("a refusal that echoes the title keeps the title out of the message (SCRUM-519)", async () => {
+    const message = "body.filter.filters[1].filter.value.value is invalid, instead was `Quarterly board review`.";
     fakeFetch([{ status: 400, body: { object: "error", status: 400, code: "validation_error", message } }]);
-    const err = await handleMeetingNotes(client(), MEETING_NOTES_TOOL, {}).then(
-      () => null,
-      (e: unknown) => e
+    const said = await handleMeetingNotes(client(), MEETING_NOTES_TOOL, { title: "  Quarterly board review " }).then(
+      () => "",
+      (e: Error) => e.message
     );
-    expect(err).not.toBeInstanceOf(MeetingQueryRefusedError);
-    expect(errorMetaFor(err)).toEqual({ kind: "refused" });
+    expect(said).toContain("instead was `[title]`");
+    expect(said).not.toContain("Quarterly");
   });
 });
 

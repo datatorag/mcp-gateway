@@ -63,6 +63,11 @@ export const nt15NotionMeetingNotes: TestCase = {
       }
       throw new Error(`the meeting notes query was refused for a reason other than the plan: ${said.slice(0, 300)}`);
     }
+    // Where the plan allows the query, every optional filter at once is still
+    // a body Notion takes (SCRUM-519).
+    const full = await ctx.call("notion-mcp__notion_list_meeting_notes", FULL_QUERY, { as: "notion" });
+    if (full.isError) throw new Error(`with every optional filter, the query was refused: ${resultText(full).slice(0, 300)}`);
+    ctx.evidence("with since, until, title, and limit, the query is answered");
     const answer = resultJson<{ results?: unknown; has_more?: unknown; next_cursor?: unknown }>("notion_list_meeting_notes", listed);
     if (!Array.isArray(answer.results)) throw new Error("the answer has no results list");
     if (typeof answer.has_more !== "boolean" || answer.next_cursor !== null) {
