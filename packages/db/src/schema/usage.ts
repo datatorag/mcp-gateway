@@ -47,6 +47,12 @@ export const usageEvents = pgTable(
      * comma-joined, "calendarId,maxResults,timeMin". Names only, never a
      * value; null for every other tool and for a call that passed none. */
     paramNames: text("param_names"),
+    /** Every tool (SCRUM-520): the names of the call's top-level arguments,
+     * account included, sorted and comma-joined, "account,max_results,query".
+     * Names only, never a value. A key not shaped like a name is never stored,
+     * only counted ("+2 invalid"), and names past 32 are counted as "+N more".
+     * Null for a call that passed none. */
+    argumentNames: text("argument_names"),
   },
   (table) => [
     index("idx_usage_events_user_created").on(

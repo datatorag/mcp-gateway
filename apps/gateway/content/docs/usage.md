@@ -24,8 +24,11 @@ faqs:
       that holds your plan. The section "Calls counting on the wrong account" on this page has the steps for each client.
   - q: What does DataToRAG record about each tool call?
     a: >-
-      The tool name, provider, outcome, latency and response size, plus the
-      connected account. Arguments and response bodies are not recorded.
+      The tool name, provider, outcome, latency, and response size, plus the
+      connected account and the names of the arguments the call passed.
+      Argument names are recorded, their values and response bodies are not.
+      A name the tool does not declare is recorded too, and a name that does
+      not look like a name, such as an email address, is only counted.
       Conversations with the dashboard Agent are the exception and do include your
       messages and tool results, and deleting a thread removes it.
   - q: How long is my usage data kept?
@@ -78,7 +81,7 @@ The drill-down page shows the last 50 calls for a single tool: when it ran, the 
 
 ## What is logged for a tool call
 
-For every tool call we record the tool name, provider, outcome (success / user error / server error), latency, and response size. We log when a call happened but not what it did, and arguments and responses are never stored.
+For every tool call we record the tool name, provider, outcome (success / user error / server error), latency, response size, and the names of the arguments it passed. Argument names are recorded, their values and response bodies are not. A name the tool does not declare is recorded too, and a name that does not look like a name, such as an email address, is only counted.
 
 If a call fails, we store the error message the upstream service returned, as received and capped at 4,000 characters, so the reason a call failed is actually readable. That row is visible only to you, and it can quote your own data. Separately, before any error message is sent to our analytics provider it runs through a redactor that strips emails, Google Drive IDs, and long quoted strings.
 
@@ -155,7 +158,7 @@ Dashboard API requests are limited to 120 per minute per user. If you hit that, 
 
 ## Privacy of your usage records
 
-- Usage records store the tool name, connected account, outcome, timing and request/response sizes. They do not store request arguments or response bodies.
+- Usage records store the tool name, connected account, outcome, timing, request/response sizes, and the names of the arguments. They do not store argument values or response bodies.
 - Error messages are stored as received, capped at 4,000 characters, so you can debug them, in a row only you can see, and are redacted before they reach our analytics provider
 - Every row is scoped to your user ID, other users cannot see your data
 - Conversations with the dashboard Agent are stored separately and DO include your messages and tool results. Delete a thread to remove it.

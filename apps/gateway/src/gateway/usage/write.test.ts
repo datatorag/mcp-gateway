@@ -110,3 +110,17 @@ describe("writeUsageEvent writes the client name", () => {
     expect(values.mock.calls[1][0].client).toBeNull();
   });
 });
+
+/* SCRUM-520: the names of every call's arguments, never a value. */
+describe("writeUsageEvent writes the argument names", () => {
+  const values = vi.fn().mockResolvedValue(undefined);
+  const db = { insert: () => ({ values }) } as unknown as Database;
+
+  it("stores the names given, and null when there are none", async () => {
+    values.mockClear();
+    await writeUsageEvent(db, { ...baseInput(null), argumentNames: "account,query,+1 invalid" });
+    expect(values.mock.calls[0][0].argumentNames).toBe("account,query,+1 invalid");
+    await writeUsageEvent(db, baseInput(null));
+    expect(values.mock.calls[1][0].argumentNames).toBeNull();
+  });
+});

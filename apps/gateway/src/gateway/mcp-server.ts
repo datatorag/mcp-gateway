@@ -23,6 +23,7 @@ import {
 import { listConnectedServiceIds } from "./connected-services";
 import { trackConnectLinkEvent, trackSkillApplied, trackSkillEvent, trackSkillSearched } from "./track";
 import { gwsRunFields } from "./usage/gws-run-fields";
+import { argumentNames } from "./usage/argument-names";
 import { EVENTS } from "../lib/analytics";
 import { createUserSkill, deleteUserSkill, forkSkill, updateUserSkill, type WriteResult } from "./skills/catalogue-store";
 import { eq, and } from "drizzle-orm";
@@ -86,6 +87,14 @@ import { CONNECT_TOOL, CONNECT_TOOL_DESCRIPTION, connectToolResult } from "./con
 import { promptConnect, supportsUrlElicitation, type CallExtra } from "./connect-elicitation";
 import { SCRAPE_TOOLS } from "./scrape/tools";
 import { runScrapeTool, scrapeConfig, scrapeResult } from "./scrape/run";
+
+/** What one tracked path of a tool call says about it. The rest (who called,
+ * through which client, in which test run, with which argument names) is the
+ * same for every path of one call and is added by the call's `track`. */
+type TrackedCall = Omit<
+  Parameters<typeof trackToolCall>[1],
+  "userId" | "clientId" | "clientName" | "testRunId" | "argumentNames"
+>;
 
 const ACCOUNT_PARAM_SCHEMA = {
   type: "string",
@@ -1213,6 +1222,21 @@ export function createMcpServer(
   const callTool = async (request: CallToolRequest, extra: CallExtra) => {
     const { name, arguments: rawArgs } = request.params;
 
+    // SCRUM-520: the names of the arguments as the caller sent them, `account`
+    // included, taken before validation refuses the call or token resolution
+    // consumes `account`. Every tracked path below goes through `track`, the
+    // one place this handler calls trackToolCall, so each carries them.
+    const names = argumentNames(rawArgs);
+    const track = (props: TrackedCall) =>
+      trackToolCall(db, {
+        ...props,
+        userId,
+        clientId,
+        clientName: clientName(),
+        testRunId,
+        argumentNames: names,
+      });
+
     // SCRUM-420: the gateway does not carry its own download link. Before
     // any tool, built-in or plugin: arguments that hold a live link of this
     // user's are refused and the link is cancelled, so a link cannot be
@@ -1222,11 +1246,7 @@ export function createMcpServer(
       const text = carried.has("download")
         ? "This call carries a download link made by this service, and a download link cannot be passed to another tool. The call was not run and the link has been cancelled."
         : "This call carries an upload link made by this service, and an upload link cannot be passed to another tool. The call was not run and the link has been cancelled.";
-      void trackToolCall(db, {
-        userId,
-        clientId,
-        clientName: clientName(),
-        testRunId,
+      void track({
         toolName: name,
         connectorType: null,
         accountEmail: undefined,
@@ -1269,11 +1289,7 @@ export function createMcpServer(
         // reads as nobody using them rather than as a hole in the
         // instrumentation. `builtin: true` classifies to metered:false, so the
         // event is emitted and the billing sinks never run.
-        void trackToolCall(db, {
-          userId,
-          clientId,
-          clientName: clientName(),
-          testRunId,
+        void track({
           toolName: name,
           connectorType: null,
           accountEmail: undefined,
@@ -1297,11 +1313,7 @@ export function createMcpServer(
         const message =
           error instanceof Error ? error.message : "Unknown error";
         console.error(`[route-error] builtin ${name}:`, message);
-        void trackToolCall(db, {
-          userId,
-          clientId,
-          clientName: clientName(),
-          testRunId,
+        void track({
           toolName: name,
           connectorType: null,
           accountEmail: undefined,
@@ -1429,11 +1441,7 @@ export function createMcpServer(
         );
         // A user error like any other, metered like any other: the caller
         // sent a call the tool cannot take.
-        void trackToolCall(db, {
-          userId,
-          clientId,
-          clientName: clientName(),
-          testRunId,
+        void track({
           toolName: usageName,
           connectorType: PLUGIN_SERVICE_MAP[mcpServer.slug],
           accountEmail: typeof args.account === "string" ? args.account : undefined,
@@ -1468,11 +1476,7 @@ export function createMcpServer(
       sentence: string,
       errorMessage = `${NOT_CONNECTED_ERROR_MARKER} ${reason}`
     ): Promise<CallToolResult> => {
-      void trackToolCall(db, {
-        userId,
-        clientId,
-        clientName: clientName(),
-        testRunId,
+      void track({
         toolName: usageName,
         connectorType: service,
         accountEmail,
@@ -1752,11 +1756,7 @@ export function createMcpServer(
       // Fire-and-forget: metering must never slow the tool response. Latency
       // and sizes are already captured into the props here; trackToolCall is
       // self-contained (never throws) so the floating promise is safe.
-      void trackToolCall(db, {
-        userId,
-        clientId,
-        clientName: clientName(),
-        testRunId,
+      void track({
         toolName: usageName,
         connectorType: requiredService ?? null,
         accountEmail,
@@ -1787,11 +1787,7 @@ export function createMcpServer(
 
       // Fire-and-forget (see the success path above): metering off the response
       // path, self-contained and never throwing.
-      void trackToolCall(db, {
-        userId,
-        clientId,
-        clientName: clientName(),
-        testRunId,
+      void track({
         toolName: usageName,
         connectorType: requiredService ?? null,
         accountEmail,

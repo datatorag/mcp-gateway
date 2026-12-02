@@ -188,3 +188,34 @@ describe("gws_run tool_call carries service and method (SCRUM-227)", () => {
     expect(insertValues.mock.calls[0][0]).toMatchObject({ service: null, resource: null, method: null, paramNames: null });
   });
 });
+
+/* SCRUM-520: every tool call carries the names of its arguments, never a
+ * value, on the event as `argument_names` and on the usage row. Built-ins
+ * included: the property set stays the same for both. */
+describe("tool_call carries argument_names (SCRUM-520)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearUserIdentityCache();
+    insertValues.mockResolvedValue(undefined);
+    execute.mockResolvedValue([]);
+    returning.mockResolvedValue([{ id: "user-1" }]);
+    selectLimit.mockResolvedValue([{ email: "user-1@example.com", firstToolCallAt: new Date() }]);
+  });
+
+  it("puts the names on the PostHog event and on the usage row", async () => {
+    await trackToolCall(dbMock, { ...pluginProps(), argumentNames: "account,max_results,query" });
+    const [event] = toolCallCaptures();
+    expect(event.properties.argument_names).toBe("account,max_results,query");
+    expect(insertValues).toHaveBeenCalledTimes(1);
+    expect(insertValues.mock.calls[0][0]).toMatchObject({ argumentNames: "account,max_results,query" });
+  });
+
+  it("carries null when the call passed none, and a built-in carries the field too", async () => {
+    await trackToolCall(dbMock, pluginProps());
+    await trackToolCall(dbMock, { ...builtinProps(), argumentNames: "text" });
+    const [plugin, builtin] = toolCallCaptures();
+    expect(plugin.properties).toHaveProperty("argument_names", null);
+    expect(insertValues.mock.calls[0][0]).toMatchObject({ argumentNames: null });
+    expect(builtin.properties.argument_names).toBe("text");
+  });
+});

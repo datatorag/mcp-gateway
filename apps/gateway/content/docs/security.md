@@ -141,15 +141,16 @@ For each tool call that counts, DataToRAG stores a usage record with:
 - the address of the connected account the call ran as;
 - the outcome, the latency, and the time;
 - the size of the response;
+- the names of the arguments it passed, never their values;
 - the name of the client that made the call.
 
-The values of the arguments and the body of the response are not stored.
+The values of the arguments and the body of the response are not stored. A name the tool does not declare is recorded too. A name that does not look like a name, such as an email address, is only counted.
 
 If the call failed, the record also holds the error text as it was received, cut off at 4,000 characters. That text can quote your own data. Usage records are read by user, so yours are shown to you only.
 
 Raw usage records are kept for 90 days and are then replaced by daily totals. [Usage & Metrics](/docs/usage) explains what counts and what the dashboard shows.
 
-An event for each call also goes to our analytics provider. It carries your sign-in email and the address of the connected account, no argument values, and no response bodies. Its error text is shortened and redacted for emails, identifiers, and quoted content before it is sent.
+An event for each call also goes to our analytics provider. It carries your sign-in email, the address of the connected account, the names of its arguments, no argument values, and no response bodies. Its error text is shortened and redacted for emails, identifiers, and quoted content before it is sent.
 
 ## Dashboard Agent conversations
 
