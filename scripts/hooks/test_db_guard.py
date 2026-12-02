@@ -147,3 +147,71 @@ class DevBranchWrites(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+DESCRIBE_ONLY = [
+    "mcp__plugin_neon_neon__list_projects",
+    "mcp__plugin_neon_neon__describe_project",
+    "mcp__plugin_neon_neon__list_branches",
+    "mcp__plugin_neon_neon__get_branch",
+    "mcp__plugin_neon_neon__describe_branch",
+    "mcp__plugin_neon_neon__get_default_branch",
+    "mcp__plugin_neon_neon__get_database_tables",
+    "mcp__plugin_neon_neon__describe_table_schema",
+    "mcp__plugin_neon_neon__list_postgres_databases",
+    "mcp__plugin_neon_neon__list_operations",
+    "mcp__plugin_neon_neon__get_operation",
+    "mcp__plugin_neon_neon__list_branch_computes",
+]
+
+
+class DescribeOnlyTools(unittest.TestCase):
+    """A Neon tool that only describes the project carries no SQL and changes
+    nothing. It used to be refused because no SQL classified as unreadable,
+    so a session could not even list the projects. Allowing it must loosen
+    nothing else: every case below that was refused before is refused now."""
+
+    def test_each_describe_only_tool_passes_and_says_why(self):
+        for tool in DESCRIBE_ONLY:
+            with self.subTest(tool=tool):
+                code, out, _ = run({"tool_name": tool, "tool_input": {"project_id": "proj-1", "search": "x"}})
+                self.assertEqual(code, 0)
+                self.assertIn("only describes the project", out)
+
+    def test_a_describe_only_tool_carrying_sql_is_judged_as_sql(self):
+        # The Neon MCP's schemas for these tools take no SQL; a call that
+        # carries some anyway gets no pass from the tool's name.
+        for key, value in (("sql", "DELETE FROM users"), ("query", "DROP TABLE t"), ("sql_statements", ["TRUNCATE t"])):
+            with self.subTest(key=key):
+                code, _, _ = run({"tool_name": DESCRIBE_ONLY[0], "tool_input": {key: value}})
+                self.assertEqual(code, 2)
+
+    def test_destructive_tools_are_still_refused(self):
+        for tool in sorted(db_guard.ALWAYS_BLOCK_TOOLS):
+            with self.subTest(tool=tool):
+                self.assertEqual(run({"tool_name": tool, "tool_input": {"project_id": "proj-1"}})[0], 2)
+
+    def test_tools_that_create_change_or_reveal_are_still_refused(self):
+        for tool in (
+            "mcp__plugin_neon_neon__create_project",
+            "mcp__plugin_neon_neon__create_branch",
+            "mcp__plugin_neon_neon__restore_snapshot",
+            "mcp__plugin_neon_neon__update_project",
+            "mcp__plugin_neon_neon__reset_postgres_role_password",
+            "mcp__plugin_neon_neon__get_connection_string",
+            "mcp__plugin_neon_neon__list_credentials",
+        ):
+            with self.subTest(tool=tool):
+                self.assertEqual(run({"tool_name": tool, "tool_input": {"project_id": "proj-1"}})[0], 2)
+
+    def test_sql_is_judged_exactly_as_before(self):
+        self.assertEqual(run({"tool_name": RUN_SQL, "tool_input": {"sql": "UPDATE t SET x = 1"}})[0], 2)
+        self.assertEqual(run({"tool_name": RUN_SQL, "tool_input": {"sql": ""}})[0], 2)
+        self.assertEqual(run({"tool_name": RUN_SQL, "tool_input": {"sql": "SELECT 1"}})[0], 0)
+
+    def test_the_list_holds_only_describing_tools(self):
+        # A name that creates, deletes, resets, restores, updates or hands out
+        # a credential never belongs on the list.
+        self.assertEqual(sorted(db_guard.DESCRIBE_ONLY_TOOLS), sorted(DESCRIBE_ONLY))
+        for tool in db_guard.DESCRIBE_ONLY_TOOLS:
+            self.assertNotRegex(tool, r"create|delete|reset|restore|update|connection|credential|password|run_sql|migration")
