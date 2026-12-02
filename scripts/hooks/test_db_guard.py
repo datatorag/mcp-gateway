@@ -145,10 +145,6 @@ class DevBranchWrites(unittest.TestCase):
                 self.assertEqual(run(bad)[0], 2)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 DESCRIBE_ONLY = [
     "mcp__plugin_neon_neon__list_projects",
     "mcp__plugin_neon_neon__describe_project",
@@ -215,3 +211,7 @@ class DescribeOnlyTools(unittest.TestCase):
         self.assertEqual(sorted(db_guard.DESCRIBE_ONLY_TOOLS), sorted(DESCRIBE_ONLY))
         for tool in db_guard.DESCRIBE_ONLY_TOOLS:
             self.assertNotRegex(tool, r"create|delete|reset|restore|update|connection|credential|password|run_sql|migration")
+
+
+if __name__ == "__main__":
+    unittest.main()

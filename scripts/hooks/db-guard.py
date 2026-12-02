@@ -214,7 +214,7 @@ def main() -> int:
         allow(f"{tool} only describes the project; it carries no SQL and changes nothing")
         return 0
 
-    sql = tool_input.get("sql") or tool_input.get("query") or tool_input.get("sql_statements") or ""
+    sql = next((tool_input[k] for k in SQL_KEYS if tool_input.get(k)), "")
     if isinstance(sql, list):  # run_sql_transaction passes a list
         sql = ";\n".join(str(s) for s in sql)
 
