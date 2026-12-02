@@ -5,6 +5,7 @@ import { oauthClients } from "@datatorag-mcp/db";
 import { checkRedirectUris } from "./redirect-uri-rules";
 import { cleanRegisteredClientName } from "../untrusted-text";
 import { trackClientRegistered } from "../discovery-join";
+import { trackRegistrationRefused } from "./funnel-events";
 
 /**
  * RFC 7591 — Dynamic Client Registration
@@ -26,6 +27,9 @@ export function createRegisterRouter(db: Database, opts: { salt?: string } = {})
     // error.
     const checked = checkRedirectUris(redirect_uris);
     if (!checked.ok) {
+      // SCRUM-518: a client turned away here never reaches sign-in, so the
+      // refusal is the only trace it leaves.
+      trackRegistrationRefused(req, opts.salt ?? "", { reason: checked.reason, clientName: client_name });
       res.status(400).json({
         error: "invalid_redirect_uri",
         error_description: checked.description,
@@ -43,14 +47,20 @@ export function createRegisterRouter(db: Database, opts: { salt?: string } = {})
     // requesting client_secret_post learns it was registered public.
     const tokenEndpointAuthMethod = "none";
 
-    await db.insert(oauthClients).values({
-      clientId,
-      redirectUris: checked.uris,
-      clientName,
-      grantTypes: grant_types,
-      responseTypes: response_types,
-      tokenEndpointAuthMethod,
-    });
+    try {
+      await db.insert(oauthClients).values({
+        clientId,
+        redirectUris: checked.uris,
+        clientName,
+        grantTypes: grant_types,
+        responseTypes: response_types,
+        tokenEndpointAuthMethod,
+      });
+    } catch (err) {
+      // Recorded, then failed exactly as before.
+      trackRegistrationRefused(req, opts.salt ?? "", { reason: "storage_failed", clientName: client_name });
+      throw err;
+    }
 
     // SCRUM-481: the client that discovered is the one registering, so this
     // carries the discovery's own id. See discovery-join.ts.

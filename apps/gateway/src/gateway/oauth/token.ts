@@ -13,6 +13,7 @@ import { getPosthog } from "../../lib/posthog-server";
 import { EVENTS } from "../../lib/analytics";
 import { resolveUserEmail, identityProps } from "../user-email";
 import { revokeAccessTokensForClient } from "./grants";
+import { trackClientConnected } from "./funnel-events";
 
 // PR3 drops ACCESS_TOKEN_TTL_MS to 60*60*1000 (1h) once refresh path is stable.
 const ACCESS_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
@@ -36,7 +37,7 @@ type RefreshResult =
  * POST /oauth/token — exchange authorization code for access token,
  * or rotate a refresh token. Requires PKCE for authorization_code.
  */
-export function createTokenRouter(db: Database): Router {
+export function createTokenRouter(db: Database, opts: { salt?: string } = {}): Router {
   const router = Router();
 
   router.post("/oauth/token", async (req, res) => {
@@ -131,7 +132,7 @@ export function createTokenRouter(db: Database): Router {
     // exchange, or Remove on the Connections page) is refused here, and it
     // holds the code's row until the tokens are committed, so a Remove that
     // waits on that row sees them and revokes them.
-    const claimed = await db.transaction(async (tx) => {
+    const issuedTokenId = await db.transaction(async (tx) => {
       const [claim] = await tx
         .update(oauthAuthorizationCodes)
         .set({ usedAt: new Date() })
@@ -143,17 +144,20 @@ export function createTokenRouter(db: Database): Router {
           )
         )
         .returning({ id: oauthAuthorizationCodes.id });
-      if (!claim) return false;
+      if (!claim) return null;
 
-      await tx.insert(oauthAccessTokens).values({
-        token: accessToken,
-        // SCRUM-443 release 1: the hash beside the raw value.
-        tokenHash: hashToken(accessToken),
-        clientId: client_id,
-        userId: authCode.userId,
-        scope: authCode.scope,
-        expiresAt: new Date(now + ACCESS_TOKEN_TTL_MS),
-      });
+      const [issued] = await tx
+        .insert(oauthAccessTokens)
+        .values({
+          token: accessToken,
+          // SCRUM-443 release 1: the hash beside the raw value.
+          tokenHash: hashToken(accessToken),
+          clientId: client_id,
+          userId: authCode.userId,
+          scope: authCode.scope,
+          expiresAt: new Date(now + ACCESS_TOKEN_TTL_MS),
+        })
+        .returning({ id: oauthAccessTokens.id });
       await tx.insert(oauthRefreshTokens).values({
         tokenHash: refreshTokenHash,
         clientId: client_id,
@@ -162,10 +166,10 @@ export function createTokenRouter(db: Database): Router {
         expiresAt: new Date(now + REFRESH_TOKEN_TTL_MS),
         familyId,
       });
-      return true;
+      return issued.id;
     });
 
-    if (!claimed) {
+    if (issuedTokenId === null) {
       res.status(400).json({
         error: "invalid_grant",
         error_description: "Invalid or already used authorization code",
@@ -179,6 +183,14 @@ export function createTokenRouter(db: Database): Router {
       expires_in: Math.floor(ACCESS_TOKEN_TTL_MS / 1000),
       refresh_token: refreshToken,
       scope: authCode.scope ?? "mcp:tools",
+    });
+
+    // SCRUM-518: the client is connected. After the answer and never
+    // awaited, so it cannot slow or fail the exchange.
+    void trackClientConnected(db, req, opts.salt ?? "", {
+      userId: authCode.userId,
+      clientId: client_id,
+      accessTokenId: issuedTokenId,
     });
   });
 

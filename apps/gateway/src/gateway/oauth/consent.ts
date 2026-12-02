@@ -4,6 +4,7 @@ import { and, eq, gt, isNull } from "drizzle-orm";
 import type { Database, PendingConsentFlow } from "@datatorag-mcp/db";
 import { oauthAuthorizationCodes, oauthConsents, oauthPendingConsents } from "@datatorag-mcp/db";
 import { hashToken, safeStringEqual } from "@datatorag-mcp/auth";
+import { trackConsentDenied, trackOauthRefused, type OauthRefusalReason } from "./funnel-events";
 
 /**
  * Consent for an MCP client (SCRUM-373).
@@ -212,16 +213,21 @@ export function isSameOrigin(
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function createConsentRouter(db: Database, config: { baseUrl: string }): Router {
+export function createConsentRouter(db: Database, config: { baseUrl: string; salt?: string }): Router {
   const router = Router();
 
   router.post(CONSENT_PATH, async (req, res) => {
+    // SCRUM-518: a refused answer is the consent step of the OAuth funnel.
+    const refused = (reason: OauthRefusalReason) =>
+      trackOauthRefused(req, config.salt ?? "", { step: "consent", reason });
+
     // One use: the cookie is cleared on every answer, whatever it is.
     const nonce = req.cookies?.[CONSENT_COOKIE] as string | undefined;
     res.clearCookie(CONSENT_COOKIE, { path: CONSENT_PATH, httpOnly: true, secure: true, sameSite: "lax" });
     res.setHeader("Cache-Control", "no-store");
 
     if (!isSameOrigin(req.headers, config.baseUrl)) {
+      refused("cross_origin");
       res.status(403).type("text").send(CONSENT_COPY.crossOrigin);
       return;
     }
@@ -229,6 +235,7 @@ export function createConsentRouter(db: Database, config: { baseUrl: string }): 
     const pendingId = typeof req.body?.pending === "string" ? req.body.pending : "";
     const decision = req.body?.decision;
     if (!nonce || !UUID.test(pendingId) || (decision !== "approve" && decision !== "deny")) {
+      refused("consent_bad_request");
       res.status(400).type("text").send(CONSENT_COPY.expired);
       return;
     }
@@ -243,6 +250,7 @@ export function createConsentRouter(db: Database, config: { baseUrl: string }): 
       .where(eq(oauthPendingConsents.id, pendingId))
       .limit(1);
     if (!row || !safeStringEqual(hashToken(nonce), row.nonceHash)) {
+      refused("consent_not_found");
       res.status(400).type("text").send(CONSENT_COPY.expired);
       return;
     }
@@ -261,17 +269,21 @@ export function createConsentRouter(db: Database, config: { baseUrl: string }): 
       )
       .returning({ id: oauthPendingConsents.id });
     if (claimed.length === 0) {
+      // Already answered, or past its ten minutes.
+      refused("consent_expired");
       res.status(400).type("text").send(CONSENT_COPY.expired);
       return;
     }
 
     const flow = row.flow;
     if (decision === "deny") {
-      // RFC 6749 section 4.1.2.1. Nothing is recorded.
+      // RFC 6749 section 4.1.2.1. No consent is stored; the denial is an
+      // event (SCRUM-518).
       const url = new URL(flow.redirectUri);
       url.searchParams.set("error", "access_denied");
       if (flow.state) url.searchParams.set("state", flow.state);
       res.redirect(303, url.toString());
+      void trackConsentDenied(db, req, config.salt ?? "", { userId: row.userId, clientId: flow.clientId });
       return;
     }
 

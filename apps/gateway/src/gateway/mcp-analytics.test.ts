@@ -161,6 +161,8 @@ describe("capture identity", () => {
   it("carries who the refused caller was, keeping reason and http_method as they were (SCRUM-464)", async () => {
     const context = {
       path: "/mcp",
+      // SCRUM-518: the JSON-RPC method beside the HTTP verb.
+      method: "tools/call",
       user_agent: "mcpbeat/1.0",
       client_name: null,
       client_version: null,
@@ -299,6 +301,7 @@ describe("authenticated on mcp_request_received (SCRUM-481)", () => {
 describe("trackMcpDiscovery (SCRUM-481)", () => {
   const base = {
     method: "tools/list",
+    httpMethod: "POST",
     clientName: "",
     clientVersion: "",
     userAgent: "probe/1.0",
@@ -316,6 +319,7 @@ describe("trackMcpDiscovery (SCRUM-481)", () => {
     expect(call.distinctId).toBe("d".repeat(32));
     expect(call.properties).toMatchObject({
       method: "tools/list",
+      http_method: "POST",
       client_name: "",
       client_version: "",
       user_agent: "probe/1.0",

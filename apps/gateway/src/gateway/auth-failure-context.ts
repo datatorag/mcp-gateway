@@ -28,6 +28,9 @@ export type AuthFailureDetail =
 
 export type AuthFailureContext = {
   path: string;
+  /** The JSON-RPC method the refused request carried (SCRUM-518): see
+   * `jsonRpcMethod`. The HTTP verb is the event's `http_method`. */
+  method: string | null;
   user_agent: string | null;
   client_name: string | null;
   client_version: string | null;
@@ -42,6 +45,21 @@ export type AuthFailureContext = {
 function pathOf(req: Pick<Request, "originalUrl" | "path">): string {
   const raw = (req.originalUrl ?? req.path ?? "").split("?")[0] ?? "";
   return raw.slice(0, 120);
+}
+
+/** A method name is short and plain; anything else is not echoed. */
+const METHOD_SHAPE = /^[A-Za-z0-9_./$-]{1,64}$/;
+
+/** The JSON-RPC method of a request body, as far as it can be read without
+ * reading anything else (SCRUM-518): the method of one message, `batch` for
+ * a non-empty array, `unrecognized` for a string that is not method-shaped,
+ * and null when there is none (a GET, an empty body). Never params. */
+export function jsonRpcMethod(body: unknown): string | null {
+  if (Array.isArray(body)) return body.length > 0 ? "batch" : null;
+  if (!body || typeof body !== "object") return null;
+  const method = (body as { method?: unknown }).method;
+  if (typeof method !== "string") return null;
+  return METHOD_SHAPE.test(method) ? method : "unrecognized";
 }
 
 /** IPv4 to its /24, IPv6 to its /48; null for anything else. */
@@ -113,6 +131,7 @@ export function authFailureContext(
   const ip = requestClientIp(req);
   return {
     path: pathOf(req),
+    method: jsonRpcMethod(req.body),
     user_agent: cleanUserAgent(req.headers["user-agent"]),
     client_name: cleanClientName(clientInfo.name),
     client_version: cleanClientName(clientInfo.version),

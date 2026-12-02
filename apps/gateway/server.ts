@@ -38,6 +38,7 @@ import { createRegisterRouter } from "./src/gateway/oauth/register";
 import { createAuthorizeRouter } from "./src/gateway/oauth/authorize";
 import { createConsentRouter } from "./src/gateway/oauth/consent";
 import { createTokenRouter } from "./src/gateway/oauth/token";
+import { metadataReadRecorder } from "./src/gateway/oauth/funnel-events";
 import { createRevokeRouter } from "./src/gateway/oauth/revoke";
 import { oauthRateLimit } from "./src/gateway/oauth/rate-limit";
 import { createAuthRouter } from "./src/gateway/auth";
@@ -254,6 +255,9 @@ async function main() {
   registerSessionCloser((userId) => closeSessionsForUser(sessions, userId));
 
   // OAuth2 authorization server routes (MCP clients only)
+  // SCRUM-518: every read of a metadata document, served or not, so a
+  // client that stops before registering still shows where it stopped.
+  app.use(metadataReadRecorder({ salt: env.LEADS_IP_SALT }));
   app.use(createMetadataRouter(baseUrl));
   app.use(createProtectedResourceRouter(baseUrl));
   app.use(createRegisterRouter(db, { salt: env.LEADS_IP_SALT }));
@@ -266,8 +270,8 @@ async function main() {
     })
   );
   // SCRUM-373: the Approve and Deny answers to the consent page.
-  app.use(createConsentRouter(db, { baseUrl }));
-  app.use(createTokenRouter(db));
+  app.use(createConsentRouter(db, { baseUrl, salt: env.LEADS_IP_SALT }));
+  app.use(createTokenRouter(db, { salt: env.LEADS_IP_SALT }));
   app.use(
     createRevokeRouter(db, {
       // SEC-8: DB-side revocation 401s new requests, but an already-open SSE

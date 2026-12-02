@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import type { Request } from "express";
 import type { McpAuthState } from "./bearer-auth";
-import { authFailureContext, networkPrefix, peerHash } from "./auth-failure-context";
+import { authFailureContext, jsonRpcMethod, networkPrefix, peerHash } from "./auth-failure-context";
 
 const TOKEN = "tok-secret-value-never-logged";
 
@@ -107,5 +107,36 @@ describe("networkPrefix", () => {
     ["not-an-ip", null],
   ])("%s is %s", (ip, prefix) => {
     expect(networkPrefix(ip)).toBe(prefix);
+  });
+});
+
+/* SCRUM-518: which JSON-RPC method a refused request was, so a connector's
+ * sign-in attempt can be told from somebody's agent fetching the URL. A
+ * method name only, never params. */
+describe("method", () => {
+  const withBody = (body: unknown) =>
+    ({ headers: {}, originalUrl: "/mcp", path: "/mcp", body, socket: { remoteAddress: "198.51.100.7" } }) as unknown as Request;
+  const missing: McpAuthState = { header: "missing", authorization: "absent" };
+
+  it("is the method of a single message", () => {
+    expect(authFailureContext(withBody({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "x" } }), missing, {}, "s").method).toBe(
+      "tools/call"
+    );
+  });
+
+  it("is null for a request with no body, as a GET has", () => {
+    expect(authFailureContext(withBody(undefined), missing, {}, "s").method).toBeNull();
+  });
+
+  it.each<[string, unknown, string | null]>([
+    ["a batch", [{ method: "initialize" }, { method: "tools/list" }], "batch"],
+    ["an empty batch", [], null],
+    ["a method that is not a string", { method: 42 }, null],
+    ["no method", { jsonrpc: "2.0" }, null],
+    ["a method that is not method-shaped", { method: "tools/call <script>" }, "unrecognized"],
+    ["a very long method", { method: "a".repeat(200) }, "unrecognized"],
+    ["notifications/initialized", { method: "notifications/initialized" }, "notifications/initialized"],
+  ])("%s reads as %s", (_what, body, expected) => {
+    expect(jsonRpcMethod(body)).toBe(expected);
   });
 });

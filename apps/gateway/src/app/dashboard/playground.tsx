@@ -92,6 +92,7 @@ import {
 import { cn } from "@/lib/utils";
 import { SignInConsent } from "@/components/sign-in-consent";
 import { AddToAgent } from "@/components/add-to-agent";
+import { AfterAnswerAgentCard, answeredWithTool } from "./agent-after-answer";
 
 /** Thrown by the transport for a 429, and never shown: the cap panel replaces
  * the composer instead, so rendering this sentinel would put an internal
@@ -1181,6 +1182,13 @@ export const Playground = forwardRef<PlaygroundHandle, PlaygroundProps>(
                   {errorBubbleText(error)}
                 </div>
               )}
+
+              {/* SCRUM-518: the empty state's client step leaves when the
+                  conversation starts, before the user has seen anything
+                  work. After the first answer in which one of their tools
+                  ran, the ask comes back below the conversation and stays
+                  until their own agent connects or they close it. */}
+              {isPage && <AfterAnswerAgentCard show={answeredWithTool(messages, status === "ready")} />}
             </ConversationContent>
             <ConversationScrollButton />
           </Conversation>
