@@ -1,3 +1,4 @@
+import { ConnectorFaultError } from "../error-meta.js";
 import { NotionApiError, type NotionClient } from "../notion-client.js";
 import { notionId } from "../notion-id.js";
 import { READ, type ToolDef } from "./annotations.js";
@@ -28,6 +29,10 @@ export const MEETING_NOTES_TOOL = "notion_list_meeting_notes";
 /** Notion's own ceiling on one query. */
 const MAX_LIMIT = 50;
 const DEFAULT_LIMIT = 10;
+/** Notion's limit on one rich text content (its request limits). A title
+ * filter past it is the caller's input, refused before sending, so a refusal
+ * for its length is never recorded as the connector's fault. */
+export const MAX_TITLE_CHARS = 2000;
 /** The text of one answer, all notes together: like gmail_read_thread's
  * budget, the newest notes keep their text and the oldest are left out. */
 export const DEFAULT_BODY_CHARS = 100_000;
@@ -50,6 +55,35 @@ export const NO_MEETING_NOTES_PLAN =
 /** Any other 400: the query itself, which is ours to fix, not the user's. */
 export const MEETING_QUERY_REFUSED =
   "Notion refused the meeting notes query as sent. This is a fault in the connector's query, not in the workspace.";
+
+/** A query Notion refused for its shape (SCRUM-519): a connector fault, so the
+ * error meta says the failure is ours, not the caller's. Its message carries
+ * the query's shape, so the next refusal says which query it was. */
+export class MeetingQueryRefusedError extends ConnectorFaultError {
+  constructor(message: string) {
+    super(message);
+    this.name = "MeetingQueryRefusedError";
+  }
+}
+
+/** The structure of a query, never its values: which property each filter
+ * reads, with which operator and which kind of value, then the sort and the
+ * limit. A title the user typed is not in it. */
+function queryShape(query: Obj): string {
+  const filter = isObj(query.filter) ? query.filter : {};
+  const conditions = list(filter.filters)
+    .filter(isObj)
+    .map((c) => {
+      const f = isObj(c.filter) ? c.filter : {};
+      const v = isObj(f.value) ? f.value : {};
+      const kind = isObj(v.value) ? `${str(v.type)} ${str(v.value.type)}` : str(v.type);
+      return `${str(c.property)} ${str(f.operator)} ${kind}`;
+    });
+  const sort = list(query.sort)
+    .filter(isObj)
+    .map((s) => `${str(s.property)} ${str(s.direction)}`);
+  return `filter ${str(filter.operator)}(${conditions.join(", ")}); sort ${sort.join(", ")}; limit ${query.limit}`;
+}
 
 export const meetingTools: ToolDef[] = [
   {
@@ -109,31 +143,39 @@ export function dateValue(arg: unknown, name: string): Obj {
   if (typeof arg !== "string" || arg.trim() === "") throw new Error(`${name} must be ${DATE_WORDS}.`);
   const v = arg.trim();
   if ((RELATIVE_DATES as readonly string[]).includes(v)) return { type: "relative", value: v };
-  if (/^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`))) {
+  // A day that does not exist (2026-02-30) is not rolled forward to one
+  // that does: it is refused here, so Notion never refuses it as our fault.
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(v) ? Date.parse(`${v}T00:00:00Z`) : NaN;
+  if (!Number.isNaN(day) && new Date(day).toISOString().slice(0, 10) === v) {
     return { type: "exact", value: { type: "date", start_date: v } };
   }
   throw new Error(`${name} must be ${DATE_WORDS}; got "${v}".`);
 }
 
+/** An exact date value's day, for comparing two of them. */
+const startDate = (v: Obj): string => (isObj(v.value) ? str(v.value.start_date) ?? "" : "");
+
+/** The title argument as it is sent: trimmed, or "" for none. */
+const titleArg = (args: Obj): string => (typeof args.title === "string" ? args.title.trim() : "");
+
 /** The query body Notion is sent. */
 export function meetingQuery(args: Obj): Obj {
-  const filters: Obj[] = [
-    {
-      property: "created_time",
-      filter: { operator: "date_is_on_or_after", value: dateValue(args.since ?? "yesterday", "since") },
-    },
-  ];
-  if (args.until !== undefined && args.until !== null && args.until !== "") {
-    filters.push({
-      property: "created_time",
-      filter: { operator: "date_is_on_or_before", value: dateValue(args.until, "until") },
-    });
+  const since = dateValue(args.since ?? "yesterday", "since");
+  const until = args.until !== undefined && args.until !== null && args.until !== "" ? dateValue(args.until, "until") : null;
+  const filters: Obj[] = [{ property: "created_time", filter: { operator: "date_is_on_or_after", value: since } }];
+  if (until) filters.push({ property: "created_time", filter: { operator: "date_is_on_or_before", value: until } });
+  const title = titleArg(args);
+  if (title.length > MAX_TITLE_CHARS) {
+    throw new Error(`title is at most ${MAX_TITLE_CHARS.toLocaleString("en-US")} characters; got ${title.length.toLocaleString("en-US")}. Nothing was sent.`);
   }
-  if (typeof args.title === "string" && args.title.trim() !== "") {
+  if (title !== "") {
     filters.push({
       property: "title",
-      filter: { operator: "string_contains", value: { type: "exact", value: args.title.trim() } },
+      filter: { operator: "string_contains", value: { type: "exact", value: title } },
     });
+  }
+  if (since.type === "exact" && until?.type === "exact" && startDate(until) < startDate(since)) {
+    throw new Error(`until (${startDate(until)}) is before since (${startDate(since)}); no note can match. Nothing was sent.`);
   }
   const limit = Number.isInteger(args.limit) ? Math.min(MAX_LIMIT, Math.max(1, args.limit as number)) : DEFAULT_LIMIT;
   return {
@@ -336,13 +378,18 @@ export async function handleMeetingNotes(client: NotionClient, _name: string, ar
   const withTranscript = args.include_transcript === true;
   const withAttendees = args.include_attendees === true;
 
+  const query = meetingQuery(args);
   let res: unknown;
   try {
-    res = await client.post("/v1/blocks/meeting_notes/query", meetingQuery(args));
+    res = await client.post("/v1/blocks/meeting_notes/query", query);
   } catch (err) {
     if (err instanceof NotionApiError && err.status === 400) {
-      const sentence = PLAN_REFUSAL.test(err.message) ? NO_MEETING_NOTES_PLAN : MEETING_QUERY_REFUSED;
-      throw new Error(`${sentence} Notion said: ${err.message}`);
+      if (PLAN_REFUSAL.test(err.message)) throw new Error(`${NO_MEETING_NOTES_PLAN} Notion said: ${err.message}`);
+      // Notion's words may echo the value it refused; the title is the
+      // caller's text and stays out of the message, as it does from the shape.
+      const title = titleArg(args);
+      const said = title ? err.message.split(title).join("[title]") : err.message;
+      throw new MeetingQueryRefusedError(`${MEETING_QUERY_REFUSED} Notion said: ${said} The query sent: ${queryShape(query)}.`);
     }
     throw err;
   }

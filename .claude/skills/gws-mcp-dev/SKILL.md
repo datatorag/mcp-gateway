@@ -247,6 +247,11 @@ gateway deploy carries it. What goes with it:
   plugin's typed error with its status (`GwsApiError`, `AtlassianHttpError`,
   `NotionApiError`), never as a plain `Error` with the status in the words: a
   plain `Error` reads as the plugin refusing the request, which is metered.
+  A provider refusal of a request the plugin itself built badly is the
+  plugin's fault, not the caller's: notion-mcp throws a subclass of
+  `ConnectorFaultError` (its `error-meta.ts`), reported as `crash` and so
+  never metered (SCRUM-519). The classifier knows only that base class,
+  never a tool's own error.
 - **An Office file is not a Google file** (SCRUM-455). Which Office types
   convert to which Google type is one function, `googleTypeFor` in
   `src/tools/office-files.ts`. `drive-ops.ts` holds the two Drive steps

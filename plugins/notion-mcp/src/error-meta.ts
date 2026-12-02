@@ -9,7 +9,8 @@ import { NotionApiError, NotionUnreachableError } from "./notion-client.js";
  * The plugin states what happened. Which side that puts the failure on is
  * the gateway's rule, in one place (`usage/classify.ts`).
  *
- * The same module lives in each plugin: the plugins share no package.
+ * The same module lives in each plugin: the plugins share no package. This
+ * copy also has `ConnectorFaultError`, which no other plugin needs yet.
  */
 export const ERROR_META_KEY = "datatorag.com/error";
 
@@ -28,10 +29,21 @@ export type ErrorMeta =
   /** The gateway asked for a tool this plugin does not serve. */
   | { kind: "unknown_tool" };
 
+/** A deliberate throw that is the connector's own fault, not the caller's bad
+ * input: a request the connector built and the provider refused for its
+ * shape (SCRUM-519). Reported as `crash`, so it is never metered. */
+export class ConnectorFaultError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConnectorFaultError";
+  }
+}
+
 /** Thrown by the runtime rather than by our own refusals: a bug. */
 const CRASH_TYPES = [TypeError, ReferenceError, RangeError, SyntaxError, EvalError];
 
 export function errorMetaFor(err: unknown): ErrorMeta {
+  if (err instanceof ConnectorFaultError) return { kind: "crash" };
   if (err instanceof NotionApiError) {
     return { kind: "http", status: err.status, ...(err.code ? { reason: err.code } : {}) };
   }
