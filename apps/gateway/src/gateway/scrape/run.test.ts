@@ -217,6 +217,13 @@ describe.skipIf(!docker)("a scrape, end to end (real Postgres, stubbed Apify)", 
     expect(capped).not.toContain("First link");
   });
 
+  it("says \"Links: none\" when links were asked for and the page has none", async () => {
+    answers.push(() => run("run-nolinks", "SUCCEEDED"), () => json(200, [{ ...ITEM, links: [] }]));
+    const body = text(await fetchPage({ url: PAGE, links: true }));
+    expect(body).toContain("The text of the page.");
+    expect(body).toMatch(/\n\nLinks: none$/);
+  });
+
   it("answers a plain fetch's item, which has none of the optional keys", async () => {
     answers.push(() => run("run-plain", "SUCCEEDED"), () => json(200, [ITEM]));
     const result = await fetchPage();
