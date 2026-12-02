@@ -1,4 +1,5 @@
 import { NotionApiError, NotionUnreachableError } from "./notion-client.js";
+import { MeetingQueryRefusedError } from "./tools/notion-meetings.js";
 
 /**
  * What a failed call says about whose failure it was, in the result's `_meta`
@@ -32,6 +33,9 @@ export type ErrorMeta =
 const CRASH_TYPES = [TypeError, ReferenceError, RangeError, SyntaxError, EvalError];
 
 export function errorMetaFor(err: unknown): ErrorMeta {
+  // A query Notion refused for its shape is the connector's fault, whatever
+  // the arguments were (SCRUM-519): a bug, not the caller's bad input.
+  if (err instanceof MeetingQueryRefusedError) return { kind: "crash" };
   if (err instanceof NotionApiError) {
     return { kind: "http", status: err.status, ...(err.code ? { reason: err.code } : {}) };
   }

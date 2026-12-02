@@ -20,7 +20,17 @@ import {
   USERS_LIST,
   children,
 } from "../fixtures/meeting-notes-documented.js";
-import { MAX_USER_LOOKUPS, MEETING_NOTES_TOOL, MEETING_QUERY_REFUSED, NO_MEETING_NOTES_PLAN, dateValue, handleMeetingNotes, meetingQuery } from "./notion-meetings.js";
+import {
+  MAX_USER_LOOKUPS,
+  MEETING_NOTES_TOOL,
+  MEETING_QUERY_REFUSED,
+  MeetingQueryRefusedError,
+  NO_MEETING_NOTES_PLAN,
+  dateValue,
+  handleMeetingNotes,
+  meetingQuery,
+} from "./notion-meetings.js";
+import { errorMetaFor } from "../error-meta.js";
 
 /* SCRUM-501: the meeting notes list, through the real client against a
  * stubbed fetch, on answers shaped from Notion's reference. */
@@ -60,6 +70,16 @@ describe("the query Notion is sent", () => {
         { property: "title", filter: { operator: "string_contains", value: { type: "exact", value: "planning" } } },
       ],
     });
+  });
+
+  it("refuses an until before since, in words, and sends nothing (SCRUM-519)", async () => {
+    const { sent } = fakeFetch([]);
+    await expect(handleMeetingNotes(client(), MEETING_NOTES_TOOL, { since: "2026-11-30", until: "2026-11-01" })).rejects.toThrow(
+      /until \(2026-11-01\) is before since \(2026-11-30\).*Nothing was sent/
+    );
+    expect(sent).toEqual([]);
+    // The same day both ways is a range of one day, not a refusal.
+    expect(() => meetingQuery({ since: "2026-11-30", until: "2026-11-30" })).not.toThrow();
   });
 
   it("refuses a date it cannot send, in words", () => {
@@ -188,6 +208,41 @@ describe("the answer", () => {
     expect(said).toContain(MEETING_QUERY_REFUSED);
     expect(said).toContain("body.filter.operator should be defined");
     expect(said).not.toContain(NO_MEETING_NOTES_PLAN);
+  });
+
+  it("a refused query is recorded as the connector's fault and names the query's shape, never the title text (SCRUM-519)", async () => {
+    const message = "The tool call was rejected because the request is invalid.";
+    fakeFetch([{ status: 400, body: { object: "error", status: 400, code: "validation_error", message } }]);
+    const err = await handleMeetingNotes(client(), MEETING_NOTES_TOOL, {
+      since: "one_week_ago",
+      until: "2026-11-30",
+      title: "Quarterly board review",
+      limit: 20,
+    }).then(
+      () => null,
+      (e: unknown) => e
+    );
+    expect(err).toBeInstanceOf(MeetingQueryRefusedError);
+    // A 400 the connector caused is not the caller's bad input.
+    expect(errorMetaFor(err)).toEqual({ kind: "crash" });
+    const said = (err as Error).message;
+    expect(said).toContain(MEETING_QUERY_REFUSED);
+    expect(said).toContain(message);
+    expect(said).toContain(
+      "The query sent: filter and(created_time date_is_on_or_after relative, created_time date_is_on_or_before exact date, title string_contains exact); sort created_time descending; limit 20."
+    );
+    expect(said).not.toContain("Quarterly");
+  });
+
+  it("the plan refusal stays an answer about the workspace, not a fault of the connector", async () => {
+    const message = "This endpoint requires a plan with AI meeting notes enabled.";
+    fakeFetch([{ status: 400, body: { object: "error", status: 400, code: "validation_error", message } }]);
+    const err = await handleMeetingNotes(client(), MEETING_NOTES_TOOL, {}).then(
+      () => null,
+      (e: unknown) => e
+    );
+    expect(err).not.toBeInstanceOf(MeetingQueryRefusedError);
+    expect(errorMetaFor(err)).toEqual({ kind: "refused" });
   });
 });
 

@@ -61,7 +61,13 @@ and stages: `docs/architecture/2026-10-02-scrum-366-notion-connector-design.md` 
   notes the connection can read (a private page must be shared with it), at
   most 50, no cursor. Action items are
   the summary's and notes' to-dos, and list items under an action-items
-  heading; a real AI summary puts them as to-dos under "Action Items"
+  heading; a real AI summary puts them as to-dos under "Action Items".
+  A 400 other than the plan refusal is the connector's fault, not the
+  caller's: it throws `MeetingQueryRefusedError`, which `error-meta.ts`
+  reports as `crash`, and its message carries the query's shape (properties,
+  operators, value kinds; never the title text). Every body the tool can
+  send is held to Notion's reference in `notion-meetings-contract.test.ts`
+  (SCRUM-519)
 - `src/fixtures/`: test support, excluded from the build. The `.json` files
   are recorded responses (stage 0, 2026-10-21), scrubbed of names, emails,
   avatar and file URLs and the workspace name. The `.ts` files marked "shape

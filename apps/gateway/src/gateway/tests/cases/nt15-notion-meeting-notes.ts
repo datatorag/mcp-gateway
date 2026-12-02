@@ -16,6 +16,10 @@ type Note = {
  * start keeps that note in range however old it gets. */
 const SINCE = "2026-11-19";
 
+/** Every optional filter the tool sends at once: an exact and a relative
+ * date, a title, and a limit. */
+const FULL_QUERY = { since: SINCE, until: "today", title: "meeting", limit: 5 };
+
 /** The plugin's sentence for a workspace whose Notion plan has no API access
  * to AI meeting notes (`NO_MEETING_NOTES_PLAN` in notion-mcp's
  * notion-meetings.ts). The runner cannot import the plugin, so it matches
@@ -45,6 +49,16 @@ export const nt15NotionMeetingNotes: TestCase = {
       const said = resultText(listed);
       if (PLAN_REFUSAL.test(said)) {
         ctx.evidence("the workspace's plan has no API access to AI meeting notes, and the refusal names the plan");
+        // Notion checks a query's body before the plan, so a query with every
+        // optional filter still earns the plan refusal only if its body is one
+        // Notion accepts (SCRUM-519). Without this, the case could not fail on
+        // a malformed query with any of them.
+        const full = await ctx.call("notion-mcp__notion_list_meeting_notes", FULL_QUERY, { as: "notion" });
+        const fullSaid = resultText(full);
+        if (!full.isError || !PLAN_REFUSAL.test(fullSaid)) {
+          throw new Error(`with every optional filter, the query was not refused for the plan alone: ${fullSaid.slice(0, 300)}`);
+        }
+        ctx.evidence("with since, until, title, and limit, the query's body is accepted and only the plan refuses it");
         return;
       }
       throw new Error(`the meeting notes query was refused for a reason other than the plan: ${said.slice(0, 300)}`);
