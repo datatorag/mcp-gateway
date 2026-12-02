@@ -10,8 +10,11 @@ import { jsonResponse } from "./response.js";
  * Notion's query (`POST /v1/blocks/meeting_notes/query`, version 2026-03-11)
  * answers `meeting_notes` blocks: a title, a status, the calendar event and
  * recording times, and three child block ids, one each for the AI summary,
- * the notes, and the transcript. It returns only notes where the connected
- * person is an attendee, at most 50, with `has_more` and no cursor. The text
+ * the notes, and the transcript. It returns the notes the connection can read,
+ * which is set by sharing, not by attendance: a note on a private page comes
+ * back only once that page is shared with the connection, and a note with no
+ * attendees comes back once shared (a live test, SCRUM-501). At most 50, with
+ * `has_more` and no cursor. The text
  * of each part is read from its child block's children, so the transcript is
  * never fetched unless it is asked for.
  *
