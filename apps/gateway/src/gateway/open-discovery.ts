@@ -154,6 +154,7 @@ export function createOpenDiscovery(deps: OpenDiscoveryDeps): OpenDiscovery {
       const headerVersion = req.headers["mcp-protocol-version"];
       const event = (outcome: McpDiscovery["outcome"]): McpDiscovery => ({
         method,
+        httpMethod: req.method,
         clientName: cleanClientName(info.name) ?? "",
         clientVersion: cleanClientName(info.version) ?? "",
         userAgent: cleanUserAgent(req.headers["user-agent"]) ?? "",

@@ -10,6 +10,7 @@ import { findOrCreateGoogleUser, onNewUser } from "../signup";
 import { cleanClientName, cleanRegisteredClientName } from "../untrusted-text";
 import { hasConsent, issueAuthorizationCode, startConsent } from "./consent";
 import { trackAuthorizeStarted, trackOauthAuthorized } from "../discovery-join";
+import { trackOauthRefused, type OauthRefusalReason } from "./funnel-events";
 
 // A redirect_uri is valid only if it's one the client registered. Shared by
 // /authorize (up front) and /callback (re-checked, since `state` is user-supplied).
@@ -40,8 +41,14 @@ export function createAuthorizeRouter(
   }
 ): Router {
   const router = Router();
+  const salt = config.salt ?? "";
 
   router.get("/oauth/authorize", async (req, res) => {
+    // SCRUM-518: every refusal here is recorded with a fixed reason, naming
+    // the client only once it is a registered one.
+    const refused = (reason: OauthRefusalReason, client?: { clientId: string; clientName: string | null }) =>
+      trackOauthRefused(req, salt, { step: "authorize", reason, ...client });
+
     const {
       client_id,
       redirect_uri,
@@ -53,6 +60,7 @@ export function createAuthorizeRouter(
     } = req.query as Record<string, string>;
 
     if (response_type !== "code") {
+      refused("unsupported_response_type");
       res.status(400).json({
         error: "unsupported_response_type",
         error_description: "Only 'code' response type is supported",
@@ -61,6 +69,7 @@ export function createAuthorizeRouter(
     }
 
     if (!client_id || !redirect_uri || !code_challenge) {
+      refused("missing_parameters");
       res.status(400).json({
         error: "invalid_request",
         error_description:
@@ -77,6 +86,7 @@ export function createAuthorizeRouter(
       .limit(1);
 
     if (!client) {
+      refused("unknown_client");
       res.status(400).json({
         error: "invalid_client",
         error_description: "Unknown client_id",
@@ -85,6 +95,7 @@ export function createAuthorizeRouter(
     }
 
     if (!redirectUriRegistered(client.redirectUris as string[], redirect_uri)) {
+      refused("redirect_uri_not_registered", { clientId: client_id, clientName: client.clientName ?? null });
       res.status(400).json({
         error: "invalid_request",
         error_description: "redirect_uri not registered for this client",
@@ -128,7 +139,7 @@ export function createAuthorizeRouter(
     googleAuthUrl.searchParams.set("prompt", "select_account");
 
     // SCRUM-503: the sign-in started, so one that never finishes is seen.
-    trackAuthorizeStarted(req, config.salt ?? "", {
+    trackAuthorizeStarted(req, salt, {
       clientId: client_id,
       clientName: client.clientName ?? null,
     });
@@ -138,10 +149,21 @@ export function createAuthorizeRouter(
 
   // Google OAuth callback for MCP clients
   router.get("/oauth/callback", async (req, res) => {
-    const { code: googleCode, state: oauthState } = req.query as Record<
-      string,
-      string
-    >;
+    const {
+      code: googleCode,
+      state: oauthState,
+      error: googleError,
+    } = req.query as Record<string, string>;
+    let client: { redirectUris: unknown; clientName: string | null } | undefined;
+    let clientId: string | undefined;
+    // SCRUM-518: as at authorize, with the client once the state names a
+    // registered one.
+    const refused = (reason: OauthRefusalReason) =>
+      trackOauthRefused(req, salt, {
+        step: "callback",
+        reason,
+        ...(client && clientId ? { clientId, clientName: client.clientName } : {}),
+      });
 
     // Consume the one-shot nonce cookie up front, on every terminal path — a
     // nonce must never survive a failed callback to be replayed within its TTL.
@@ -149,6 +171,11 @@ export function createAuthorizeRouter(
     res.clearCookie("mcp_oauth_nonce", { path: "/" });
 
     if (!googleCode || !oauthState) {
+      // Google sends `error` instead of a code when the sign-in did not
+      // happen; `access_denied` is the person backing out.
+      refused(
+        googleError === "access_denied" ? "google_denied" : googleError ? "google_error" : "missing_code_or_state"
+      );
       res.status(400).send("Missing code or state from Google");
       return;
     }
@@ -165,29 +192,33 @@ export function createAuthorizeRouter(
     try {
       params = JSON.parse(Buffer.from(oauthState, "base64url").toString());
     } catch {
+      refused("invalid_state");
       res.status(400).send("Invalid state parameter");
       return;
     }
 
     // CSRF: the state nonce must match the httpOnly cookie from /authorize.
     if (!nonceMatches(cookieNonce, params.nonce)) {
+      refused("state_mismatch");
       res.status(400).send("Invalid or expired authorization request");
       return;
     }
 
     // Re-validate redirect_uri against the registered client — `state` is
     // user-supplied and must never be trusted to point the auth code anywhere.
-    const [client] = await db
+    [client] = await db
       .select({ redirectUris: oauthClients.redirectUris, clientName: oauthClients.clientName })
       .from(oauthClients)
       .where(eq(oauthClients.clientId, params.client_id))
       .limit(1);
+    clientId = params.client_id;
     if (
       !redirectUriRegistered(
         client?.redirectUris as string[] | undefined,
         params.redirect_uri
       )
     ) {
+      refused("redirect_uri_not_registered");
       res.status(400).send("redirect_uri not registered for this client");
       return;
     }
@@ -209,6 +240,7 @@ export function createAuthorizeRouter(
     );
 
     if (!tokenResponse.ok) {
+      refused("google_token_exchange_failed");
       res.status(500).send("Failed to exchange Google auth code");
       return;
     }
@@ -226,6 +258,7 @@ export function createAuthorizeRouter(
     );
 
     if (!userInfoResponse.ok) {
+      refused("google_userinfo_failed");
       res.status(500).send("Failed to fetch Google user info");
       return;
     }
@@ -249,7 +282,7 @@ export function createAuthorizeRouter(
 
     // SCRUM-481: the authorization reached a user, with the keys that join
     // it back to a discovery. See discovery-join.ts.
-    trackOauthAuthorized(req, config.salt ?? "", {
+    trackOauthAuthorized(req, salt, {
       userId: user.id,
       clientId: params.client_id,
       clientName: client?.clientName ?? null,

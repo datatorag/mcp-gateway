@@ -24,8 +24,8 @@ faqs:
   - q: What URL do I point my client at?
     a: >-
       The DataToRAG MCP server's address is https://datatorag.com/mcp. Add it in
-      your client, which in Claude means adding a custom connector with the
-      advanced OAuth fields left empty, and
+      your client, which in Claude means adding a custom connector, keeping the
+      settings Claude marks as detected and choosing "Sign in now", and
       the client then redirects you to sign in with the same Google account you
       used on the DataToRAG dashboard.
   - q: Can I grant only some Google services and add the rest later?
@@ -108,13 +108,15 @@ The full flow for claude.ai in the browser (Claude Desktop is identical):
 
 ![Claude web Connectors screen with the Add menu open and "Add custom connector" highlighted](/docs/claude-web-add-custom-connector.png)
 
-**2. Name it and paste the address.** Use any name you like and this URL, leaving the advanced OAuth fields empty:
+**2. Name it and paste the address.** Use any name you like and this URL:
 
 ```
 https://datatorag.com/mcp
 ```
 
-![Add custom connector dialog with the name DataToRAG and the URL https://datatorag.com/mcp filled in, advanced OAuth fields left empty](/docs/claude-web-connector-url.png)
+![Add custom connector dialog with the name DataToRAG and the URL https://datatorag.com/mcp filled in](/docs/claude-web-connector-url.png)
+
+Claude then shows its Authentication options (Sign in now, Sign in when needed, and No sign-in) and its OAuth client options, with the settings it found marked "Detected". Keep the detected settings and choose **Sign in now**.
 
 **3. Sign in and approve the client.** Click Add, and Claude sends you to Google to sign in. Pick the same Google account you used on the DataToRAG dashboard. This step only signs you in to DataToRAG. It asks Google for your name, email address, and profile picture and nothing else, so no permission checkboxes appear here. Those belong to connecting your Google account, described above.
 

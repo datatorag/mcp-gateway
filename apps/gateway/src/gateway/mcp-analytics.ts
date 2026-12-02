@@ -174,6 +174,9 @@ export async function trackMcpRequestReceived(
 export type McpDiscovery = {
   /** The JSON-RPC method, one of the open ones. */
   method: string;
+  /** The HTTP verb (SCRUM-518), as `mcp_auth_failed` and
+   * `mcp_request_received` carry it. */
+  httpMethod: string;
   /** From the initialize params; "" when the request carried none. */
   clientName: string;
   clientVersion: string;
@@ -201,6 +204,7 @@ export async function trackMcpDiscovery(db: Database, d: McpDiscovery): Promise<
     EVENTS.MCP_DISCOVERY,
     {
       method: d.method,
+      http_method: d.httpMethod,
       client_name: d.clientName,
       client_version: d.clientVersion,
       user_agent: d.userAgent,

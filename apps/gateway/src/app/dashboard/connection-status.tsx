@@ -28,11 +28,23 @@ type SetupStatus = {
  * The one event captured below is the pre-existing client-side milestone
  * marker, kept under its historical name so its series stays continuous.
  *
- * The polling behaviour carries over from the wizard unchanged: fetch once on
- * mount, then every 5 seconds while incomplete, skipping ticks while the tab
- * is hidden, and stopping for good once the first tool call has landed. That
- * end state cannot regress, so there is nothing left to watch.
+ * Polling: fetch once on mount, then every 5 seconds while incomplete,
+ * skipping ticks while the tab is hidden. Complete is the user's OWN agent
+ * connected (a live token from a client other than the dashboard) with a
+ * call landed (SCRUM-518). `firstToolCallAt` alone is not it: a call by the
+ * Agent in the dashboard sets it too, and used to stop the polling and say
+ * "First tool call received" to a user whose own agent had never connected.
+ * So the words say which of the two the status saw, and the polling keeps
+ * watching for the user's own agent.
  */
+
+/** The status line's words, in one place for review. */
+export const CONNECTION_STATUS_COPY = {
+  waiting: "Waiting for your client to connect…",
+  dashboardOnly: "The Agent in your dashboard has used your tools. Your own agent isn't connected yet.",
+  connectedAsk: "Your own agent is connected. Now ask it something.",
+  connected: "Your own agent is connected.",
+} as const;
 export function ConnectionStatus() {
   const [status, setStatus] = useState<SetupStatus | null>(null);
   // undefined = "haven't observed a status fetch yet"; used to make sure we
@@ -50,7 +62,8 @@ export function ConnectionStatus() {
     }
   }, []);
 
-  const complete = !!status?.firstToolCallAt;
+  const ownAgent = !!status?.agentConnected;
+  const complete = ownAgent && !!status?.firstToolCallAt;
 
   useEffect(() => {
     fetchStatus();
@@ -77,11 +90,13 @@ export function ConnectionStatus() {
     prevFirstToolCallRef.current = status.firstToolCallAt;
   }, [status]);
 
-  const statusMessage = complete
-    ? "First tool call received 🎉"
-    : status?.agentConnected
-      ? "Client connected ✓. Now ask it something."
-      : "Waiting for your client to connect…";
+  const statusMessage = ownAgent
+    ? status?.firstToolCallAt
+      ? CONNECTION_STATUS_COPY.connected
+      : CONNECTION_STATUS_COPY.connectedAsk
+    : status?.firstToolCallAt
+      ? CONNECTION_STATUS_COPY.dashboardOnly
+      : CONNECTION_STATUS_COPY.waiting;
 
   return (
     <div className="mt-6 rounded-xl border border-border p-4">
@@ -95,7 +110,6 @@ export function ConnectionStatus() {
             Connected via {status.agentClientName ?? "your agent"} ✓
           </span>
         ) : (
-          !complete &&
           status && (
             <span className="text-[11px] text-muted-foreground">
               checking every few seconds…

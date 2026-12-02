@@ -52,6 +52,8 @@ import {
 export type AddToAgentPlacement =
   | "agent"
   | "agent_chat"
+  // SCRUM-518: the Agent page's card after the first answer that used a tool.
+  | "after_first_answer"
   | "home"
   | "docs"
   | "site_home"
@@ -70,6 +72,7 @@ export function AddToAgent({
   layout = "full",
   signedIn = false,
   heading = true,
+  connectedClientNames,
   className,
 }: {
   placement: AddToAgentPlacement;
@@ -80,12 +83,16 @@ export function AddToAgent({
   /** The block's own title line. Off where the page around it already says
    * what it is. */
   heading?: boolean;
+  /** The registered names of the clients holding a live token, when the
+   * caller has already read `/api/setup/status`; the block then reads it
+   * no second time. */
+  connectedClientNames?: readonly string[];
   className?: string;
 }) {
   const [clientId, setClientId] = useState<ClientId>(DEFAULT_CLIENT);
   const [restored, setRestored] = useState(false);
   const mcpUrl = useMcpUrl();
-  const connected = useConnectedClients(signedIn);
+  const connected = useConnectedClients(signedIn, connectedClientNames);
   const rootRef = useRef<HTMLElement>(null);
 
   // The starting pick, after mount, so the first paint matches the server's
@@ -351,23 +358,28 @@ function ConnectedDot() {
 /** The clients holding a live token for this user, from `/api/setup/status`
  * (the dashboard home's live check). Empty when signed out, and on any
  * failure: a missing mark claims nothing. */
-function useConnectedClients(signedIn: boolean): Set<ClientId> {
-  const [ids, setIds] = useState<Set<ClientId>>(() => new Set());
+function useConnectedClients(signedIn: boolean, known?: readonly string[]): Set<ClientId> {
+  const [ids, setIds] = useState<Set<ClientId>>(() => idsFor(known ?? []));
+  const alreadyRead = known !== undefined;
   useEffect(() => {
-    if (!signedIn) return;
+    if (!signedIn || alreadyRead) return;
     let live = true;
     void fetch("/api/setup/status")
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { agentClientNames?: string[] } | null) => {
         if (!live || !data?.agentClientNames) return;
-        setIds(new Set(data.agentClientNames.flatMap((name) => clientIdsForRegisteredName(name))));
+        setIds(idsFor(data.agentClientNames));
       })
       .catch(() => {});
     return () => {
       live = false;
     };
-  }, [signedIn]);
+  }, [signedIn, alreadyRead]);
   return ids;
+}
+
+function idsFor(names: readonly string[]): Set<ClientId> {
+  return new Set(names.flatMap((name) => clientIdsForRegisteredName(name)));
 }
 
 /** Calls `onShown` once, the first time the block is at least half on
