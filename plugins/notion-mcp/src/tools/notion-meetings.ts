@@ -47,13 +47,18 @@ const RELATIVE_DATES = ["today", "yesterday", "one_week_ago"] as const;
 
 const DATE_WORDS = `a date as YYYY-MM-DD, or one of ${RELATIVE_DATES.join(", ")}`;
 
-/** Notion's 400 when the workspace's plan does not include AI meeting notes:
- * "This endpoint requires a plan with AI meeting notes enabled." Observed on
- * the test workspace, 2026-11-20. */
-const PLAN_REFUSAL = /requires a plan with AI meeting notes/i;
+/** Notion's 400 when the workspace's plan does not include meeting notes in
+ * the API, recognised by its shape, not by the product's name, which Notion
+ * changes: "This endpoint requires a plan with AI meeting notes enabled."
+ * (observed 2026-11-20), then "...requires a plan with Notetaker enabled."
+ * (from 2026-12-03, SCRUM-521). Either half is enough: a plan required with
+ * something enabled, or Notion's "upgrade your plan". */
+export function isPlanRefusal(message: string): boolean {
+  return /\brequires a (?:\w+ )?plan\b[^.]*\benabled\b/i.test(message) || /\bupgrade your plan\b/i.test(message);
+}
 
 export const NO_MEETING_NOTES_PLAN =
-  "The connected Notion workspace's plan does not include API access to AI meeting notes: Notion answers that this query requires a plan with AI meeting notes enabled. Recording a meeting note in Notion is possible on more plans than reading it through the API.";
+  "The connected Notion workspace's plan does not include API access to AI meeting notes: Notion answers that this query needs a plan with them enabled. Recording a meeting note in Notion is possible on more plans than reading it through the API.";
 
 /** Any other 400: the query itself, which is ours to fix, not the user's. */
 export const MEETING_QUERY_REFUSED =
@@ -387,7 +392,7 @@ export async function handleMeetingNotes(client: NotionClient, _name: string, ar
     res = await client.post("/v1/blocks/meeting_notes/query", query);
   } catch (err) {
     if (err instanceof NotionApiError && err.status === 400) {
-      if (PLAN_REFUSAL.test(err.message)) throw new Error(`${NO_MEETING_NOTES_PLAN} Notion said: ${err.message}`);
+      if (isPlanRefusal(err.message)) throw new Error(`${NO_MEETING_NOTES_PLAN} Notion said: ${err.message}`);
       // Notion's words may echo the value it refused; the title is the
       // caller's text and stays out of the message, as it does from the shape.
       const title = titleArg(args);
