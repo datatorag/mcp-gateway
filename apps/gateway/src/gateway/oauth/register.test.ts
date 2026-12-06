@@ -6,6 +6,9 @@ import type { Database } from "@datatorag-mcp/db";
 // registration must be recorded and echoed as token_endpoint_auth_method="none",
 // even if the client asks for client_secret_post — we never issue a secret.
 
+const capture = vi.fn();
+vi.mock("../../lib/posthog-server", () => ({ getPosthog: () => ({ capture }) }));
+
 import { createRegisterRouter } from "./register";
 
 const insertValues = vi.fn();
@@ -14,7 +17,7 @@ function handler() {
   const db = {
     insert: () => ({ values: insertValues }),
   } as unknown as Database;
-  const router = createRegisterRouter(db);
+  const router = createRegisterRouter(db, { salt: "test-salt" });
   const layer = router.stack.find((l) => l.route?.path === "/oauth/register");
   return layer!.route!.stack[0].handle as (
     req: Request,
@@ -139,5 +142,73 @@ describe("POST /oauth/register redirect URI rules (SCRUM-373)", () => {
     expect(stored.startsWith("Claude Code")).toBe(true);
     expect([...stored].length).toBe(100);
     expect(stored).not.toMatch(/[\n‮]/);
+  });
+});
+
+/* SCRUM-518: a refused registration is an event, with a fixed reason per
+ * refusal and the client's name cleaned, so a client that never registers
+ * can be told from one that tried and was turned away. */
+describe("POST /oauth/register refusals are recorded (SCRUM-518)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    insertValues.mockResolvedValue(undefined);
+  });
+
+  const reqWith = (body: Record<string, unknown>) =>
+    ({ body, headers: { "cf-connecting-ip": "203.0.113.5", "user-agent": "claude-code/2.1" }, socket: {} }) as unknown as Request;
+
+  function refusals() {
+    return capture.mock.calls.map((c) => c[0]).filter((c) => c.event === "mcp_client_registration_refused");
+  }
+
+  it.each([
+    ["no redirect_uris", {}, "redirect_uris_missing"],
+    ["six URIs", { redirect_uris: Array.from({ length: 6 }, (_, i) => `https://client.example/cb${i}`) }, "too_many_redirect_uris"],
+    ["a non-string URI", { redirect_uris: [42] }, "redirect_uri_not_string"],
+    ["a long URI", { redirect_uris: [`https://client.example/${"a".repeat(600)}`] }, "redirect_uri_too_long"],
+    ["an unparseable URI", { redirect_uris: ["not a url"] }, "redirect_uri_unparseable"],
+    ["a fragment", { redirect_uris: ["https://client.example/cb#x"] }, "redirect_uri_fragment"],
+    // Built at run time: a literal URL with credentials in it trips the CI leak scan.
+    ["userinfo", { redirect_uris: [["https://u", "p@client.example/cb"].join(":")] }, "redirect_uri_userinfo"],
+    ["a custom scheme", { redirect_uris: ["myapp://cb"] }, "redirect_uri_scheme"],
+  ])("%s is refused with reason %s", async (_what, body, reason) => {
+    const res = mockRes();
+    await handler()(reqWith(body), res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    const [e] = refusals();
+    expect(e.properties).toMatchObject({ reason, client_name: null });
+    expect(e.properties.$process_person_profile).toBe(false);
+    expect(JSON.stringify(e)).not.toContain("203.0.113");
+  });
+
+  it("carries the client's name, cleaned and cut", async () => {
+    const res = mockRes();
+    await handler()(reqWith({ redirect_uris: ["myapp://cb"], client_name: `Claude\n${"x".repeat(200)}` }), res);
+    const name = refusals()[0].properties.client_name as string;
+    expect(name.startsWith("Claude x")).toBe(true);
+    expect([...name].length).toBeLessThanOrEqual(60);
+    expect(name).not.toContain("\n");
+  });
+
+  it("a name that is not a string is no name", async () => {
+    const res = mockRes();
+    await handler()(reqWith({ redirect_uris: ["myapp://cb"], client_name: { evil: true } }), res);
+    expect(refusals()[0].properties.client_name).toBeNull();
+  });
+
+  it("a registration that could not be stored is recorded as storage_failed, and still fails", async () => {
+    insertValues.mockRejectedValueOnce(new Error("db down"));
+    const res = mockRes();
+    await expect(handler()(reqWith({ redirect_uris: ["https://client.example/cb"], client_name: "Claude" }), res)).rejects.toThrow(
+      "db down"
+    );
+    expect(refusals()[0].properties).toMatchObject({ reason: "storage_failed", client_name: "Claude" });
+  });
+
+  it("an accepted registration records no refusal", async () => {
+    const res = mockRes();
+    await handler()(reqWith({ redirect_uris: ["https://client.example/cb"] }), res);
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect(refusals()).toHaveLength(0);
   });
 });

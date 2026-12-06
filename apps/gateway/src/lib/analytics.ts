@@ -62,8 +62,9 @@ export const EVENTS = {
   COPY_MCP_CONFIG: "copy_mcp_config",
   /** SCRUM-503: the "Add to your agent" block (`components/add-to-agent.tsx`),
    * one series for every place it is mounted. Each carries `placement` (where
-   * the block is: `agent`, `agent_chat`, `home`, `docs`, `site_home`, `blog`,
-   * `landing`, `page`) and, past the first, `client` (a `ClientId` from
+   * the block is: `agent`, `agent_chat`, `after_first_answer`, `home`,
+   * `docs`, `site_home`, `blog`, `landing`, `page`) and, past the first,
+   * `client` (a `ClientId` from
    * lib/mcp-clients).
    * - SHOWN: once per page view, when the block is first half on screen;
    *   with `signed_in`, and `client`, the one it opened on.
@@ -73,10 +74,14 @@ export const EVENTS = {
    *   COPY_MCP_CONFIG with `source: <placement>_<client>`, so the
    *   config-copy series stays whole.
    * They replace SCRUM-482's `client_card_install_clicked`, which the home's
-   * cards sent until the block replaced them. */
+   * cards sent until the block replaced them.
+   * - DISMISSED (SCRUM-518): the Agent page's card after the first answer
+   *   that used a tool (`placement: after_first_answer`) was closed; it
+   *   stays closed in that browser. */
   ADD_TO_AGENT_SHOWN: "add_to_agent_shown",
   ADD_TO_AGENT_CLIENT_PICKED: "add_to_agent_client_picked",
   ADD_TO_AGENT_ACTION: "add_to_agent_action",
+  ADD_TO_AGENT_DISMISSED: "add_to_agent_dismissed",
   /** SCRUM-506: a press on any item of the site's main navigation, on a
    * desktop or in the phone sheet. Props: `group` (`product`, `solutions`,
    * `resources`, `top` for the plain links, `account` for Log in and the
@@ -147,6 +152,26 @@ export const EVENTS = {
    * yet. Followed by `mcp_oauth_authorized` when the sign-in finished; a
    * start with none after it is a sign-in that stopped. */
   MCP_OAUTH_STARTED: "mcp_oauth_started",
+  /** SCRUM-518: the steps between a copied config and a connected client,
+   * so a per-client funnel reads discovery, metadata read, registered,
+   * authorize started, consent, connected. No content and no token in any of
+   * them; the ones before a user exists are under the request's discovery id
+   * with no person profile (`oauth/funnel-events.ts`).
+   * - METADATA_READ: a GET of an OAuth metadata document, served or not
+   *   (`document`, `found`, `status`, `path`, `user_agent`). At most
+   *   `METADATA_READ_EVENTS_PER_MINUTE` per address.
+   * - CLIENT_REGISTRATION_REFUSED: `/oauth/register` turned a client away
+   *   (`reason`, a fixed code; `client_name`, cleaned and cut, or null).
+   * - OAUTH_REFUSED: a 400 or 500 at `step` `authorize`, `callback` or
+   *   `consent`, with a fixed `reason`, and the client when it is known.
+   * - CONSENT_DENIED: the user pressed Deny on the consent page; theirs.
+   * - CLIENT_CONNECTED: a code exchanged for tokens; the user's, with
+   *   `client_name` and `first_outside_client`. */
+  MCP_METADATA_READ: "mcp_metadata_read",
+  MCP_CLIENT_REGISTRATION_REFUSED: "mcp_client_registration_refused",
+  MCP_OAUTH_REFUSED: "mcp_oauth_refused",
+  MCP_CONSENT_DENIED: "mcp_consent_denied",
+  MCP_CLIENT_CONNECTED: "mcp_client_connected",
   DOCS_VIEWED: "docs_viewed",
   DOCS_CTA_CLICKED: "docs_cta_clicked",
   /** SCRUM-408: a click that starts Google sign-in, from any call to action

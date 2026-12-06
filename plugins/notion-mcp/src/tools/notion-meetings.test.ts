@@ -27,6 +27,7 @@ import {
   MEETING_QUERY_REFUSED,
   MeetingQueryRefusedError,
   NO_MEETING_NOTES_PLAN,
+  isPlanRefusal,
   dateValue,
   handleMeetingNotes,
   meetingQuery,
@@ -219,6 +220,34 @@ describe("the answer", () => {
     // An answer about the workspace, not a fault of the connector (SCRUM-519).
     expect(err).not.toBeInstanceOf(MeetingQueryRefusedError);
     expect(errorMetaFor(err)).toEqual({ kind: "refused" });
+  });
+
+  /* SCRUM-521: Notion renamed the product in its plan refusal, and the old
+   * match took the new words for a fault in our query. A plan refusal is
+   * recognised by its shape, so a name Notion has not used yet still reads as
+   * a plan refusal, and a 400 that is not about the plan still does not. */
+  it.each([
+    ["the wording observed 2026-11-20", "This endpoint requires a plan with AI meeting notes enabled. Please upgrade your plan to use this feature: https://www.notion.com/pricing"],
+    ["the wording from 2026-12-03", "This endpoint requires a plan with Notetaker enabled. Please upgrade your plan to use this feature: https://www.notion.com/pricing"],
+    ["a name Notion has not used yet", "This endpoint requires a plan with Meeting Copilot enabled."],
+    ["only the upgrade sentence", "Please upgrade your plan to use this feature."],
+  ])("a plan refusal in %s is about the workspace's plan, not our query", async (_label, message) => {
+    fakeFetch([{ status: 400, body: { object: "error", status: 400, code: "validation_error", message } }]);
+    const err = await handleMeetingNotes(client(), MEETING_NOTES_TOOL, {}).then(
+      () => null,
+      (e: unknown) => e
+    );
+    expect((err as Error).message).toContain(NO_MEETING_NOTES_PLAN);
+    expect(err).not.toBeInstanceOf(MeetingQueryRefusedError);
+    expect(errorMetaFor(err)).toEqual({ kind: "refused" });
+  });
+
+  it.each([
+    "body failed validation: body.filter.operator should be defined, instead was `undefined`.",
+    "The tool call was rejected because the request is invalid.",
+    "body.filter.plan should be a string, instead was `1`.",
+  ])("a 400 that is not about the plan is still the query's fault: %s", (message) => {
+    expect(isPlanRefusal(message)).toBe(false);
   });
 
   it("a query Notion refuses for its shape says the fault is the query, not the workspace", async () => {
