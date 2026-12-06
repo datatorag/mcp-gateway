@@ -31,7 +31,12 @@ The rule that goes with it: **a blocked guard means stop and report the
 exact SQL to a human, never a different client.** Queries go through the
 Neon MCP below, where `db-guard.py` classifies them and holds writes for a
 human. Schema changes go through the journal:
-`pnpm --filter @datatorag-mcp/db db:migrate`.
+`pnpm --filter @datatorag-mcp/db db:migrate`. The Neon tools that only
+describe the project and carry no SQL (`list_projects`, `describe_project`,
+the branch, database, table, compute and operation listings) pass the guard
+by name, in `DESCRIBE_ONLY_TOOLS`; anything that creates, deletes, resets,
+restores, updates, or returns a credential is not on that list and stays
+held.
 
 **No psql, for any database: that is what the Neon MCP is for.** Dev
 databases are there to be meddled with, and they are meddled with through

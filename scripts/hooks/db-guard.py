@@ -72,6 +72,30 @@ ALWAYS_BLOCK_TOOLS = {
     "mcp__plugin_neon_neon__run_sql_transaction",
 }
 
+# Tools that only describe the project and carry no SQL: listing projects,
+# branches, databases, tables, compute endpoints and operations. They change
+# nothing; the guard used to refuse them because no SQL classified as
+# unreadable, so a session could not even find which project or branch to
+# query. Nothing that creates, deletes, resets, restores or updates belongs
+# here, and neither does get_connection_string or list_credentials, which
+# hand out secrets. A call to one of these that carries SQL anyway gets no
+# pass from the name: its SQL is judged like any other.
+DESCRIBE_ONLY_TOOLS = {
+    "mcp__plugin_neon_neon__list_projects",
+    "mcp__plugin_neon_neon__describe_project",
+    "mcp__plugin_neon_neon__list_branches",
+    "mcp__plugin_neon_neon__get_branch",
+    "mcp__plugin_neon_neon__describe_branch",
+    "mcp__plugin_neon_neon__get_default_branch",
+    "mcp__plugin_neon_neon__get_database_tables",
+    "mcp__plugin_neon_neon__describe_table_schema",
+    "mcp__plugin_neon_neon__list_postgres_databases",
+    "mcp__plugin_neon_neon__list_operations",
+    "mcp__plugin_neon_neon__get_operation",
+    "mcp__plugin_neon_neon__list_branch_computes",
+}
+SQL_KEYS = ("sql", "query", "sql_statements")
+
 READ_VERBS = {"select", "explain", "show", "table", "values"}
 
 WRITE_VERBS = {
@@ -186,7 +210,11 @@ def main() -> int:
     if tool in ALWAYS_BLOCK_TOOLS and not dev_branch:
         block(f"{tool} is destructive by identity, whatever it is passed")
 
-    sql = tool_input.get("sql") or tool_input.get("query") or tool_input.get("sql_statements") or ""
+    if tool in DESCRIBE_ONLY_TOOLS and not any(k in tool_input for k in SQL_KEYS):
+        allow(f"{tool} only describes the project; it carries no SQL and changes nothing")
+        return 0
+
+    sql = next((tool_input[k] for k in SQL_KEYS if tool_input.get(k)), "")
     if isinstance(sql, list):  # run_sql_transaction passes a list
         sql = ";\n".join(str(s) for s in sql)
 
