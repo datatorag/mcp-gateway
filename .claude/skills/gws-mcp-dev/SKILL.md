@@ -125,9 +125,9 @@ rollback; removing them, with the registry pair that deletes the rows, is
 the follow-up. What follows describes the plugin as it was built.
 
 **`posthog-mcp` specifics** (SCRUM-471). Ten tools, all reads, in ONE
-project. It is the one plugin handed more than the token: the gateway's
+project. It is handed more than the token: the gateway's
 `pluginContextHeaders` (`service-token.ts`) adds `X-PostHog-Host` and
-`X-PostHog-Project`, and `src/session-context.ts` refuses a session whose
+`X-PostHog-Project` (gws-mcp is handed the account, see Conventions), and `src/session-context.ts` refuses a session whose
 host is not exactly one of the two regional hosts or whose project is not
 digits, before any request. Every path is under `/api/projects/{project}/`
 (`src/posthog-client.ts`), at most two requests at once, a 429 retried once
@@ -251,7 +251,30 @@ gateway deploy carries it. What goes with it:
   plugin's fault, not the caller's: notion-mcp throws a subclass of
   `ConnectorFaultError` (its `error-meta.ts`), reported as `crash` and so
   never metered (SCRUM-519). The classifier knows only that base class,
-  never a tool's own error.
+  never a tool's own error. gws-mcp has the same base class: a file
+  `drive_read_file` does not read (a PDF, markdown or other text it does not
+  take, a saved email, an image, an Office file whose conversion failed)
+  throws `UnreadableFileError`, a tool error naming the type and the route
+  that works, `file_download_link` with a `drive_file` reference, never a
+  success with `{ error }` inside it (GWS step 1). A connector's limit is
+  said as an error like any other; only a bad argument is metered as the
+  caller's.
+- **The plugin is told the account the gateway resolved** (GWS step 1).
+  `pluginContextHeaders` sends gws-mcp `X-DataToRAG-Account` (the resolved
+  row's address, percent-encoded) on every call, and
+  `X-DataToRAG-Other-Accounts` (how many other Google accounts are
+  connected) only when the call named no `account`. The plugin reads them
+  once per session in `index.ts` (`callContextFrom`, `src/call-context.ts`),
+  never from arguments, and `create-server.ts` adds `account`, and when it
+  was the default chosen over others `account_defaulted` and a sentence, to
+  the tools in `ACCOUNT_ECHO_TOOLS` (only `drive_search` so far).
+- **A cut is said, and size advice is followable** (GWS step 1).
+  `drive_search` asks for `nextPageToken` and answers `truncated` (and
+  `more_results` with a sentence when Drive had more). A response over
+  `MAX_RESPONSE_BYTES` throws `ResponseTooLargeError`, whose message states
+  the limit only; the CallTool catch adds one line from `TOO_LARGE_ADVICE`
+  in `create-server.ts`, per tool, with a general line for any other. A
+  tool whose way around the limit differs gets a row there.
 - **An Office file is not a Google file** (SCRUM-455). Which Office types
   convert to which Google type is one function, `googleTypeFor` in
   `src/tools/office-files.ts`. `drive-ops.ts` holds the two Drive steps

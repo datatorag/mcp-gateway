@@ -61,11 +61,49 @@ export const PLUGIN_SERVICE_MAP: Record<string, string> = Object.fromEntries(
   CONNECTOR_REGISTRY.map((c) => [c.pluginSlug, c.id])
 );
 
+/** The account a context header describes: the row the token came from. */
+type ContextAccount = { externalAccountId?: string; accountEmail?: string | null };
+
+/** What the call was, for a context that depends on it (GWS step 1). The
+ * count is asked for only when the context needs it. */
+export type ContextCall = {
+  /** Whether the caller passed `account`. */
+  accountNamed: boolean;
+  /** How many accounts of this service the user has connected. */
+  connectedAccounts: () => Promise<number>;
+};
+
 /** What a plugin is handed beside its token (SCRUM-471), per service. Most
  * need nothing. A PostHog call needs the regional host and the one project
- * the connection was granted, which is the account's external id. The token
- * header is set after these, so a context header can never replace it. */
-const PLUGIN_CONTEXT: Record<ContextConnectorId, (account: { externalAccountId?: string }) => Record<string, string>> = {
+ * the connection was granted, which is the account's external id. A Google
+ * call (GWS step 1) is told the address of the account it runs as, so the
+ * plugin can name it, and, when the call named no account, how many other
+ * Google accounts are connected, so it can say the default was chosen over
+ * them. Every value comes from the resolved account row or the database,
+ * never from the call's arguments. The token header is set after these, so a
+ * context header can never replace it. */
+const PLUGIN_CONTEXT: Record<
+  ContextConnectorId,
+  (account: ContextAccount, call?: ContextCall) => Record<string, string> | Promise<Record<string, string>>
+> = {
+  "google-workspace": async (account, call) => {
+    // A legacy connection with no account row has no address to name.
+    if (!account.accountEmail) return {};
+    // Percent-encoded: an address may hold characters a header cannot carry.
+    const headers: Record<string, string> = { "X-DataToRAG-Account": encodeURIComponent(account.accountEmail) };
+    if (call && !call.accountNamed) {
+      const others = await call.connectedAccounts().then(
+        (n) => n - 1,
+        (e: unknown) => {
+          // The address still goes; only the "others" sentence is lost.
+          console.warn(`[service-token] could not count connected accounts: ${e instanceof Error ? e.message : String(e)}`);
+          return 0;
+        }
+      );
+      if (others > 0) headers["X-DataToRAG-Other-Accounts"] = String(others);
+    }
+    return headers;
+  },
   posthog: (account) => ({
     "X-PostHog-Host": posthogHost(),
     ...(account.externalAccountId ? { "X-PostHog-Project": account.externalAccountId } : {}),
@@ -74,9 +112,22 @@ const PLUGIN_CONTEXT: Record<ContextConnectorId, (account: { externalAccountId?:
 
 /** The context headers for a call to `service`'s plugin, as the resolved
  * account gives them. Empty for a service that declares none. */
-export function pluginContextHeaders(service: string, account: { externalAccountId?: string } | null): Record<string, string> {
+export async function pluginContextHeaders(
+  service: string,
+  account: ContextAccount | null,
+  call?: ContextCall
+): Promise<Record<string, string>> {
   const context = Object.hasOwn(PLUGIN_CONTEXT, service) ? PLUGIN_CONTEXT[service as ContextConnectorId] : undefined;
-  return context ? context(account ?? {}) : {};
+  return context ? context(account ?? {}, call) : {};
+}
+
+/** How many accounts of `service` the user has connected. */
+export async function countServiceAccounts(db: Database, userId: string, service: string): Promise<number> {
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(connectedAccounts)
+    .where(and(eq(connectedAccounts.userId, userId), eq(connectedAccounts.connectorType, service)));
+  return Number(row?.n ?? 0);
 }
 
 /** Reverse mapping: service name to plugin slug. */

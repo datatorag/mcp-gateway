@@ -16,20 +16,29 @@ export function withAliased<T extends { content: Array<{ type: string; text?: st
   aliased: Record<string, string>
 ): T {
   if (Object.keys(aliased).length === 0) return result;
-  const [first, ...rest] = result.content;
-  if (first?.type === "text" && typeof first.text === "string") {
-    try {
-      const parsed: unknown = JSON.parse(first.text);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const merged = JSON.stringify({ ...(parsed as Record<string, unknown>), aliased }, null, 2);
-        return { ...result, content: [{ ...first, text: merged }, ...rest] };
-      }
-    } catch {
-      // Not JSON (text, or a truncated body): the note goes on a line of its own.
-    }
-  }
+  const merged = withFields(result, { aliased });
+  if (merged) return merged;
+  // Not JSON (text, or a truncated body): the note goes on a line of its own.
   const words = Object.entries(aliased).map(([alias, canonical]) => `"${alias}" was read as "${canonical}"`).join("; ");
   return { ...result, content: [...result.content, { type: "text", text: `Note: ${words}.` }] };
+}
+
+/** The answer with `fields` added after its own keys, when its first part is
+ * a JSON object; null when it is not (text, or a body cut at the size cap). */
+export function withFields<T extends { content: Array<{ type: string; text?: string }> }>(
+  result: T,
+  fields: Record<string, unknown>
+): T | null {
+  const [first, ...rest] = result.content;
+  if (first?.type !== "text" || typeof first.text !== "string") return null;
+  try {
+    const parsed: unknown = JSON.parse(first.text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const merged = JSON.stringify({ ...(parsed as Record<string, unknown>), ...fields }, null, 2);
+    return { ...result, content: [{ ...first, text: merged }, ...rest] };
+  } catch {
+    return null;
+  }
 }
 
 export function jsonResponse(data: unknown) {

@@ -35,6 +35,8 @@ afterEach(async () => {
 });
 
 describe("a large attachment through the real transport", () => {
+  // Several megabytes built and checked byte by byte: about four seconds alone,
+  // so the default five-second limit fails it whenever the suite runs under load.
   it("a Drive file over the resumable threshold arrives whole in a message sent by resumable upload", async () => {
     const size = RESUMABLE_THRESHOLD + 1024 * 1024 + 7;
     const file = Buffer.alloc(size);
@@ -111,5 +113,5 @@ describe("a large attachment through the real transport", () => {
     expect(mail.attachments).toHaveLength(1);
     expect(mail.attachments[0].filename).toBe("video.mp4");
     expect(mail.attachments[0].content.equals(file)).toBe(true);
-  });
+  }, 30_000);
 });

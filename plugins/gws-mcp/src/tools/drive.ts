@@ -1,4 +1,6 @@
-import { errorMessage, type GwsClient } from "../gws-client.js";
+import { errorMessage, TransientGwsError, type GwsClient } from "../gws-client.js";
+import { GwsUnreachableError, ResponseTooLargeError } from "../google-api/errors.js";
+import { ConnectorFaultError } from "../error-meta.js";
 import { CREATE, MUTATE, READ, ToolDef } from "./annotations.js";
 import { jsonResponse } from "./response.js";
 import { requireNonBlank } from "./validate.js";
@@ -311,16 +313,23 @@ export async function handleDrive(
     }
 
     case "drive_search": {
+      // Drive's own bounds, as drive_list_recent_files clamps its own.
+      const pageSize = Math.min(Math.max(1, Math.floor(Number(args.page_size) || 20)), DRIVE_SEARCH_MAX_PAGE);
       const result = await client.api("drive", "files", "list", {
         params: {
           q: args.query as string,
-          pageSize: (args.page_size as number) || 20,
-          fields: "files(id,name,mimeType,modifiedTime,size,webViewLink)",
+          pageSize,
+          // nextPageToken is asked for only to know whether Drive had more:
+          // there is no page_token parameter yet, so it is not handed on.
+          fields: "files(id,name,mimeType,modifiedTime,size,webViewLink),nextPageToken",
           supportsAllDrives: true,
           includeItemsFromAllDrives: true,
         },
       });
-      return jsonResponse(result.data);
+      const data = (result.data ?? {}) as { files?: unknown[]; nextPageToken?: string };
+      const files = Array.isArray(data.files) ? data.files : [];
+      // `files` stays the first key: callers read the first array in the answer.
+      return jsonResponse({ files, ...searchCut(files.length, Boolean(data.nextPageToken)) });
     }
 
     case "drive_read_file": {
@@ -507,7 +516,16 @@ async function readFileContent(
       copy = copyResult.data as { id: string; mimeType: string };
       return await readFileContent(client, copy.id, name, copy.mimeType);
     } catch (err: unknown) {
-      return { error: `Failed to read Office file: ${errorMessage(err)}` };
+      // A failure of the path to Google, or a response over the size limit,
+      // is not the conversion's and keeps its own kind and words.
+      if (err instanceof TransientGwsError || err instanceof GwsUnreachableError || err instanceof ResponseTooLargeError) {
+        throw err;
+      }
+      throw new UnreadableFileError(
+        `drive_read_file could not convert the Office file ${JSON.stringify(name)} (${mimeType}) to a ` +
+          `Google ${GOOGLE_LABEL[googleTypeFor(mimeType) as string] ?? "file"} file to read it: ${errorMessage(err)} ` +
+          downloadRoute(fileId)
+      );
     } finally {
       if (copy?.id) {
         // Fire-and-forget: the caller never sees the temp copy, so its
@@ -526,6 +544,64 @@ async function readFileContent(
     return result.data;
   }
 
-  // Everything else is unsupported
-  return { error: `Unsupported file type: ${mimeType}` };
+  // Everything else is a tool error that names the route that works.
+  throw new UnreadableFileError(unreadableMessage(fileId, name, mimeType));
+}
+
+/** The most results Drive returns in one files.list page. */
+const DRIVE_SEARCH_MAX_PAGE = 1000;
+
+/** What drive_search adds about a cut: `truncated` always, and when Drive
+ * had more, `more_results` and a sentence saying what to do. */
+export function searchCut(returned: number, more: boolean): Record<string, unknown> {
+  if (!more) return { truncated: false };
+  return {
+    truncated: true,
+    more_results: true,
+    results_note:
+      `Drive has more matches than the ${returned} returned here. ` +
+      `Narrow the query, or raise page_size (at most ${DRIVE_SEARCH_MAX_PAGE}).`,
+  };
+}
+
+/** A file drive_read_file does not read: a PDF, markdown or other text it
+ * does not take, a saved email, an image, an Office file whose conversion
+ * failed. A tool error and not a success with an error inside it, and the
+ * connector's limit rather than the caller's mistake, so it is never metered
+ * (the same rule as notion-mcp's meeting notes refusal). */
+export class UnreadableFileError extends ConnectorFaultError {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnreadableFileError";
+  }
+}
+
+const GOOGLE_LABEL: Record<string, string> = {
+  [GOOGLE_DOC]: "Docs",
+  [GOOGLE_SHEET]: "Sheets",
+  [GOOGLE_SLIDES]: "Slides",
+};
+
+const GOOGLE_FOLDER = "application/vnd.google-apps.folder";
+const GOOGLE_NATIVE = "application/vnd.google-apps.";
+
+/** The route that saves a stored file: a download link, which carries the
+ * bytes outside the conversation. */
+function downloadRoute(fileId: string): string {
+  return `file_download_link with ${JSON.stringify({ type: "drive_file", file_id: fileId })} gives a link that downloads it as stored.`;
+}
+
+/** The refusal's words. "Unsupported file type: <type>" leads, as the old
+ * nested error did, so a caller matching those words still matches. A folder
+ * or another Google file has no stored content, so no download is offered
+ * that would fail. */
+function unreadableMessage(fileId: string, name: string, mimeType: string): string {
+  const lead = `Unsupported file type: ${mimeType}. drive_read_file does not read the Drive file ${JSON.stringify(name)}.`;
+  if (mimeType === GOOGLE_FOLDER) {
+    return `${lead} It is a folder; drive_search with "'${fileId}' in parents" lists what is in it.`;
+  }
+  if (mimeType.startsWith(GOOGLE_NATIVE)) {
+    return `${lead} Drive stores no file content for this kind of Google file, so there is nothing to download; drive_get_file describes it.`;
+  }
+  return `${lead} ${downloadRoute(fileId)}`;
 }
