@@ -69,6 +69,27 @@ export function pluginFailureOf(result: unknown): PluginFailure | null {
   };
 }
 
+/** Why a connector fault happened, as the plugin names it in a `crash`
+ * failure's `reason` (gws-mcp's `connector-fault.ts` holds the same list):
+ * a file the tool does not read, and an answer larger than one call may
+ * return. A closed list because the value goes to PostHog as the
+ * `tool_call` event's `failure_reason`: a fixed code we chose, never text a
+ * provider wrote. A reason the plugin adds is dropped here until it is added
+ * to this list too. */
+export const FAILURE_REASONS = ["unsupported_type", "response_too_large"] as const;
+export type FailureReason = (typeof FAILURE_REASONS)[number];
+
+/** The failure's reason when it is a crash carrying a code from
+ * `FAILURE_REASONS`, else null. Only a crash: an http failure's reason is
+ * the provider's own words (Google's `insufficientPermissions`), never a code
+ * of ours. It changes nothing about status or metering. There is no
+ * usage_events column for it: these failures are never metered, and an
+ * unmetered call writes no usage row, so the event is its only home. */
+export function failureReasonOf(failure: PluginFailure | null | undefined): FailureReason | null {
+  if (failure?.kind !== "crash" || typeof failure.reason !== "string") return null;
+  return (FAILURE_REASONS as readonly string[]).includes(failure.reason) ? (failure.reason as FailureReason) : null;
+}
+
 /** Google's reasons for a token that lacks the scope a call needs, as its two
  * error formats spell them. */
 const SCOPE_REASONS = new Set(["insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"]);

@@ -1,6 +1,7 @@
 # Google read tools: make omissions and failures visible (step 1)
 
-Status: built. Items 1, 3, and 4 in the first PR; items 2 and 5 in the second.
+Status: built. Items 1, 3, and 4 in the first PR; items 2 and 5 in the second; the too-large ruling,
+the failure reason, and the runner cases in the third.
 
 A Google read tool that cannot do what was asked, or that did only part of it, has to say so in its
 answer. An answer that looks complete when it is not is worse than an error, because the agent
@@ -93,7 +94,18 @@ from one table, `TOO_LARGE_ADVICE`:
 | `gws_run` | ask for less: `fields`, a narrower range, or fewer results per page |
 | any other tool | `file_download_link` to save the file. `gws_run` is listed only for some accounts, so no tool but `gws_run` itself names it |
 
-The error's kind is unchanged (`refused`), so its metering is unchanged.
+A connector limit, not the caller's mistake (ruled 2026-12-14, in the third PR): `ResponseTooLargeError`
+extends `ConnectorFaultError`, so `error-meta.ts` reports it as `crash` and the gateway does not meter it,
+on every tool, `gws_run` included. Before that ruling it was reported as `refused` and metered.
+
+## Failure reason (third PR)
+
+The two connector limits carry a `reason` in `_meta["datatorag.com/error"]`, a code from a closed list
+(`FAILURE_REASONS` in `plugins/gws-mcp/src/connector-fault.ts`): `unsupported_type` for
+`UnreadableFileError` and `response_too_large` for `ResponseTooLargeError`. The gateway keeps it only when
+it is in its own copy of the list (`failureReasonOf` in `usage/classify.ts`) and puts it on the PostHog
+`tool_call` event as `failure_reason`, null otherwise. It never carries words from Google. There is no
+`usage_events` column for it: an unmetered call writes no usage row.
 
 ## Item 2: every read says what it left out
 

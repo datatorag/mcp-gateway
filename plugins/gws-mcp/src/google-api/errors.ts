@@ -1,3 +1,5 @@
+import { ConnectorFaultError } from "../connector-fault.js";
+
 /** An error the caller should retry rather than reason about.
  *
  * These arrive as ordinary API errors and read like permanent ones, so a
@@ -80,11 +82,13 @@ export function errorMessage(err: unknown): string {
 /** A response over the most one call may return (`MAX_RESPONSE_BYTES`). Its
  * message states the limit; what to ask for instead depends on the tool, so
  * the advice is added where the tool is known (`tooLargeAdvice` in
- * `create-server.ts`), never here. A plain Error underneath, so the gateway
- * meters it as it did before. */
-export class ResponseTooLargeError extends Error {
+ * `create-server.ts`), never here. The connector's limit, not the caller's
+ * mistake (ruled 2026-12-14), so it is a `ConnectorFaultError`: reported as
+ * `crash` with the reason `response_too_large`, and never metered. Every
+ * tool reaches Google through this transport, gws_run included. */
+export class ResponseTooLargeError extends ConnectorFaultError {
   constructor(label: string, readonly limit: number) {
-    super(`${label}: the response is larger than ${limit} bytes, the most one call may return.`);
+    super(`${label}: the response is larger than ${limit} bytes, the most one call may return.`, "response_too_large");
     this.name = "ResponseTooLargeError";
   }
 }

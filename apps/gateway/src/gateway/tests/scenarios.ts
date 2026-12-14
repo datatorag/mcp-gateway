@@ -210,6 +210,7 @@ export const SCENARIOS: Scenario[] = [
       "C5", //  the fixture doc's first line is its control heading
       "NF2", // a document id docs cannot find is refused naming the id and the account
       "E9", //  a partial read returns the slice and says the doc is longer
+      "DC1", // a doc's text read counts the table and the link it left out, on a doc it makes and deletes
     ],
   },
   {
@@ -223,6 +224,12 @@ export const SCENARIOS: Scenario[] = [
       "DR3", // a file's details place it in its folder, without its content
       "DR4", // a moved file leaves its old folder, and a trashed file reads back trashed
       "DR7", // an Excel file is refused by the Sheets tools with the conversion named, and its converted copy opens
+      /* What a read leaves out, and what it cannot read: each makes its own
+       * file by content reference and trashes it. */
+      "DR8", // an Excel file's read says which tabs and columns it left out
+      "DR9", // reading a PDF is an error that names the download route, and it is not counted
+      "DR10", // a search cut by its page size says so
+      "DR11", // a search names the account whose Drive it searched
       "DR5", // a shared folder is readable by the reader, and listed as recent
       "FD3", // a Drive file named by drive_file downloads as the bytes Drive stored
       "FD4", // a Doc named by drive_export downloads as a PDF

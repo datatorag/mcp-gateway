@@ -219,3 +219,43 @@ describe("tool_call carries argument_names (SCRUM-520)", () => {
     expect(builtin.properties.argument_names).toBe("text");
   });
 });
+
+/* GWS step 1, PR C: a connector limit says why on the event, as
+ * `failure_reason`, a fixed code from the closed list in usage/classify.ts.
+ * Null on every other call, so the property set stays the same. Status and
+ * metering are unchanged, and an unmetered call writes no usage row. */
+describe("tool_call carries failure_reason", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearUserIdentityCache();
+    insertValues.mockResolvedValue(undefined);
+    execute.mockResolvedValue([]);
+    returning.mockResolvedValue([{ id: "user-1" }]);
+    selectLimit.mockResolvedValue([{ email: "user-1@example.com", firstToolCallAt: new Date() }]);
+  });
+
+  const failedWith = (failure: Record<string, unknown>) => ({
+    ...pluginProps(),
+    toolName: "gws-mcp__drive_read_file",
+    errorMessage: "Unsupported file type: application/pdf",
+    outcome: { ...pluginProps().outcome, toolName: "gws-mcp__drive_read_file", isError: true, failure: failure as never },
+  });
+
+  it.each(["unsupported_type", "response_too_large"])("%s reaches the event, unmetered and with no usage row", async (reason) => {
+    await trackToolCall(dbMock, failedWith({ kind: "crash", reason }));
+    const [event] = toolCallCaptures();
+    expect(event.properties.failure_reason).toBe(reason);
+    expect(event.properties.status).toBe("server_error");
+    expect(event.properties.metered).toBe(false);
+    expect(insertValues).not.toHaveBeenCalled();
+  });
+
+  it("is null on a success and on a failure with no reason from the list", async () => {
+    await trackToolCall(dbMock, pluginProps());
+    await trackToolCall(dbMock, failedWith({ kind: "http", status: 403, reason: "insufficientPermissions" }));
+    await trackToolCall(dbMock, failedWith({ kind: "crash", reason: "some words from a provider" }));
+    const events = toolCallCaptures();
+    expect(events).toHaveLength(3);
+    for (const e of events) expect(e.properties).toHaveProperty("failure_reason", null);
+  });
+});

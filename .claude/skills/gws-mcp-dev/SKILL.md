@@ -258,7 +258,13 @@ gateway deploy carries it. What goes with it:
   that works, `file_download_link` with a `drive_file` reference, never a
   success with `{ error }` inside it (GWS step 1). A connector's limit is
   said as an error like any other; only a bad argument is metered as the
-  caller's.
+  caller's. A limit is a `ConnectorFaultError` (`src/connector-fault.ts`)
+  built with a reason from the closed list `FAILURE_REASONS`
+  (`unsupported_type`, `response_too_large`); `error-meta.ts` reports it as
+  `crash` with that `reason`, the gateway does not meter it, and the reason
+  reaches the `tool_call` event as `failure_reason`. A new reason goes in
+  both lists, the plugin's and `FAILURE_REASONS` in the gateway's
+  `usage/classify.ts`, and is never words from Google.
 - **The plugin is told the account the gateway resolved** (GWS step 1).
   `pluginContextHeaders` sends gws-mcp `X-DataToRAG-Account` (the resolved
   row's address, percent-encoded) on every call, and
@@ -274,7 +280,9 @@ gateway deploy carries it. What goes with it:
   `MAX_RESPONSE_BYTES` throws `ResponseTooLargeError`, whose message states
   the limit only; the CallTool catch adds one line from `TOO_LARGE_ADVICE`
   in `create-server.ts`, per tool, with a general line for any other. A
-  tool whose way around the limit differs gets a row there.
+  tool whose way around the limit differs gets a row there. It is a
+  `ConnectorFaultError` with the reason `response_too_large`, so it is not
+  metered, on every tool, gws_run included (ruled 2026-12-14).
 - **A read says what it left out** (GWS step 1, item 2). `drive_read_file`,
   `docs_get` in text mode and `slides_get` answer through `coveredResponse`
   (`src/tools/coverage.ts`), which adds one `coverage` block beside the

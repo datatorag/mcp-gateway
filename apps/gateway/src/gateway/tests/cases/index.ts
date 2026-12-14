@@ -94,6 +94,11 @@ import { dr2DriveRead } from "./dr2-drive-read";
 import { dr3DriveGetFile } from "./dr3-drive-get-file";
 import { dr4DriveMoveTrash } from "./dr4-drive-move-trash";
 import { dr7OfficeConvert } from "./dr7-office-convert";
+import { dr8XlsxCoverage } from "./dr8-xlsx-coverage";
+import { dr9PdfUnreadable } from "./dr9-pdf-unreadable";
+import { dr10DriveSearchCut } from "./dr10-drive-search-cut";
+import { dr11DriveSearchAccount } from "./dr11-drive-search-account";
+import { dc1DocsCoverage } from "./dc1-docs-coverage";
 import { dr5DriveShareRecent } from "./dr5-drive-share-recent";
 import { dr6DriveCrossAccount } from "./dr6-drive-cross-account";
 import { ca1CalendarGet } from "./ca1-calendar-get";
@@ -306,6 +311,11 @@ export const CASES: TestCase[] = [
   dr3DriveGetFile,
   dr4DriveMoveTrash,
   dr7OfficeConvert,
+  dr8XlsxCoverage,
+  dr9PdfUnreadable,
+  dr10DriveSearchCut,
+  dr11DriveSearchAccount,
+  dc1DocsCoverage,
   dr5DriveShareRecent,
   dr6DriveCrossAccount,
   ca1CalendarGet,

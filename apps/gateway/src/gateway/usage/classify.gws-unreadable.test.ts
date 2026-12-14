@@ -14,7 +14,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { classifyOutcome, pluginFailureOf } from "./classify";
+import { classifyOutcome, failureReasonOf, pluginFailureOf } from "./classify";
 
 const REPO_ROOT = path.resolve(__dirname, "../../../../..");
 const plugin = (file: string) => pathToFileURL(path.join(REPO_ROOT, "plugins/gws-mcp/src", file)).href;
@@ -65,6 +65,8 @@ describe("a file drive_read_file does not read is an error that is not metered",
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain("file_download_link");
     expect(outcome(result)).toEqual({ status: "server_error", meter: false });
+    // The analytics event's failure_reason, a fixed code.
+    expect(failureReasonOf(pluginFailureOf(result))).toBe("unsupported_type");
   });
 
   it("an Office file whose conversion failed", async () => {
@@ -76,6 +78,7 @@ describe("a file drive_read_file does not read is an error that is not metered",
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain("could not convert");
     expect(outcome(result)).toEqual({ status: "server_error", meter: false });
+    expect(failureReasonOf(pluginFailureOf(result))).toBe("unsupported_type");
   });
 
   it("a file it reads is still a metered success", async () => {
@@ -84,5 +87,6 @@ describe("a file drive_read_file does not read is an error that is not metered",
     );
     expect(result.isError).toBeFalsy();
     expect(outcome(result)).toEqual({ status: "success", meter: true });
+    expect(failureReasonOf(pluginFailureOf(result))).toBeNull();
   });
 });

@@ -1003,3 +1003,26 @@ describe("the scrape tools in a test run", () => {
     expect((await check("scrape_result", { handle: "x" })).ok).toBe(true);
   });
 });
+
+/* The coverage cases (DR8 to DR11, DC1) write only files they make: an upload
+ * by content reference into the fixture folder, a trash of that upload, and a
+ * doc they create, edit with one batch update and delete. None sends,
+ * shares, notifies or moves mail, so each passes with no rule of its own,
+ * and none is made a reason to add one. A send tool beside them is still
+ * refused, so the pass is not a guard that lets everything through. */
+describe("the coverage cases' writes", () => {
+  it.each([
+    ["gws-mcp__drive_upload_file", { file: { type: "content", name: "dr8-coverage-stamp.xlsx", mime_type: "application/octet-stream", base64: "AA==" }, folder_id: "folder-id" }],
+    ["gws-mcp__drive_trash_file", { file_id: "file-id" }],
+    ["gws-mcp__docs_create", { title: "[smoke] doc coverage stamp" }],
+    ["gws-mcp__docs_batch_update", { document_id: "doc-id", requests: [{ insertTable: { rows: 2, columns: 2, endOfSegmentLocation: { segmentId: "" } } }] }],
+    ["gws-mcp__docs_delete", { document_id: "doc-id" }],
+  ])("%s passes", async (tool, args) => {
+    expect(await check(tool, args)).toEqual({ ok: true });
+  });
+
+  it("a send beside them is still refused", async () => {
+    const verdict = await check("gws-mcp__gmail_send", { to: STRANGER, subject: SUBJECT, body: "x" });
+    expect(verdict.ok).toBe(false);
+  });
+});

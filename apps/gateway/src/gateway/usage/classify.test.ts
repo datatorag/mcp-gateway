@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { classifyOutcome, pluginFailureOf, PLUGIN_ERROR_META_KEY, type ClassifyInput, type PluginFailure } from "./classify";
+import { classifyOutcome, FAILURE_REASONS, failureReasonOf, pluginFailureOf, PLUGIN_ERROR_META_KEY, type ClassifyInput, type PluginFailure } from "./classify";
 
 describe("classifyOutcome", () => {
   it("classifies successful tool call as success + metered", () => {
@@ -204,5 +204,45 @@ describe("pluginFailureOf", () => {
 
   it("drops a status or reason of the wrong type", () => {
     expect(pluginFailureOf(withMeta({ kind: "http", status: "503", reason: 7 }))).toEqual({ kind: "http" });
+  });
+});
+
+/* GWS step 1, PR C: a connector limit names why in `reason`, a code from a
+ * closed list. The analytics event carries it as `failure_reason`; anything
+ * else, including a provider's own reason on an http failure, is null. */
+describe("failureReasonOf", () => {
+  const withMeta = (value: unknown) => ({ content: [], isError: true, _meta: { [PLUGIN_ERROR_META_KEY]: value } });
+
+  it("a crash keeps its reason through pluginFailureOf", () => {
+    expect(pluginFailureOf(withMeta({ kind: "crash", reason: "response_too_large" }))).toEqual({
+      kind: "crash",
+      reason: "response_too_large",
+    });
+  });
+
+  it("is the reason of a crash, when the reason is on the closed list", () => {
+    expect(FAILURE_REASONS).toEqual(["unsupported_type", "response_too_large"]);
+    for (const reason of FAILURE_REASONS) expect(failureReasonOf({ kind: "crash", reason })).toBe(reason);
+  });
+
+  it("is null for a reason off the list, which may be words from a provider", () => {
+    expect(failureReasonOf({ kind: "crash", reason: "The file is a PDF, read it another way" })).toBeNull();
+    expect(failureReasonOf({ kind: "crash", reason: "constructor" })).toBeNull();
+  });
+
+  it("is null for any kind but crash: an http reason is Google's own text", () => {
+    expect(failureReasonOf({ kind: "http", status: 403, reason: "insufficientPermissions" })).toBeNull();
+    expect(failureReasonOf({ kind: "refused", reason: "unsupported_type" })).toBeNull();
+  });
+
+  it("is null with no failure, or a crash with no reason", () => {
+    expect(failureReasonOf(null)).toBeNull();
+    expect(failureReasonOf(undefined)).toBeNull();
+    expect(failureReasonOf({ kind: "crash" })).toBeNull();
+  });
+
+  it("changes nothing about status or metering", () => {
+    const input: ClassifyInput = { thrown: false, isError: true, source: "mcp", toolName: "gws-mcp__drive_read_file", failure: { kind: "crash", reason: "unsupported_type" } };
+    expect(classifyOutcome(input)).toEqual({ status: "server_error", meter: false });
   });
 });

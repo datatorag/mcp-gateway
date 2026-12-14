@@ -647,7 +647,7 @@ export function searchCut(returned: number, more: boolean): Record<string, unkno
  * (the same rule as notion-mcp's meeting notes refusal). */
 export class UnreadableFileError extends ConnectorFaultError {
   constructor(message: string) {
-    super(message);
+    super(message, "unsupported_type");
     this.name = "UnreadableFileError";
   }
 }

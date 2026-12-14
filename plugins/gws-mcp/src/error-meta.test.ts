@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "./create-server.js";
 import { GwsClient } from "./gws-client.js";
-import { ERROR_META_KEY, errorMetaFor } from "./error-meta.js";
+import { ConnectorFaultError, ERROR_META_KEY, FAILURE_REASONS, errorMetaFor } from "./error-meta.js";
 import { retryClock } from "./google-api/rate-limit-retry.js";
 
 /* What a failed call says about whose failure it was (SCRUM-154), through the
@@ -131,6 +131,13 @@ describe("errorMetaFor", () => {
 
   it("a timeout is unreachable", () => {
     expect(errorMetaFor(Object.assign(new Error("timed out"), { name: "TimeoutError" }))).toEqual({ kind: "unreachable" });
+  });
+
+  it("a connector fault is a crash that carries its reason, a code from a closed list", () => {
+    expect(FAILURE_REASONS).toEqual(["unsupported_type", "response_too_large"]);
+    for (const reason of FAILURE_REASONS) {
+      expect(errorMetaFor(new ConnectorFaultError("words for a person", reason))).toEqual({ kind: "crash", reason });
+    }
   });
 
   it("a plain Error is the plugin's own refusal", () => {
