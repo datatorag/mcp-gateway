@@ -56,7 +56,7 @@ the conversation to be read.
 | Tool | Description |
 |------|-------------|
 | `drive_search` | Search files using Drive query syntax, e.g. `name contains 'report'` or `mimeType='application/vnd.google-apps.spreadsheet'`. Returns names, IDs, types and modification dates, and the `account` it searched. `page_size` defaults to 20, at most 1000; when Drive has more matches, the answer says `truncated: true` |
-| `drive_read_file` | Read a file's text content by file ID. Handles Google Docs, Sheets and Slides, Office `.docx`/`.xlsx`/`.pptx` and the older `.doc`/`.xls`/`.ppt` (converted automatically), and `.txt`/`.csv`. Returns the extracted text directly, with no local download |
+| `drive_read_file` | Read a file's text content by file ID. Handles Google Docs, Sheets and Slides, Office `.docx`/`.xlsx`/`.pptx` and the older `.doc`/`.xls`/`.ppt` (converted automatically), and `.txt`/`.csv`. Returns the extracted text directly, with no local download, and a `coverage` field that says what the read left out |
 | `drive_create_folder` | Create a new folder, optionally inside a parent folder |
 | `drive_rename_file` | Rename a file or folder by ID. Changes the name only: content, location and sharing are untouched. Works on any file or folder the account can edit |
 | `drive_upload_file` | Put a file into Drive, named by a [file reference](/docs/file-references): an email, one of its attachments, a file from another connected account's Drive (as stored, or a Google file exported, such as a Doc as a PDF), a file your agent already holds (up to 1 MB), or a file you send from your computer through an upload link (up to 25 MB). The receipt includes the SHA-256 Drive reports for what it stored and whether it matches what was sent, and the owners and sharing of the folder it went into |
@@ -72,10 +72,19 @@ the conversation to be read.
 
 | Type | Read as |
 |------|---------|
-| Google Docs, Sheets, Slides | Extracted text, the same extraction the dedicated tools use. A Sheet comes back as its first tab only, up to column Z and row 1000; use `sheets_read` for another tab or a larger range |
+| Google Docs, Sheets, Slides | Extracted text, the same extraction the dedicated tools use. A Sheet comes back as its first visible tab only, up to column Z and row 1000; use `sheets_read` for another tab or a larger range. A Doc comes back as its first tab's paragraphs. A deck comes back as each slide's text |
 | `.docx`, `.xlsx`, `.pptx`, and the older `.doc`, `.xls`, `.ppt` | Converted to the matching Google format in a temporary copy, read, and the copy deleted |
 | `.txt`, `.csv` | Returned as-is |
 | Anything else, **PDFs included**, and an Office file Google could not convert | An `Unsupported file type` tool error that names the type and the `file_download_link` reference that downloads the file. It does not count against your plan |
+
+Every read says what it left out in a `coverage` field beside the content:
+
+- for a Sheet or Excel file, the tabs not read (hidden ones marked) and the tab's grid size against the range read, so columns past Z or rows past 1000 show up;
+- for a Doc or Word file, how many tables, tables of contents, links, headers, footers, and footnotes were skipped, and the tabs not read;
+- for a deck, how many tables, groups, images, charts, and slides with speaker notes were skipped;
+- for every file, whether the answer was cut at the size limit, and `complete`, which is true only when nothing was left out.
+
+`coverage` counts what was left out; it does not return it. A table's cells, a link's address, another tab, and speaker notes are read another way, for example with `sheets_read` for another tab.
 
 PDFs are the common surprise: the tool reads text out of documents, not out of
 scanned or rendered pages. To read a PDF or an image, copy it with

@@ -37,7 +37,7 @@ DataToRAG is an MCP server whose Google Docs tools let an agent read and write d
 
 | Tool | Description |
 |------|-------------|
-| `docs_get` | Read a Google Doc. `mode: "text"` (the default) returns plain text with inline images marked; `"index"` adds the character positions `docs_batch_update` takes; `"full"` returns the raw API response. Text and index mode read paragraph text only, so text inside a table is left out; `"full"` includes it. `start_index` and `end_index` read part of a long document, and the answer says where the next part starts |
+| `docs_get` | Read a Google Doc. `mode: "text"` (the default) returns plain text with inline images marked; `"index"` adds the character positions `docs_batch_update` takes; `"full"` returns the raw API response. Text and index mode read paragraph text only, so text inside a table is left out; `"full"` includes it. Text mode adds a `coverage` field that counts what it left out (tables, tables of contents, links, headers, footers, footnotes, and tabs after the first) and says whether the answer was cut at the size limit. `start_index` and `end_index` read part of a long document, and the answer says where the next part starts |
 | `docs_create` | Create a new, empty Google Doc with a title. Add content with `docs_write` or `docs_batch_update` |
 | `docs_write` | Insert text at the beginning of a document. It does not replace what is there; to replace or to insert elsewhere, use `docs_batch_update` |
 | `docs_batch_update` | Apply multiple updates in a single request (insert text, add formatting, replace content) |

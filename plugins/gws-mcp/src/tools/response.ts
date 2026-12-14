@@ -41,12 +41,15 @@ export function withFields<T extends { content: Array<{ type: string; text?: str
   }
 }
 
+/** The size cap on one answer's text: the text cut at 900KB with a marker,
+ * and whether it was cut (the `truncated` a coverage block reports). */
+export function capText(text: string): { text: string; truncated: boolean } {
+  if (text.length <= MAX_RESPONSE_SIZE) return { text, truncated: false };
+  return { text: text.slice(0, MAX_RESPONSE_SIZE) + "\n\n... [truncated — response exceeded 900KB]", truncated: true };
+}
+
 export function jsonResponse(data: unknown) {
-  let text = JSON.stringify(data, null, 2);
-  if (text.length > MAX_RESPONSE_SIZE) {
-    text = text.slice(0, MAX_RESPONSE_SIZE) + "\n\n... [truncated — response exceeded 900KB]";
-  }
-  return textResponse(text);
+  return textResponse(capText(JSON.stringify(data, null, 2)).text);
 }
 
 /** Slice text to maxChars, appending a marker that reports how much was cut.
