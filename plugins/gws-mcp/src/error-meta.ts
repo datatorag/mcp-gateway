@@ -1,4 +1,7 @@
 import { GwsApiError, GwsUnreachableError, TransientGwsError } from "./google-api/errors.js";
+import { ConnectorFaultError, type FailureReason } from "./connector-fault.js";
+
+export { ConnectorFaultError, FAILURE_REASONS, type FailureReason } from "./connector-fault.js";
 
 /**
  * What a failed call says about whose failure it was, in the result's `_meta`
@@ -21,30 +24,20 @@ export type ErrorMeta =
   | { kind: "transient"; status?: number }
   /** The request never reached the provider. */
   | { kind: "unreachable" }
-  /** The plugin itself failed: a bug, not an answer. */
-  | { kind: "crash" }
+  /** The plugin itself failed: a bug, not an answer. Or the connector's own
+   * limit (`ConnectorFaultError`), which then names it in `reason`, a code
+   * from `FAILURE_REASONS`. */
+  | { kind: "crash"; reason?: FailureReason }
   /** The plugin refused the request before sending it: a bad argument. */
   | { kind: "refused" }
   /** The gateway asked for a tool this plugin does not serve. */
   | { kind: "unknown_tool" };
 
-/** A deliberate throw that is the connector's fault or its limit, not the
- * caller's bad input: notion-mcp's copy has it for a request the connector
- * built and the provider refused (SCRUM-519), and here it is a file the tool
- * does not read (`UnreadableFileError` in `tools/drive.ts`). Reported as
- * `crash`, so the gateway never meters it. */
-export class ConnectorFaultError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ConnectorFaultError";
-  }
-}
-
 /** Thrown by the runtime rather than by our own refusals: a bug. */
 const CRASH_TYPES = [TypeError, ReferenceError, RangeError, SyntaxError, EvalError];
 
 export function errorMetaFor(err: unknown): ErrorMeta {
-  if (err instanceof ConnectorFaultError) return { kind: "crash" };
+  if (err instanceof ConnectorFaultError) return { kind: "crash", reason: err.reason };
   if (err instanceof GwsApiError) {
     return { kind: "http", status: err.status, ...(err.reason ? { reason: err.reason } : {}) };
   }

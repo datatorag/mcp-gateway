@@ -12,7 +12,7 @@ import { getPosthog, shutdownPosthog } from "../lib/posthog-server";
 import { sendSlack } from "../lib/slack";
 import { writeUsageEvent } from "./usage/write";
 import { redactErrorMessage } from "./usage/redact";
-import { classifyOutcome, type ClassifyInput } from "./usage/classify";
+import { classifyOutcome, failureReasonOf, type ClassifyInput } from "./usage/classify";
 import { countToolCall, periodStatus } from "./usage/period";
 import { scopeDelta } from "./scope-grant";
 import {
@@ -116,6 +116,10 @@ export async function trackToolCall(
           resource: props.resource ?? null,
           param_names: props.paramNames ?? null,
           argument_names: props.argumentNames ?? null,
+          // Why a connector fault happened, a fixed code from a closed list
+          // (`FAILURE_REASONS`), never provider text; null otherwise. Not on
+          // the usage row: these failures are unmetered, so none is written.
+          failure_reason: failureReasonOf(props.outcome.failure),
           ...identityProps(userEmail),
         },
       });

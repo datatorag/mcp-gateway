@@ -64,7 +64,7 @@ describe("drive_read_file on a file it does not read (item 1)", () => {
     expect(text).toContain(JSON.stringify(name));
     expect(text).toContain('file_download_link with {"type":"drive_file","file_id":"file-1"}');
     // Not metered: the same kind as the Notion meeting-notes refusal.
-    expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "crash" });
+    expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "crash", reason: "unsupported_type" });
   });
 
   it("a folder names drive_search, since there is no file to download", async () => {
@@ -74,7 +74,7 @@ describe("drive_read_file on a file it does not read (item 1)", () => {
     expect(res.content[0].text).toContain("is a folder");
     expect(res.content[0].text).toContain(`drive_search with "'folder-1' in parents"`);
     expect(res.content[0].text).not.toContain("drive_file");
-    expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "crash" });
+    expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "crash", reason: "unsupported_type" });
   });
 
   it("a Google file with no content to read says Drive stores none, and names no download that would fail", async () => {
@@ -102,7 +102,7 @@ describe("drive_read_file on a file it does not read (item 1)", () => {
     expect(text).toContain("Google Sheets");
     expect(text).toContain("Google could not convert this file.");
     expect(text).toContain('file_download_link with {"type":"drive_file","file_id":"office-1"}');
-    expect(errorMetaFor(err)).toEqual({ kind: "crash" });
+    expect(errorMetaFor(err)).toEqual({ kind: "crash", reason: "unsupported_type" });
   });
 
   it("a file it reads is still a success", async () => {
@@ -255,6 +255,15 @@ describe("a response over the size limit gives advice the tool can follow (item 
     expect((err as Error).message).toContain(`larger than ${MAX_RESPONSE_BYTES} bytes`);
   });
 
+  it("is the connector's limit, not the caller's mistake: crash, with the reason response_too_large", () => {
+    // Ruled 2026-12-14: an answer too large for one call does not count
+    // against the plan. The gateway reads this field, never the words.
+    expect(errorMetaFor(new ResponseTooLargeError("files.get", MAX_RESPONSE_BYTES))).toEqual({
+      kind: "crash",
+      reason: "response_too_large",
+    });
+  });
+
   it.each([
     ["slides_get", { presentation_id: "p" }, ['{"type":"drive_export","file_id":"<id>","format":"txt"}']],
     ["drive_read_file", { file_id: "f" }, ['"type":"drive_file"', '"type":"drive_export"']],
@@ -272,5 +281,7 @@ describe("a response over the size limit gives advice the tool can follow (item 
     if (name !== "gws_run") expect(text).not.toContain("fewer results per page");
     // gws_run is listed only for some accounts: no other tool's advice names it.
     if (name !== "gws_run") expect(text).not.toContain("gws_run");
+    // Every tool that can hit the limit, gws_run included, reports it unmetered.
+    expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "crash", reason: "response_too_large" });
   });
 });
