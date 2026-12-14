@@ -3,12 +3,13 @@ import { GwsUnreachableError, ResponseTooLargeError } from "../google-api/errors
 import { ConnectorFaultError } from "../error-meta.js";
 import { CREATE, MUTATE, READ, ToolDef } from "./annotations.js";
 import { jsonResponse } from "./response.js";
+import { coveredResponse, unavailable, type CoverageParts } from "./coverage.js";
 import { requireNonBlank } from "./validate.js";
 import { convertCopy, copyDriveFile, deleteDriveFile } from "./drive-ops.js";
 import { GOOGLE_DOC, GOOGLE_SHEET, GOOGLE_SLIDES, googleTypeFor } from "./office-files.js";
 import { readDocText } from "./docs.js";
 import { readSheetValues } from "./sheets.js";
-import { getPresentationOutline } from "./slides.js";
+import { readPresentation } from "./slides.js";
 
 export const driveTools: ToolDef[] = [
   {
@@ -33,7 +34,11 @@ export const driveTools: ToolDef[] = [
   {
     name: "drive_search",
     description:
-      "Search for files in Google Drive. Returns file names, IDs, types, and modification dates.",
+      "Searches the files in one account's Google Drive, shared drives it can reach included, with a Drive query. " +
+      "Returns up to page_size files (default 20, at most 1000), each with its id, name, mimeType, modifiedTime, size (stored files only), and webViewLink. " +
+      "truncated says whether Drive had more matches than were returned; when it did, more_results and results_note say so. " +
+      "The account argument decides which connected Google account's Drive is searched, and the answer's account field names it. " +
+      "With no account given, the default account is searched; when other Google accounts are connected, the answer says so in account_defaulted and account_note.",
     inputSchema: {
       type: "object",
       properties: {
@@ -54,7 +59,14 @@ export const driveTools: ToolDef[] = [
   {
     name: "drive_read_file",
     description:
-      "Read the text content of any file in Google Drive by file ID. Supports Google Docs, Sheets, Slides, Office formats (.docx/.xlsx/.pptx — auto-converted), and plain text files. Returns extracted text directly — no local filesystem needed.",
+      "Reads the text of one Google Drive file by its file ID. It reads Google Docs, Sheets, and Slides, the Office files it converts to them for the read (.docx, .xlsx, .pptx, .doc, .xls, .ppt), plain text, and CSV. " +
+      "A Doc or Word file returns the top tab's paragraphs as text; its tables, link targets, headers, footers, footnotes, and other tabs are not returned. " +
+      "A Sheet or Excel file returns the cell values of the leftmost visible tab in A1:Z1000; other tabs, and columns and rows past that range, are not returned. " +
+      "A Slides or PowerPoint file returns each slide's text; tables, groups, images, charts, and speaker notes are not returned. " +
+      "The answer carries a coverage block that says what this read left out: the tabs not returned (hidden ones marked), the tab's grid size against the range read, counts of what was skipped, " +
+      "whether the answer was cut at the size limit, and complete, which is true when nothing was left out. " +
+      "A PDF, markdown or other text type it does not read, a saved email, an image, or an Office file whose conversion failed is answered as an error that names the type; " +
+      "file_download_link with a drive_file reference gives a link that downloads such a file as stored.",
     inputSchema: {
       type: "object",
       properties: {
@@ -341,9 +353,9 @@ export async function handleDrive(
       });
       const { name, mimeType } = meta.data as { name: string; mimeType: string };
 
-      // Step 2: Route by mimeType
-      const content = await readFileContent(client, fileId, name, mimeType);
-      return jsonResponse({ fileId, name, mimeType, content });
+      // Step 2: Route by mimeType, and say what the read left out.
+      const { content, coverage } = await readFileContent(client, fileId, name, mimeType);
+      return coveredResponse({ fileId, name, mimeType, content }, coverage);
     }
 
     case "drive_rename_file": {
@@ -489,23 +501,87 @@ export async function handleDrive(
   }
 }
 
+/** What drive_read_file reads of a sheet: the first visible tab, to Z1000. */
+const SHEET_READ_RANGE = "A1:Z1000";
+/** The one extra call for a sheet's coverage: each tab's title, hidden flag,
+ * and grid size, and nothing else. */
+const SHEET_TAB_FIELDS = "sheets.properties(title,hidden,gridProperties)";
+
+interface SheetTabProperties {
+  title?: string;
+  hidden?: boolean;
+  gridProperties?: { rowCount?: number; columnCount?: number };
+}
+
+/** The tab an A1 range names ("'My tab'!A1:Z9" is My tab), if it names one. */
+function tabOfRange(range: unknown): string | undefined {
+  if (typeof range !== "string") return undefined;
+  const bang = range.lastIndexOf("!");
+  if (bang === -1) return undefined;
+  const tab = range.slice(0, bang);
+  return /^'.*'$/.test(tab) ? tab.slice(1, -1).replace(/''/g, "'") : tab;
+}
+
+/** The sheet's tabs and the read tab's grid against what was read. The tab
+ * read is the one the values answer names; a range with no tab name reads
+ * the first visible tab, which stands in when the answer names none. */
+export function sheetCoverage(tabs: SheetTabProperties[], readRange: unknown): CoverageParts {
+  const named = tabOfRange(readRange);
+  let at = named === undefined ? -1 : tabs.findIndex((t) => t.title === named);
+  if (at === -1) at = Math.max(0, tabs.findIndex((t) => !t.hidden));
+  const read = tabs[at];
+  const others = tabs.filter((_, i) => i !== at).map((t) => `${t.title ?? ""}${t.hidden ? " (hidden)" : ""}`);
+  const grid = read?.gridProperties;
+  return {
+    tabs: { total: tabs.length, returned: read ? 1 : 0, not_returned: others },
+    ...(grid
+      ? {
+          grid: {
+            columns: grid.columnCount ?? 0,
+            rows: grid.rowCount ?? 0,
+            returned: typeof readRange === "string" && readRange ? readRange : SHEET_READ_RANGE,
+          },
+        }
+      : {}),
+  };
+}
+
+/** The sheet's values as drive_read_file has always read them, with the tab
+ * properties call beside it. A failure of that call does not fail the read. */
+async function readSheetWithCoverage(client: GwsClient, spreadsheetId: string) {
+  const [values, tabs] = await Promise.all([
+    readSheetValues(client, spreadsheetId, SHEET_READ_RANGE),
+    client
+      .api("sheets", "spreadsheets", "get", { params: { spreadsheetId, fields: SHEET_TAB_FIELDS } })
+      .then(
+        (r) => ({ sheets: ((r.data as { sheets?: { properties?: SheetTabProperties }[] } | undefined)?.sheets ?? []).map((s) => s.properties ?? {}) }),
+        (err: unknown) => ({ failed: err })
+      ),
+  ]);
+  const coverage: CoverageParts =
+    "sheets" in tabs ? sheetCoverage(tabs.sheets, values.range) : { unavailable: unavailable("tab list", tabs.failed) };
+  return { content: values.values, coverage };
+}
+
 async function readFileContent(
   client: GwsClient,
   fileId: string,
   name: string,
   mimeType: string
-): Promise<unknown> {
+): Promise<{ content: unknown; coverage: CoverageParts }> {
   // Native Google formats: the same extraction the dedicated tools use,
   // called at the data level rather than through their MCP response
   // envelopes.
   if (mimeType === GOOGLE_DOC) {
-    return readDocText(client, fileId);
+    const { text, coverage } = await readDocText(client, fileId);
+    return { content: text, coverage };
   }
   if (mimeType === GOOGLE_SHEET) {
-    return (await readSheetValues(client, fileId, "A1:Z1000")).values;
+    return readSheetWithCoverage(client, fileId);
   }
   if (mimeType === GOOGLE_SLIDES) {
-    return (await getPresentationOutline(client, fileId)).slides;
+    const { outline, skipped } = await readPresentation(client, fileId);
+    return { content: outline.slides, coverage: { skipped } };
   }
 
   // Office formats → copy-convert to native, read, delete copy
@@ -541,7 +617,7 @@ async function readFileContent(
     const result = await client.api("drive", "files", "get", {
       params: { fileId, alt: "media", supportsAllDrives: true },
     });
-    return result.data;
+    return { content: result.data, coverage: {} };
   }
 
   // Everything else is a tool error that names the route that works.

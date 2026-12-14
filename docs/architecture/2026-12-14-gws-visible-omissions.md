@@ -1,10 +1,10 @@
-# Google read tools: make omissions and failures visible (step 1, first PR)
+# Google read tools: make omissions and failures visible (step 1)
 
-Status: built in this PR for items 1, 3, and 4. Items 2 and 5 are the next PR.
+Status: built. Items 1, 3, and 4 in the first PR; items 2 and 5 in the second.
 
 A Google read tool that cannot do what was asked, or that did only part of it, has to say so in its
 answer. An answer that looks complete when it is not is worse than an error, because the agent
-reasons from it. This note holds the rules and the design for the first three changes.
+reasons from it. This note holds the rules and the design for the five changes.
 
 ## The rules
 
@@ -20,6 +20,11 @@ reasons from it. This note holds the rules and the design for the first three ch
   resolves the account and chose the default; it tells the plugin, and the plugin repeats it.
 - **An answer says when it was cut.** A result capped by a page size says that there is more, and
   what to do.
+- **A read says what it left out.** What a read skipped, the tabs it did not read, and the grid
+  past its range are counted in one `coverage` block of the same shape on every read tool, and
+  `complete` is true only when nothing was left out.
+- **A description says what the tool reads and what it leaves out**, in words that describe the
+  tool rather than instruct its caller.
 - **Advice must be something the tool can do.** An error that tells the caller to pass a parameter
   the tool does not take is not advice.
 
@@ -90,11 +95,73 @@ from one table, `TOO_LARGE_ADVICE`:
 
 The error's kind is unchanged (`refused`), so its metering is unchanged.
 
-## Next PR: items 2 and 5
+## Item 2: every read says what it left out
 
-- **Item 2, coverage.** Every read tool in scope says what it left out, in one `coverage` block of
-  the same shape: tabs not returned, the grid read against the sheet's size, tables, links,
-  headers, footers, images, and notes skipped, and whether the answer was cut.
-- **Item 5, descriptions.** The descriptions of `drive_read_file`, `docs_get`, `slides_get`, and
-  `drive_search` say what each reads, what it refuses, and what it names, once `coverage` exists.
-  Those are registry row changes; this PR changes no description and no schema.
+One block, `coverage`, built in one place (`plugins/gws-mcp/src/tools/coverage.ts`,
+`buildCoverage` and `coveredResponse`) so the tools cannot drift. It is added beside the answer's
+own keys; nothing existing is renamed or removed. `drive_search` has no block: its cut is said by
+`truncated` (item 3).
+
+```json
+"coverage": {
+  "complete": false,
+  "tabs": { "total": 3, "returned": 1, "not_returned": ["Second", "HiddenThird (hidden)"] },
+  "grid": { "columns": 30, "rows": 5, "returned": "Wide!A1:Z1000" },
+  "skipped": { "tables": 1, "links": 1, "headers": 0 },
+  "truncated": false
+}
+```
+
+- `complete` and `truncated` are always present. `tabs`, `grid`, and `skipped` appear only where
+  they apply to the file, and `skipped` lists every kind that applies, zeros included.
+- `complete` is false when any count is above zero, a tab or a cell lies beyond the read, a count
+  could not be made, or the answer was cut.
+- `grid` is the tab's grid size, not where its data ends. A column past the range read makes the
+  read incomplete even when that column is empty; knowing whether it holds data needs a read past
+  it, which this block does not make.
+- A count is made from the response the read already has wherever it can be. Where it takes a
+  call, the call goes out beside the read, asks for the fewest fields that answer it, and its
+  failure does not fail the read: the block names what could not be counted in `unavailable`
+  and is not complete.
+- The block counts what was left out. Returning it is the next step.
+
+What each tool reports, and what it costs:
+
+| Tool and file | Reports | Google calls per read |
+|---|---|---|
+| `drive_read_file`, Google Sheet | `tabs` (hidden ones marked), `grid` of the tab read | 2 before, 3 after: `spreadsheets.get` with `fields: sheets.properties(title,hidden,gridProperties)` |
+| `drive_read_file`, .xlsx | the same, from the converted copy | 4 before, 5 after |
+| `docs_get` text mode | `tabs`, `skipped`: tables, table_of_contents, links, headers, footers, footnotes | 1 before, 2 after: `documents.get` with a `fields` mask on tab properties only |
+| `drive_read_file`, Google Doc / .docx | the same | 2 before, 3 after / 4 before, 5 after |
+| `docs_get` index and full modes | no block | 1, unchanged |
+| `slides_get` | `skipped`: tables, groups, images, charts, notes | 1, unchanged |
+| `drive_read_file`, Slides / .pptx | the same | 2 / 4, unchanged |
+| `drive_read_file`, plain text or CSV | `complete` and `truncated` only | 2, unchanged |
+
+- **Sheets.** The read is unchanged: `A1:Z1000` with no tab name, which Google reads from the
+  first visible tab. The tab read is the one the values answer names.
+- **Docs.** `documents.get` without `includeTabsContent` returns the first tab, which is what
+  text mode reads. The tab call sends `includeTabsContent: true` and a mask that names only
+  `tabs(tabProperties(tabId,title),childTabs(...))`; the Docs API reference says a mask naming
+  `tabs` is read as `includeTabsContent: true`, and leaving out `documentTab` leaves out every
+  tab's body. Child tabs are counted and named. A link is a run whose `textStyle.link` is set;
+  adjacent runs with one link count once, and the link's text is still returned. With
+  `start_index` and `end_index`, only the body elements and links in the range are counted.
+- **Slides.** `presentations.get` is sent with no fields mask, so each slide's notes page is
+  already in the answer; a slide counts under `notes` when its speaker notes shape holds text,
+  and that text is not returned. A group counts once, with what is inside it.
+- **Truncated.** `jsonResponse`'s 900 KB cap (`capText` in `response.ts`) is where an answer is
+  cut. A cut answer keeps the cut where it was and carries the block, marked `truncated: true`,
+  in a second content part of its own.
+
+## Item 5: descriptions match behavior
+
+The descriptions of `drive_read_file`, `docs_get`, `slides_get`, and `drive_search` say what each
+reads, what it leaves out and reports in `coverage`, and what it refuses with the route that works.
+`drive_search` says its results are capped by `page_size` and that `truncated` says when they were
+cut, which fields come back, and that `account` decides which Drive is searched and the answer
+names it. They follow the plugin's rule that a description describes and does not instruct, and
+are held to it by name in `src/tools/described-not-instructed.test.ts`.
+
+A description is a registry row, so each changed tool is one md5-guarded `UPDATE` generated by
+`pnpm registry:diff` after merge.

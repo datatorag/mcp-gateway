@@ -35,6 +35,11 @@ const DESCRIBED = [
   "drive_share_file",
   "drive_get_file_permissions",
   "drive_list_recent_files",
+  // GWS step 1, item 5: the four reads say what they read and leave out.
+  "drive_read_file",
+  "docs_get",
+  "slides_get",
+  "drive_search",
 ];
 
 /** Words that address the reader's behaviour instead of the tool's. */
@@ -85,6 +90,44 @@ describe("descriptions describe and do not instruct (SCRUM-419)", () => {
       expect(description).toContain(`(${api})`);
     }
     expect(description).toContain("https://developers.google.com/workspace");
+  });
+});
+
+describe("the reads say what they leave out (GWS step 1, item 5)", () => {
+  const described = (name: string) => allTools.find((t) => t.name === name)!.description;
+
+  it("drive_read_file, docs_get, and slides_get name the coverage block", () => {
+    for (const name of ["drive_read_file", "docs_get", "slides_get"]) {
+      expect(described(name), name).toContain("coverage");
+    }
+  });
+
+  it("drive_read_file names what it reads, what it refuses, and the route that works", () => {
+    const text = described("drive_read_file");
+    for (const word of ["top tab", "leftmost visible tab", "A1:Z1000", "PDF", "markdown", "file_download_link", "drive_file"]) {
+      expect(text).toContain(word);
+    }
+  });
+
+  it("docs_get names what text mode leaves out", () => {
+    const text = described("docs_get");
+    for (const word of ["top tab", "tables", "link targets", "headers", "footers", "footnotes", "other tabs"]) {
+      expect(text).toContain(word);
+    }
+  });
+
+  it("slides_get names what the outline leaves out", () => {
+    const text = described("slides_get");
+    for (const word of ["tables", "groups", "images", "charts", "notes"]) {
+      expect(text).toContain(word);
+    }
+  });
+
+  it("drive_search names the cap, the fields, and the account", () => {
+    const text = described("drive_search");
+    for (const word of ["page_size", "truncated", "webViewLink", "account"]) {
+      expect(text).toContain(word);
+    }
   });
 });
 

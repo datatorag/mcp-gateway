@@ -275,6 +275,24 @@ gateway deploy carries it. What goes with it:
   the limit only; the CallTool catch adds one line from `TOO_LARGE_ADVICE`
   in `create-server.ts`, per tool, with a general line for any other. A
   tool whose way around the limit differs gets a row there.
+- **A read says what it left out** (GWS step 1, item 2). `drive_read_file`,
+  `docs_get` in text mode and `slides_get` answer through `coveredResponse`
+  (`src/tools/coverage.ts`), which adds one `coverage` block beside the
+  answer's keys: `complete` and `truncated` always, and `tabs`
+  (`total`, `returned`, `not_returned`, hidden tabs marked " (hidden)"),
+  `grid` (the tab's grid size against the A1 range read, not where data
+  ends) and `skipped` (counts per kind, zeros included) where they apply.
+  The reader counts (`docSkipped` in `docs.ts`, `presentationSkipped` in
+  `slides.ts`, `sheetCoverage` in `drive.ts`); the builder alone decides
+  `complete`, and `truncated` comes from `capText` in `response.ts`, the
+  same 900 KB cap `jsonResponse` uses: a cut answer carries the block in a
+  second content part. A count that needs a call (a sheet's tab properties,
+  a Doc's tab tree with a `fields` mask naming only `tabProperties` and
+  `childTabs`) goes out beside the read and never fails it: its failure is
+  `unavailable` and the block is not complete. A new read tool, or a read
+  that starts leaving something out, answers through `coveredResponse`, and
+  its description says what it leaves out (item 5; the four reads are on
+  the described-not-instructed list).
 - **An Office file is not a Google file** (SCRUM-455). Which Office types
   convert to which Google type is one function, `googleTypeFor` in
   `src/tools/office-files.ts`. `drive-ops.ts` holds the two Drive steps
