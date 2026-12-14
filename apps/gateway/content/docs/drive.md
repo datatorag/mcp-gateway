@@ -55,7 +55,7 @@ the conversation to be read.
 
 | Tool | Description |
 |------|-------------|
-| `drive_search` | Search files using Drive query syntax, e.g. `name contains 'report'` or `mimeType='application/vnd.google-apps.spreadsheet'`. Returns names, IDs, types and modification dates. `page_size` defaults to 20 |
+| `drive_search` | Search files using Drive query syntax, e.g. `name contains 'report'` or `mimeType='application/vnd.google-apps.spreadsheet'`. Returns names, IDs, types and modification dates, and the `account` it searched. `page_size` defaults to 20, at most 1000; when Drive has more matches, the answer says `truncated: true` |
 | `drive_read_file` | Read a file's text content by file ID. Handles Google Docs, Sheets and Slides, Office `.docx`/`.xlsx`/`.pptx` and the older `.doc`/`.xls`/`.ppt` (converted automatically), and `.txt`/`.csv`. Returns the extracted text directly, with no local download |
 | `drive_create_folder` | Create a new folder, optionally inside a parent folder |
 | `drive_rename_file` | Rename a file or folder by ID. Changes the name only: content, location and sharing are untouched. Works on any file or folder the account can edit |
@@ -75,7 +75,7 @@ the conversation to be read.
 | Google Docs, Sheets, Slides | Extracted text, the same extraction the dedicated tools use. A Sheet comes back as its first tab only, up to column Z and row 1000; use `sheets_read` for another tab or a larger range |
 | `.docx`, `.xlsx`, `.pptx`, and the older `.doc`, `.xls`, `.ppt` | Converted to the matching Google format in a temporary copy, read, and the copy deleted |
 | `.txt`, `.csv` | Returned as-is |
-| Anything else, **PDFs included** | An `Unsupported file type` error |
+| Anything else, **PDFs included**, and an Office file Google could not convert | An `Unsupported file type` tool error that names the type and the `file_download_link` reference that downloads the file. It does not count against your plan |
 
 PDFs are the common surprise: the tool reads text out of documents, not out of
 scanned or rendered pages. To read a PDF or an image, copy it with
@@ -101,6 +101,10 @@ Every tool on this page takes an optional `account` argument: the email address
 of the connected Google account to act on. Omit it and the default account is
 used. Connect a personal and a work account and your agent can read from
 one and write to the other in the same turn, without you switching profiles.
+
+`drive_search` names the account it searched. When no `account` was passed and
+more than one Google account is connected, the answer says it searched the
+default and how many other accounts are connected.
 
 ## Example prompts for Google Drive
 

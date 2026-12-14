@@ -9,12 +9,36 @@ import { validateArgs } from "./tools/validate.js";
 import { errorMetaField, errorMetaFor } from "./error-meta.js";
 import { officeFileRefusal } from "./tools/office-files.js";
 import { notFoundAnswer } from "./tools/not-found.js";
-import { withAliased } from "./tools/response.js";
+import { withAliased, withFields } from "./tools/response.js";
 import { withNamedToolLine } from "./tools/named-tool-hints.js";
+import { ResponseTooLargeError } from "./google-api/errors.js";
+import { accountEcho, type CallContext } from "./call-context.js";
 
 export const gwsClient = new GwsClient();
 
-export function createMcpServer(client?: GwsClient): Server {
+/** What to ask for instead when a response passes the size limit, per tool:
+ * advice each tool can follow with what it takes (GWS step 1, item 4). The
+ * error states the limit; this line follows it. */
+const TOO_LARGE_ADVICE: Record<string, string> = {
+  slides_get:
+    'file_download_link with {"type":"drive_export","file_id":"<id>","format":"txt"} gives the deck\'s text.',
+  drive_read_file:
+    'file_download_link saves the file: {"type":"drive_file","file_id":"<id>"} for a stored file, or ' +
+    '{"type":"drive_export","file_id":"<id>","format":"pdf"} for a Google Docs, Sheets, or Slides file.',
+  docs_get: "Pass start_index and end_index to read it in parts.",
+  gws_run: "Ask for less: fields, a narrower range, or fewer results per page.",
+};
+// gws_run is listed only for some accounts, so the advice for every other
+// tool names only what any caller holds.
+const TOO_LARGE_GENERAL = "file_download_link can save the file instead.";
+
+export function tooLargeAdvice(tool: string): string {
+  return Object.hasOwn(TOO_LARGE_ADVICE, tool) ? TOO_LARGE_ADVICE[tool] : TOO_LARGE_GENERAL;
+}
+
+/** `context` is what the gateway's headers said for this session
+ * (`call-context.ts`); absent, nothing is echoed. */
+export function createMcpServer(client?: GwsClient, context: CallContext = {}): Server {
   const activeClient = client ?? gwsClient;
   const server = new Server(
     { name: "google-workspace", version: "1.0.0" },
@@ -50,7 +74,11 @@ export function createMcpServer(client?: GwsClient): Server {
       const aliased = tool ? validateArgs(tool, args as Record<string, unknown>) : {};
       const called = args as Record<string, unknown>;
       // SCRUM-499: a raw call a named tool handles leads with that tool's line.
-      return withNamedToolLine(name, called, withAliased(await handler(client, name, called), aliased));
+      const answer = withAliased(await handler(client, name, called), aliased);
+      // GWS step 1, item 3: the account the gateway resolved, on drive_search.
+      const echo = accountEcho(name, context);
+      const echoed = Object.keys(echo).length > 0 ? (withFields(answer, echo) ?? answer) : answer;
+      return withNamedToolLine(name, called, echoed);
     } catch (err) {
       // SCRUM-455: a Sheets, Docs or Slides request on an Office file gets
       // words that name the conversion instead of Google's bare 400.
@@ -58,8 +86,9 @@ export function createMcpServer(client?: GwsClient): Server {
       // SCRUM-493, SCRUM-495: an id Google cannot find gets words an agent
       // can act on, with Google's code and reason after them.
       const notFound = office ?? (await notFoundAnswer(client, err));
+      const advice = err instanceof ResponseTooLargeError ? ` ${tooLargeAdvice(name)}` : "";
       return {
-        content: [{ type: "text" as const, text: notFound ?? `Error: ${errorMessage(err)}` }],
+        content: [{ type: "text" as const, text: notFound ?? `Error: ${errorMessage(err)}${advice}` }],
         isError: true,
         _meta: errorMetaField(errorMetaFor(err)),
       };

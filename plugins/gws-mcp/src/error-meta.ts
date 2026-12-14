@@ -28,10 +28,23 @@ export type ErrorMeta =
   /** The gateway asked for a tool this plugin does not serve. */
   | { kind: "unknown_tool" };
 
+/** A deliberate throw that is the connector's fault or its limit, not the
+ * caller's bad input: notion-mcp's copy has it for a request the connector
+ * built and the provider refused (SCRUM-519), and here it is a file the tool
+ * does not read (`UnreadableFileError` in `tools/drive.ts`). Reported as
+ * `crash`, so the gateway never meters it. */
+export class ConnectorFaultError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConnectorFaultError";
+  }
+}
+
 /** Thrown by the runtime rather than by our own refusals: a bug. */
 const CRASH_TYPES = [TypeError, ReferenceError, RangeError, SyntaxError, EvalError];
 
 export function errorMetaFor(err: unknown): ErrorMeta {
+  if (err instanceof ConnectorFaultError) return { kind: "crash" };
   if (err instanceof GwsApiError) {
     return { kind: "http", status: err.status, ...(err.reason ? { reason: err.reason } : {}) };
   }

@@ -47,6 +47,7 @@ import {
   ambiguousAccountMessage,
   resolveServiceToken,
   pluginContextHeaders,
+  countServiceAccounts,
 } from "./service-token";
 import {
   listUserToolRows,
@@ -1550,7 +1551,12 @@ export function createMcpServer(
       // so the two agree; the legacy path has no account and reports the
       // request as made.
       accountEmail = resolved?.accountEmail ?? requestedAccount;
-      contextHeaders = pluginContextHeaders(requiredService, resolved);
+      // GWS step 1: for Google, the resolved address, and when no account
+      // was named, the count that says whether the default beat others.
+      contextHeaders = await pluginContextHeaders(requiredService, resolved, {
+        accountNamed: Boolean(requestedAccount),
+        connectedAccounts: () => countServiceAccounts(db, userId, requiredService),
+      });
       grantComplete =
         requiredService === GOOGLE_WORKSPACE_SERVICE &&
         resolved?.scopes != null &&

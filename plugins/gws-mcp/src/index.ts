@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createMcpServer } from "./create-server.js";
 import { GwsClient } from "./gws-client.js";
+import { callContextFrom } from "./call-context.js";
 import { FILE_BYTES_PATH, serveFileBytes } from "./internal/file-bytes.js";
 import { CONSUME_PATH, handleConsume } from "./internal/consume.js";
 
@@ -71,7 +72,8 @@ const httpServer = createServer(async (req, res) => {
   // If X-User-Token is provided, create a per-session client with that access token
   const userToken = req.headers["x-user-token"] as string | undefined;
   const client = userToken ? new GwsClient({ accessToken: userToken }) : undefined;
-  const server = createMcpServer(client);
+  // The account the gateway resolved, from its headers only (call-context.ts).
+  const server = createMcpServer(client, callContextFrom(req.headers));
 
   transport.onclose = () => {
     if (transport.sessionId) {

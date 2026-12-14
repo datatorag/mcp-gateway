@@ -91,7 +91,9 @@ export const CONNECTOR_REGISTRY = [
     scopeModel: "scopes",
     launch: "always",
     revokes: true,
-    contextHeaders: false,
+    // The address of the account a call runs as, and how many others are
+    // connected when the call named none (GWS step 1).
+    contextHeaders: true,
     runnerRoles: ["sender", "reader"],
   },
   {

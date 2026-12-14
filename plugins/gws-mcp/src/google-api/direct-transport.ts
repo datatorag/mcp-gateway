@@ -1,5 +1,5 @@
 import { buildRequest, requestUrl, type BuiltRequest, supportsMediaDownload } from "./request.js";
-import { GwsApiError, GwsUnreachableError, TransientGwsError, isTransient, type ApiRequestRef } from "./errors.js";
+import { GwsApiError, GwsUnreachableError, ResponseTooLargeError, TransientGwsError, isTransient, type ApiRequestRef } from "./errors.js";
 import { MAX_ATTEMPTS, isRateLimited, retryClock, retryWaitMs } from "./rate-limit-retry.js";
 
 /** One default per call; media moves more bytes and gets longer (SCRUM-289). */
@@ -21,11 +21,7 @@ export const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 export async function readCapped(res: Response, label: string, limit = MAX_RESPONSE_BYTES): Promise<string> {
   if (!res.body) return "";
   const declared = Number(res.headers.get("content-length"));
-  const tooLarge = () =>
-    new Error(
-      `${label}: the response is larger than ${MAX_RESPONSE_BYTES} bytes, the most one call may return. ` +
-        `Ask for less (fields, a narrower range, fewer results per page).`
-    );
+  const tooLarge = () => new ResponseTooLargeError(label, MAX_RESPONSE_BYTES);
   if (Number.isFinite(declared) && declared > limit) {
     await res.body.cancel().catch(() => {});
     throw tooLarge();

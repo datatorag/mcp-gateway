@@ -76,3 +76,15 @@ export function throwGwsError(message: string): never {
 export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
+
+/** A response over the most one call may return (`MAX_RESPONSE_BYTES`). Its
+ * message states the limit; what to ask for instead depends on the tool, so
+ * the advice is added where the tool is known (`tooLargeAdvice` in
+ * `create-server.ts`), never here. A plain Error underneath, so the gateway
+ * meters it as it did before. */
+export class ResponseTooLargeError extends Error {
+  constructor(label: string, readonly limit: number) {
+    super(`${label}: the response is larger than ${limit} bytes, the most one call may return.`);
+    this.name = "ResponseTooLargeError";
+  }
+}
