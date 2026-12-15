@@ -151,6 +151,28 @@ note() { # one line to the log, and to the job summary when there is one
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "$1" >>"$GITHUB_STEP_SUMMARY"; fi
 }
 
+# The registry sometimes loses a layer upload partway through a push
+# ("unknown blob"). Pushing the same local image again is safe: layers are
+# stored by content, so a retry sends only what is missing, and the tag check
+# before the build already keeps a different image from going out under the
+# same commit. So the push, and only the push, is tried up to three times,
+# waiting PUSH_WAITS seconds between tries; each failure is logged. The build
+# is never retried. PUSH_CMD and SLEEP_CMD exist for the self-test.
+PUSH_WAITS="15 45"
+push_with_retry() { # <ref>
+  local ref="$1" try=1 waits
+  read -r -a waits <<<"$PUSH_WAITS"
+  local tries=$((${#waits[@]} + 1))
+  while :; do
+    if ${PUSH_CMD:-docker push} "$ref"; then return 0; fi
+    echo "build-image: push $try of $tries for $ref failed." >&2
+    [ "$try" -lt "$tries" ] || return 1
+    echo "build-image: trying the push again in ${waits[$((try - 1))]}s." >&2
+    ${SLEEP_CMD:-sleep} "${waits[$((try - 1))]}"
+    try=$((try + 1))
+  done
+}
+
 self_test() {
   local failed=0
   check() { # <description> <command...>: the command must succeed
@@ -228,8 +250,31 @@ self_test() {
     || { echo "build-image self-test FAILED: an empty public value is reported by name"; failed=1; }
   got=$(NEXT_PUBLIC_POSTHOG_KEY=x NEXT_PUBLIC_GOOGLE_ADS_CONVERSION_LABEL=y NEXT_PUBLIC_GOOGLE_ADS_SIGNUP_CONVERSION_LABEL=z missing_public_values)
   [ -z "$got" ] || { echo "build-image self-test FAILED: nothing is missing when all are set"; failed=1; }
+
+  # The push retry: a push that fails once then succeeds is retried once,
+  # after the first wait; one that always fails is tried three times, waits
+  # 15 then 45 seconds, and fails; one that succeeds is tried once.
+  local pushes=0 slept=""
+  fake_sleep() { slept="$slept $1"; }
+  push_ok() { pushes=$((pushes + 1)); }
+  push_fails_once() { pushes=$((pushes + 1)); [ "$pushes" -ge 2 ]; }
+  push_always_fails() { pushes=$((pushes + 1)); return 1; }
+  pushes=0 slept=""
+  PUSH_CMD=push_ok SLEEP_CMD=fake_sleep push_with_retry ref 2>/dev/null
+  [ "$pushes" = 1 ] && [ -z "$slept" ] \
+    || { echo "build-image self-test FAILED: a push that succeeds is tried once"; failed=1; }
+  pushes=0 slept=""
+  PUSH_CMD=push_fails_once SLEEP_CMD=fake_sleep push_with_retry ref 2>/dev/null
+  [ "$pushes" = 2 ] && [ "$slept" = " 15" ] \
+    || { echo "build-image self-test FAILED: a push that fails once is retried once after 15s"; failed=1; }
+  pushes=0 slept=""
+  if PUSH_CMD=push_always_fails SLEEP_CMD=fake_sleep push_with_retry ref 2>/dev/null; then
+    echo "build-image self-test FAILED: a push that always fails reports failure"; failed=1
+  fi
+  [ "$pushes" = 3 ] && [ "$slept" = " 15 45" ] \
+    || { echo "build-image self-test FAILED: a push that always fails is tried three times, waiting 15 then 45 seconds"; failed=1; }
   if [ "$failed" = 1 ]; then exit 2; fi
-  echo "build-image self-test ok: surfaces, shas and public build values are checked as documented."
+  echo "build-image self-test ok: surfaces, shas, public build values, and the push retry are checked as documented."
 }
 
 main() {
@@ -340,7 +385,8 @@ main() {
   fi
 
   if [ "$push" = 1 ]; then
-    docker push "$ref"
+    push_with_retry "$ref" \
+      || { echo "build-image: FAILED. The push did not succeed after three tries." >&2; exit 1; }
     local digest
     digest=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest.Digest}}')
     digest="${digest//\"/}"
