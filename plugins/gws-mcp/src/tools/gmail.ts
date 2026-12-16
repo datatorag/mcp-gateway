@@ -14,6 +14,7 @@ import {
 import { DRAFT_SIGN_MAX_CHARS, draftFromHeader, signDraftRaw } from "./gmail-draft-send.js";
 import { encodeAddressHeader, encodeHeaderValue, renderHeaders } from "./mime-headers.js";
 import { addressLine } from "./address-list.js";
+import { draftLink } from "./gmail-links.js";
 export { renderHeaders };
 import { buildMessage } from "../mime/build.js";
 import {
@@ -987,7 +988,9 @@ function draftResponse(data: unknown, signature: SignatureState, report?: Report
     withReport(
       {
         ...draft,
-        gmail_url: `https://mail.google.com/mail/u/0/#drafts?compose=${messageId}`,
+        // The account-free link; the server names the account when the
+        // gateway sent it (`accountLink` in call-context.ts).
+        gmail_url: draftLink(messageId),
         signature,
       },
       report

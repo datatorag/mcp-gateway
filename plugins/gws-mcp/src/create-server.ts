@@ -12,7 +12,7 @@ import { notFoundAnswer } from "./tools/not-found.js";
 import { withAliased, withFields } from "./tools/response.js";
 import { withNamedToolLine } from "./tools/named-tool-hints.js";
 import { ResponseTooLargeError } from "./google-api/errors.js";
-import { accountEcho, type CallContext } from "./call-context.js";
+import { accountEcho, accountLink, type CallContext } from "./call-context.js";
 
 export const gwsClient = new GwsClient();
 
@@ -74,7 +74,8 @@ export function createMcpServer(client?: GwsClient, context: CallContext = {}): 
       const aliased = tool ? validateArgs(tool, args as Record<string, unknown>) : {};
       const called = args as Record<string, unknown>;
       // SCRUM-499: a raw call a named tool handles leads with that tool's line.
-      const answer = withAliased(await handler(client, name, called), aliased);
+      // A draft's link names the account the gateway said the call runs as.
+      const answer = accountLink(name, withAliased(await handler(client, name, called), aliased), context);
       // GWS step 1, item 3: the account the gateway resolved, on drive_search.
       const echo = accountEcho(name, context);
       const echoed = Object.keys(echo).length > 0 ? (withFields(answer, echo) ?? answer) : answer;
