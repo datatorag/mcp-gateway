@@ -219,12 +219,17 @@ function docsAnswer(url: URL, doc: unknown, tabs: unknown): Response | undefined
   return json(isTabsCall(url) ? tabs : doc);
 }
 
+/* GWS step 2: the table, the link's target, the header, and the footnote are
+ * returned now, so they are no longer counted; the second tab still is. */
 const DOC_COVERAGE = {
   complete: false,
   tabs: { total: 2, returned: 1, not_returned: ["Notes"] },
-  skipped: { tables: 1, table_of_contents: 0, links: 1, headers: 1, footers: 0, footnotes: 1 },
+  skipped: { tables: 0, table_of_contents: 0, links: 0, headers: 0, footers: 0, footnotes: 0 },
   truncated: false,
 };
+const DOC_TEXT =
+  "Budget heading\nSee the pricing page (https://example.com/pricing)[^1] for details\n| Budget |\n\n" +
+  "=== Header ===\nHeader\n=== Footnotes ===\n[^1]: A note\n";
 
 describe("docs_get text and drive_read_file on a Doc report what the walk skipped", () => {
   it("a doc with a table, a link, a header, a footnote, and two tabs", async () => {
@@ -232,7 +237,7 @@ describe("docs_get text and drive_read_file on a Doc report what the walk skippe
     const res = await call("docs_get", { document_id: "doc-1", mode: "text" });
     expect(res.isError).toBeFalsy();
     const out = body(res);
-    expect(out.text).toBe("Budget heading\nSee the pricing page for details\n\n");
+    expect(out.text).toBe(DOC_TEXT);
     expect(out.coverage).toEqual(DOC_COVERAGE);
     expect(Object.keys(out)).toEqual(["documentId", "title", "text", "coverage"]);
 
@@ -251,7 +256,7 @@ describe("docs_get text and drive_read_file on a Doc report what the walk skippe
   it("drive_read_file on the same Doc reports the same block", async () => {
     google(({ url }) => docsAnswer(url, docWithEverything, twoTabs) ?? json({ name: "Budget", mimeType: GOOGLE_DOC }));
     const out = body(await call("drive_read_file", { file_id: "doc-1" }));
-    expect(out.content).toBe("Budget heading\nSee the pricing page for details\n\n");
+    expect(out.content).toBe(DOC_TEXT);
     expect(out.coverage).toEqual(DOC_COVERAGE);
   });
 
@@ -287,17 +292,19 @@ describe("docs_get text and drive_read_file on a Doc report what the walk skippe
     });
   });
 
-  it("a range counts only what lies in it; headers and footnotes are never read", async () => {
+  it("a range counts what lies outside it too (GWS step 2), and the sections come only with the end of the body", async () => {
     google(({ url }) => docsAnswer(url, docWithEverything, twoTabs) ?? json({}));
     const out = body(await call("docs_get", { document_id: "doc-1", start_index: 1, end_index: 16 }));
-    expect((out.coverage as Record<string, unknown>).skipped).toEqual({
-      tables: 0,
+    const cov = out.coverage as Record<string, unknown>;
+    expect(cov.skipped).toEqual({
+      tables: 1,
       table_of_contents: 0,
-      links: 0,
+      links: 1,
       headers: 1,
       footers: 0,
       footnotes: 1,
     });
+    expect(cov.range).toEqual({ start_index: 1, end_index: 16, total_end_index: 81 });
   });
 
   it("index and full modes are unchanged: one call, no coverage", async () => {

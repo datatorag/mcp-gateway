@@ -99,6 +99,9 @@ import { dr9PdfUnreadable } from "./dr9-pdf-unreadable";
 import { dr10DriveSearchCut } from "./dr10-drive-search-cut";
 import { dr11DriveSearchAccount } from "./dr11-drive-search-account";
 import { dc1DocsCoverage } from "./dc1-docs-coverage";
+import { dc2DocsTabs } from "./dc2-docs-tabs";
+import { dc3DocsSections } from "./dc3-docs-sections";
+import { dc4DocsBudget } from "./dc4-docs-budget";
 import { dr5DriveShareRecent } from "./dr5-drive-share-recent";
 import { dr6DriveCrossAccount } from "./dr6-drive-cross-account";
 import { ca1CalendarGet } from "./ca1-calendar-get";
@@ -316,6 +319,9 @@ export const CASES: TestCase[] = [
   dr10DriveSearchCut,
   dr11DriveSearchAccount,
   dc1DocsCoverage,
+  dc2DocsTabs,
+  dc3DocsSections,
+  dc4DocsBudget,
   dr5DriveShareRecent,
   dr6DriveCrossAccount,
   ca1CalendarGet,

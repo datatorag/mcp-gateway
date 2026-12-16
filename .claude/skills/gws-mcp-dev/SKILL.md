@@ -161,8 +161,10 @@ the registry pair like its first tools (Ship tail), never by hand.
 2. **Implement the handler** in the same file's `handle<Service>()`
    switch. Use `client.api(service, resource, method, { params, jsonBody,
    pageAll, dryRun })`. Return via the
-   shared helpers in `response.ts`: `jsonResponse(data)` (truncates at
-   900KB, MCP caps near 1MB), `textResponse(text)`, `deleteResponse(name)`,
+   shared helpers in `response.ts`: `jsonResponse(data, style?)` (truncates
+   at 900KB, MCP caps near 1MB; `"compact"` writes no indentation, opted into
+   per answer, today by `docs_get` text mode and `drive_read_file`),
+   `textResponse(text)`, `deleteResponse(name)`,
    `deleteDriveFile(client, fileId)` (Sheets/Docs/Slides deletes are Drive
    deletes underneath — route through this instead of duplicating the call).
 3. **Register** — adding to a service file's exported tool array and
@@ -290,17 +292,38 @@ gateway deploy carries it. What goes with it:
   (`total`, `returned`, `not_returned`, hidden tabs marked " (hidden)"),
   `grid` (the tab's grid size against the A1 range read, not where data
   ends) and `skipped` (counts per kind, zeros included) where they apply.
-  The reader counts (`docSkipped` in `docs.ts`, `presentationSkipped` in
-  `slides.ts`, `sheetCoverage` in `drive.ts`); the builder alone decides
-  `complete`, and `truncated` comes from `capText` in `response.ts`, the
-  same 900 KB cap `jsonResponse` uses: a cut answer carries the block in a
-  second content part. A count that needs a call (a sheet's tab properties,
+  The reader counts (`readDocument` in `src/readers/document.ts`,
+  `presentationSkipped` in `slides.ts`, `sheetCoverage` in `drive.ts`); the
+  builder alone decides `complete`, and `truncated` comes from `capText` in
+  `response.ts`, the same 900 KB cap `jsonResponse` uses (a cut answer
+  carries the block in a second content part), or from a reader that
+  stopped at a boundary at that cap (`cut`). A ranged read reports `range`
+  and is not complete when it leaves part of the body out; a read stopped
+  early carries `next`, the exact arguments of the call that continues it. A count that needs a call (a sheet's tab properties,
   a Doc's tab tree with a `fields` mask naming only `tabProperties` and
   `childTabs`) goes out beside the read and never fails it: its failure is
   `unavailable` and the block is not complete. A new read tool, or a read
   that starts leaving something out, answers through `coveredResponse`, and
   its description says what it leaves out (item 5; the four reads are on
   the described-not-instructed list).
+- **One reader per type returns the content** (GWS step 2). A Doc, and a
+  Word file through its converted copy, is read by `readDocument`
+  (`src/readers/document.ts`), which `docs_get` text mode and
+  `drive_read_file` both call, so the two return the same text (DR2 holds
+  them equal). It walks the structured document, never Drive's markdown
+  export: tables in place as `| a | b |` rows, a link as `text (url)`,
+  footnote references as `[^n]`, headers, footers, and footnotes after the
+  body under `=== Header ===` lines; a table of contents is still counted.
+  `tab` reads a tab by title or id (one call with `includeTabsContent`),
+  `"all"` returns `tabs: [{title, id, text}]`; the default read keeps its
+  two calls. Budgets: a read of one tab is whole up to the 900 KB cap,
+  where it stops at a paragraph or a whole row with `next`; only
+  `tab: "all"` is held to `ANSWER_BUDGET` (100,000 characters, in
+  `response.ts`), stopping at a tab, paragraph, or row. A default read is
+  never cut by the budget, because a call that works today returns at
+  least what it returned. Index and full modes do not use the reader.
+  Slides and workbooks get their readers (`readers/deck.ts`,
+  `readers/workbook.ts`) in the next two changes.
 - **An Office file is not a Google file** (SCRUM-455). Which Office types
   convert to which Google type is one function, `googleTypeFor` in
   `src/tools/office-files.ts`. `drive-ops.ts` holds the two Drive steps

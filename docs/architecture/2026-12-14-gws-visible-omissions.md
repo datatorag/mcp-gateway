@@ -135,7 +135,7 @@ own keys; nothing existing is renamed or removed. `drive_search` has no block: i
   call, the call goes out beside the read, asks for the fewest fields that answer it, and its
   failure does not fail the read: the block names what could not be counted in `unavailable`
   and is not complete.
-- The block counts what was left out. Returning it is the next step.
+- The block counts what was left out. Returning it is step 2 (`2026-12-16-gws-return-the-content.md`).
 
 What each tool reports, and what it costs:
 

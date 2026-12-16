@@ -210,7 +210,11 @@ export const SCENARIOS: Scenario[] = [
       "C5", //  the fixture doc's first line is its control heading
       "NF2", // a document id docs cannot find is refused naming the id and the account
       "E9", //  a partial read returns the slice and says the doc is longer
-      "DC1", // a doc's text read counts the table and the link it left out, on a doc it makes and deletes
+      /* What a read returns, each on a doc it makes and deletes. */
+      "DC1", // a doc's text read returns its table as rows and its link's target, and says complete
+      "DC2", // the default read is the top tab, tab reads the second by title, and all reads both
+      "DC3", // a header, a footer, and a footnote appear in their sections of the text
+      "DC4", // a read of every tab stops at a paragraph and continues where it said, with no gap
     ],
   },
   {

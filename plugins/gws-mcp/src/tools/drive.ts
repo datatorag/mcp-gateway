@@ -7,7 +7,7 @@ import { coveredResponse, unavailable, type CoverageParts } from "./coverage.js"
 import { requireNonBlank } from "./validate.js";
 import { convertCopy, copyDriveFile, deleteDriveFile } from "./drive-ops.js";
 import { GOOGLE_DOC, GOOGLE_SHEET, GOOGLE_SLIDES, googleTypeFor } from "./office-files.js";
-import { readDocText } from "./docs.js";
+import { DocumentArgumentError, readDocument } from "../readers/document.js";
 import { readSheetValues } from "./sheets.js";
 import { readPresentation } from "./slides.js";
 
@@ -60,7 +60,10 @@ export const driveTools: ToolDef[] = [
     name: "drive_read_file",
     description:
       "Reads the text of one Google Drive file by its file ID. It reads Google Docs, Sheets, and Slides, the Office files it converts to them for the read (.docx, .xlsx, .pptx, .doc, .xls, .ppt), plain text, and CSV. " +
-      "A Doc or Word file returns the top tab's paragraphs as text; its tables, link targets, headers, footers, footnotes, and other tabs are not returned. " +
+      "A Doc or Word file returns the text docs_get returns in text mode, from the same reader: one tab, the top tab unless tab names another, with each table in place as rows written | a | b |, " +
+      "each link's target beside its text as text (url), and its headers, footers, and footnotes after the body under lines such as === Header ===; a table of contents is not returned. " +
+      "tab \"all\" returns every tab as a list of title, id, and text in content, up to 100,000 characters. " +
+      "A read that stops at the size limit or at that budget ends at a paragraph or a whole table row, and coverage.next holds the tab and start_index of the call that continues it. " +
       "A Sheet or Excel file returns the cell values of the leftmost visible tab in A1:Z1000; other tabs, and columns and rows past that range, are not returned. " +
       "A Slides or PowerPoint file returns each slide's text; tables, groups, images, charts, and speaker notes are not returned. " +
       "The answer carries a coverage block that says what this read left out: the tabs not returned (hidden ones marked), the tab's grid size against the range read, counts of what was skipped, " +
@@ -73,6 +76,16 @@ export const driveTools: ToolDef[] = [
         file_id: {
           type: "string",
           description: "The Google Drive file ID to read",
+        },
+        tab: {
+          type: "string",
+          description:
+            'For a Google Doc or Word file: the tab to read, by its title or tab id; \"all\" reads every tab. Without it the top tab is read. Refused for any other type of file.',
+        },
+        start_index: {
+          type: "number",
+          description:
+            'For a Google Doc or Word file: the character position in the tab to read from, as docs_get mode "index" reports it and as coverage.next gives it. Refused for any other type of file.',
         },
       },
       required: ["file_id"],
@@ -354,8 +367,13 @@ export async function handleDrive(
       const { name, mimeType } = meta.data as { name: string; mimeType: string };
 
       // Step 2: Route by mimeType, and say what the read left out.
-      const { content, coverage } = await readFileContent(client, fileId, name, mimeType);
-      return coveredResponse({ fileId, name, mimeType, content }, coverage);
+      const doc: DocOptions = {
+        tab: args.tab as string | undefined,
+        start: args.start_index as number | undefined,
+      };
+      const { content, coverage } = await readFileContent(client, fileId, name, mimeType, doc);
+      // GWS step 2: compact JSON, for every type of file this tool reads.
+      return coveredResponse({ fileId, name, mimeType, content }, coverage, "compact");
     }
 
     case "drive_rename_file": {
@@ -563,18 +581,31 @@ async function readSheetWithCoverage(client: GwsClient, spreadsheetId: string) {
   return { content: values.values, coverage };
 }
 
+/** What drive_read_file passes to the document reader. */
+interface DocOptions {
+  tab?: string;
+  start?: number;
+}
+
 async function readFileContent(
   client: GwsClient,
   fileId: string,
   name: string,
-  mimeType: string
+  mimeType: string,
+  doc: DocOptions = {}
 ): Promise<{ content: unknown; coverage: CoverageParts }> {
+  const forDoc = doc.tab !== undefined || doc.start !== undefined;
+  if (forDoc && mimeType !== GOOGLE_DOC && googleTypeFor(mimeType) !== GOOGLE_DOC) {
+    throw new Error(
+      `drive_read_file: tab and start_index apply to a Google Doc or Word file; ${JSON.stringify(name)} is ${mimeType}.`
+    );
+  }
   // Native Google formats: the same extraction the dedicated tools use,
   // called at the data level rather than through their MCP response
   // envelopes.
   if (mimeType === GOOGLE_DOC) {
-    const { text, coverage } = await readDocText(client, fileId);
-    return { content: text, coverage };
+    const read = await readDocument(client, fileId, { tool: "drive_read_file", tab: doc.tab, start: doc.start });
+    return { content: read.tabs ?? read.text, coverage: read.coverage };
   }
   if (mimeType === GOOGLE_SHEET) {
     return readSheetWithCoverage(client, fileId);
@@ -590,11 +621,18 @@ async function readFileContent(
     try {
       const copyResult = await convertCopy(client, fileId, { name: `${name} [MCP temp]` }, undefined, mimeType);
       copy = copyResult.data as { id: string; mimeType: string };
-      return await readFileContent(client, copy.id, name, copy.mimeType);
+      return await readFileContent(client, copy.id, name, copy.mimeType, doc);
     } catch (err: unknown) {
       // A failure of the path to Google, or a response over the size limit,
       // is not the conversion's and keeps its own kind and words.
-      if (err instanceof TransientGwsError || err instanceof GwsUnreachableError || err instanceof ResponseTooLargeError) {
+      // A refused argument (a tab the document does not have) is the
+      // caller's, not the conversion's.
+      if (
+        err instanceof TransientGwsError ||
+        err instanceof GwsUnreachableError ||
+        err instanceof ResponseTooLargeError ||
+        err instanceof DocumentArgumentError
+      ) {
         throw err;
       }
       throw new UnreadableFileError(

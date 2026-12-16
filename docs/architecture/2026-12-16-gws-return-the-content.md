@@ -1,0 +1,64 @@
+# Google read tools: return the content they leave out (step 2)
+
+Status: Docs built (the first of three changes). Slides and workbooks are the next two.
+
+Step 1 (`2026-12-14-gws-visible-omissions.md`) made every Google read say what it left out.
+Step 2 returns it. This note holds the rules; the code holds the detail.
+
+## The rules
+
+- **Existing callers break on nothing.** Every parameter keeps its name and meaning, every answer
+  key keeps its name and type, and a call that works today returns at least what it returns
+  today. New behavior is additive or opt-in.
+- **The fuller content of what is read today comes by default.** A read returns more of the same
+  thing, in the same keys: `text` stays a string. Reading more than that (another tab, every tab)
+  is a parameter.
+- **Never a silent cut.** When an answer stops before the end, it stops at a boundary of the
+  content (a tab, a paragraph, a whole table row, never inside a row), `coverage.complete` is
+  false, and `coverage.next` holds the exact arguments of the call that continues it. The
+  continuation starts where the answer stopped, with no overlap and no gap.
+- **The answer budget is 100,000 characters** (`ANSWER_BUDGET`). It holds the reads that are new
+  and opt-in. A read that returned the whole of something before keeps returning all of it, up to
+  the 900 KB answer cap; there it stops at a boundary with `next` and says `truncated`. The
+  900 KB cut of a whole answer stays the last resort, reported as before.
+- **Compact JSON.** These answers are written with no indentation: the same keys and types, and
+  no different to a caller that parses them. It is opted into per answer (`toJson`,
+  `jsonResponse(data, "compact")`, `coveredResponse(..., "compact")`), so a tool that does not ask
+  is unchanged.
+- **One reader per type**, returning content and coverage from the same pass, called by the
+  dedicated tool and by `drive_read_file`, so the two cannot drift.
+- **`complete` is true only when nothing was left out**, and coverage keeps counting what is left
+  out when the caller asked for part (a range, a tab) or the budget stopped the read.
+
+## Docs (this change)
+
+The reader is `plugins/gws-mcp/src/readers/document.ts`, called by `docs_get` in text mode and
+by `drive_read_file` on a Doc or a Word file. It extends the walk of the structured document; it
+does not use Drive's markdown export, which joins every tab with no boundary, cannot read one
+tab, and has no character positions for `start_index` to share.
+
+- **Text.** Each table in place as rows, `| a | b |`, with empty cells kept. A link's target
+  beside its text, `text (url)`; an internal link as `(#heading=...)`, `(#bookmark=...)`, or
+  `(#tab=...)`. A footnote reference as `[^n]`. After the body, the headers, footers, and
+  footnotes, each under a marked line (`=== Header ===`, `=== Footer ===`,
+  `=== Footnotes ===`). A table of contents is still left out and counted.
+- **Tabs.** The top tab by default, with the tab tree read beside it so coverage names the
+  others. `tab` names another by title or tab id; `tab: "all"` returns
+  `tabs: [{title, id, text}]`. `start_index` and `end_index` are positions within one tab.
+- **How much.** A read of one tab (the default, a named tab, or a range) returns all of it up to
+  the 900 KB cap. `tab: "all"` is held to the answer budget.
+- **Coverage.** `next` is `{"tab": "<id>", "start_index": N}`; the headers, footers, and footnotes
+  come with the read that reaches the end of the body. A ranged read reports `range` and is not
+  complete when it leaves part of the body out.
+- **Unchanged.** Modes `index` and `full`, which do not take `tab`.
+
+`drive_read_file` takes `tab` and `start_index` for a Doc or Word file, so the `next` it gives is
+a call it can make; for any other type of file they are refused.
+
+## Next
+
+- **Slides** (`readers/deck.ts`): tables, group text, notes, a slide number, and images per
+  slide by default; paging by slide.
+- **Workbooks** (`readers/workbook.ts`, Sheets and Excel): every column and row that holds data,
+  every tab listed, another tab by name, paging by rows within the budget, and where each tab's
+  data ends.
