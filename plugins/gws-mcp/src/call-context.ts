@@ -10,10 +10,16 @@
  * refused by `validateArgs` before anything runs. The gateway is the only
  * caller of this server.
  *
+ * Read by `accountEcho` (drive_search names the account) and `accountLink`
+ * (a draft's Gmail link opens that account's mailbox).
+ *
  *   X-DataToRAG-Account          the address, percent-encoded
  *   X-DataToRAG-Other-Accounts   sent only when the call named no account and
  *                                other Google accounts are connected
  */
+
+import { draftLink } from "./tools/gmail-links.js";
+import { withFields } from "./tools/response.js";
 
 export type CallContext = {
   /** The address of the Google account the call runs as. */
@@ -54,6 +60,30 @@ export function callContextFrom(headers: Headers): CallContext {
   if (!account) return {};
   const others = one(headers, OTHERS_HEADER);
   return /^[1-9]\d{0,3}$/.test(others ?? "") ? { account, otherAccounts: Number(others) } : { account };
+}
+
+/** The draft tools, whose `gmail_url` opens the draft in Gmail. */
+const DRAFT_LINK_TOOLS = new Set(["gmail_create_draft", "gmail_update_draft"]);
+
+type Answer = { content: Array<{ type: string; text?: string }> };
+
+/** A draft tool's answer with its `gmail_url` naming the account the call ran
+ * as, in place of the `/u/0/` link the handler wrote. Same key, same place,
+ * same type. Unchanged when the gateway named no account, for any other tool,
+ * and for an answer whose link is not the one the handler writes. */
+export function accountLink<T extends Answer>(tool: string, answer: T, context: CallContext): T {
+  if (!DRAFT_LINK_TOOLS.has(tool) || !context.account) return answer;
+  const first = answer.content[0];
+  if (first?.type !== "text" || typeof first.text !== "string") return answer;
+  let parsed: { gmail_url?: unknown; message?: { id?: unknown } };
+  try {
+    parsed = JSON.parse(first.text);
+  } catch {
+    return answer;
+  }
+  const messageId = typeof parsed?.message?.id === "string" ? parsed.message.id : "";
+  if (parsed?.gmail_url !== draftLink(messageId)) return answer;
+  return withFields(answer, { gmail_url: draftLink(messageId, context.account) }) ?? answer;
 }
 
 /** The tools whose answer names the account in this step. Every Google tool

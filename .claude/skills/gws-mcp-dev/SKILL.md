@@ -273,7 +273,11 @@ gateway deploy carries it. What goes with it:
   once per session in `index.ts` (`callContextFrom`, `src/call-context.ts`),
   never from arguments, and `create-server.ts` adds `account`, and when it
   was the default chosen over others `account_defaulted` and a sentence, to
-  the tools in `ACCOUNT_ECHO_TOOLS` (only `drive_search` so far).
+  the tools in `ACCOUNT_ECHO_TOOLS` (only `drive_search` so far). The same
+  address puts `authuser` in a draft's `gmail_url` (`accountLink`, link form
+  in `src/tools/gmail-links.ts`); with no header the link stays `/u/0/`. The
+  header is not sent to `/internal/consume`, so a draft with a file
+  reference keeps the `/u/0/` link.
 - **A cut is said, and size advice is followable** (GWS step 1).
   `drive_search` asks for `nextPageToken` and answers `truncated` (and
   `more_results` with a sentence when Drive had more). A response over
