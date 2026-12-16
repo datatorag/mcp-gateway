@@ -23,6 +23,12 @@ characters. When a read stops early it ends at a paragraph or a whole table row,
 row, and `coverage.next` holds the exact arguments for the next call. Nothing is cut without
 saying so.
 
+**Two fixes to what a read said before.** A document over the size limit used to come back cut
+mid-answer, as JSON a caller could not parse; it now comes back as valid JSON that stops at a
+paragraph, with `truncated` and `coverage.next`. And a read of part of a tab, with `start_index`
+or `end_index`, used to report `complete: true` while leaving the rest out; it now reports
+`complete: false` and counts what lies outside the range.
+
 **Answers are compact JSON.** The same keys and values, without the indentation, so an answer
 takes less of your agent's context.
 
