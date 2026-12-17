@@ -226,13 +226,15 @@ One reply takes at most 100 addresses. A reply that would go to more is refused 
 
 ## Forwarding to several people
 
-`gmail_forward` takes one or more addresses in `to`, comma separated, and `cc` and `bcc` for copies and blind copies. The forwarded block shows the To list. The response reports `to`, and `cc` and `bcc` when you gave them.
+`gmail_forward` takes one or more addresses in `to`, comma separated, and `cc` and `bcc` for copies and blind copies. The forwarded block shows the To list. The response reports `to`, and `cc` and `bcc` when you gave them. An address already in `to` is not listed again in Cc on delivered copies, because Gmail drops the duplicate.
 
 ## Sending into a conversation
 
-`gmail_send` with `thread_id` sends a new message into an existing conversation. It reads the thread's newest message and sends yours with that conversation's thread and its `In-Reply-To` and `References` headers, so it sits in the thread in your mailbox, and in your recipients' mailboxes too when its subject matches the thread's (a `Re:` or `Fwd:` aside). The recipients are still exactly the `to`, `cc`, and `bcc` you pass.
+`gmail_send` with `thread_id` sends a new message into an existing conversation. It reads the thread and picks the newest message that is not a forward and that every recipient received: each `to`, `cc`, and `bcc` address appears in that message's From, To, or Cc. Yours goes out in that conversation's thread with that message's `In-Reply-To` and `References` headers, so it sits in the thread in your mailbox, and in your recipients' mailboxes too when its subject matches that message's (a `Re:` or `Fwd:` aside). The recipients are still exactly the `to`, `cc`, and `bcc` you pass.
 
-The response adds `thread_id` and `threaded_for_recipients`. When the subject differs, or the thread's newest message has no Message-ID, the message is still sent into your thread, `threaded_for_recipients` is `false`, and `threading_note` says why. An empty `thread_id` is no thread.
+Forwards are passed over because a forward starts a new conversation on the recipient's side; a reply threaded on one would land there. A message counts as a forward when its subject starts with `Fwd:` or `Fw:`, or when the start of its body carries Gmail's forwarded-message marker.
+
+The response adds `thread_id` and `threaded_for_recipients`. It is `true` only when one message reached every recipient. When none did (someone was never on the thread, the thread holds only forwards, that message has no Message-ID, or the subject differs), the message is still sent into your thread, `threaded_for_recipients` is `false`, and `threading_note` says why. An empty `thread_id` is no thread.
 
 ## Reply drafts
 

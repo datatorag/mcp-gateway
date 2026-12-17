@@ -15,7 +15,7 @@ import {
 } from "./gmail-signature.js";
 import { DRAFT_SIGN_MAX_CHARS, draftFromHeader, signDraftRaw } from "./gmail-draft-send.js";
 import { encodeAddressHeader, encodeHeaderValue, renderHeaders, singleLine } from "./mime-headers.js";
-import { addressLine } from "./address-list.js";
+import { addressKey, addressLine, parseAddressList } from "./address-list.js";
 export { renderHeaders };
 import { buildMessage } from "../mime/build.js";
 import {
@@ -216,7 +216,7 @@ export const gmailTools: ToolDef[] = [
   {
     name: "gmail_send",
     description:
-      "Sends a new email from Gmail to the given recipients, exactly to, cc, and bcc. Takes a plain-text body, an HTML html_body, or both; HTML is sent as multipart/alternative with a plain-text fallback. With thread_id the message joins that conversation: it is sent into the thread and carries In-Reply-To and References from the thread's newest message, so the recipients' mail threads it too when its subject matches that message's (a Re: or Fwd: prefix aside). The response then carries thread_id and threaded_for_recipients, which is false, with a threading_note saying why, when the subject differs or the newest message has no Message-ID." +
+      "Sends a new email from Gmail to the given recipients, exactly to, cc, and bcc. Takes a plain-text body, an HTML html_body, or both; HTML is sent as multipart/alternative with a plain-text fallback. With thread_id the message is sent into that thread, and carries In-Reply-To and References from the thread's newest message that is not a forward and that every recipient (to, cc, and bcc) received, by its From, To, or Cc; the recipients' mail threads it too when its subject matches that message's (a Re: or Fwd: prefix aside). A forward is read from its Subject (Fwd: or Fw:) or Gmail's forwarded marker at the start of its body, and is passed over because it starts a new conversation for its recipients. The response then carries thread_id and threaded_for_recipients, which is false, with a threading_note saying why, when no one message reached every recipient, the thread holds only forwards, that message has no Message-ID, or the subject differs; the message is still in the thread for the sender." +
       SIGNATURE_NOTE,
     inputSchema: {
       type: "object",
@@ -225,7 +225,7 @@ export const gmailTools: ToolDef[] = [
         thread_id: {
           type: "string",
           description:
-            "A Gmail thread ID, as threadId in a gmail_search, gmail_list, gmail_read, or gmail_read_thread answer. The message is sent into that thread, threaded on its newest message. The recipients are still to, cc, and bcc. An empty string is read as no thread.",
+            "A Gmail thread ID, as threadId in a gmail_search, gmail_list, gmail_read, or gmail_read_thread answer. The message is sent into that thread, threaded on its newest message that is not a forward and that every recipient received; when there is none, threaded_for_recipients is false with the reason in threading_note. The recipients are still to, cc, and bcc. An empty string is read as no thread.",
         },
         ...attachmentsField,
         ...signatureField,
@@ -305,7 +305,8 @@ export const gmailTools: ToolDef[] = [
         },
         cc: {
           type: "string",
-          description: "Copies: one or more addresses, comma separated, display names allowed.",
+          description:
+            "Copies: one or more addresses, comma separated, display names allowed. An address already in to is not listed again in Cc on delivered copies, because Gmail drops the duplicate.",
         },
         bcc: {
           type: "string",
@@ -1068,34 +1069,86 @@ interface ThreadJoin {
   note?: string;
 }
 
+/** The headers threadJoin reads from each message in the thread. */
+const THREAD_JOIN_HEADERS = ["From", "To", "Cc", "Subject", "Message-ID", "References"];
+
+/** Gmail's marker at the head of a forwarded message's body. */
+const FORWARD_MARKER = "---------- Forwarded message ---------";
+
+/** A forward starts a new conversation on its recipients' side, so a reply
+ * threaded on it lands there and not in the conversation they had. Read from
+ * the metadata: a Subject opening with Fwd: or Fw: in any case, or a snippet
+ * (the start of the body) carrying Gmail's forwarded marker. A forward whose
+ * subject was rewritten and whose marker sits past the snippet reads as no
+ * forward; the body is not fetched. */
+function isForward(message: GmailMessage): boolean {
+  return /^\s*fwd?\s*:/i.test(getHeader(message, "Subject") ?? "") || (message.snippet ?? "").includes(FORWARD_MARKER);
+}
+
+/** The bare addresses a message was from or to, compared as addressKey does. */
+function participants(message: GmailMessage): Set<string> {
+  const headers = ["From", "To", "Cc"].map((name) => getHeader(message, name));
+  return new Set(headers.flatMap((h) => parseAddressList(h)).map((m) => addressKey(m.address)));
+}
+
+const SENDER_ONLY = "recipients' mail shows a new conversation; the message is in the thread for the sender";
+
 /** What a new message needs to join a thread: the thread id, so it sits in
- * the conversation for the sender, and In-Reply-To and References from the
- * thread's newest message, so recipients' mail threads it too. Recipients'
+ * the conversation for the sender, and In-Reply-To and References from a
+ * message the recipients have, so their mail threads it too. That message is
+ * the newest one that is not a forward and that every named recipient (to,
+ * cc, and bcc) was on, by its From, To, or Cc. When there is none, the
+ * message still goes into the sender's thread and threaded_for_recipients is
+ * false with the reason: In-Reply-To then names the newest message that is
+ * not a forward, which threads it for whoever did receive that one, and with
+ * only forwards in the thread it carries no In-Reply-To at all. Recipients'
  * mail also matches the subject, so a different one is reported, not
- * refused: the message is still in the thread on the sender's side. */
-async function threadJoin(client: GwsClient, threadId: string, subject: string): Promise<ThreadJoin> {
+ * refused. */
+async function threadJoin(client: GwsClient, threadId: string, args: Record<string, unknown>): Promise<ThreadJoin> {
   const result = await client.api("gmail", "users.threads", "get", {
-    params: { userId: "me", id: threadId, format: "metadata" },
+    params: { userId: "me", id: threadId, format: "metadata", metadataHeaders: THREAD_JOIN_HEADERS },
   });
   const thread = (result.data ?? {}) as { messages?: GmailMessage[] };
   const messages = Array.isArray(thread.messages) ? thread.messages : [];
   if (messages.length === 0) {
     throw new Error(`gmail_send: the thread ${threadId} holds no message to join. Nothing was sent.`);
   }
-  // The newest by received time; of two received together, the later listed.
-  const newest = messages.reduce((a, b) => (Number(b.internalDate ?? 0) >= Number(a.internalDate ?? 0) ? b : a));
-  const headers = threadHeaders({ messageId: getHeader(newest, "Message-ID") ?? "", references: getHeader(newest, "References") });
-  if (headers.length === 0) {
-    return { threadId, headers, threadedForRecipients: false, note: "The thread's newest message carries no Message-ID, so the message is in the thread for the sender only." };
-  }
-  const theirs = getHeader(newest, "Subject") ?? "";
-  if (baseSubject(subject) !== baseSubject(theirs)) {
+  // Newest first by received time; of two received together, the later listed first.
+  const candidates = messages
+    .map((message, index) => ({ message, index }))
+    .filter(({ message }) => !isForward(message))
+    .sort((a, b) => Number(b.message.internalDate ?? 0) - Number(a.message.internalDate ?? 0) || b.index - a.index)
+    .map(({ message }) => message);
+  if (candidates.length === 0) {
     return {
       threadId,
-      headers,
+      headers: [],
       threadedForRecipients: false,
-      note: `The subject differs from the thread's newest message ("${singleLine(theirs)}"), so recipients' mail shows a new conversation; the message is in the thread for the sender.`,
+      note: `The thread holds only forwarded messages, and a forward starts a new conversation for its recipients, so ${SENDER_ONLY}.`,
     };
+  }
+  const recipients = [
+    ...new Set([args.to, args.cc, args.bcc].flatMap((v) => parseAddressList(typeof v === "string" ? v : undefined)).map((m) => addressKey(m.address))),
+  ];
+  const onEach = candidates.map(participants);
+  const chosenAt = onEach.findIndex((on) => recipients.every((r) => on.has(r)));
+  const chosen = candidates[chosenAt === -1 ? 0 : chosenAt];
+  const headers = threadHeaders({ messageId: getHeader(chosen, "Message-ID") ?? "", references: getHeader(chosen, "References") });
+  const notSent = (note: string): ThreadJoin => ({ threadId, headers, threadedForRecipients: false, note });
+  if (chosenAt === -1) {
+    const never = recipients.filter((r) => !onEach.some((on) => on.has(r)));
+    return notSent(
+      never.length > 0
+        ? `${never.join(", ")} ${never.length === 1 ? "was" : "were"} never on this thread (in the From, To, or Cc of a message that is not a forward), so ${SENDER_ONLY}.`
+        : `No one message in the thread reached every recipient, so ${SENDER_ONLY}.`
+    );
+  }
+  if (headers.length === 0) {
+    return notSent(`The newest message every recipient received carries no Message-ID, so ${SENDER_ONLY}.`);
+  }
+  const theirs = getHeader(chosen, "Subject") ?? "";
+  if (baseSubject(args.subject as string) !== baseSubject(theirs)) {
+    return notSent(`The subject differs from the message it threads on ("${singleLine(theirs)}"), so ${SENDER_ONLY}.`);
   }
   return { threadId, headers, threadedForRecipients: true };
 }
@@ -1756,7 +1809,7 @@ async function sendWithAttachments(
   const headers = composeHeaders(args);
   const [resolved, joined] = await Promise.all([
     resolveAttachments(client, entries),
-    threadId ? threadJoin(client, threadId, args.subject as string) : Promise.resolve(undefined),
+    threadId ? threadJoin(client, threadId, args) : Promise.resolve(undefined),
   ]);
   const signed = await applySignature(client, args, withLinks(bodies, resolved.links));
   const delivery: Delivery = toolName === "gmail_send" ? { kind: "send", threadId: joined?.threadId } : { kind: "draft_create" };
@@ -1920,7 +1973,7 @@ export async function handleGmail(
       // The thread, when one is named, is read alongside the signature.
       const [signed, joined] = await Promise.all([
         applySignature(client, args, resolveBody(toolName, args)),
-        threadId ? threadJoin(client, threadId, args.subject as string) : Promise.resolve(undefined),
+        threadId ? threadJoin(client, threadId, args) : Promise.resolve(undefined),
       ]);
       // Every send goes out as raw MIME built here. The gws CLI helper used to
       // carry plain ASCII sends and emitted a single text/html part with no

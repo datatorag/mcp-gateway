@@ -190,7 +190,7 @@ export const SCENARIOS: Scenario[] = [
        * merge. Every message goes between the two fixture mailboxes and is
        * trashed; the drafts are deleted. */
       "GM16", // a reply's To and Cc can be given, and the reply reaches exactly them
-      "GM17", // a forward reaches several recipients and carries a Cc
+      "GM17", // a forward reaches several recipients, one in to and one in cc
       "GM23", // a reply and a forward reach a blind copy without naming it
       "GM18", // a new message sent with a thread id joins that conversation for both sides
       "GM19", // a reply draft is addressed, titled, threaded, and quoted like a reply
