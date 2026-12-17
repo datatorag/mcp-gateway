@@ -185,6 +185,9 @@ export const SCENARIOS: Scenario[] = [
       "GM10", // the original and its reply read as one thread, oldest to newest
       "GM11", // a message id gmail cannot find is refused naming the id and the mailbox
       "GM12", // a raw thread read names gmail_read_thread, and a raw call no tool covers does not
+      /* Search and reading (read only: nothing is sent or moved). */
+      "GM13", // a paged search continues with its token, and the ids view reads no message
+      "GM15", // an email reads as its HTML, or as text keeping its links
       /* And taking something out of it. */
       "D15", // an attachment saved to Drive matches in size and md5
       "GM7", // an attachment too large to return is described with its size
