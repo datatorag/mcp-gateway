@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Receipt = {
   file?: { id?: string | null; name?: string | null; size?: number | null };
@@ -39,8 +40,7 @@ export const dr6DriveCrossAccount: TestCase = {
     const file_id = receipt.file?.id;
     if (typeof file_id !== "string") throw new Error("the receipt names no file id, so the copy cannot be checked or removed");
     ctx.defer("trash the copy in the reader's Drive", async () => {
-      const res = await ctx.call("gws-mcp__drive_trash_file", { file_id }, { as: "reader" });
-      if (res.isError) ctx.evidence("RESIDUE: the copy in the reader's Drive could not be trashed");
+      cleanupOk(ctx, "gws-mcp__drive_trash_file", await ctx.call("gws-mcp__drive_trash_file", { file_id }, { as: "reader" }));
     });
     const sent = receipt.sent?.bytes;
     ctx.evidence(`${sent} bytes sent, Drive reports ${receipt.file?.size}; checksum_match ${String(receipt.checksum_match)}`);

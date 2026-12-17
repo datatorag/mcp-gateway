@@ -25,7 +25,7 @@ const parts = (): ContextParts => ({
   http: vi.fn().mockResolvedValue(new Response("ok")),
   fixture: vi.fn().mockReturnValue("fixture-id"),
   address: vi.fn().mockReturnValue("role@example.test"),
-  trashOwnMessage: vi.fn().mockResolvedValue(true),
+  trashOwnMessage: vi.fn().mockResolvedValue("trashed"),
   from: vi.fn().mockReturnValue({}),
   share: vi.fn(),
   gateway: {

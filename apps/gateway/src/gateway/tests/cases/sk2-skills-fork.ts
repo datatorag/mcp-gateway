@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, firstArray, resultJson, resultText } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Hit = { slug?: string; title?: string; layer?: string };
 type Written = { slug?: string; layer?: string; forked?: boolean; forkedFrom?: unknown };
@@ -85,6 +86,7 @@ export const sk2SkillsFork: TestCase = {
     ctx.defer("delete the forked copy", async () => {
       if (deleted) return;
       const gone = await ctx.call("skills_delete", { slug });
+      cleanupOk(ctx, "skills_delete", gone);
       if (/^No skill of yours named/.test(resultText(gone).trim())) {
         ctx.evidence("RESIDUE: the forked copy was already gone at cleanup, so the published skill's state is unverified");
       }

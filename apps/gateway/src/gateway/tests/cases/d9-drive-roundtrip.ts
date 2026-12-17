@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, firstArray, resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * D9 (smoke row D9): the Drive WRITE path, which had never been
@@ -43,7 +44,7 @@ export const d9DriveRoundTrip: TestCase = {
     let deleted = false;
     ctx.defer("delete the copied file", async () => {
       if (deleted) return;
-      await ctx.call("gws-mcp__docs_delete", { document_id: fileId }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__docs_delete", await ctx.call("gws-mcp__docs_delete", { document_id: fileId }, { as: "sender" }));
     });
 
     expectOk("drive_rename_file", await ctx.call("gws-mcp__drive_rename_file", { file_id: fileId, name: renamed }, { as: "sender" }));

@@ -122,8 +122,19 @@ export async function runOneCase(
   const evidence: string[] = [];
   const undos: { label: string; undo: () => Promise<void> }[] = [];
 
+  const parts = opts.makeParts(testCase.id);
   const ctx: CaseContext = {
-    ...opts.makeParts(testCase.id),
+    ...parts,
+    /* The note for a message there was nothing to trash, written here so no
+     * caller has to remember it. A failed trash throws, and the undo that
+     * called it is recorded as leaked like any other. */
+    trashOwnMessage: async (messageId, trashOpts) => {
+      const outcome = await parts.trashOwnMessage(messageId, trashOpts);
+      if (outcome !== "trashed") {
+        evidence.push(`cleanup: the message was ${outcome === "already_gone" ? "already gone" : "already in Trash"}`);
+      }
+      return outcome;
+    },
     runId: opts.runId,
     stamp: stampFor(opts.runId, testCase.id),
     defer: (label, undo) => {

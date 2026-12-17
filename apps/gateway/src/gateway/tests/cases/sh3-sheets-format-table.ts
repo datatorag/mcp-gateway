@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * SH3 (Sheets scenario): formatting a table freezes the header and leaves
@@ -43,7 +44,7 @@ export const sh3SheetsFormatTable: TestCase = {
 
     expectOk("sheets_update", await ctx.call("gws-mcp__sheets_update", { spreadsheet_id, range, values }, { as: "sender" }));
     ctx.defer("clear the formatted range", async () => {
-      await ctx.call("gws-mcp__sheets_clear", { spreadsheet_id, range }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__sheets_clear", await ctx.call("gws-mcp__sheets_clear", { spreadsheet_id, range }, { as: "sender" }));
     });
 
     /** Frozen rows on the first tab, straight from the API. */

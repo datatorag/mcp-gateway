@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Worklogs = {
   total?: number;
@@ -39,8 +40,7 @@ export const jr11JiraWorklogs: TestCase = {
     ).key;
     if (!issue_key) throw new Error("jira_create_issue answered without a key, so there is nothing to log time on");
     ctx.defer("delete the created issue", async () => {
-      const gone = await ctx.call("atlassian-mcp__jira_delete_issue", { issue_key }, { as: "atlassian" });
-      if (gone.isError) ctx.evidence("RESIDUE: the created issue could not be deleted and is still on the board");
+      cleanupOk(ctx, "atlassian-mcp__jira_delete_issue", await ctx.call("atlassian-mcp__jira_delete_issue", { issue_key }, { as: "atlassian" }));
     });
 
     const read = async () =>

@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { firstArray, resultJson } from "../result-json";
+import { cleanupAll, cleanupOk } from "../cleanup";
 
 /**
  * DR4 (Drive scenario): a file moved with `drive_move_file` is in the new
@@ -48,9 +49,9 @@ export const dr4DriveMoveTrash: TestCase = {
     // ever came back. Drive's search includes trashed files unless told not
     // to, which is what lets this find the copy after it is trashed.
     ctx.defer("delete the file and the folder this step made", async () => {
-      for (const id of await mine()) {
-        await ctx.call("gws-mcp__docs_delete", { document_id: id }, { as: "sender" }).catch(() => {});
-      }
+      await cleanupAll(await mine(), async (id) => {
+        cleanupOk(ctx, "gws-mcp__docs_delete", await ctx.call("gws-mcp__docs_delete", { document_id: id }, { as: "sender" }));
+      });
     });
 
     const listed = async (folder: string): Promise<string[]> => {

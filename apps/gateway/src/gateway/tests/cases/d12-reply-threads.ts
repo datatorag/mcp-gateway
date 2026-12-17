@@ -1,6 +1,7 @@
 import type { TestCase } from "../types";
 import { expectOk, firstArray, resultJson } from "../result-json";
 import { deliveredFromSearch, arrivalQuery, searchHits } from "../mail-parts";
+import { cleanupAll } from "../cleanup";
 
 /**
  * D12 (smoke row D12): a reply lands in the SAME THREAD.
@@ -77,13 +78,10 @@ export const d12ReplyThreads: TestCase = {
         ctx.evidence("RESIDUE: the sweep could not read its own search, so any reply this run sent is still in both mailboxes");
         throw new Error("gmail_search answered without a list anywhere in it, so the reply sweep could not run");
       }
-      const hits = listed as { id?: string }[];
-      for (const hit of hits) {
-        if (!hit.id) continue;
-        if (!(await ctx.trashOwnMessage(hit.id, { as: "sender" }))) {
-          ctx.evidence("RESIDUE: a reply could not be trashed");
-        }
-      }
+      // Every reply is tried, whatever an earlier trash answered.
+      await cleanupAll(listed as { id?: string }[], async (hit) => {
+        if (hit.id) await ctx.trashOwnMessage(hit.id, { as: "sender" });
+      });
     });
 
     const reply = await ctx.until(

@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { firstArray, resultJson } from "../result-json";
+import { cleanupAll, cleanupOk } from "../cleanup";
 
 /**
  * DR1 (Drive scenario): a folder is created INSIDE the fixture folder, and
@@ -52,9 +53,9 @@ export const dr1DriveFolder: TestCase = {
         { as: "sender" }
       );
       const rows = (firstArray(resultJson("drive_search", res)) ?? []) as { id?: string }[];
-      for (const row of rows) {
-        if (row.id) await ctx.call("gws-mcp__docs_delete", { document_id: row.id }, { as: "sender" });
-      }
+      await cleanupAll(rows, async (row) => {
+        if (row.id) cleanupOk(ctx, "gws-mcp__docs_delete", await ctx.call("gws-mcp__docs_delete", { document_id: row.id }, { as: "sender" }));
+      });
     });
 
     const created = await ctx.call(

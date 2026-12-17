@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson, resultText } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * E1 (smoke row E1): creating a label answers with the label's ID.
@@ -30,7 +31,7 @@ export const e1GmailLabel: TestCase = {
     let deleted = false;
     ctx.defer("delete the created label", async () => {
       if (deleted) return;
-      await ctx.call("gws-mcp__gmail_delete_label", { label_id: labelId }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__gmail_delete_label", await ctx.call("gws-mcp__gmail_delete_label", { label_id: labelId }, { as: "sender" }));
     });
 
     expectOk("gmail_delete_label", await ctx.call("gws-mcp__gmail_delete_label", { label_id: labelId }, { as: "sender" }));

@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson, resultText } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Coverage = { complete?: boolean; tabs?: { not_returned?: string[] }; next?: Record<string, unknown> };
 type Read = { text?: unknown; tabs?: Array<{ id?: string; text?: string }>; coverage?: Coverage };
@@ -38,8 +39,7 @@ export const dc4DocsBudget: TestCase = {
     const documentId = resultJson<{ documentId?: string }>("docs_create", created).documentId;
     if (!documentId) throw new Error("docs_create returned no document id, so nothing can be cleaned up");
     ctx.defer("delete the budget doc", async () => {
-      const res = await ctx.call("gws-mcp__docs_delete", { document_id: documentId }, { as: "sender" });
-      if (res.isError) ctx.evidence("RESIDUE: the budget doc could not be deleted");
+      cleanupOk(ctx, "gws-mcp__docs_delete", await ctx.call("gws-mcp__docs_delete", { document_id: documentId }, { as: "sender" }));
     });
 
     const written = await ctx.call(

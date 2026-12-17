@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * D7 (smoke row D7): a tab created on the fixture gets a REAL id,
@@ -32,7 +33,7 @@ export const d7SheetsTab: TestCase = {
       { as: "sender" }
     );
     ctx.defer("delete the created tab", async () => {
-      await ctx.call("gws-mcp__sheets_delete_tab", { spreadsheet_id, title }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__sheets_delete_tab", await ctx.call("gws-mcp__sheets_delete_tab", { spreadsheet_id, title }, { as: "sender" }));
     });
 
     const body = resultJson<{ sheetId?: unknown; properties?: { sheetId?: unknown } }>(

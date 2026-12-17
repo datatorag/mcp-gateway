@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson, resultText } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Coverage = { complete?: boolean; skipped?: Record<string, number> };
 type StructuralElement = { startIndex?: number; table?: { tableRows?: Array<{ tableCells?: Array<{ content?: Array<{ startIndex?: number }> }> }> } };
@@ -37,8 +38,7 @@ export const dc1DocsCoverage: TestCase = {
     const documentId = resultJson<{ documentId?: string }>("docs_create", created).documentId;
     if (!documentId) throw new Error("docs_create returned no document id, so nothing can be cleaned up");
     ctx.defer("delete the coverage doc", async () => {
-      const res = await ctx.call("gws-mcp__docs_delete", { document_id: documentId }, { as: "sender" });
-      if (res.isError) ctx.evidence("RESIDUE: the coverage doc could not be deleted");
+      cleanupOk(ctx, "gws-mcp__docs_delete", await ctx.call("gws-mcp__docs_delete", { document_id: documentId }, { as: "sender" }));
     });
 
     // A new doc's body starts at index 1, so the linked words start at

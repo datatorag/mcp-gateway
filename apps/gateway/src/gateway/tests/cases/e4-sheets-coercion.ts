@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * E4 (smoke row E4): what the default write mode does to a leading zero
@@ -56,7 +57,7 @@ export const e4SheetsCoercion: TestCase = {
       const written = body.updates?.updatedRange ?? body.updatedRange;
       if (written) {
         ctx.defer(`clear the appended row ${marker}`, async () => {
-          await ctx.call("gws-mcp__sheets_clear", { spreadsheet_id, range: written }, { as: "sender" });
+          cleanupOk(ctx, "gws-mcp__sheets_clear", await ctx.call("gws-mcp__sheets_clear", { spreadsheet_id, range: written }, { as: "sender" }));
         });
       }
       const read = await ctx.call("gws-mcp__sheets_read", { spreadsheet_id, range: tab }, { as: "sender" });

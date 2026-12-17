@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Person = { resourceName?: string; names?: { givenName?: string; familyName?: string }[] };
 
@@ -55,8 +56,7 @@ export const co1ContactsLifecycle: TestCase = {
     let deleted = false;
     ctx.defer("delete the created contact", async () => {
       if (deleted) return;
-      const gone = await ctx.call("gws-mcp__contacts_delete", { resource_name }, { as: "sender" });
-      if (gone.isError) ctx.evidence("RESIDUE: the created contact could not be deleted and is still in the address book");
+      cleanupOk(ctx, "gws-mcp__contacts_delete", await ctx.call("gws-mcp__contacts_delete", { resource_name }, { as: "sender" }));
     });
 
     const familyOf = (p: Person) => p.names?.[0]?.familyName ?? "";

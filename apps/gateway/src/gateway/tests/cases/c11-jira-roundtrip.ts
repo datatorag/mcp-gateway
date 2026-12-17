@@ -1,6 +1,7 @@
 import type { TestCase } from "../types";
 import { jiraProjectKey } from "../jira-project";
 import { expectOk, firstArray, resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * C11 (smoke row C11): the most destructive verb in the connector
@@ -83,11 +84,8 @@ export const c11JiraRoundTrip: TestCase = {
     let deleted = false;
     ctx.defer("delete the throwaway issue", async () => {
       if (deleted) return;
-      const res = await ctx.call("atlassian-mcp__jira_delete_issue", { issue_key: key }, { as: "atlassian" });
-      if (res.isError) {
-        // Named, because nothing else can remove it: this one needs hands.
-        throw new Error(`the throwaway issue ${key} could NOT be deleted and must be removed in the Jira UI`);
-      }
+      // Named, because nothing else can remove it: this one needs hands.
+      cleanupOk(ctx, "atlassian-mcp__jira_delete_issue", await ctx.call("atlassian-mcp__jira_delete_issue", { issue_key: key }, { as: "atlassian" }), "it must be removed in the Jira UI");
     });
 
     expectOk("jira_delete_issue", await ctx.call("atlassian-mcp__jira_delete_issue", { issue_key: key }, { as: "atlassian" }));

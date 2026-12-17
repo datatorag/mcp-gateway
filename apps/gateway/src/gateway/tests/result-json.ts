@@ -95,7 +95,7 @@ export function firstBlockJson<T = Record<string, unknown>>(what: string, result
 }
 
 /** Long enough to diagnose, short enough that evidence stays readable. */
-function clip(text: string): string {
+export function clip(text: string): string {
   return text.length > 300 ? `${text.slice(0, 300)}...` : text;
 }
 

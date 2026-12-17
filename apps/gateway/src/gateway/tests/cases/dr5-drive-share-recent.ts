@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { firstArray, resultJson } from "../result-json";
+import { cleanupAll, cleanupOk } from "../cleanup";
 
 type Permission = { id?: string; type?: string; role?: string; email?: string };
 type Shared = { file_id?: string; notified?: boolean; permissions?: Permission[] };
@@ -53,9 +54,9 @@ export const dr5DriveShareRecent: TestCase = {
         { query: `name contains '${ctx.stamp}' and name contains 'DR5'`, page_size: 20 },
         { as: "sender" }
       );
-      for (const row of (firstArray(resultJson("drive_search", res)) ?? []) as { id?: string }[]) {
-        if (row.id) await ctx.call("gws-mcp__docs_delete", { document_id: row.id }, { as: "sender" }).catch(() => {});
-      }
+      await cleanupAll((firstArray(resultJson("drive_search", res)) ?? []) as { id?: string }[], async (row) => {
+        if (row.id) cleanupOk(ctx, "gws-mcp__docs_delete", await ctx.call("gws-mcp__docs_delete", { document_id: row.id }, { as: "sender" }));
+      });
     });
 
     const folder_id = resultJson<{ id?: string }>(

@@ -1,6 +1,7 @@
 import type { TestCase } from "../types";
 import { jiraProjectKey } from "../jira-project";
 import { resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Attachment = { partId?: string; filename?: string; mimeType?: string; size?: number };
 type Receipt = {
@@ -93,11 +94,7 @@ export const jr10JiraAttachEmailAttachment: TestCase = {
     let deleted = false;
     ctx.defer("delete the throwaway issue and its attachment", async () => {
       if (deleted) return;
-      const res = await ctx.call("atlassian-mcp__jira_delete_issue", { issue_key }, { as: "atlassian" });
-      if (res.isError) {
-        ctx.evidence("RESIDUE: the throwaway issue could not be deleted, and it may carry a copy of a file");
-        throw new Error("the throwaway issue could NOT be deleted and must be removed in the Jira UI");
-      }
+      cleanupOk(ctx, "atlassian-mcp__jira_delete_issue", await ctx.call("atlassian-mcp__jira_delete_issue", { issue_key }, { as: "atlassian" }), "it may carry a copy of a file, and it must be removed in the Jira UI");
     });
 
     /* The reference names the reader's mailbox, as in JR8: the call runs as

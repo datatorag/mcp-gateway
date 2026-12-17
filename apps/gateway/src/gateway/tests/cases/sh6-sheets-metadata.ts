@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson, resultText } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Tab = { title?: string; sheetId?: number; rows?: number; columns?: number; frozenRows?: number };
 
@@ -32,7 +33,7 @@ export const sh6SheetsMetadata: TestCase = {
     const marker = `sh6-${ctx.stamp}`;
     const range = `${firstTab}!D1:D1`;
     ctx.defer("clear the marker cell", async () => {
-      await ctx.call("gws-mcp__sheets_clear", { spreadsheet_id, range }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__sheets_clear", await ctx.call("gws-mcp__sheets_clear", { spreadsheet_id, range }, { as: "sender" }));
     });
     expectOk("sheets_update", await ctx.call("gws-mcp__sheets_update", { spreadsheet_id, range, values: [[marker]] }, { as: "sender" }));
 

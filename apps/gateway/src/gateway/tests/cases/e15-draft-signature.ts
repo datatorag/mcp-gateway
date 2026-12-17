@@ -1,6 +1,7 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson, resultText } from "../result-json";
 import { countSignatureBlocks, deliveredFromSearch, partText, type MailPart, arrivalQuery } from "../mail-parts";
+import { cleanupOk } from "../cleanup";
 
 /**
  * E15 (smoke row E15): a draft is signed WHEN WRITTEN, and sending
@@ -65,7 +66,7 @@ export const e15DraftSignature: TestCase = {
     let signedSent = false;
     ctx.defer("delete the signed draft if it was never sent", async () => {
       if (signedSent) return;
-      await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: signedDraft }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__gmail_delete_draft", await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: signedDraft }, { as: "sender" }));
     });
 
     if (!/appl/i.test(resultText(created))) {
@@ -99,7 +100,7 @@ export const e15DraftSignature: TestCase = {
     let unsignedSent = false;
     ctx.defer("delete the unsigned draft if it was never sent", async () => {
       if (unsignedSent) return;
-      await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: unsignedDraft }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__gmail_delete_draft", await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: unsignedDraft }, { as: "sender" }));
     });
     const unsignedBlocks = countSignatureBlocks(await draftHtml(unsignedDraft));
     ctx.evidence(`unsigned draft: ${unsignedBlocks} signature block(s)`);
@@ -126,9 +127,7 @@ export const e15DraftSignature: TestCase = {
       );
       seen.add(id);
       ctx.defer(`trash the ${label} message`, async () => {
-        if (!(await ctx.trashOwnMessage(id, { as: "reader" }))) {
-          ctx.evidence("RESIDUE: a received message could not be trashed");
-        }
+        await ctx.trashOwnMessage(id, { as: "reader" });
       });
       const full = resultJson<{ payload?: MailPart }>(
         "gws_run",

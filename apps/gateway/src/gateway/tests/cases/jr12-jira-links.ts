@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Link = { id?: string; type?: string; relation?: string; issue?: { key?: string } };
 type LinkType = { name?: string; inward?: string; outward?: string };
@@ -45,8 +46,7 @@ export const jr12JiraLinks: TestCase = {
       if (!key) throw new Error(`jira_create_issue answered without a key for issue ${label}`);
       keys.push(key);
       ctx.defer(`delete issue ${label}`, async () => {
-        const gone = await ctx.call("atlassian-mcp__jira_delete_issue", { issue_key: key }, { as: "atlassian" });
-        if (gone.isError) ctx.evidence(`RESIDUE: issue ${label} could not be deleted and is still on the board`);
+        cleanupOk(ctx, "atlassian-mcp__jira_delete_issue", await ctx.call("atlassian-mcp__jira_delete_issue", { issue_key: key }, { as: "atlassian" }));
       });
     }
     const [a, b] = keys;

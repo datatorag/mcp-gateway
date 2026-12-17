@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { firstArray, resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Task = { id?: string; title?: string; status?: string };
 
@@ -59,13 +60,12 @@ export const tk1TasksLifecycle: TestCase = {
 
     /* GUARDED, because the body deletes this task itself on the happy path.
      * Without the flag the cleanup re-deletes an already-deleted task, and
-     * an error on that second call would print RESIDUE on a run that left
+     * an error on that second call would mark a run leaked that left
      * nothing behind. D9 carries the same guard for the same reason. */
     let deleted = false;
     ctx.defer("delete the created task", async () => {
       if (deleted) return;
-      const gone = await ctx.call("gws-mcp__tasks_delete", { tasklist_id, task_id }, { as: "sender" });
-      if (gone.isError) ctx.evidence("RESIDUE: the created task could not be deleted and is still in the list");
+      cleanupOk(ctx, "gws-mcp__tasks_delete", await ctx.call("gws-mcp__tasks_delete", { tasklist_id, task_id }, { as: "sender" }));
     });
 
     /** Our task as the LIST reports it, or undefined. */

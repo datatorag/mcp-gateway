@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { firstArray, resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Comment = { id?: string; type?: string; body?: string | null };
 
@@ -61,8 +62,7 @@ export const cf2ConfluenceComments: TestCase = {
     const page_id = created.id;
     if (!page_id) throw new Error("confluence_create_page answered without an id, so there is nothing to comment on");
     ctx.defer("delete the created page", async () => {
-      const gone = await ctx.call("atlassian-mcp__confluence_delete_page", { page_id }, { as: "atlassian" });
-      if (gone.isError) ctx.evidence("RESIDUE: the commented page could not be deleted and is still in the space");
+      cleanupOk(ctx, "atlassian-mcp__confluence_delete_page", await ctx.call("atlassian-mcp__confluence_delete_page", { page_id }, { as: "atlassian" }));
     });
 
     /* NO `?? []`. An unreadable listing would have become an empty one, so

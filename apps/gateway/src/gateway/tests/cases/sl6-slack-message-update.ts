@@ -1,6 +1,7 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
 import { messageAt, slackLabel, type SlackHistory } from "../slack-shape";
+import { cleanupOk } from "../cleanup";
 
 /**
  * SL6 (Slack scenario): SL4's message is edited, read back, and restored to
@@ -35,12 +36,11 @@ export const sl6SlackMessageUpdate: TestCase = {
     let restored = false;
     ctx.defer("restore the message's text", async () => {
       if (restored) return;
-      const back = await ctx.call(
+      cleanupOk(ctx, "slack-mcp__slack_message_update", await ctx.call(
         "slack-mcp__slack_message_update",
         { channel, ts, text: original, expected_channel_name: channelName },
         { as: "slack" }
-      );
-      if (back.isError) ctx.evidence("RESIDUE: the message could not be restored; it is labelled with the run stamp");
+      ), "it is labelled with the run stamp");
     });
 
     resultJson(

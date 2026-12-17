@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Guest = { email?: string; optional?: boolean; responseStatus?: string };
 type RawEvent = { id?: string; attendees?: Guest[] };
@@ -53,7 +54,7 @@ export const ca8CalendarAddAttendees: TestCase = {
     const event_id = created.id;
     if (!event_id) throw new Error("calendar_create_event returned no id, so there is no guest list to change");
     ctx.defer("delete the event", async () => {
-      await ctx.call("gws-mcp__calendar_delete_event", { event_id, send_updates: "none" }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__calendar_delete_event", await ctx.call("gws-mcp__calendar_delete_event", { event_id, send_updates: "none" }, { as: "sender" }));
     });
 
     const get = { service: "calendar", resource: "events", method: "get", params: { calendarId: "primary", eventId: event_id } };

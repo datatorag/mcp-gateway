@@ -2,6 +2,7 @@ import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
 import { contentFile } from "../content-file";
 import { assertTrashed, createdId, notionLabel, type NotionPage } from "../notion-artifacts";
+import { cleanupOk } from "../cleanup";
 
 type Receipt = {
   block?: { id?: string | null; type?: string | null };
@@ -48,8 +49,7 @@ export const nt16NotionAttachFile: TestCase = {
     let trashed = false;
     ctx.defer("trash the page and the file on it", async () => {
       if (trashed) return;
-      const gone = await ctx.call("notion-mcp__notion_update_page", { page_id, in_trash: true }, { as: "notion" });
-      if (gone.isError) ctx.evidence("RESIDUE: the page with the file could not be trashed; it is labelled with the run stamp");
+      cleanupOk(ctx, "notion-mcp__notion_update_page", await ctx.call("notion-mcp__notion_update_page", { page_id, in_trash: true }, { as: "notion" }), "it is labelled with the run stamp");
     });
 
     const file = contentFile();

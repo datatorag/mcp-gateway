@@ -2,6 +2,7 @@ import type { TestCase } from "../types";
 import { resultJson, resultText } from "../result-json";
 import { pdfFile } from "../content-file";
 import { meteringOf } from "../metering";
+import { cleanupOk } from "../cleanup";
 
 type Upload = { file?: { id?: string | null } };
 
@@ -43,8 +44,7 @@ export const dr9PdfUnreadable: TestCase = {
     const file_id = receipt.file?.id;
     if (typeof file_id !== "string") throw new Error("drive_upload_file answered no file id for the PDF");
     ctx.defer("trash the PDF", async () => {
-      const res = await ctx.call("gws-mcp__drive_trash_file", { file_id }, { as: "sender" });
-      if (res.isError) ctx.evidence("RESIDUE: the PDF could not be trashed");
+      cleanupOk(ctx, "gws-mcp__drive_trash_file", await ctx.call("gws-mcp__drive_trash_file", { file_id }, { as: "sender" }));
     });
 
     const read = await ctx.call("gws-mcp__drive_read_file", { file_id }, { as: "sender" });

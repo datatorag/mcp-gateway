@@ -9,6 +9,7 @@ import {
   notionLabel,
   type NotionPage,
 } from "../notion-artifacts";
+import { cleanupOk } from "../cleanup";
 
 /**
  * NT8 (Notion scenario): the fixture page is duplicated under itself, the
@@ -54,8 +55,7 @@ export const nt8NotionDuplicate: TestCase = {
     let trashed = false;
     ctx.defer("trash the copy", async () => {
       if (trashed) return;
-      const gone = await ctx.call("notion-mcp__notion_update_page", { page_id: copyId, in_trash: true }, { as: "notion" });
-      if (gone.isError) ctx.evidence("RESIDUE: the copy could not be trashed; it is labelled with the run stamp");
+      cleanupOk(ctx, "notion-mcp__notion_update_page", await ctx.call("notion-mcp__notion_update_page", { page_id: copyId, in_trash: true }, { as: "notion" }), "it is labelled with the run stamp");
     });
     if (sameNotionId(copyId, fixturePage)) throw new Error("the duplicate answered with the fixture page's own id");
     if (!Array.isArray(copy.properties_not_copied)) throw new Error("properties_not_copied is not a list");
