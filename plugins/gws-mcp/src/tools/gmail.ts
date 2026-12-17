@@ -216,7 +216,7 @@ export const gmailTools: ToolDef[] = [
   {
     name: "gmail_send",
     description:
-      "Sends a new email from Gmail to the given recipients, exactly to, cc, and bcc. Takes a plain-text body, an HTML html_body, or both; HTML is sent as multipart/alternative with a plain-text fallback. With thread_id the message is sent into that thread, and carries In-Reply-To and References from the thread's newest message that is not a forward and that every recipient (to, cc, and bcc) received, by its From, To, or Cc; the recipients' mail threads it too when its subject matches that message's (a Re: or Fwd: prefix aside). A forward is read from its Subject (Fwd: or Fw:) or Gmail's forwarded marker at the start of its body, and is passed over because it starts a new conversation for its recipients. The response then carries thread_id and threaded_for_recipients, which is false, with a threading_note saying why, when no one message reached every recipient, the thread holds only forwards, that message has no Message-ID, or the subject differs; the message is still in the thread for the sender." +
+      "Sends a new email from Gmail to the given recipients, exactly to, cc, and bcc. Takes a plain-text body, an HTML html_body, or both; HTML is sent as multipart/alternative with a plain-text fallback. With thread_id the message is sent into that thread, and carries In-Reply-To and References from the thread's newest message that is not a forward, was not addressed by its sender to themselves, and that every recipient (to, cc, and bcc) received, by its From, To, or Cc. A forward is read from its Subject (Fwd: or Fw:) or Gmail's forwarded marker at the start of its body, and is passed over because it starts a new conversation for its recipients. A message whose From address is among its own To or Cc is passed over because its sender's mailbox holds it twice, the sent copy and the delivered one, which can sit in two conversations. The response then carries thread_id and threaded_for_recipients. threaded_for_recipients true means the message replies to one that every named recipient has, once, in one conversation, with a matching subject (a Re: or Fwd: prefix aside), so their mail normally groups it there; it is not a promise about how Gmail groups it. It is false, with a threading_note saying why, when no such message reached every recipient, the thread holds only forwards and messages their senders addressed to themselves, that message has no Message-ID, or the subject differs; the message is still in the thread for the sender." +
       SIGNATURE_NOTE,
     inputSchema: {
       type: "object",
@@ -225,7 +225,7 @@ export const gmailTools: ToolDef[] = [
         thread_id: {
           type: "string",
           description:
-            "A Gmail thread ID, as threadId in a gmail_search, gmail_list, gmail_read, or gmail_read_thread answer. The message is sent into that thread, threaded on its newest message that is not a forward and that every recipient received; when there is none, threaded_for_recipients is false with the reason in threading_note. The recipients are still to, cc, and bcc. An empty string is read as no thread.",
+            "A Gmail thread ID, as threadId in a gmail_search, gmail_list, gmail_read, or gmail_read_thread answer. The message is sent into that thread, threaded on its newest message that is not a forward, was not addressed by its sender to themselves, and that every recipient received. threaded_for_recipients true means every named recipient has that message once, in one conversation, where their mail normally groups the new one; it is not a promise about how Gmail groups it. When there is no such message, threaded_for_recipients is false with the reason in threading_note. The recipients are still to, cc, and bcc. An empty string is read as no thread.",
         },
         ...attachmentsField,
         ...signatureField,
@@ -1085,25 +1085,44 @@ function isForward(message: GmailMessage): boolean {
   return /^\s*fwd?\s*:/i.test(getHeader(message, "Subject") ?? "") || (message.snippet ?? "").includes(FORWARD_MARKER);
 }
 
-/** The bare addresses a message was from or to, compared as addressKey does. */
+/** The bare addresses in one header, compared as addressKey does. */
+function addressKeys(message: GmailMessage, ...names: string[]): Set<string> {
+  return new Set(names.flatMap((name) => parseAddressList(getHeader(message, name))).map((m) => addressKey(m.address)));
+}
+
+/** The bare addresses a message was from or to. */
 function participants(message: GmailMessage): Set<string> {
-  const headers = ["From", "To", "Cc"].map((name) => getHeader(message, name));
-  return new Set(headers.flatMap((h) => parseAddressList(h)).map((m) => addressKey(m.address)));
+  return addressKeys(message, "From", "To", "Cc");
+}
+
+/** A message whose sender is among its own To or Cc. Its Message-ID is held
+ * twice in that sender's mailbox, the sent copy and the delivered one, and
+ * Gmail can group the two in different conversations, so a reply threaded on
+ * it may land in either for them. Bcc is not visible on every copy and is not
+ * read. */
+function selfAddressed(message: GmailMessage): boolean {
+  const own = addressKeys(message, "To", "Cc");
+  return [...addressKeys(message, "From")].some((from) => own.has(from));
 }
 
 const SENDER_ONLY = "recipients' mail shows a new conversation; the message is in the thread for the sender";
+const SELF_ADDRESSED_NOTE =
+  "a message its sender addressed to themselves is held twice in that mailbox, the sent copy and the delivered one, which can sit in two conversations";
 
 /** What a new message needs to join a thread: the thread id, so it sits in
  * the conversation for the sender, and In-Reply-To and References from a
- * message the recipients have, so their mail threads it too. That message is
- * the newest one that is not a forward and that every named recipient (to,
- * cc, and bcc) was on, by its From, To, or Cc. When there is none, the
- * message still goes into the sender's thread and threaded_for_recipients is
- * false with the reason: In-Reply-To then names the newest message that is
- * not a forward, which threads it for whoever did receive that one, and with
- * only forwards in the thread it carries no In-Reply-To at all. Recipients'
- * mail also matches the subject, so a different one is reported, not
- * refused. */
+ * message the recipients have, so their mail normally groups it there too.
+ * That message is the newest one that is neither a forward nor addressed by
+ * its sender to themselves, and that every named recipient (to, cc, and bcc)
+ * was on, by its From, To, or Cc. threaded_for_recipients true says only
+ * that: the message replies to one every recipient holds once, in one
+ * conversation. It is never a promise about how Gmail groups it. When there
+ * is no such message, the message still goes into the sender's thread and
+ * threaded_for_recipients is false with the reason: In-Reply-To then names
+ * the newest message that is a candidate, which threads it for whoever did
+ * receive that one, and with no candidate at all it carries no In-Reply-To.
+ * Recipients' mail also matches the subject, so a different one is reported,
+ * not refused. */
 async function threadJoin(client: GwsClient, threadId: string, args: Record<string, unknown>): Promise<ThreadJoin> {
   const result = await client.api("gmail", "users.threads", "get", {
     params: { userId: "me", id: threadId, format: "metadata", metadataHeaders: THREAD_JOIN_HEADERS },
@@ -1116,15 +1135,18 @@ async function threadJoin(client: GwsClient, threadId: string, args: Record<stri
   // Newest first by received time; of two received together, the later listed first.
   const candidates = messages
     .map((message, index) => ({ message, index }))
-    .filter(({ message }) => !isForward(message))
+    .filter(({ message }) => !isForward(message) && !selfAddressed(message))
     .sort((a, b) => Number(b.message.internalDate ?? 0) - Number(a.message.internalDate ?? 0) || b.index - a.index)
     .map(({ message }) => message);
   if (candidates.length === 0) {
+    const forwardsOnly = messages.every(isForward);
     return {
       threadId,
       headers: [],
       threadedForRecipients: false,
-      note: `The thread holds only forwarded messages, and a forward starts a new conversation for its recipients, so ${SENDER_ONLY}.`,
+      note: forwardsOnly
+        ? `The thread holds only forwarded messages, and a forward starts a new conversation for its recipients, so ${SENDER_ONLY}.`
+        : `Every message in the thread is a forward or one its sender addressed to themselves; a forward starts a new conversation for its recipients, and ${SELF_ADDRESSED_NOTE}, so ${SENDER_ONLY}.`,
     };
   }
   const recipients = [
@@ -1139,9 +1161,14 @@ async function threadJoin(client: GwsClient, threadId: string, args: Record<stri
     const never = recipients.filter((r) => !onEach.some((on) => on.has(r)));
     return notSent(
       never.length > 0
-        ? `${never.join(", ")} ${never.length === 1 ? "was" : "were"} never on this thread (in the From, To, or Cc of a message that is not a forward), so ${SENDER_ONLY}.`
+        ? `${never.join(", ")} ${never.length === 1 ? "was" : "were"} never on this thread (in the From, To, or Cc of a message that is neither a forward nor addressed by its sender to themselves), so ${SENDER_ONLY}.`
         : `No one message in the thread reached every recipient, so ${SENDER_ONLY}.`
     );
+  }
+  // The guard behind the filter: a message its sender addressed to themselves
+  // is never answered as threaded, whatever chose it.
+  if (selfAddressed(chosen)) {
+    return notSent(`The message it threads on was addressed by its sender to themselves, and ${SELF_ADDRESSED_NOTE}, so ${SENDER_ONLY}.`);
   }
   if (headers.length === 0) {
     return notSent(`The newest message every recipient received carries no Message-ID, so ${SENDER_ONLY}.`);
