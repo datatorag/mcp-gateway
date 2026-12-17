@@ -1,5 +1,5 @@
 import type { AccountRole, CaseContext, ToolResult } from "./types";
-import { resultJson } from "./result-json";
+import { expectOk, resultJson } from "./result-json";
 import { arrivalQuery, deliveredFromSearch, searchHits } from "./mail-parts";
 
 /**
@@ -60,7 +60,10 @@ export function deliveredWithToken(
   return ctx.until(
     what,
     async () => {
-      for (const id of deliveredFromSearch(await io[as].search(arrivalQuery(`"${runStamp}" ${token}`)))) {
+      // An error from the search fails the step in its own words, rather than
+      // reading as "nothing arrived yet" until the poll times out.
+      const found = expectOk("gmail_search", await io[as].search(arrivalQuery(`"${runStamp}" ${token}`)));
+      for (const id of deliveredFromSearch(found)) {
         const read = await readText(io, id, as);
         if (typeof read.body === "string" && read.body.includes(token)) return id;
       }

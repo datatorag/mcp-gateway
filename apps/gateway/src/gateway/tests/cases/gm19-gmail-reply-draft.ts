@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson } from "../result-json";
+import { expectOk, resultJson } from "../result-json";
 import type { ReadMessage } from "../mail-arrival";
 
 type Draft = { id?: string; message?: { id?: string; threadId?: string }; to?: string; in_reply_to?: string };
@@ -56,7 +56,7 @@ export const gm19GmailReplyDraft: TestCase = {
     if (read.threadId !== thread) throw new Error("the reply draft is not in the original's thread");
     if (!(read.body ?? "").includes(from.token)) throw new Error("the reply draft does not quote the original");
 
-    await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: draftId }, { as: "sender" });
+    expectOk("gmail_delete_draft", await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: draftId }, { as: "sender" }));
     deleted = true;
   },
 };
