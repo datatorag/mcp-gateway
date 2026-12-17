@@ -1,4 +1,5 @@
 import type { TestCase } from "../types";
+import { cleanupOk } from "../cleanup";
 import { expectOk, resultJson } from "../result-json";
 import type { ReadMessage } from "../mail-arrival";
 
@@ -40,7 +41,7 @@ export const gm19GmailReplyDraft: TestCase = {
     if (!draftId) throw new Error("gmail_create_draft returned no id, so the draft cannot be deleted");
     let deleted = false;
     ctx.defer("delete the reply draft", async () => {
-      if (!deleted) await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: draftId }, { as: "sender" });
+      if (!deleted) cleanupOk(ctx, "gws-mcp__gmail_delete_draft", await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: draftId }, { as: "sender" }));
     });
 
     ctx.evidence(`the answer: to is the reader ${draft.to?.toLowerCase() === reader.toLowerCase()}, in_reply_to is D10's message ${draft.in_reply_to === from.sentId}`);

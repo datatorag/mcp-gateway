@@ -1,4 +1,5 @@
 import type { AccountRole, CaseContext, ToolResult } from "./types";
+import { cleanupAll } from "./cleanup";
 import { expectOk, resultJson } from "./result-json";
 import { arrivalQuery, deliveredFromSearch, searchHits } from "./mail-parts";
 
@@ -41,10 +42,10 @@ export function deferSweep(ctx: CaseContext, io: MailCalls, runStamp: string, to
       ctx.evidence(`RESIDUE: the sweep in the ${as} mailbox could not read its own search`);
       throw new Error("gmail_search answered without a list anywhere in it, so the sweep could not run");
     }
-    for (const hit of listed as { id?: string }[]) {
-      if (!hit.id) continue;
-      if (!(await ctx.trashOwnMessage(hit.id, { as }))) ctx.evidence(`RESIDUE: a message in the ${as} mailbox could not be trashed`);
-    }
+    const ids = (listed as { id?: string }[]).flatMap((hit) => (hit.id ? [hit.id] : []));
+    await cleanupAll(ids, async (id) => {
+      await ctx.trashOwnMessage(id, { as });
+    });
   });
 }
 

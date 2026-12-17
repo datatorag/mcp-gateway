@@ -1,4 +1,5 @@
 import type { TestCase } from "../types";
+import { cleanupOk } from "../cleanup";
 import { resultJson } from "../result-json";
 import type { ReadMessage } from "../mail-arrival";
 
@@ -50,7 +51,7 @@ export const gm20GmailMergeDraft: TestCase = {
     const draftId = created.id;
     if (!draftId) throw new Error("gmail_create_draft returned no id, so the draft cannot be deleted");
     ctx.defer("delete the draft", async () => {
-      await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: draftId }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__gmail_delete_draft", await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: draftId }, { as: "sender" }));
     });
     const held = async (answer: Draft) => {
       if (!answer.message?.id) throw new Error("the draft answered no message id to read it back by");
