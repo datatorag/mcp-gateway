@@ -73,6 +73,23 @@ function permittedFor(name: string, reader: string, sender: string | null): Set<
   return permitted;
 }
 
+/**
+ * Every argument each Gmail tool that sends or addresses mail takes, by name
+ * (Gmail parity, sending and drafts). An argument outside its tool's list is
+ * refused, so a field the plugin grows (a new recipient field, a thread to
+ * send into) is refused until this guard has a rule for it. `account` is the
+ * one the runner injects. A test holds these lists equal to what the plugin
+ * serves.
+ */
+export const GMAIL_ARGUMENTS: Record<string, readonly string[]> = {
+  gmail_send: ["to", "subject", "body", "html_body", "cc", "bcc", "thread_id", "attachments", "signature", "account"],
+  gmail_reply: ["message_id", "body", "html_body", "reply_all", "to", "cc", "bcc", "expected_to", "attachments", "signature", "account"],
+  gmail_forward: ["message_id", "to", "cc", "bcc", "body", "html_body", "attachments", "include_original_attachments", "signature", "account"],
+  gmail_create_draft: ["to", "subject", "body", "html_body", "cc", "bcc", "reply_to_message_id", "reply_all", "attachments", "signature", "account"],
+  gmail_update_draft: ["draft_id", "to", "subject", "body", "html_body", "cc", "bcc", "thread_id", "merge", "attachments", "signature", "account"],
+  gmail_send_draft: ["draft_id", "signature", "account"],
+};
+
 /** Tools whose arguments carry the recipients directly. */
 const ARG_RECIPIENT_TOOLS = new Set([
   "gmail_send",
@@ -529,6 +546,162 @@ function checkRecipients(
   return { ok: true };
 }
 
+/** The recipient fields a caller gave a reply (or a reply draft), each
+ * parsed as an address list and held to `permitted`. A field left out is
+ * skipped: the plugin works it out from the original, which is checked
+ * separately. Unlike `checkRecipients` nothing here is required, since a
+ * reply has its To whether or not one is given. */
+function checkGivenRecipients(args: Record<string, unknown>, permitted: ReadonlySet<string>): SendCheck {
+  for (const field of ["to", "cc", "bcc"] as const) {
+    if (args[field] === undefined || args[field] === null) continue;
+    let parsed;
+    try {
+      parsed = parseAddressList(args[field]);
+    } catch (err) {
+      const why = err instanceof AddressParseError ? err.message : String(err);
+      return { ok: false, reason: `send refused: ${field} could not be parsed (${why})` };
+    }
+    if (parsed.some(({ address }) => !permitted.has(address))) {
+      return { ok: false, reason: `send refused: ${field} holds an address that is not the reader or sender mailbox` };
+    }
+  }
+  return { ok: true };
+}
+
+/** A thread a call reaches into, held to the rule the thread-moving tools
+ * have: every message in it carries this run's stamp and the smoke prefix,
+ * read at the moment of the call. */
+async function checkOwnThread(name: string, id: string, lookups: GuardLookups, runStamp: string): Promise<SendCheck> {
+  if (id.trim() === "" || id !== id.trim()) {
+    return { ok: false, reason: `send refused: ${name} names no thread, or one with space around its id` };
+  }
+  if (runStamp === "") {
+    return { ok: false, reason: `send refused: ${name} needs this run's stamp to check the thread against, and none was given` };
+  }
+  const subjects = lookups.readThreadSubjects ? await lookups.readThreadSubjects(id) : null;
+  if (!subjects || subjects.length === 0) {
+    return { ok: false, reason: `send refused: the thread ${name} names could not be read first` };
+  }
+  if (!subjects.every((subject) => subject.includes(SUBJECT_PREFIX) && subject.includes(runStamp))) {
+    return {
+      ok: false,
+      reason: `send refused: ${name} may only move a thread whose every message this run sent, carrying this run's stamp and ${SUBJECT_PREFIX}`,
+    };
+  }
+  return { ok: true };
+}
+
+/* A REPLY GOES WHEREVER THE ORIGINAL SAYS, so the original is what has to be
+ * checked, and the header that decides is `From`. Shared by gmail_reply and a
+ * reply draft (gmail_create_draft with reply_to_message_id), which the plugin
+ * addresses by the same functions.
+ *
+ * THIS GUARD CHECKED THE WRONG HEADER AND IT WAS A REAL HOLE. It resolved
+ * the recipient as `replyTo ?? from`, reasoning that a reply goes where
+ * Reply-To points. The tool did not agree then: it composed `To:` from
+ * the original's `From` alone. So a message with `From: <a stranger>`,
+ * `Reply-To: <our configured sender>` and a `[smoke]` subject passed the
+ * guard and would have been replied to at the stranger's address. The
+ * reader mailbox receives outside mail, so both headers are things
+ * somebody else can set. The old test pinned only the harmless direction
+ * and recorded the false reasoning as if it were a fact.
+ *
+ * BOTH headers are now required to be permitted: `From`, and `Reply-To`
+ * when present. That held when the tool changed: since SCRUM-368 it
+ * addresses the way Gmail's Reply does (Reply-To when the original has
+ * one, otherwise From; the original's To when the account sent it), and a
+ * reply that follows either header still reaches a permitted mailbox. The
+ * original's To and Cc are held below. If the tool changes again, this
+ * refuses rather than permits.
+ *
+ * A to, cc, or bcc the caller gave is checked too (Gmail parity). The
+ * original's headers are still checked when to or cc replaces the worked-out
+ * field: stricter, never looser. */
+async function checkReply(
+  args: Record<string, unknown>,
+  messageId: unknown,
+  replyPermitted: ReadonlySet<string>,
+  lookups: GuardLookups
+): Promise<SendCheck> {
+  const given = checkGivenRecipients(args, replyPermitted);
+  if (!given.ok) return given;
+
+  const original = await lookups.readMessage(String(messageId ?? ""));
+  if (!original) return { ok: false, reason: "send refused: the message being replied to could not be read" };
+
+  const headerOk = (raw: string | undefined, which: string): SendCheck => {
+    let parsed;
+    try {
+      parsed = parseAddressList(raw);
+    } catch (err) {
+      const why = err instanceof AddressParseError ? err.message : String(err);
+      return { ok: false, reason: `send refused: the original's ${which} could not be parsed (${why})` };
+    }
+    if (parsed.length !== 1 || !replyPermitted.has(parsed[0].address)) {
+      return { ok: false, reason: "send refused: a reply would not go to the reader mailbox" };
+    }
+    return { ok: true };
+  };
+
+  const fromOk = headerOk(original.from, "From");
+  if (!fromOk.ok) return fromOk;
+
+  // AND the same header as the TOOL reads it, which is not always the same
+  // address. See `addressAsTheToolReadsIt`.
+  if (!replyPermitted.has(addressAsTheToolReadsIt(original.from ?? ""))) {
+    return {
+      ok: false,
+      reason: "send refused: the original's From reads as a different address to the tool than to this guard",
+    };
+  }
+  if ((original.replyTo ?? "").trim() !== "") {
+    const replyToOk = headerOk(original.replyTo, "Reply-To");
+    if (!replyToOk.ok) return replyToOk;
+  }
+  /* THE ORIGINAL'S To AND Cc, held to the same rule as From.
+   *
+   * To, on every reply: when the account replying sent the original (Gmail
+   * labels it SENT), the tool replies to the original's To instead of its
+   * From, with or without reply_all (`replyRecipients`, selfSent). This guard
+   * reads headers, not labels, so it cannot tell a sent message from a
+   * received one, and From is already held to a fixture mailbox above; so
+   * the To is held on every reply. That refuses a received message whose To
+   * names an outside address, which the tool would not have mailed: stricter,
+   * never looser.
+   *
+   * Cc, under reply all: reply all also mails the original's other To
+   * recipients and its Cc, less the account's own addresses. Not subtracting
+   * the acting account is stricter too: it is a fixture mailbox whenever the
+   * call is one a case may make. Anything but an absent or false `reply_all`
+   * is checked as a reply all, so a value the tool might read differently
+   * cannot skip this. */
+  const replyAll = args.reply_all !== undefined && args.reply_all !== false;
+  const headers = replyAll ? ([["To", original.to], ["Cc", original.cc]] as const) : ([["To", original.to]] as const);
+  const when = replyAll ? "under reply_all, " : "";
+  for (const [which, raw] of headers) {
+    let parsed;
+    try {
+      parsed = parseAddressList(raw);
+    } catch (err) {
+      const why = err instanceof AddressParseError ? err.message : String(err);
+      return { ok: false, reason: `send refused: ${when}the original's ${which} could not be parsed (${why})` };
+    }
+    if (parsed.some(({ address }) => !replyPermitted.has(address))) {
+      return {
+        ok: false,
+        reason: `send refused: ${when}the original's ${which} holds an address that is not the reader or sender mailbox`,
+      };
+    }
+  }
+  if (!subjectOk(original.subject)) {
+    return { ok: false, reason: `send refused: the original's subject does not carry ${SUBJECT_PREFIX}` };
+  }
+  return { ok: true };
+}
+
+/** An argument the plugin reads as absent: left out, null, or an empty string. */
+const absent = (value: unknown) => value === undefined || value === null || value === "";
+
 /**
  * Refuse, or allow. `readerEmail` of null refuses every send: a run with no
  * reader mapping must not fall back to anything, and a case needing one
@@ -631,25 +804,7 @@ export async function checkSend(
   }
 
   if (THREAD_MOVING_TOOLS.has(name)) {
-    const id = String(args.thread_id ?? "");
-    if (id.trim() === "" || id !== id.trim()) {
-      return { ok: false, reason: `send refused: ${name} names no thread, or one with space around its id` };
-    }
-    const stamp = opts.runStamp ?? "";
-    if (stamp === "") {
-      return { ok: false, reason: `send refused: ${name} needs this run's stamp to check the thread against, and none was given` };
-    }
-    const subjects = opts.lookups.readThreadSubjects ? await opts.lookups.readThreadSubjects(id) : null;
-    if (!subjects || subjects.length === 0) {
-      return { ok: false, reason: `send refused: the thread ${name} names could not be read first` };
-    }
-    if (!subjects.every((subject) => subject.includes(SUBJECT_PREFIX) && subject.includes(stamp))) {
-      return {
-        ok: false,
-        reason: `send refused: ${name} may only move a thread whose every message this run sent, carrying this run's stamp and ${SUBJECT_PREFIX}`,
-      };
-    }
-    return { ok: true };
+    return checkOwnThread(name, String(args.thread_id ?? ""), opts.lookups, opts.runStamp ?? "");
   }
 
   if (name === "gws_run") {
@@ -817,6 +972,45 @@ export async function checkSend(
     return checkCalendar(name, args, reader, sender, opts.calendar);
   }
 
+  /* AN ARGUMENT WITH NO RULE IS REFUSED (Gmail parity). The rules below read
+   * the fields they know; a recipient-shaped field they do not know would pass
+   * unread, which is how the calendar attendee check once went inert. */
+  if (Object.hasOwn(GMAIL_ARGUMENTS, name)) {
+    const known = new Set(GMAIL_ARGUMENTS[name]);
+    for (const key of Object.keys(args)) {
+      if (!known.has(key)) return { ok: false, reason: `send refused: ${name} carries ${key}, which the guard has no rule for` };
+    }
+  }
+
+  /* A REPLY DRAFT IS CHECKED AS A REPLY. With reply_to_message_id the plugin
+   * addresses the draft from the original, by gmail_reply's own functions, so
+   * its to and subject may be absent and the original is what decides. It
+   * may reach the sender as a reply may: a draft is not sent, and the send of
+   * any draft (`gmail_send_draft`) reads the stored draft and allows the
+   * reader alone. Anything but an absent or null id is checked this way. */
+  if (name === "gmail_create_draft" && args.reply_to_message_id !== undefined && args.reply_to_message_id !== null) {
+    return checkReply(args, args.reply_to_message_id, permittedFor("gmail_reply", reader, sender), opts.lookups);
+  }
+
+  /* A MERGE IS CHECKED ON THE DRAFT IT WRITES. With merge the plugin keeps
+   * every field the call does not pass from the stored draft, so the
+   * recipients and subject that matter are the stored ones with the call's
+   * over them, read now, as the plugin reads them: a string argument wins, an
+   * empty one clears the field. Reader only, as every draft is. Anything but
+   * an absent or false merge is checked this way. */
+  if (name === "gmail_update_draft" && args.merge !== undefined && args.merge !== false) {
+    const stored = await opts.lookups.readDraft(String(args.draft_id ?? ""));
+    if (!stored) return { ok: false, reason: "send refused: the draft to merge into could not be read first" };
+    const pick = (key: "to" | "cc" | "bcc" | "subject") => (typeof args[key] === "string" ? (args[key] as string) : stored[key]);
+    const merged = { to: pick("to"), cc: pick("cc"), bcc: pick("bcc") };
+    const recipients = checkRecipients(merged, new Set([reader]));
+    if (!recipients.ok) return recipients;
+    if (!subjectOk(pick("subject"))) {
+      return { ok: false, reason: `send refused: the merged draft's subject must carry ${SUBJECT_PREFIX}` };
+    }
+    return { ok: true };
+  }
+
   /* FORWARD CARRIES NO SUBJECT OF ITS OWN. It derives one from the message
    * it forwards, so requiring `[smoke]` in `args.subject` asked for an
    * argument the tool does not accept and refused every forward there could
@@ -853,6 +1047,15 @@ export async function checkSend(
     if (!subjectOk(args.subject)) {
       return { ok: false, reason: `send refused: the subject must carry ${SUBJECT_PREFIX}` };
     }
+    /* A SEND INTO A THREAD (Gmail parity) reaches only a thread this run
+     * made: every message in it carries this run's stamp, so a case cannot
+     * drop mail into a real conversation in a fixture mailbox. An empty
+     * thread_id is no thread to the plugin, and none here. */
+    if (name === "gmail_send" && !absent(args.thread_id)) {
+      if (typeof args.thread_id !== "string") return { ok: false, reason: "send refused: gmail_send's thread_id is not a string" };
+      const thread = await checkOwnThread("gmail_send with thread_id", args.thread_id, opts.lookups, opts.runStamp ?? "");
+      if (!thread.ok) return thread;
+    }
     return { ok: true };
   }
 
@@ -872,98 +1075,8 @@ export async function checkSend(
     return { ok: true };
   }
 
-  /* gmail_reply. The reply goes wherever the ORIGINAL says, so the original
-   * is what has to be checked — and the header that decides is `From`.
-   *
-   * THIS GUARD CHECKED THE WRONG HEADER AND IT WAS A REAL HOLE. It resolved
-   * the recipient as `replyTo ?? from`, reasoning that a reply goes where
-   * Reply-To points. The tool did not agree then: it composed `To:` from
-   * the original's `From` alone. So a message with `From: <a stranger>`,
-   * `Reply-To: <our configured sender>` and a `[smoke]` subject passed the
-   * guard and would have been replied to at the stranger's address. The
-   * reader mailbox receives outside mail, so both headers are things
-   * somebody else can set. The old test pinned only the harmless direction
-   * and recorded the false reasoning as if it were a fact.
-   *
-   * BOTH headers are now required to be permitted: `From`, and `Reply-To`
-   * when present. That held when the tool changed: since SCRUM-368 it
-   * addresses the way Gmail's Reply does (Reply-To when the original has
-   * one, otherwise From; the original's To when the account sent it), and a
-   * reply that follows either header still reaches a permitted mailbox. The
-   * original's To and Cc are held below. If the tool changes again, this
-   * refuses rather than permits. */
-  const original = await opts.lookups.readMessage(String(args.message_id ?? ""));
-  if (!original) return { ok: false, reason: "send refused: the message being replied to could not be read" };
-  const replyPermitted = permittedFor(name, reader, sender);
-
-  const headerOk = (raw: string | undefined, which: string): SendCheck => {
-    let parsed;
-    try {
-      parsed = parseAddressList(raw);
-    } catch (err) {
-      const why = err instanceof AddressParseError ? err.message : String(err);
-      return { ok: false, reason: `send refused: the original's ${which} could not be parsed (${why})` };
-    }
-    if (parsed.length !== 1 || !replyPermitted.has(parsed[0].address)) {
-      return { ok: false, reason: "send refused: a reply would not go to the reader mailbox" };
-    }
-    return { ok: true };
-  };
-
-  const fromOk = headerOk(original.from, "From");
-  if (!fromOk.ok) return fromOk;
-
-  // AND the same header as the TOOL reads it, which is not always the same
-  // address. See `addressAsTheToolReadsIt`.
-  if (!replyPermitted.has(addressAsTheToolReadsIt(original.from ?? ""))) {
-    return {
-      ok: false,
-      reason: "send refused: the original's From reads as a different address to the tool than to this guard",
-    };
-  }
-  if ((original.replyTo ?? "").trim() !== "") {
-    const replyToOk = headerOk(original.replyTo, "Reply-To");
-    if (!replyToOk.ok) return replyToOk;
-  }
-  /* THE ORIGINAL'S To AND Cc, held to the same rule as From.
-   *
-   * To, on every reply: when the account replying sent the original (Gmail
-   * labels it SENT), the tool replies to the original's To instead of its
-   * From, with or without reply_all (`replyRecipients`, selfSent). This guard
-   * reads headers, not labels, so it cannot tell a sent message from a
-   * received one, and From is already held to a fixture mailbox above; so
-   * the To is held on every reply. That refuses a received message whose To
-   * names an outside address, which the tool would not have mailed: stricter,
-   * never looser.
-   *
-   * Cc, under reply all: reply all also mails the original's other To
-   * recipients and its Cc, less the account's own addresses. Not subtracting
-   * the acting account is stricter too: it is a fixture mailbox whenever the
-   * call is one a case may make. Anything but an absent or false `reply_all`
-   * is checked as a reply all, so a value the tool might read differently
-   * cannot skip this. */
-  const replyAll = args.reply_all !== undefined && args.reply_all !== false;
-  const headers = replyAll ? ([["To", original.to], ["Cc", original.cc]] as const) : ([["To", original.to]] as const);
-  const when = replyAll ? "under reply_all, " : "";
-  for (const [which, raw] of headers) {
-    let parsed;
-    try {
-      parsed = parseAddressList(raw);
-    } catch (err) {
-      const why = err instanceof AddressParseError ? err.message : String(err);
-      return { ok: false, reason: `send refused: ${when}the original's ${which} could not be parsed (${why})` };
-    }
-    if (parsed.some(({ address }) => !replyPermitted.has(address))) {
-      return {
-        ok: false,
-        reason: `send refused: ${when}the original's ${which} holds an address that is not the reader or sender mailbox`,
-      };
-    }
-  }
-  if (!subjectOk(original.subject)) {
-    return { ok: false, reason: `send refused: the original's subject does not carry ${SUBJECT_PREFIX}` };
-  }
-  return { ok: true };
+  /* gmail_reply: see checkReply. */
+  return checkReply(args, args.message_id, permittedFor(name, reader, sender), opts.lookups);
 }
 
 /* ---------------------------------------------------------------------------

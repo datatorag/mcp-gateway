@@ -27,6 +27,18 @@ faqs:
       filename, and it renders in place, the same structure Gmail builds when you
       paste an image into a message. An image nothing references is attached at
       the bottom as usual.
+  - q: Can a reply go to different people than the original, or carry a Bcc?
+    a: >-
+      Yes. A reply works out its To and Cc from the original the way Gmail's
+      Reply does, and to and cc on the call replace them, while bcc adds blind
+      copies. A forward takes several addresses in to, and cc and bcc too. Pass
+      expected_to on a reply and it is refused, with nothing sent, unless it
+      would reach exactly the people named, Bcc included.
+  - q: Can I change one part of a draft and keep the rest?
+    a: >-
+      Yes, with merge true on the draft update: the draft is read first and
+      everything the call does not pass is kept, its files included. Without
+      merge, an update replaces the whole draft, as it always has.
   - q: Does forwarding keep the original attachments?
     a: >-
       Yes. A forward carries the original message's attachments, and its inline
@@ -100,11 +112,11 @@ DataToRAG is an MCP server whose Gmail tools let an agent work in your inbox: se
 | `gmail_list` | List recent messages from your inbox, or one label, with flattened from/to/cc/subject/date fields. Takes the same `paged`, `page_token`, `view`, and `include_spam_trash` as `gmail_search` |
 | `gmail_read` | Read a full email by message ID. `text_only` returns a compact view (flattened headers, decoded text body, attachment metadata with each attachment's part id); `max_body_chars` truncates long bodies. `format` picks the view: `full`, `text`, `text_with_links` (the text with each link's address kept), or `html` (the text plus the email's HTML). See [Reading an email's HTML and links](#reading-an-emails-html-and-links) |
 | `gmail_read_thread` | Read a whole conversation by its thread ID (the `threadId` in a search, list or read result): every message from oldest to newest in one call, drafts and messages in Trash included and marked. `depth: "full"` (the default) gives each message's headers, text body and attachments with their part ids; `depth: "headers"` gives headers and snippet only, for a quick look at a long thread. Bodies are held to 200,000 characters together; past that, the oldest messages' bodies are left out and listed under `left_out` by message ID, to read with `gmail_read`. `body_format` takes `text`, `text_with_links`, or `html`, as `gmail_read`'s `format` does. |
-| `gmail_send` | Send a new email, with Drive files in `attachments`. Your Gmail signature is added; `signature: false` sends without it |
-| `gmail_reply` | Reply to an existing thread, addressed the way Gmail's Reply button does it; `reply_all: true` includes everyone on the original. Takes Drive files in `attachments`. Your Gmail signature goes under your note, above the quoted message |
-| `gmail_forward` | Forward a message to another recipient, signed the same way as a reply. Carries the original's attachments unless `include_original_attachments: false`; `attachments` adds Drive files |
-| `gmail_create_draft` | Create a draft without sending, with Drive files in `attachments`. Your Gmail signature is added to the draft; `signature: false` leaves it out |
-| `gmail_update_draft` | Update an existing draft. This replaces the whole draft: files it held are dropped unless passed again in `attachments` |
+| `gmail_send` | Send a new email, with Drive files in `attachments`. `thread_id` sends it into an existing conversation. Your Gmail signature is added; `signature: false` sends without it. See [Sending into a conversation](#sending-into-a-conversation) |
+| `gmail_reply` | Reply to an existing thread, addressed the way Gmail's Reply button does it; `reply_all: true` includes everyone on the original. `to` and `cc` replace the worked-out recipients and `bcc` adds blind copies. Takes Drive files in `attachments`. Your Gmail signature goes under your note, above the quoted message |
+| `gmail_forward` | Forward a message to one or more recipients, with `cc` and `bcc` if you want them, signed the same way as a reply. Carries the original's attachments unless `include_original_attachments: false`; `attachments` adds Drive files |
+| `gmail_create_draft` | Create a draft without sending, with Drive files in `attachments`. With `reply_to_message_id` it is a reply draft, built the way `gmail_reply` builds a reply. Your Gmail signature is added to the draft; `signature: false` leaves it out. See [Reply drafts](#reply-drafts) |
+| `gmail_update_draft` | Update an existing draft. By default this replaces the whole draft: files it held are dropped unless passed again in `attachments`. `merge: true` keeps everything the call does not pass. See [Changing part of a draft](#changing-part-of-a-draft) |
 | `gmail_send_draft` | Send an existing draft. A draft that already carries the signature is sent unchanged; one without gets it, including a draft that holds files |
 | `gmail_delete_draft` | Delete a draft for good. It is removed at once, not moved to Trash |
 | `gmail_list_drafts` | List the drafts in the mailbox: each draft's ID, the ID of the message it holds and its thread, optionally narrowed with a Gmail search `query`. The draft ID feeds `gmail_update_draft`, `gmail_send_draft` and `gmail_delete_draft` |
@@ -174,7 +186,7 @@ Calling `gmail_read` with only `text_only`, or with no format, returns exactly w
 | Google Sheets | `pdf`, `xlsx`, `csv`, `tsv`, `html`, `ods` |
 | Google Slides | `pdf`, `pptx`, `txt`, `odp` |
 
-- `csv` and `tsv` export one tab. Add `"tab": "<title>"` to choose it; otherwise the first tab goes. The response always says which tab, for example `exported tab Sheet1 of 3`.
+- `csv` and `tsv` export one tab. Add `"tab": "<title>"` to choose it; otherwise the leftmost tab goes. The response always says which tab, for example `exported tab Sheet1 of 3`.
 - A Sheet as `html` arrives as a `.zip` of pages, one per tab. Slides as `txt` is the slides' visible text only.
 
 **Inline images.** Reference an attached image in `html_body` as `<img src="cid:FILENAME">`, where `FILENAME` is its Drive filename with any character other than letters, digits, dot, dash and underscore replaced by an underscore. It renders in place instead of at the bottom, and is not listed again as an attachment.
@@ -208,7 +220,39 @@ One reply takes at most 100 addresses. A reply that would go to more is refused 
 
 **The response says who it went to.** A sent reply carries `to`, and `cc` when there is one. When a Reply-To meant the original's sender is not among the recipients, it also carries `reply_to_used: true` and `original_from`, so the difference between who wrote and who was answered is visible.
 
-**`expected_to` is a guard for when it matters.** The recipients come from the original message's headers, and a Reply-To can name someone other than the sender you see. Pass `expected_to` with the address or addresses, comma separated, that you mean the reply to reach, and the reply is refused before anything is sent unless it would go to exactly those. Under `reply_all` that means every To and every Cc address. Order and letter case are ignored. The refusal lists who the reply would have gone to, so the next call can name them or go to someone else.
+**Choosing the recipients yourself.** `to` and `cc` on `gmail_reply` replace the To and Cc worked out from the original, and `bcc` adds blind copies, which the original never supplies. Each takes one or more addresses, comma separated, with display names allowed (`Dana Wu <dana@example.com>`). A field you leave out is worked out as above, so `cc` alone keeps the usual To, and `cc: ""` sends the reply with no Cc. An empty `to` is refused, and so is an entry that does not read as one address, so a reply never goes to fewer people than you wrote. The threading and the quoted message are the same either way. The response adds `bcc` when you gave one, and `overridden` naming the fields you gave in place of worked-out ones.
+
+**`expected_to` is a guard for when it matters.** Worked-out recipients come from the original message's headers, and a Reply-To can name someone other than the sender you see. Pass `expected_to` with the address or addresses, comma separated, that you mean the reply to reach, and the reply is refused before anything is sent unless it would go to exactly those: every To, Cc, and Bcc address the reply carries, whether worked out or given. Order and letter case are ignored. The refusal lists who the reply would have gone to, so the next call can name them or go to someone else. Recipients you give in `to`, `cc`, and `bcc` are ones you wrote yourself; the only addresses a reply can carry that you did not write are the worked-out ones, for a field you left out.
+
+## Forwarding to several people
+
+`gmail_forward` takes one or more addresses in `to`, comma separated, and `cc` and `bcc` for copies and blind copies. The forwarded block shows the To list. The response reports `to`, and `cc` and `bcc` when you gave them.
+
+## Sending into a conversation
+
+`gmail_send` with `thread_id` sends a new message into an existing conversation. It reads the thread's newest message and sends yours with that conversation's thread and its `In-Reply-To` and `References` headers, so it sits in the thread in your mailbox, and in your recipients' mailboxes too when its subject matches the thread's (a `Re:` or `Fwd:` aside). The recipients are still exactly the `to`, `cc`, and `bcc` you pass.
+
+The response adds `thread_id` and `threaded_for_recipients`. When the subject differs, or the thread's newest message has no Message-ID, the message is still sent into your thread, `threaded_for_recipients` is `false`, and `threading_note` says why. An empty `thread_id` is no thread.
+
+## Reply drafts
+
+`gmail_create_draft` with `reply_to_message_id` writes a reply as a draft, built by the same steps `gmail_reply` uses: addressed to the original's Reply-To or sender (everyone on it with `reply_all: true`), titled `Re:` and the original's subject, in the original's thread with its `In-Reply-To` and `References`, and quoting the original under your body. `to`, `cc`, and `bcc` work as they do on a reply. `subject` is not taken with `reply_to_message_id`, since the reply's subject comes from the original.
+
+The response carries the usual draft fields, plus `to`, `cc` when there is one, `bcc` when you gave one, `in_reply_to` (the message replied to), `overridden` when you gave `to` or `cc`, and `reply_to_used` and `original_from` when a Reply-To redirected it. Nothing is sent until the draft is sent, from Gmail or with `gmail_send_draft`.
+
+Without `reply_to_message_id`, `to` and `subject` are required, as before.
+
+## Changing part of a draft
+
+`gmail_update_draft` replaces the whole draft unless you pass `merge: true`. A call without `merge` works exactly as before: `to` and `subject` are required, and anything you do not pass, files included, is dropped.
+
+With `merge: true` the draft is read first and everything you do not pass is kept: To, Cc, Bcc, Subject, the body, the `In-Reply-To` and `References` headers, the thread, and the files.
+
+- **Clearing a field.** `cc: ""` or `bcc: ""` removes it. `to` and `subject` cannot be emptied.
+- **The body.** `body`, `html_body`, or both replace the whole body, signed as usual. With neither, the stored body is kept exactly as it is, signature included, and `signature` reads `unchanged`.
+- **Files.** With no `attachments`, the draft's files, inline images included, are carried over. `attachments` replaces them, and `attachments: []` removes them all.
+
+The response adds `merged: true` and `kept`, naming what was carried over, for example `["to", "cc", "body", "attachments"]`.
 
 ## How your Gmail signature is added
 
@@ -229,6 +273,7 @@ Every send response carries a `signature` field:
 | `already_present` | The body already ended with the signature, so it was not added again |
 | `unavailable` | The signature could not be read; the message was sent unsigned |
 | `skipped_unsupported_draft` | The draft's format is one we send untouched rather than rewrite |
+| `unchanged` | `gmail_update_draft` with `merge: true` and no body kept the stored body as it was, with whatever signature it held |
 
 Gmail's mobile apps fold a signature they recognize behind the three-dot button. The signature is still in the message.
 

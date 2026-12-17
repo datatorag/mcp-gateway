@@ -185,6 +185,16 @@ export const SCENARIOS: Scenario[] = [
       "GM10", // the original and its reply read as one thread, oldest to newest
       "GM11", // a message id gmail cannot find is refused naming the id and the mailbox
       "GM12", // a raw thread read names gmail_read_thread, and a raw call no tool covers does not
+      /* Addressing (Gmail parity): given recipients on a reply, a forward to
+       * several, blind copies, a send into D10's thread, a reply draft, and a
+       * merge. Every message goes between the two fixture mailboxes and is
+       * trashed; the drafts are deleted. */
+      "GM16", // a reply's To and Cc can be given, and the reply reaches exactly them
+      "GM17", // a forward reaches several recipients and carries a Cc
+      "GM23", // a reply and a forward reach a blind copy without naming it
+      "GM18", // a new message sent with a thread id joins that conversation for both sides
+      "GM19", // a reply draft is addressed, titled, threaded, and quoted like a reply
+      "GM20", // a draft update can keep the fields it is not given, and still replaces when asked
       /* Search and reading. GM13 is read only; GM15 sends the reader one
        * message of its own to read, and trashes it. */
       "GM13", // a paged search continues with its token, and the ids view reads no message

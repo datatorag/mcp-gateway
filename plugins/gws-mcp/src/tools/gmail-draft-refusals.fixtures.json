@@ -1,0 +1,52 @@
+{
+  "_note": "Captured by running main's gateway refusal (validateArguments and argumentRefusalText in apps/gateway/src/gateway/argument-validation.ts, at 28dfbf9d) on main's own schemas for gmail_create_draft and gmail_update_draft, for old-style calls missing to, subject, or both. The plugin answers these calls in exactly these words now that its schemas no longer require to and subject. Never regenerate this from a later commit.",
+  "create_missing_to": {
+    "tool": "gmail_create_draft",
+    "args": {
+      "subject": "S",
+      "body": "x"
+    },
+    "text": "gmail_create_draft: missing required argument: to. Required: to, subject. Nothing was sent."
+  },
+  "create_missing_subject": {
+    "tool": "gmail_create_draft",
+    "args": {
+      "to": "d@example.test",
+      "body": "x"
+    },
+    "text": "gmail_create_draft: missing required argument: subject. Required: to, subject. Nothing was sent."
+  },
+  "create_missing_both": {
+    "tool": "gmail_create_draft",
+    "args": {
+      "body": "x"
+    },
+    "text": "gmail_create_draft: missing required arguments: to, subject. Required: to, subject. Nothing was sent."
+  },
+  "update_missing_to": {
+    "tool": "gmail_update_draft",
+    "args": {
+      "draft_id": "r-1",
+      "subject": "S",
+      "body": "x"
+    },
+    "text": "gmail_update_draft: missing required argument: to. Required: draft_id, to, subject. Nothing was sent."
+  },
+  "update_missing_subject": {
+    "tool": "gmail_update_draft",
+    "args": {
+      "draft_id": "r-1",
+      "to": "d@example.test",
+      "body": "x"
+    },
+    "text": "gmail_update_draft: missing required argument: subject. Required: draft_id, to, subject. Nothing was sent."
+  },
+  "update_missing_both": {
+    "tool": "gmail_update_draft",
+    "args": {
+      "draft_id": "r-1",
+      "body": "x"
+    },
+    "text": "gmail_update_draft: missing required arguments: to, subject. Required: draft_id, to, subject. Nothing was sent."
+  }
+}

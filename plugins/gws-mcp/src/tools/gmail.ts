@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { GwsClient } from "../gws-client.js";
 import { deleteResponse, jsonResponse, stripHtml, stripHtmlKeepingLinks, truncate } from "./response.js";
 import { mapLimited } from "./map-limited.js";
+import { ArgumentRefusal, missingArgumentsText } from "./argument-refusal.js";
 import {
   appendToHtml,
   applySignature,
@@ -13,7 +14,7 @@ import {
   type SignatureState,
 } from "./gmail-signature.js";
 import { DRAFT_SIGN_MAX_CHARS, draftFromHeader, signDraftRaw } from "./gmail-draft-send.js";
-import { encodeAddressHeader, encodeHeaderValue, renderHeaders } from "./mime-headers.js";
+import { encodeAddressHeader, encodeHeaderValue, renderHeaders, singleLine } from "./mime-headers.js";
 import { addressLine } from "./address-list.js";
 export { renderHeaders };
 import { buildMessage } from "../mime/build.js";
@@ -40,8 +41,9 @@ import {
   forwardSubject,
   addressOnly,
   assertExpectedRecipients,
-  replyRecipients,
-  replyRedirected,
+  givenRecipients,
+  mailboxLine,
+  replyAddressing,
   replySubject,
   threadHeaders,
   type OriginalMessage,
@@ -85,7 +87,7 @@ const attachmentsField = {
       "Files to send with the message, at most 10, 25 MB in total. Each entry is a Drive file id as a string, or " +
       '{"file_id": "<id>", "as": "<format>"} to send a Google Doc, Sheet or Slides deck as a file, or a file reference. ' +
       "Formats: Docs pdf, docx, txt, html, md, rtf, odt, epub; Sheets pdf, xlsx, csv, tsv, html, ods; Slides pdf, pptx, txt, odp. " +
-      'csv and tsv export one tab: add "tab": "<title>" to choose it, otherwise the first tab goes, and the response says which. ' +
+      'csv and tsv export one tab: add "tab": "<title>" to choose it, otherwise the leftmost tab goes, and the response says which. ' +
       "A Sheet as html arrives as a .zip of pages, one per tab; Slides as txt is the slides' visible text only. " +
       "Google Docs, Sheets and Slides passed by id alone are sent as links in the message, the way Gmail does, not as files. " +
       "Other Drive files are attached as they are. " +
@@ -111,7 +113,7 @@ const attachmentsField = {
               enum: EXPORT_FORMATS,
               description: "Export a Google Doc, Sheet or Slides deck in this format.",
             },
-            tab: { type: "string", description: "For a Sheet as csv or tsv: the tab to export, by title. Defaults to the first tab." },
+            tab: { type: "string", description: "For a Sheet as csv or tsv: the tab to export, by title. Defaults to the leftmost tab." },
           },
           required: ["file_id"],
         },
@@ -150,7 +152,7 @@ const messageListFields = {
   page_token: {
     type: "string",
     description:
-      "The next_page_token of an earlier paged answer. Reads the page after it, and answers the paged shape.",
+      "The next_page_token of an earlier paged answer. Reads the page after it, and answers the paged shape. An empty string is read as no page token.",
   },
   paged: {
     type: "boolean",
@@ -197,12 +199,12 @@ const draftSignatureField = {
  * itself, so a near miss (\"Cheers, Dana\" against \"Cheers, Dana Rivers\")
  * ships two sign-offs. */
 const SIGNATURE_NOTE =
-  " The account's Gmail signature is appended automatically, so do not write a sign-off or signature in the body yourself; pass signature: false to send without it. The signature goes in the message's HTML part, so a plain-text body is sent as multipart/alternative when the account has one. The response's signature field reports what happened.";
+  " The account's Gmail signature is appended automatically, so a sign-off written in the body appears above it as a second one; signature: false sends without it. The signature goes in the message's HTML part, so a plain-text body is sent as multipart/alternative when the account has one. The response's signature field reports what happened.";
 
 /** Appended to the draft tools' descriptions. Same warning as the send
  * tools, for the same reason: a near-miss sign-off ships two. */
 const DRAFT_SIGNATURE_NOTE =
-  " The account's Gmail signature is added to the draft automatically, as Gmail's own Compose does, so do not write a sign-off or signature in the body yourself; pass signature: false to leave it out. The signature goes in the draft's HTML part, so a plain-text body is stored as multipart/alternative when the account has one. The response's signature field reports what happened.";
+  " The account's Gmail signature is added to the draft automatically, as Gmail's own Compose does, so a sign-off written in the body appears above it as a second one; signature: false leaves it out. The signature goes in the draft's HTML part, so a plain-text body is stored as multipart/alternative when the account has one. The response's signature field reports what happened.";
 
 /** gmail_send_draft's own wording. The draft tools sign when the draft is
  * written, so by the time a draft is sent it usually carries its signature
@@ -214,11 +216,20 @@ export const gmailTools: ToolDef[] = [
   {
     name: "gmail_send",
     description:
-      "Send a new email via Gmail. Composes and sends an email message to the specified recipients. Accepts a plain-text body, an HTML html_body, or both — HTML is sent as multipart/alternative with a plain-text fallback." +
+      "Sends a new email from Gmail to the given recipients, exactly to, cc, and bcc. Takes a plain-text body, an HTML html_body, or both; HTML is sent as multipart/alternative with a plain-text fallback. With thread_id the message joins that conversation: it is sent into the thread and carries In-Reply-To and References from the thread's newest message, so the recipients' mail threads it too when its subject matches that message's (a Re: or Fwd: prefix aside). The response then carries thread_id and threaded_for_recipients, which is false, with a threading_note saying why, when the subject differs or the newest message has no Message-ID." +
       SIGNATURE_NOTE,
     inputSchema: {
       type: "object",
-      properties: { ...emailFields, ...attachmentsField, ...signatureField },
+      properties: {
+        ...emailFields,
+        thread_id: {
+          type: "string",
+          description:
+            "A Gmail thread ID, as threadId in a gmail_search, gmail_list, gmail_read, or gmail_read_thread answer. The message is sent into that thread, threaded on its newest message. The recipients are still to, cc, and bcc. An empty string is read as no thread.",
+        },
+        ...attachmentsField,
+        ...signatureField,
+      },
       required: ["to", "subject"],
     },
     annotations: MUTATE("Send email"),
@@ -226,7 +237,7 @@ export const gmailTools: ToolDef[] = [
   {
     name: "gmail_reply",
     description:
-      "Reply to an existing email in its thread. The reply is addressed the way Gmail's own Reply does it: to the original's Reply-To when it has one, otherwise to its sender; when you sent the original yourself, to the people it was sent to. Pass reply_all: true to include everyone else on the original as well. The response reports the To and Cc the reply went to; when a Reply-To meant the original's sender was not among them, it also carries reply_to_used: true and original_from, so check to against who you meant to answer, or pass expected_to and the reply is refused instead of sent when it would go anywhere else. A body is required: pass body or html_body." +
+      "Replies to an existing email in its thread, quoting it beneath the body. The reply is addressed the way Gmail's own Reply does it: to the original's Reply-To when it has one, otherwise to its sender; when the account sent the original itself, to the people it was sent to. reply_all true adds everyone else on the original. to and cc, when given, replace the To and the Cc worked out from the original, and bcc adds blind copies; a field not given is worked out as before. The response reports the To and Cc the reply went to, bcc when given, and overridden naming the fields given in place of worked-out ones; when a Reply-To meant the original's sender was not among the recipients, it also carries reply_to_used: true and original_from. expected_to holds the reply to exactly the addresses it names: the reply is refused, with nothing sent, when it would reach anyone else or miss anyone named. A body is required: body or html_body." +
       SIGNATURE_NOTE,
     inputSchema: {
       type: "object",
@@ -247,12 +258,27 @@ export const gmailTools: ToolDef[] = [
         reply_all: {
           type: "boolean",
           description:
-            "Default false: the reply goes to one party, the original's Reply-To or sender (or, for a message you sent, its recipients). Set true to reply to everyone: the original's other To recipients are added to To and its Cc recipients to Cc, without your own addresses.",
+            "Default false: the reply goes to one party, the original's Reply-To or sender (or, for a message the account sent, its recipients). Set true to reply to everyone: the original's other To recipients are added to To and its Cc recipients to Cc, without the account's own addresses.",
+        },
+        to: {
+          type: "string",
+          description:
+            'Replaces the reply\'s To: one or more addresses, comma separated, display names allowed ("Dana Wu <dana@example.com>"). Left out, the To is worked out from the original. An empty value is refused.',
+        },
+        cc: {
+          type: "string",
+          description:
+            "Replaces the reply's Cc: one or more addresses, comma separated, display names allowed. An empty string sends the reply with no Cc. Left out, the Cc is the original's under reply_all, and none otherwise.",
+        },
+        bcc: {
+          type: "string",
+          description:
+            "Blind copies: one or more addresses, comma separated, display names allowed. Added to the reply; no Bcc is worked out from the original.",
         },
         expected_to: {
           type: "string",
           description:
-            "Optional guard: the address or addresses, comma separated, you mean this reply to reach. The reply is refused before anything is sent unless it would go to exactly these (every To address, and every Cc address under reply_all; order and case are ignored). Use it when it matters who receives the reply: the recipients come from the original message's headers, and a Reply-To can name someone other than the sender you see.",
+            "Optional guard: the address or addresses, comma separated, this reply is meant to reach. The reply is refused before anything is sent unless it would go to exactly these: every To, Cc, and Bcc address it carries, whether worked out from the original or given in to, cc, and bcc (order and case are ignored). Worked-out recipients come from the original message's headers, and a Reply-To can name someone other than the sender shown.",
         },
         ...attachmentsField,
         ...signatureField,
@@ -264,7 +290,8 @@ export const gmailTools: ToolDef[] = [
   {
     name: "gmail_forward",
     description:
-      "Forward an existing email to another recipient." + SIGNATURE_NOTE,
+      "Forwards an existing email to one or more recipients, the original quoted beneath an optional note. to takes one or more addresses, comma separated; cc and bcc add copies and blind copies. The original's own attachments go with it unless include_original_attachments is false. The response reports to, and cc and bcc when given." +
+      SIGNATURE_NOTE,
     inputSchema: {
       type: "object",
       properties: {
@@ -274,7 +301,15 @@ export const gmailTools: ToolDef[] = [
         },
         to: {
           type: "string",
-          description: "Recipient email address to forward to",
+          description: "One or more recipient addresses, comma separated, display names allowed.",
+        },
+        cc: {
+          type: "string",
+          description: "Copies: one or more addresses, comma separated, display names allowed.",
+        },
+        bcc: {
+          type: "string",
+          description: "Blind copies: one or more addresses, comma separated, display names allowed.",
         },
         body: {
           type: "string",
@@ -414,19 +449,46 @@ export const gmailTools: ToolDef[] = [
   {
     name: "gmail_create_draft",
     description:
-      "Create a draft email in Gmail without sending it. The draft can be reviewed and sent later from Gmail. Returns the draft ID and a link to open it in Gmail. Accepts a plain-text body, an HTML html_body, or both — HTML is stored as multipart/alternative with a plain-text fallback." +
+      "Creates a draft email in Gmail without sending it, for review and sending later from Gmail or by gmail_send_draft. Returns the draft ID and a link to open it in Gmail. Takes a plain-text body, an HTML html_body, or both; HTML is stored as multipart/alternative with a plain-text fallback. Without reply_to_message_id, to and subject are required. With reply_to_message_id the draft is a reply to that message, built as gmail_reply builds one: addressed to the original's Reply-To or sender (everyone on it with reply_all), titled Re: and the original's subject, in its thread, with In-Reply-To and References, and quoting it beneath the body. to and cc then replace the worked-out To and Cc, and bcc adds blind copies. A reply draft's response also carries to, cc when there is one, bcc when given, in_reply_to, overridden when to or cc was given, and reply_to_used and original_from when a Reply-To redirected it." +
       DRAFT_SIGNATURE_NOTE,
     inputSchema: {
       type: "object",
-      properties: { ...emailFields, ...attachmentsField, ...draftSignatureField },
-      required: ["to", "subject"],
+      properties: {
+        ...emailFields,
+        to: {
+          type: "string",
+          description:
+            "Recipient email address(es), comma-separated. Required without reply_to_message_id; with it, replaces the worked-out To, and an empty value is refused.",
+        },
+        subject: {
+          type: "string",
+          description: "Email subject line. Required without reply_to_message_id, and not taken with it: a reply draft is titled Re: and the original's subject.",
+        },
+        cc: {
+          type: "string",
+          description: "CC recipients, comma-separated. With reply_to_message_id, replaces the worked-out Cc, and an empty string leaves the draft with none.",
+        },
+        reply_to_message_id: {
+          type: "string",
+          description:
+            "The Gmail message ID this draft replies to. The draft takes its recipients, subject, thread, and quote from that message, as gmail_reply does.",
+        },
+        reply_all: {
+          type: "boolean",
+          description:
+            "With reply_to_message_id: true addresses the draft to everyone on the original, as gmail_reply's reply_all does. Taken only with reply_to_message_id.",
+        },
+        ...attachmentsField,
+        ...draftSignatureField,
+      },
+      required: [],
     },
     annotations: CREATE("Create email draft"),
   },
   {
     name: "gmail_update_draft",
     description:
-      "Update an existing draft email in Gmail. This fully replaces the draft's message content (Gmail API does not support partial edits), attachments included: files the draft held, including any attached by a file reference, are dropped unless they are passed again in attachments. If thread_id is omitted, the tool preserves the existing thread automatically." +
+      "Updates an existing Gmail draft. By default the draft's message is replaced whole (the Gmail API has no partial edit): to and subject are required, and every field and file not passed is dropped, files attached by a file reference included. The draft's thread is kept when thread_id is left out. With merge true the stored draft is read and every field not passed is kept: To, Cc, Bcc, Subject, the body, the In-Reply-To and References headers, the thread, and the files. In a merge, cc \"\" or bcc \"\" clears that field, and to and subject cannot be emptied. body, html_body, or both replace the whole body; with neither, the stored body is kept as it is, its signature included, and signature reads unchanged. attachments replaces the files and attachments [] removes them all; with no attachments, the draft's files, inline images included, are carried over. A merge's response carries merged: true and kept, naming what was carried over." +
       DRAFT_SIGNATURE_NOTE,
     inputSchema: {
       type: "object",
@@ -436,15 +498,22 @@ export const gmailTools: ToolDef[] = [
           description: "The Gmail draft ID to update",
         },
         ...emailFields,
+        to: { type: "string", description: "Recipient email address(es), comma-separated. Required unless merge is true." },
+        subject: { type: "string", description: "Email subject line. Required unless merge is true." },
         thread_id: {
           type: "string",
           description:
             "Thread ID to preserve threading. If omitted, the existing draft's thread is preserved automatically.",
         },
+        merge: {
+          type: "boolean",
+          description:
+            "true keeps every field this call does not pass, read from the stored draft. false or left out replaces the draft whole, as before.",
+        },
         ...attachmentsField,
         ...draftSignatureField,
       },
-      required: ["draft_id", "to", "subject"],
+      required: ["draft_id"],
     },
     annotations: MUTATE("Update email draft"),
   },
@@ -901,6 +970,145 @@ function assertHeadersSingleLine(args: Record<string, unknown>): void {
   }
 }
 
+/** Fields the schema stopped requiring when they became conditional: `to`
+ * and `subject` on gmail_create_draft without reply_to_message_id, and on
+ * gmail_update_draft without merge. A call made the old way is refused in the
+ * words the gateway refused it in before, Required list and "Nothing was
+ * sent." included, since the gateway no longer refuses it. `required` is the
+ * tool's old required list, as the gateway read it from the old schema. */
+function requireFields(tool: string, args: Record<string, unknown>, keys: string[], required: string[]): void {
+  const missing = keys.filter((k) => args[k] === undefined || args[k] === null);
+  if (missing.length > 0) throw new ArgumentRefusal(missingArgumentsText(tool, missing, required));
+}
+
+/** A Gmail message or thread id: letters, digits, _ and -. */
+const GMAIL_ID = /^[A-Za-z0-9_-]+$/;
+
+/** The recipients a reply or reply draft was given in to, cc, and bcc,
+ * checked before any request. A `to` that names nobody is refused: a reply
+ * has to reach someone, and leaving to out is how to get the usual To. */
+function givenReplyRecipients(tool: string, args: Record<string, unknown>) {
+  const given = {
+    to: givenRecipients(tool, "to", args.to),
+    cc: givenRecipients(tool, "cc", args.cc),
+    bcc: givenRecipients(tool, "bcc", args.bcc),
+  };
+  if (given.to && given.to.length === 0) {
+    throw new Error(`${tool}: to holds no email address. Name the recipient, or leave to out for the reply's usual To. Nothing was sent.`);
+  }
+  return given;
+}
+
+type GivenRecipients = ReturnType<typeof givenReplyRecipients>;
+
+/** Who a reply or reply draft goes to. The account's own addresses are read
+ * only when reply all still has a field to work out. */
+async function addressReply(client: GwsClient, original: OriginalMessage, args: Record<string, unknown>, given: GivenRecipients) {
+  const replyAll = args.reply_all === true;
+  const needOwn = replyAll && (!given.to || !given.cc);
+  return replyAddressing(original, {
+    replyAll,
+    ownAddresses: needOwn ? await ownAddresses(client) : [],
+    to: given.to,
+    cc: given.cc,
+    bcc: given.bcc,
+  });
+}
+
+/** A reply's headers and what its answer reports about where it went. A field
+ * the caller gave keeps its display names; a worked-out one carries addresses
+ * alone, as it always did. The answer's old keys come first. */
+function replyEnvelope(original: OriginalMessage, addressing: ReturnType<typeof replyAddressing>, given: GivenRecipients) {
+  const to = given.to ? mailboxLine(addressing.to) : addressLine(addressing.to);
+  const cc = given.cc ? mailboxLine(addressing.cc) : addressLine(addressing.cc);
+  const bcc = mailboxLine(addressing.bcc);
+  const headers = [
+    `To: ${encodeAddressHeader(to)}`,
+    ...(cc ? [`Cc: ${encodeAddressHeader(cc)}`] : []),
+    ...(bcc ? [`Bcc: ${encodeAddressHeader(bcc)}`] : []),
+    `Subject: ${encodeHeaderValue(replySubject(original.subject))}`,
+    ...threadHeaders(original),
+  ];
+  const report = {
+    to,
+    ...(cc ? { cc } : {}),
+    ...(addressing.redirected ? { reply_to_used: true, original_from: addressOnly(original.from) } : {}),
+    ...(bcc ? { bcc } : {}),
+    ...(addressing.overridden.length > 0 ? { overridden: addressing.overridden } : {}),
+  };
+  return { headers, report };
+}
+
+/** A reply's two bodies: the caller's text, signed, with the original quoted
+ * beneath. Shared by gmail_reply and the reply draft so the two cannot drift. */
+function replyBodiesFor(original: OriginalMessage, signed: { body?: string; html?: string; unsignedHtml?: string }, html: string | undefined) {
+  const plainBody = signed.body ?? derivePlain(signed.unsignedHtml ?? html ?? "");
+  return buildReplyBodies(original, plainBody, signed.html ?? plainToHtml(plainBody));
+}
+
+/** gmail_send's thread_id: undefined when left out or empty. */
+function threadIdArg(tool: string, args: Record<string, unknown>): string | undefined {
+  const value = args.thread_id;
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value !== "string" || !GMAIL_ID.test(value)) {
+    throw new Error(`${tool}: thread_id must be a Gmail thread ID of letters, digits, _ and -. Nothing was sent.`);
+  }
+  return value;
+}
+
+/** A subject without its Re:, Fwd:, and Fw: prefixes, folded for comparing. */
+function baseSubject(subject: string): string {
+  return singleLine(subject).replace(/^((re|fwd?)\s*:\s*)+/i, "").trim().toLowerCase();
+}
+
+interface ThreadJoin {
+  threadId: string;
+  headers: string[];
+  threadedForRecipients: boolean;
+  note?: string;
+}
+
+/** What a new message needs to join a thread: the thread id, so it sits in
+ * the conversation for the sender, and In-Reply-To and References from the
+ * thread's newest message, so recipients' mail threads it too. Recipients'
+ * mail also matches the subject, so a different one is reported, not
+ * refused: the message is still in the thread on the sender's side. */
+async function threadJoin(client: GwsClient, threadId: string, subject: string): Promise<ThreadJoin> {
+  const result = await client.api("gmail", "users.threads", "get", {
+    params: { userId: "me", id: threadId, format: "metadata" },
+  });
+  const thread = (result.data ?? {}) as { messages?: GmailMessage[] };
+  const messages = Array.isArray(thread.messages) ? thread.messages : [];
+  if (messages.length === 0) {
+    throw new Error(`gmail_send: the thread ${threadId} holds no message to join. Nothing was sent.`);
+  }
+  // The newest by received time; of two received together, the later listed.
+  const newest = messages.reduce((a, b) => (Number(b.internalDate ?? 0) >= Number(a.internalDate ?? 0) ? b : a));
+  const headers = threadHeaders({ messageId: getHeader(newest, "Message-ID") ?? "", references: getHeader(newest, "References") });
+  if (headers.length === 0) {
+    return { threadId, headers, threadedForRecipients: false, note: "The thread's newest message carries no Message-ID, so the message is in the thread for the sender only." };
+  }
+  const theirs = getHeader(newest, "Subject") ?? "";
+  if (baseSubject(subject) !== baseSubject(theirs)) {
+    return {
+      threadId,
+      headers,
+      threadedForRecipients: false,
+      note: `The subject differs from the thread's newest message ("${singleLine(theirs)}"), so recipients' mail shows a new conversation; the message is in the thread for the sender.`,
+    };
+  }
+  return { threadId, headers, threadedForRecipients: true };
+}
+
+function threadReport(joined: ThreadJoin | undefined): Record<string, unknown> {
+  if (!joined) return {};
+  return {
+    thread_id: joined.threadId,
+    threaded_for_recipients: joined.threadedForRecipients,
+    ...(joined.note ? { threading_note: joined.note } : {}),
+  };
+}
+
 /** multipart/alternative, plain part FIRST: clients prefer the last part they
  * can render, so text/html must come after the fallback.
  *
@@ -1006,7 +1214,8 @@ function withLinks(
 
 type Delivery =
   | { kind: "send"; threadId?: string }
-  | { kind: "draft_create" }
+  /** A reply draft names its thread; a plain draft names none. */
+  | { kind: "draft_create"; threadId?: string }
   | { kind: "draft_update"; draftId: string; threadId?: string };
 
 /** Hand a composed message with attachments to Gmail.
@@ -1024,7 +1233,7 @@ async function deliver(
 ): Promise<unknown> {
   const params: Record<string, unknown> = { userId: "me" };
   if (delivery.kind === "draft_update") params.id = delivery.draftId;
-  const threadId = delivery.kind === "draft_create" ? undefined : delivery.threadId;
+  const threadId = delivery.threadId;
   // Each call names its method literally: the oracle test reads these call
   // sites to know which methods the tools use.
   if (files.length === 0) {
@@ -1062,7 +1271,13 @@ function withReport<T extends Record<string, unknown>>(body: T, report?: ReportE
 }
 
 /** The draft tools report the signature outcome the way the send tools do. */
-function draftResponse(data: unknown, signature: SignatureState, report?: ReportEntry[]) {
+function draftResponse(
+  data: unknown,
+  signature: SignatureState,
+  report?: ReportEntry[],
+  /** What a reply draft or a merge adds, after the keys every draft answer has. */
+  extra: Record<string, unknown> = {}
+) {
   const draft = data as { id?: string; message?: { id?: string; threadId?: string } };
   const messageId = draft?.message?.id || "";
   return jsonResponse(
@@ -1071,6 +1286,7 @@ function draftResponse(data: unknown, signature: SignatureState, report?: Report
         ...draft,
         gmail_url: `https://mail.google.com/mail/u/0/#drafts?compose=${messageId}`,
         signature,
+        ...extra,
       },
       report
     )
@@ -1188,7 +1404,10 @@ async function fetchMessageList(
   args: Record<string, unknown>,
   listParams: Record<string, unknown>
 ) {
-  const pageToken = args.page_token as string | undefined;
+  // An empty page_token is no page token: a caller echoing back a missing
+  // next_page_token as "" gets the answer it would get with it left out, and
+  // Gmail is never sent pageToken "".
+  const pageToken = typeof args.page_token === "string" && args.page_token.trim() !== "" ? args.page_token : undefined;
   if (args.paged === false && pageToken !== undefined) {
     throw new Error(`${tool}: page_token answers the paged shape, so it cannot be sent with paged: false. Leave paged out, or set it true.`);
   }
@@ -1529,17 +1748,157 @@ async function sendWithAttachments(
   client: GwsClient,
   toolName: string,
   args: Record<string, unknown>,
-  entries: ParsedEntry[]
+  entries: ParsedEntry[],
+  /** gmail_send's thread_id, read alongside the Drive metadata. */
+  threadId?: string
 ) {
   const bodies = resolveBody(toolName, args);
   const headers = composeHeaders(args);
-  const resolved = await resolveAttachments(client, entries);
+  const [resolved, joined] = await Promise.all([
+    resolveAttachments(client, entries),
+    threadId ? threadJoin(client, threadId, args.subject as string) : Promise.resolve(undefined),
+  ]);
   const signed = await applySignature(client, args, withLinks(bodies, resolved.links));
-  const delivery: Delivery = toolName === "gmail_send" ? { kind: "send" } : { kind: "draft_create" };
-  const data = await deliver(client, delivery, headers, composeBodies(signed), resolved.files);
+  const delivery: Delivery = toolName === "gmail_send" ? { kind: "send", threadId: joined?.threadId } : { kind: "draft_create" };
+  const data = await deliver(client, delivery, [...headers, ...(joined?.headers ?? [])], composeBodies(signed), resolved.files);
   return toolName === "gmail_send"
-    ? sentResponse(data, signed.state, resolved.report)
+    ? sentResponse(data, signed.state, resolved.report, threadReport(joined))
     : draftResponse(data, signed.state, resolved.report);
+}
+
+/** gmail_create_draft with reply_to_message_id: a draft built as gmail_reply
+ * builds a reply, by the same functions, so the two cannot drift. It is
+ * written, never sent. */
+async function replyDraft(client: GwsClient, args: Record<string, unknown>, supplied?: ReadonlyMap<number, SuppliedAttachment>) {
+  const tool = "gmail_create_draft";
+  const messageId = args.reply_to_message_id;
+  if (typeof messageId !== "string" || !GMAIL_ID.test(messageId)) {
+    throw new Error(`${tool}: reply_to_message_id must be a Gmail message ID of letters, digits, _ and -. Nothing was written.`);
+  }
+  if (args.subject !== undefined && args.subject !== null) {
+    throw new Error(
+      `${tool}: a reply draft is titled Re: and the subject of the message it replies to, so subject is not taken with reply_to_message_id. Nothing was written.`
+    );
+  }
+  const given = givenReplyRecipients(tool, args);
+  const bodies = resolveBody(tool, args);
+  const entries = parseAttachments(args.attachments, supplied);
+  let signed: Awaited<ReturnType<typeof applySignature>>;
+  let fetched: Awaited<ReturnType<typeof fetchOriginal>>;
+  let resolved: Resolved | undefined;
+  if (entries.length === 0) {
+    [signed, fetched] = await Promise.all([applySignature(client, args, bodies), fetchOriginal(client, messageId)]);
+  } else {
+    [resolved, fetched] = await Promise.all([resolveAttachments(client, entries), fetchOriginal(client, messageId)]);
+    signed = await applySignature(client, args, withLinks(bodies, resolved.links));
+  }
+  const { original, threadId } = fetched;
+  const addressing = await addressReply(client, original, args, given);
+  const { headers, report } = replyEnvelope(original, addressing, given);
+  const data = await deliver(client, { kind: "draft_create", threadId }, headers, replyBodiesFor(original, signed, bodies.html), resolved?.files ?? []);
+  return draftResponse(data, signed.state, resolved?.report, { ...report, in_reply_to: messageId });
+}
+
+/** A body part of a stored message: the first part of the type that is not
+ * an attached file. Undefined when there is none, or when Gmail answered it
+ * by reference rather than inline. */
+function storedBodyPart(part: GmailPart | undefined, mimeType: string): string | undefined {
+  if (!part || part.filename) return undefined;
+  if (part.mimeType === mimeType && part.body?.data && !part.body.attachmentId) {
+    return Buffer.from(part.body.data, "base64url").toString("utf-8");
+  }
+  for (const p of part.parts ?? []) {
+    const found = storedBodyPart(p, mimeType);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/** gmail_update_draft with merge: read the stored draft, keep every field
+ * the call does not pass, and write it back whole (Gmail has no partial
+ * update). An empty cc or bcc clears it; to and subject cannot be emptied.
+ * With no body given, the stored pair goes back as it was and no signature
+ * is looked up. With no attachments given, the stored files go back through
+ * the same original-parts path a forward uses, inline images included. */
+async function mergeDraft(client: GwsClient, args: Record<string, unknown>, supplied?: ReadonlyMap<number, SuppliedAttachment>) {
+  const tool = "gmail_update_draft";
+  for (const [key, header] of [["to", "To"], ["subject", "Subject"]] as const) {
+    if (typeof args[key] === "string" && (args[key] as string).trim() === "") {
+      throw new Error(`${tool}: ${key} cannot be emptied in a merge; leave it out to keep the draft's ${header}. Nothing was written.`);
+    }
+  }
+  const threadArg = typeof args.thread_id === "string" && args.thread_id !== "" ? args.thread_id : undefined;
+  const entries = parseAttachments(args.attachments, supplied);
+  const attachmentsGiven = args.attachments !== undefined && args.attachments !== null;
+  const bodyGiven = args.body !== undefined || args.html_body !== undefined;
+
+  const stored = await client.api("gmail", "users.drafts", "get", {
+    params: { userId: "me", id: args.draft_id, format: "full" },
+  });
+  const message = ((stored.data ?? {}) as { message?: GmailMessage }).message ?? {};
+  const kept: string[] = [];
+  const field = (key: "to" | "cc" | "bcc" | "subject", header: string): string => {
+    if (typeof args[key] === "string") return args[key] as string;
+    const value = singleLine(getHeader(message, header) ?? "");
+    if (value !== "") kept.push(key);
+    return value;
+  };
+  const merged = { to: field("to", "To"), cc: field("cc", "Cc"), bcc: field("bcc", "Bcc"), subject: field("subject", "Subject") };
+  if (merged.to.trim() === "") {
+    throw new Error(`${tool}: the draft has no To and none was given, so there is no one to address it to. Pass to. Nothing was written.`);
+  }
+
+  let resolved: Resolved | undefined;
+  let carriedFiles = false;
+  if (attachmentsGiven) {
+    if (entries.length > 0) resolved = await resolveAttachments(client, entries);
+  } else {
+    const parts = filenameParts(message.id ?? "", message.payload);
+    if (parts.length > 0) {
+      resolved = await resolveAttachments(client, [], parts);
+      carriedFiles = true;
+    }
+  }
+
+  let composed: { plain: string; html?: string };
+  let state: SignatureState;
+  if (bodyGiven) {
+    const signed = await applySignature(client, args, withLinks(resolveBody(tool, args), resolved?.links ?? []));
+    composed = composeBodies(signed);
+    state = signed.state;
+  } else {
+    if ((resolved?.links.length ?? 0) > 0) {
+      throw new Error(
+        `${tool}: Google Docs, Sheets, and Slides passed by id go into the body as links, and a merge with no body keeps the stored body as it is. Pass body or html_body with them, or send them as files with "as". Nothing was written.`
+      );
+    }
+    const plain = storedBodyPart(message.payload, "text/plain");
+    const html = storedBodyPart(message.payload, "text/html");
+    if (plain === undefined && html === undefined) {
+      throw new Error(`${tool}: the draft's body could not be read to keep. Pass body or html_body. Nothing was written.`);
+    }
+    composed = html === undefined ? { plain: plain as string } : { plain: plain ?? derivePlain(html), html };
+    state = "unchanged";
+    kept.push("body");
+  }
+
+  const threading = [
+    ...(getHeader(message, "In-Reply-To") ? [`In-Reply-To: ${singleLine(getHeader(message, "In-Reply-To") as string)}`] : []),
+    ...(getHeader(message, "References") ? [`References: ${singleLine(getHeader(message, "References") as string)}`] : []),
+  ];
+  if (threading.length > 0) kept.push("threading");
+  const threadId = threadArg ?? message.threadId;
+  if (!threadArg && message.threadId) kept.push("thread");
+  if (carriedFiles) kept.push("attachments");
+
+  const data = await deliver(
+    client,
+    { kind: "draft_update", draftId: args.draft_id as string, threadId },
+    [...composeHeaders(merged), ...threading],
+    composed,
+    resolved?.files ?? []
+  );
+  return draftResponse(data, state, resolved?.report, { merged: true, kept });
 }
 
 export async function handleGmail(
@@ -1553,11 +1912,16 @@ export async function handleGmail(
   switch (toolName) {
     case "gmail_send": {
       assertHeadersSingleLine(args);
+      const threadId = threadIdArg(toolName, args);
       const entries = parseAttachments(args.attachments, supplied);
-      if (entries.length > 0) return sendWithAttachments(client, toolName, args, entries);
+      if (entries.length > 0) return sendWithAttachments(client, toolName, args, entries, threadId);
       // The signature is applied to the RESOLVED body, before anything builds
       // MIME, so no send path can be reached without it having been offered.
-      const signed = await applySignature(client, args, resolveBody(toolName, args));
+      // The thread, when one is named, is read alongside the signature.
+      const [signed, joined] = await Promise.all([
+        applySignature(client, args, resolveBody(toolName, args)),
+        threadId ? threadJoin(client, threadId, args.subject as string) : Promise.resolve(undefined),
+      ]);
       // Every send goes out as raw MIME built here. The gws CLI helper used to
       // carry plain ASCII sends and emitted a single text/html part with no
       // fallback once HTML was involved; it is off every send path now, so the
@@ -1565,9 +1929,11 @@ export async function handleGmail(
       // and header encoding (SCRUM-249) is this module's on every route.
       const result = await client.api("gmail", "users.messages", "send", {
         params: { userId: "me" },
-        jsonBody: { raw: buildRawMessage(toolName, args, signed) },
+        jsonBody: joined
+          ? { raw: renderRaw([...composeHeaders(args), ...joined.headers], composeBodies(signed)), threadId: joined.threadId }
+          : { raw: buildRawMessage(toolName, args, signed) },
       });
-      return sentResponse(result.data, signed.state);
+      return sentResponse(result.data, signed.state, undefined, threadReport(joined));
     }
 
     case "gmail_reply": {
@@ -1576,6 +1942,7 @@ export async function handleGmail(
       // returns a value containing CRLF verbatim.
       assertHeadersSingleLine(args);
       assertBodyContract(toolName, args, { requireBody: true });
+      const given = givenReplyRecipients(toolName, args);
       const entries = parseAttachments(args.attachments, supplied);
       let signed: Awaited<ReturnType<typeof signSingleSlotBody>>;
       let fetched: Awaited<ReturnType<typeof fetchOriginal>>;
@@ -1602,40 +1969,16 @@ export async function handleGmail(
       // Reply all leaves the account's own addresses out, which takes the
       // account's send-as list. Read only then: a plain reply needs no
       // address but the ones on the original.
-      const replyAll = args.reply_all === true;
-      const recipients = replyRecipients(original, {
-        replyAll,
-        ownAddresses: replyAll ? await ownAddresses(client) : [],
-      });
+      const addressing = await addressReply(client, original, args, given);
       // The caller's own statement of who this should reach, checked before
-      // anything is composed or sent.
-      assertExpectedRecipients(recipients, args.expected_to);
-      const to = addressLine(recipients.to);
-      const cc = addressLine(recipients.cc);
-      const plainBody =
-        signed.body ??
-        derivePlain(signed.unsignedHtml ?? (args.html_body as string) ?? "");
-      const bodies = buildReplyBodies(
-        original,
-        plainBody,
-        signed.html ?? plainToHtml(plainBody)
-      );
-      const headers = [
-        `To: ${encodeAddressHeader(to)}`,
-        ...(cc ? [`Cc: ${encodeAddressHeader(cc)}`] : []),
-        `Subject: ${encodeHeaderValue(replySubject(original.subject))}`,
-        ...threadHeaders(original),
-      ];
+      // anything is composed or sent: everyone it would reach, Bcc included.
+      assertExpectedRecipients(addressing, args.expected_to, Boolean(given.to || given.cc || given.bcc));
+      const bodies = replyBodiesFor(original, signed, args.html_body as string | undefined);
       // Where it went is part of the answer: a Reply-To can name someone
       // other than the sender, and the caller should see that it did.
       // A reply that did not reach the original's sender says so, and names
       // the sender it left out.
-      const redirected = replyRedirected(original, [...recipients.to, ...recipients.cc]);
-      const sentTo = {
-        to,
-        ...(cc ? { cc } : {}),
-        ...(redirected ? { reply_to_used: true, original_from: addressOnly(original.from) } : {}),
-      };
+      const { headers, report: sentTo } = replyEnvelope(original, addressing, given);
       if (resolved) {
         const data = await deliver(client, { kind: "send", threadId }, headers, { plain: bodies.plain, html: bodies.html }, resolved.files);
         return sentResponse(data, signed.state, resolved.report, sentTo);
@@ -1678,12 +2021,18 @@ export async function handleGmail(
       }
       const { original } = fetched;
       const to = args.to as string;
+      // cc and bcc are written as gmail_send writes them; an empty one is none.
+      const cc = typeof args.cc === "string" && args.cc !== "" ? args.cc : undefined;
+      const bcc = typeof args.bcc === "string" && args.bcc !== "" ? args.bcc : undefined;
+      const sentTo = { to, ...(cc ? { cc } : {}), ...(bcc ? { bcc } : {}) };
       const note = signed.body ?? "";
       const noteHtml = signed.html ?? plainToHtml(note);
       const originalPlain = originalPlainText(original);
       const originalHtml = originalHtmlBody(original);
       const headers = [
         `To: ${encodeAddressHeader(to)}`,
+        ...(cc ? [`Cc: ${encodeAddressHeader(cc)}`] : []),
+        ...(bcc ? [`Bcc: ${encodeAddressHeader(bcc)}`] : []),
         `Subject: ${encodeHeaderValue(forwardSubject(original.subject))}`,
         ...threadHeaders(original),
       ];
@@ -1691,13 +2040,13 @@ export async function handleGmail(
       const html = `${noteHtml}<br>\n${forwardHtmlBlock(original, to, originalHtml)}`;
       if (resolved) {
         const data = await deliver(client, { kind: "send" }, headers, { plain, html }, resolved.files);
-        return sentResponse(data, signed.state, resolved.report);
+        return sentResponse(data, signed.state, resolved.report, sentTo);
       }
       const result = await client.api("gmail", "users.messages", "send", {
         params: { userId: "me" },
         jsonBody: { raw: renderMultipartAlternative(headers, plain, html) },
       });
-      return sentResponse(result.data, signed.state);
+      return sentResponse(result.data, signed.state, undefined, sentTo);
     }
 
     case "gmail_read": {
@@ -1762,6 +2111,11 @@ export async function handleGmail(
       // Same order as gmail_send: refuse a bad header before the lookup costs
       // a call, sign the RESOLVED body, then build MIME from what came back.
       assertHeadersSingleLine(args);
+      if (args.reply_to_message_id !== undefined && args.reply_to_message_id !== null) return replyDraft(client, args, supplied);
+      if (args.reply_all !== undefined && args.reply_all !== null) {
+        throw new Error(`${toolName}: reply_all is taken only with reply_to_message_id, which names the message the draft replies to. Nothing was written.`);
+      }
+      requireFields(toolName, args, ["to", "subject"], ["to", "subject"]);
       const entries = parseAttachments(args.attachments, supplied);
       if (entries.length > 0) return sendWithAttachments(client, toolName, args, entries);
       const signed = await applySignature(client, args, resolveBody(toolName, args));
@@ -1774,6 +2128,8 @@ export async function handleGmail(
 
     case "gmail_update_draft": {
       assertHeadersSingleLine(args);
+      if (args.merge === true) return mergeDraft(client, args, supplied);
+      requireFields(toolName, args, ["to", "subject"], ["draft_id", "to", "subject"]);
       const entries = parseAttachments(args.attachments, supplied);
       const bodies = resolveBody(toolName, args);
       const threadOf = () =>

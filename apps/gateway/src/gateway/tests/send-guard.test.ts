@@ -457,7 +457,9 @@ describe("the sender mailbox, for reply and forward only", () => {
   it("ALLOWS a forward to the configured sender", async () => {
     const verdict = await checkSend(
       "gws-mcp__gmail_forward",
-      { message_id: "m1", to: sender, subject: "[smoke] fwd" },
+      // No subject: gmail_forward takes none, and since the guard refuses an
+      // argument it has no rule for (Gmail parity), one here would be refused.
+      { message_id: "m1", to: sender },
       { readerEmail: reader, senderEmail: sender, lookups }
     );
     expect(verdict.ok).toBe(true);
@@ -499,7 +501,7 @@ describe("the sender mailbox, for reply and forward only", () => {
   it("STILL REFUSES a forward to a stranger", async () => {
     const verdict = await checkSend(
       "gws-mcp__gmail_forward",
-      { message_id: "m1", to: "stranger@elsewhere.test", subject: "[smoke] x" },
+      { message_id: "m1", to: "stranger@elsewhere.test" },
       { readerEmail: reader, senderEmail: sender, lookups }
     );
     expect(verdict.ok).toBe(false);

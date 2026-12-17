@@ -1,0 +1,456 @@
+import { describe, expect, it } from "vitest";
+import { fakeClient, payload } from "./fake-client.test-helper.js";
+import { handleGmail, gmailTools } from "./gmail.js";
+import { validateArgs } from "./validate.js";
+
+/* Gmail parity, sending and drafts. Every behaviour here is new and opt-in:
+ * cc and bcc on gmail_reply and gmail_forward, recipient overrides on a
+ * reply (and expected_to over everyone the reply reaches), several forward
+ * recipients, thread_id on gmail_send, reply drafts, and gmail_update_draft
+ * with merge. The calls made the old way are pinned against main's output in
+ * gmail-send-old-shapes.test.ts. Fixtures are Gmail API shapes. */
+
+const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64url");
+const NO_SIG = { data: { sendAs: [{ sendAsEmail: "me@example.test", isDefault: true, signature: "" }] } };
+const OWN = { data: { sendAs: [{ sendAsEmail: "me@example.test", isDefault: true }] } };
+const SENT = { data: { id: "s1", threadId: "t1", labelIds: ["SENT"] } };
+
+function original(headers: Record<string, string>, opts: { labelIds?: string[]; parts?: unknown[] } = {}) {
+  return {
+    data: {
+      id: "m1",
+      threadId: "t1",
+      labelIds: opts.labelIds ?? ["INBOX"],
+      snippet: "Can we meet?",
+      payload: {
+        partId: "",
+        mimeType: "multipart/mixed",
+        filename: "",
+        headers: Object.entries({
+          From: "Sam Lee <sam@example.test>",
+          To: "me@example.test",
+          Subject: "Plans",
+          Date: "Fri, 4 Dec 2026 17:59:46 -0800",
+          "Message-ID": "<orig@example.test>",
+          ...headers,
+        }).map(([name, value]) => ({ name, value })),
+        body: { size: 0 },
+        parts: opts.parts ?? [{ partId: "0", mimeType: "text/plain", filename: "", headers: [], body: { size: 12, data: b64("Can we meet?") } }],
+      },
+    },
+  };
+}
+
+const mimeOf = (call: Record<string, unknown>) => {
+  const body = call.jsonBody as { raw?: string; message?: { raw: string } };
+  return Buffer.from(body.raw ?? body.message!.raw, "base64url").toString("utf-8");
+};
+const headerOf = (mime: string, name: string) =>
+  mime.split("\r\n\r\n")[0].split("\r\n").find((l) => l.toLowerCase().startsWith(`${name.toLowerCase()}:`));
+const last = (calls: Array<Record<string, unknown>>) => calls[calls.length - 1];
+
+async function reply(args: Record<string, unknown>, headers: Record<string, string> = {}, extraPlan: unknown[] = []) {
+  const plan = [NO_SIG, original(headers), ...extraPlan, SENT] as Parameters<typeof fakeClient>[0];
+  const { client, calls } = fakeClient(plan);
+  const result = payload(await handleGmail(client, "gmail_reply", { message_id: "m1", body: "Yes.", ...args }));
+  const mime = mimeOf(last(calls));
+  return { result, mime, calls };
+}
+
+describe("gmail_reply: to, cc, and bcc", () => {
+  it("to replaces the worked-out To, keeping a display name, and the answer names it overridden", async () => {
+    const r = await reply({ to: "Dana Wu <dana@example.test>" });
+    expect(headerOf(r.mime, "To")).toBe("To: Dana Wu <dana@example.test>");
+    expect(r.mime).not.toMatch(/sam@example\.test>?\r\n/);
+    expect(r.result).toMatchObject({ to: "Dana Wu <dana@example.test>", overridden: ["to"] });
+    expect(r.result.reply_to_used).toBeUndefined();
+  });
+
+  it("cc adds a Cc to a plain reply; the To is still the sender", async () => {
+    const r = await reply({ cc: "pat@example.test, Lee <lee@example.test>" });
+    expect(headerOf(r.mime, "To")).toBe("To: sam@example.test");
+    expect(headerOf(r.mime, "Cc")).toBe("Cc: pat@example.test, Lee <lee@example.test>");
+    expect(r.result).toMatchObject({ to: "sam@example.test", cc: "pat@example.test, Lee <lee@example.test>", overridden: ["cc"] });
+  });
+
+  it("cc replaces the original's Cc under reply_all, and an empty cc leaves none", async () => {
+    const replaced = await reply({ reply_all: true, cc: "pat@example.test" }, { Cc: "old@example.test" }, [OWN]);
+    expect(headerOf(replaced.mime, "Cc")).toBe("Cc: pat@example.test");
+    expect(replaced.mime).not.toContain("old@example.test\r\n");
+    const cleared = await reply({ reply_all: true, cc: "" }, { Cc: "old@example.test" }, [OWN]);
+    expect(headerOf(cleared.mime, "Cc")).toBeUndefined();
+    expect(cleared.result.cc).toBeUndefined();
+  });
+
+  it("bcc is added as a Bcc header and reported, and is not an override", async () => {
+    const r = await reply({ bcc: "hidden@example.test" });
+    expect(headerOf(r.mime, "Bcc")).toBe("Bcc: hidden@example.test");
+    expect(r.result).toMatchObject({ to: "sam@example.test", bcc: "hidden@example.test" });
+    expect(r.result.overridden).toBeUndefined();
+  });
+
+  it("the threading and quoting are unchanged by overrides", async () => {
+    const r = await reply({ to: "dana@example.test", cc: "pat@example.test", bcc: "hidden@example.test" });
+    expect(headerOf(r.mime, "Subject")).toBe("Subject: Re: Plans");
+    expect(headerOf(r.mime, "In-Reply-To")).toBe("In-Reply-To: <orig@example.test>");
+    expect(r.mime).toContain("> Can we meet?");
+    expect((last(r.calls).jsonBody as { threadId?: string }).threadId).toBe("t1");
+  });
+
+  it("reply_all with a given To: the original's Cc, less the account and the given To", async () => {
+    const r = await reply({ reply_all: true, to: "dana@example.test" }, { Cc: "me@example.test, dana@example.test, pat@example.test" }, [OWN]);
+    expect(headerOf(r.mime, "To")).toBe("To: dana@example.test");
+    expect(headerOf(r.mime, "Cc")).toBe("Cc: pat@example.test");
+  });
+
+  it("an empty to is refused before any call", async () => {
+    const { client, calls } = fakeClient([]);
+    await expect(handleGmail(client, "gmail_reply", { message_id: "m1", body: "x", to: "" })).rejects.toThrow(/to/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each([
+    ["an entry that is not an address", "dana@example.test, not an address"],
+    ["a group's leftovers", '"Doe, Jane" <j@example.test>, <>'],
+  ])("%s in cc is refused before any call", async (_, cc) => {
+    const { client, calls } = fakeClient([]);
+    await expect(handleGmail(client, "gmail_reply", { message_id: "m1", body: "x", cc })).rejects.toThrow(/cc holds an entry/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("a line break in bcc is refused before any call", async () => {
+    const { client, calls } = fakeClient([]);
+    await expect(handleGmail(client, "gmail_reply", { message_id: "m1", body: "x", bcc: "a@example.test\r\nX: y" })).rejects.toThrow(/line break/);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("gmail_reply: expected_to counts everyone the reply reaches", () => {
+  it("passes when it names To, Cc, and Bcc exactly", async () => {
+    const r = await reply({ to: "dana@example.test", cc: "pat@example.test", bcc: "hidden@example.test", expected_to: "hidden@example.test, DANA@example.test, pat@example.test" });
+    expect(r.result.to).toBe("dana@example.test");
+  });
+
+  it("refuses, sending nothing, when a Bcc is not named", async () => {
+    const { client, calls } = fakeClient([NO_SIG, original({})]);
+    await expect(
+      handleGmail(client, "gmail_reply", { message_id: "m1", body: "x", bcc: "hidden@example.test", expected_to: "sam@example.test" })
+    ).rejects.toThrow(/Bcc: hidden@example.test.*Not expected: hidden@example.test.*to, cc, and bcc given/);
+    expect(calls.some((c) => c.method === "send")).toBe(false);
+  });
+
+  it("refuses when a named address is not reached because to replaced it", async () => {
+    const { client } = fakeClient([NO_SIG, original({})]);
+    await expect(
+      handleGmail(client, "gmail_reply", { message_id: "m1", body: "x", to: "dana@example.test", expected_to: "sam@example.test, dana@example.test" })
+    ).rejects.toThrow(/Named but not addressed: sam@example.test/);
+  });
+
+  it("without overrides the refusal keeps its old words", async () => {
+    const { client } = fakeClient([NO_SIG, original({ "Reply-To": "desk@example.test" })]);
+    await expect(handleGmail(client, "gmail_reply", { message_id: "m1", body: "x", expected_to: "sam@example.test" })).rejects.toThrow(
+      /The recipients come from the original message's Reply-To, From, To and Cc\./
+    );
+  });
+});
+
+describe("gmail_forward: several recipients, cc, and bcc", () => {
+  async function forward(args: Record<string, unknown>) {
+    const { client, calls } = fakeClient([NO_SIG, original({}), { data: { id: "f1", threadId: "f1", labelIds: ["SENT"] } }]);
+    const result = payload(await handleGmail(client, "gmail_forward", { message_id: "m1", ...args }));
+    return { result, mime: mimeOf(last(calls)) };
+  }
+
+  it("to with several addresses goes out as one To, and the forwarded block shows it", async () => {
+    const r = await forward({ to: "x@example.test, Yu <y@example.test>" });
+    expect(headerOf(r.mime, "To")).toBe("To: x@example.test, Yu <y@example.test>");
+    expect(r.mime).toContain("To: x@example.test, Yu <y@example.test>\n");
+    expect(r.result.to).toBe("x@example.test, Yu <y@example.test>");
+  });
+
+  it("cc and bcc go out as headers and are reported", async () => {
+    const r = await forward({ to: "x@example.test", cc: "c@example.test", bcc: "b@example.test" });
+    expect(headerOf(r.mime, "Cc")).toBe("Cc: c@example.test");
+    expect(headerOf(r.mime, "Bcc")).toBe("Bcc: b@example.test");
+    expect(r.result).toMatchObject({ to: "x@example.test", cc: "c@example.test", bcc: "b@example.test" });
+  });
+
+  it("a line break in cc is refused before any call", async () => {
+    const { client, calls } = fakeClient([]);
+    await expect(handleGmail(client, "gmail_forward", { message_id: "m1", to: "x@example.test", cc: "c@example.test\nBcc: z@example.test" })).rejects.toThrow(
+      /line break/
+    );
+    expect(calls).toHaveLength(0);
+  });
+});
+
+/** threads.get with format metadata, as Gmail answers it. */
+function thread(messages: Array<{ id: string; at: string; subject: string; messageId?: string; references?: string }>) {
+  return {
+    data: {
+      id: "t7",
+      historyId: "1",
+      messages: messages.map((m) => ({
+        id: m.id,
+        threadId: "t7",
+        labelIds: ["INBOX"],
+        internalDate: m.at,
+        payload: {
+          headers: [
+            { name: "Subject", value: m.subject },
+            ...(m.messageId ? [{ name: "Message-ID", value: m.messageId }] : []),
+            ...(m.references ? [{ name: "References", value: m.references }] : []),
+          ],
+        },
+      })),
+    },
+  };
+}
+
+describe("gmail_send with thread_id", () => {
+  const T = thread([
+    { id: "a", at: "1000", subject: "Plans", messageId: "<a@example.test>" },
+    { id: "b", at: "3000", subject: "Re: Plans", messageId: "<b@example.test>", references: "<a@example.test>" },
+    { id: "c", at: "2000", subject: "Re: Plans", messageId: "<c@example.test>" },
+  ]);
+
+  it("joins the thread on its newest message, and says it threads for recipients", async () => {
+    const { client, calls } = fakeClient([NO_SIG, T, SENT]);
+    const result = payload(await handleGmail(client, "gmail_send", { to: "dana@example.test", subject: "re: plans", body: "More.", thread_id: "t7" }));
+    expect(calls[1]).toMatchObject({ resource: "users.threads", method: "get", params: { userId: "me", id: "t7", format: "metadata" } });
+    const send = last(calls);
+    expect((send.jsonBody as { threadId?: string }).threadId).toBe("t7");
+    const mime = mimeOf(send);
+    expect(headerOf(mime, "In-Reply-To")).toBe("In-Reply-To: <b@example.test>");
+    expect(headerOf(mime, "References")).toBe("References: <a@example.test> <b@example.test>");
+    expect(headerOf(mime, "To")).toBe("To: dana@example.test");
+    expect(result).toMatchObject({ id: "s1", thread_id: "t7", threaded_for_recipients: true });
+    expect(result.threading_note).toBeUndefined();
+  });
+
+  it("a different subject is still sent into the thread, and the answer says recipients will not see it threaded", async () => {
+    const { client, calls } = fakeClient([NO_SIG, T, SENT]);
+    const result = payload(await handleGmail(client, "gmail_send", { to: "dana@example.test", subject: "Another topic", body: "x", thread_id: "t7" }));
+    expect((last(calls).jsonBody as { threadId?: string }).threadId).toBe("t7");
+    expect(result).toMatchObject({ thread_id: "t7", threaded_for_recipients: false });
+    expect(result.threading_note).toMatch(/subject/);
+  });
+
+  it("an empty thread_id is no thread: the old request, the old answer", async () => {
+    const { client, calls } = fakeClient([NO_SIG, SENT]);
+    const result = payload(await handleGmail(client, "gmail_send", { to: "dana@example.test", subject: "Hi", body: "x", thread_id: "" }));
+    expect(calls).toHaveLength(2);
+    expect(Object.keys(last(calls).jsonBody as object)).toEqual(["raw"]);
+    expect(result.thread_id).toBeUndefined();
+  });
+
+  it("a thread_id that is not a Gmail ID is refused before any call", async () => {
+    const { client, calls } = fakeClient([]);
+    await expect(handleGmail(client, "gmail_send", { to: "d@example.test", subject: "Hi", body: "x", thread_id: "t 7" })).rejects.toThrow(/thread_id/);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("gmail_create_draft as a reply draft", () => {
+  const DRAFT = { data: { id: "r-9", message: { id: "dm9", threadId: "t1", labelIds: ["DRAFT"] } } };
+
+  it("is addressed, titled, threaded, and quoted as gmail_reply builds a reply", async () => {
+    const { client, calls } = fakeClient([NO_SIG, original({ "Reply-To": "desk@example.test" }), DRAFT]);
+    const result = payload(await handleGmail(client, "gmail_create_draft", { reply_to_message_id: "m1", body: "Draft reply." }));
+    const create = last(calls);
+    expect(create).toMatchObject({ resource: "users.drafts", method: "create" });
+    expect((create.jsonBody as { message: { threadId?: string } }).message.threadId).toBe("t1");
+    const mime = mimeOf(create);
+    expect(headerOf(mime, "To")).toBe("To: desk@example.test");
+    expect(headerOf(mime, "Subject")).toBe("Subject: Re: Plans");
+    expect(headerOf(mime, "In-Reply-To")).toBe("In-Reply-To: <orig@example.test>");
+    expect(mime).toContain("Draft reply.");
+    expect(mime).toContain("> Can we meet?");
+    expect(result).toMatchObject({
+      id: "r-9",
+      signature: "none_set",
+      to: "desk@example.test",
+      in_reply_to: "m1",
+      reply_to_used: true,
+      original_from: "sam@example.test",
+    });
+    expect(result.gmail_url).toContain("#drafts?compose=dm9");
+  });
+
+  it("reply_all and overrides follow gmail_reply's rule", async () => {
+    const { client, calls } = fakeClient([NO_SIG, original({ Cc: "pat@example.test" }), OWN, DRAFT]);
+    const result = payload(
+      await handleGmail(client, "gmail_create_draft", { reply_to_message_id: "m1", reply_all: true, bcc: "hidden@example.test", body: "x" })
+    );
+    const mime = mimeOf(last(calls));
+    expect(headerOf(mime, "To")).toBe("To: sam@example.test");
+    expect(headerOf(mime, "Cc")).toBe("Cc: pat@example.test");
+    expect(headerOf(mime, "Bcc")).toBe("Bcc: hidden@example.test");
+    expect(result).toMatchObject({ to: "sam@example.test", cc: "pat@example.test", bcc: "hidden@example.test" });
+  });
+
+  it("a given to replaces the worked-out To", async () => {
+    const { client, calls } = fakeClient([NO_SIG, original({}), DRAFT]);
+    const result = payload(await handleGmail(client, "gmail_create_draft", { reply_to_message_id: "m1", to: "dana@example.test", body: "x" }));
+    expect(headerOf(mimeOf(last(calls)), "To")).toBe("To: dana@example.test");
+    expect(result.overridden).toEqual(["to"]);
+  });
+
+  it("subject is not taken with reply_to_message_id, and reply_all is not taken without it", async () => {
+    const { client, calls } = fakeClient([]);
+    await expect(handleGmail(client, "gmail_create_draft", { reply_to_message_id: "m1", subject: "Mine", body: "x" })).rejects.toThrow(/subject/);
+    await expect(handleGmail(client, "gmail_create_draft", { to: "d@example.test", subject: "S", body: "x", reply_all: true })).rejects.toThrow(/reply_all/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("without reply_to_message_id, to and subject are still required, in the gateway's old words", async () => {
+    const { client } = fakeClient([]);
+    await expect(handleGmail(client, "gmail_create_draft", { subject: "S", body: "x" })).rejects.toThrow('gmail_create_draft: missing required argument: to. Required: to, subject. Nothing was sent.');
+    await expect(handleGmail(client, "gmail_create_draft", { body: "x" })).rejects.toThrow('gmail_create_draft: missing required arguments: to, subject. Required: to, subject. Nothing was sent.');
+  });
+});
+
+/** drafts.get with format full, as Gmail answers it. */
+function storedDraft(opts: { headers?: Record<string, string>; parts?: unknown[] } = {}) {
+  const plain = "Stored body.";
+  const html = '<div dir="ltr">Stored body.</div><img src="cid:logo.png">';
+  return {
+    data: {
+      id: "r-1",
+      message: {
+        id: "dm1",
+        threadId: "t5",
+        labelIds: ["DRAFT"],
+        payload: {
+          partId: "",
+          mimeType: "multipart/mixed",
+          filename: "",
+          headers: Object.entries({
+            To: "Dana Wu <dana@example.test>",
+            Cc: "pat@example.test",
+            Bcc: "hidden@example.test",
+            Subject: "Stored subject",
+            "In-Reply-To": "<orig@example.test>",
+            References: "<root@example.test> <orig@example.test>",
+            ...opts.headers,
+          }).map(([name, value]) => ({ name, value })),
+          body: { size: 0 },
+          parts: opts.parts ?? [
+            {
+              partId: "0",
+              mimeType: "multipart/alternative",
+              filename: "",
+              headers: [],
+              body: { size: 0 },
+              parts: [
+                { partId: "0.0", mimeType: "text/plain", filename: "", headers: [], body: { size: plain.length, data: b64(plain) } },
+                { partId: "0.1", mimeType: "text/html", filename: "", headers: [], body: { size: html.length, data: b64(html) } },
+              ],
+            },
+            {
+              partId: "1",
+              mimeType: "image/png",
+              filename: "logo.png",
+              headers: [{ name: "Content-ID", value: "<logo.png>" }],
+              body: { size: 4, attachmentId: "ATT-LOGO" },
+            },
+          ],
+        },
+      },
+    },
+  };
+}
+const UPDATED = { data: { id: "r-1", message: { id: "dm2", threadId: "t5", labelIds: ["DRAFT"] } } };
+
+describe("gmail_update_draft with merge", () => {
+  it("keeps every field not given, files included, and reports what it kept", async () => {
+    const { client, calls } = fakeClient([storedDraft(), { text: JSON.stringify({ size: 4, data: b64("LOGO") }) }, UPDATED]);
+    const result = payload(await handleGmail(client, "gmail_update_draft", { draft_id: "r-1", merge: true, subject: "New subject" }));
+    expect(calls[0]).toMatchObject({ resource: "users.drafts", method: "get", params: { userId: "me", id: "r-1", format: "full" } });
+    const update = calls.find((c) => c.upload === true)!;
+    expect(update).toMatchObject({ resource: "users.drafts", method: "update", params: { userId: "me", id: "r-1" }, metadata: { message: { threadId: "t5" } } });
+    const mime = (update.bytes as Buffer).toString("utf-8");
+    expect(headerOf(mime, "To")).toBe("To: Dana Wu <dana@example.test>");
+    expect(headerOf(mime, "Cc")).toBe("Cc: pat@example.test");
+    expect(headerOf(mime, "Bcc")).toBe("Bcc: hidden@example.test");
+    expect(headerOf(mime, "Subject")).toBe("Subject: New subject");
+    expect(headerOf(mime, "In-Reply-To")).toBe("In-Reply-To: <orig@example.test>");
+    expect(headerOf(mime, "References")).toBe("References: <root@example.test> <orig@example.test>");
+    expect(mime).toContain("Stored body.");
+    expect(mime).toContain('filename="logo.png"');
+    expect(result).toMatchObject({ merged: true, signature: "unchanged" });
+    expect(result.kept).toEqual(["to", "cc", "bcc", "body", "threading", "thread", "attachments"]);
+    expect(result.attachments).toEqual([expect.objectContaining({ name: "logo.png", mode: "inline" })]);
+  });
+
+  it('cc: "" and bcc: "" clear those fields', async () => {
+    const { client, calls } = fakeClient([storedDraft({ parts: [{ partId: "0", mimeType: "text/plain", filename: "", headers: [], body: { size: 3, data: b64("Hi.") } }] }), UPDATED]);
+    const result = payload(await handleGmail(client, "gmail_update_draft", { draft_id: "r-1", merge: true, cc: "", bcc: "" }));
+    const mime = mimeOf(last(calls));
+    expect(headerOf(mime, "Cc")).toBeUndefined();
+    expect(headerOf(mime, "Bcc")).toBeUndefined();
+    expect(headerOf(mime, "To")).toBe("To: Dana Wu <dana@example.test>");
+    expect(result.kept).toEqual(["to", "subject", "body", "threading", "thread"]);
+  });
+
+  it("a new body replaces the stored pair and is signed as usual", async () => {
+    const { client, calls } = fakeClient([
+      storedDraft({ parts: [{ partId: "0", mimeType: "text/plain", filename: "", headers: [], body: { size: 3, data: b64("Old") } }] }),
+      NO_SIG,
+      UPDATED,
+    ]);
+    const result = payload(await handleGmail(client, "gmail_update_draft", { draft_id: "r-1", merge: true, body: "New text" }));
+    const mime = mimeOf(last(calls));
+    expect(mime).toContain("New text");
+    expect(mime).not.toContain("Old");
+    expect(result.signature).toBe("none_set");
+    expect(result.kept).not.toContain("body");
+  });
+
+  it("attachments: [] removes the stored files", async () => {
+    const { client, calls } = fakeClient([storedDraft(), UPDATED]);
+    const result = payload(await handleGmail(client, "gmail_update_draft", { draft_id: "r-1", merge: true, attachments: [] }));
+    expect(calls.some((c) => c.upload === true)).toBe(false);
+    expect(mimeOf(last(calls))).not.toContain('filename="logo.png"');
+    expect(result.kept).not.toContain("attachments");
+    expect(result.attachments).toBeUndefined();
+  });
+
+  it("an empty to or subject is refused before any call", async () => {
+    const { client, calls } = fakeClient([]);
+    await expect(handleGmail(client, "gmail_update_draft", { draft_id: "r-1", merge: true, to: "" })).rejects.toThrow(/to/);
+    await expect(handleGmail(client, "gmail_update_draft", { draft_id: "r-1", merge: true, subject: " " })).rejects.toThrow(/subject/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("without merge, to and subject are still required, in the gateway's old words", async () => {
+    const { client } = fakeClient([]);
+    await expect(handleGmail(client, "gmail_update_draft", { draft_id: "r-1", body: "x" })).rejects.toThrow(
+      'gmail_update_draft: missing required arguments: to, subject. Required: draft_id, to, subject. Nothing was sent.'
+    );
+  });
+});
+
+describe("the schemas", () => {
+  const tool = (name: string) => gmailTools.find((t) => t.name === name)!;
+
+  it("gmail_create_draft and gmail_update_draft no longer require to and subject in the schema", () => {
+    expect(tool("gmail_create_draft").inputSchema.required).toEqual([]);
+    expect(tool("gmail_update_draft").inputSchema.required).toEqual(["draft_id"]);
+  });
+
+  it.each([
+    ["gmail_reply", ["to", "cc", "bcc"]],
+    ["gmail_forward", ["cc", "bcc"]],
+    ["gmail_send", ["thread_id"]],
+    ["gmail_create_draft", ["reply_to_message_id", "reply_all"]],
+    ["gmail_update_draft", ["merge"]],
+  ])("%s declares %j", (name, fields) => {
+    for (const f of fields) expect(Object.keys(tool(name).inputSchema.properties)).toContain(f);
+  });
+
+  it("the plugin's own check passes a reply draft and a merge, which carry no to or subject", () => {
+    expect(() => validateArgs(tool("gmail_create_draft"), { reply_to_message_id: "m1", body: "x" })).not.toThrow();
+    expect(() => validateArgs(tool("gmail_update_draft"), { draft_id: "r-1", merge: true })).not.toThrow();
+  });
+});

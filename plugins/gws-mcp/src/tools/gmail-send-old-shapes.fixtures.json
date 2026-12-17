@@ -1,0 +1,675 @@
+{
+  "_note": "Captured by running main's code on the fixtures in gmail-send-old-shapes.test.ts: the first nine entries at 0ce75b19, the rest at 28dfbf9d, whose Gmail code is the same, before Gmail sending and drafts. Each entry is the answer text (and isError for a refusal) and every Google request the call made, the raw MIME decoded with each multipart boundary written as =_gws_BOUNDARY. Never regenerate this from a later commit: it is the old behavior the old calls must keep.",
+  "send_plain": {
+    "text": "{\n  \"id\": \"s1\",\n  \"threadId\": \"s1\",\n  \"labelIds\": [\n    \"SENT\"\n  ],\n  \"signature\": \"none_set\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "send",
+        "params": {
+          "userId": "me"
+        },
+        "raw": "To: Dana Wu <dana@example.test>, bo@example.test\r\nSubject: Hi there\r\nCc: cc@example.test\r\nBcc: hidden@example.test\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello",
+        "jsonBody": {
+          "raw": "<raw>"
+        }
+      }
+    ]
+  },
+  "send_html_signed": {
+    "text": "{\n  \"id\": \"s2\",\n  \"threadId\": \"s2\",\n  \"labelIds\": [\n    \"SENT\"\n  ],\n  \"signature\": \"applied\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "send",
+        "params": {
+          "userId": "me"
+        },
+        "raw": "To: dana@example.test\r\nSubject: Hi\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"=_gws_BOUNDARY\"\r\n\r\n--=_gws_BOUNDARY\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello\r\n--=_gws_BOUNDARY\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hello</p><br clear=\"all\"><br clear=\"all\"><div><div dir=\"ltr\" class=\"gmail_signature\" data-smartmail=\"gmail_signature\"><div>Sam Rivers</div></div></div>\r\n--=_gws_BOUNDARY--\r\n",
+        "jsonBody": {
+          "raw": "<raw>"
+        }
+      }
+    ]
+  },
+  "reply_plain": {
+    "text": "{\n  \"id\": \"r1\",\n  \"threadId\": \"t1\",\n  \"labelIds\": [\n    \"SENT\"\n  ],\n  \"signature\": \"none_set\",\n  \"to\": \"sam@example.test\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "get",
+        "params": {
+          "userId": "me",
+          "id": "m1",
+          "format": "full"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "send",
+        "params": {
+          "userId": "me"
+        },
+        "raw": "To: sam@example.test\r\nSubject: Re: Plans\r\nIn-Reply-To: <orig@example.test>\r\nReferences: <root@example.test> <orig@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"=_gws_BOUNDARY\"\r\n\r\n--=_gws_BOUNDARY\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nTuesday works.\n\nOn Fri, 4 Dec 2026 17:59:46 -0800, sam@example.test wrote:\n> Can we meet Tuesday?\n> Thanks\r\n--=_gws_BOUNDARY\r\nContent-Type: text/html; charset=utf-8\r\n\r\nTuesday works.<br>\n<div class=\"gmail_quote gmail_quote_container\"><div dir=\"ltr\" class=\"gmail_attr\">On Sat, Dec 5, 2026 at 1:59 AM, <a href=\"mailto:sam@example.test\">sam@example.test</a> wrote:<br></div><blockquote class=\"gmail_quote\" style=\"margin:0 0 0 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex\"><div dir=\"ltr\"><div dir=\"ltr\">Can we meet Tuesday?<br>Thanks</div></div></blockquote></div>\r\n--=_gws_BOUNDARY--\r\n",
+        "jsonBody": {
+          "raw": "<raw>",
+          "threadId": "t1"
+        }
+      }
+    ]
+  },
+  "reply_all_signed": {
+    "text": "{\n  \"id\": \"r2\",\n  \"threadId\": \"t1\",\n  \"labelIds\": [\n    \"SENT\"\n  ],\n  \"signature\": \"applied\",\n  \"to\": \"sam@example.test, ana@example.test\",\n  \"cc\": \"cc@example.test\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "get",
+        "params": {
+          "userId": "me",
+          "id": "m1",
+          "format": "full"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "send",
+        "params": {
+          "userId": "me"
+        },
+        "raw": "To: sam@example.test, ana@example.test\r\nCc: cc@example.test\r\nSubject: Re: Plans\r\nIn-Reply-To: <orig@example.test>\r\nReferences: <root@example.test> <orig@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"=_gws_BOUNDARY\"\r\n\r\n--=_gws_BOUNDARY\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nTuesday works.\n\nOn Fri, 4 Dec 2026 17:59:46 -0800, sam@example.test wrote:\n> Can we meet Tuesday?\n> Thanks\r\n--=_gws_BOUNDARY\r\nContent-Type: text/html; charset=utf-8\r\n\r\nTuesday works.<br clear=\"all\"><br clear=\"all\"><div><div dir=\"ltr\" class=\"gmail_signature\" data-smartmail=\"gmail_signature\"><div>Sam Rivers</div></div></div><br>\n<div class=\"gmail_quote gmail_quote_container\"><div dir=\"ltr\" class=\"gmail_attr\">On Sat, Dec 5, 2026 at 1:59 AM, <a href=\"mailto:sam@example.test\">sam@example.test</a> wrote:<br></div><blockquote class=\"gmail_quote\" style=\"margin:0 0 0 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex\"><div dir=\"ltr\"><div dir=\"ltr\">Can we meet Tuesday?<br>Thanks</div></div></blockquote></div>\r\n--=_gws_BOUNDARY--\r\n",
+        "jsonBody": {
+          "raw": "<raw>",
+          "threadId": "t1"
+        }
+      }
+    ]
+  },
+  "reply_html": {
+    "text": "{\n  \"id\": \"r3\",\n  \"threadId\": \"t1\",\n  \"labelIds\": [\n    \"SENT\"\n  ],\n  \"signature\": \"none_set\",\n  \"to\": \"sam@example.test\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "get",
+        "params": {
+          "userId": "me",
+          "id": "m1",
+          "format": "full"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "send",
+        "params": {
+          "userId": "me"
+        },
+        "raw": "To: sam@example.test\r\nSubject: Re: Plans\r\nIn-Reply-To: <orig@example.test>\r\nReferences: <root@example.test> <orig@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"=_gws_BOUNDARY\"\r\n\r\n--=_gws_BOUNDARY\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nTuesday works .\n\nOn Fri, 4 Dec 2026 17:59:46 -0800, sam@example.test wrote:\n> Can we meet Tuesday?\n> Thanks\r\n--=_gws_BOUNDARY\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Tuesday <b>works</b>.</p><br>\n<div class=\"gmail_quote gmail_quote_container\"><div dir=\"ltr\" class=\"gmail_attr\">On Sat, Dec 5, 2026 at 1:59 AM, <a href=\"mailto:sam@example.test\">sam@example.test</a> wrote:<br></div><blockquote class=\"gmail_quote\" style=\"margin:0 0 0 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex\"><div dir=\"ltr\"><div dir=\"ltr\">Can we meet Tuesday?<br>Thanks</div></div></blockquote></div>\r\n--=_gws_BOUNDARY--\r\n",
+        "jsonBody": {
+          "raw": "<raw>",
+          "threadId": "t1"
+        }
+      }
+    ]
+  },
+  "forward_one": {
+    "text": "{\n  \"id\": \"f1\",\n  \"threadId\": \"f1\",\n  \"labelIds\": [\n    \"SENT\"\n  ],\n  \"signature\": \"none_set\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "get",
+        "params": {
+          "userId": "me",
+          "id": "m1",
+          "format": "full"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "send",
+        "params": {
+          "userId": "me"
+        },
+        "raw": "To: x@example.test\r\nSubject: Fwd: Plans\r\nIn-Reply-To: <orig@example.test>\r\nReferences: <root@example.test> <orig@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"=_gws_BOUNDARY\"\r\n\r\n--=_gws_BOUNDARY\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nFYI\n\n---------- Forwarded message ---------\nFrom: Sam Lee <sam@example.test>\nDate: Fri, 4 Dec 2026 17:59:46 -0800\nSubject: Plans\nTo: x@example.test\n\nCan we meet Tuesday?\nThanks\r\n--=_gws_BOUNDARY\r\nContent-Type: text/html; charset=utf-8\r\n\r\nFYI<br>\n<div class=\"gmail_quote gmail_quote_container\"><div dir=\"ltr\" class=\"gmail_attr\">---------- Forwarded message ---------<br><b>From:</b> Sam Lee &lt;sam@example.test&gt;<br><b>Date:</b> Fri, 4 Dec 2026 17:59:46 -0800<br><b>Subject:</b> Plans<br><b>To:</b> x@example.test<br></div><br><div dir=\"ltr\"><div dir=\"ltr\">Can we meet Tuesday?<br>Thanks</div></div></div>\r\n--=_gws_BOUNDARY--\r\n",
+        "jsonBody": {
+          "raw": "<raw>"
+        }
+      }
+    ]
+  },
+  "forward_two": {
+    "text": "{\n  \"id\": \"f2\",\n  \"threadId\": \"f2\",\n  \"labelIds\": [\n    \"SENT\"\n  ],\n  \"signature\": \"applied\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "get",
+        "params": {
+          "userId": "me",
+          "id": "m1",
+          "format": "full"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "send",
+        "params": {
+          "userId": "me"
+        },
+        "raw": "To: x@example.test, Yu <y@example.test>\r\nSubject: Fwd: Plans\r\nIn-Reply-To: <orig@example.test>\r\nReferences: <root@example.test> <orig@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"=_gws_BOUNDARY\"\r\n\r\n--=_gws_BOUNDARY\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\n\n---------- Forwarded message ---------\nFrom: Sam Lee <sam@example.test>\nDate: Fri, 4 Dec 2026 17:59:46 -0800\nSubject: Plans\nTo: x@example.test, Yu <y@example.test>\n\nCan we meet Tuesday?\nThanks\r\n--=_gws_BOUNDARY\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<br clear=\"all\"><br clear=\"all\"><div><div dir=\"ltr\" class=\"gmail_signature\" data-smartmail=\"gmail_signature\"><div>Sam Rivers</div></div></div><br>\n<div class=\"gmail_quote gmail_quote_container\"><div dir=\"ltr\" class=\"gmail_attr\">---------- Forwarded message ---------<br><b>From:</b> Sam Lee &lt;sam@example.test&gt;<br><b>Date:</b> Fri, 4 Dec 2026 17:59:46 -0800<br><b>Subject:</b> Plans<br><b>To:</b> x@example.test, Yu &lt;y@example.test&gt;<br></div><br><div dir=\"ltr\"><div dir=\"ltr\">Can we meet Tuesday?<br>Thanks</div></div></div>\r\n--=_gws_BOUNDARY--\r\n",
+        "jsonBody": {
+          "raw": "<raw>"
+        }
+      }
+    ]
+  },
+  "create_draft": {
+    "text": "{\n  \"id\": \"r-1\",\n  \"message\": {\n    \"id\": \"dm1\",\n    \"threadId\": \"dm1\",\n    \"labelIds\": [\n      \"DRAFT\"\n    ]\n  },\n  \"gmail_url\": \"https://mail.google.com/mail/u/0/#drafts?compose=dm1\",\n  \"signature\": \"none_set\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.drafts",
+        "method": "create",
+        "params": {
+          "userId": "me"
+        },
+        "raw": "To: dana@example.test\r\nSubject: Draft\r\nCc: cc@example.test\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nDraft body",
+        "jsonBody": {
+          "message": {
+            "raw": "<raw>"
+          }
+        }
+      }
+    ]
+  },
+  "update_draft": {
+    "text": "{\n  \"id\": \"r-1\",\n  \"message\": {\n    \"id\": \"dm2\",\n    \"threadId\": \"t9\",\n    \"labelIds\": [\n      \"DRAFT\"\n    ]\n  },\n  \"gmail_url\": \"https://mail.google.com/mail/u/0/#drafts?compose=dm2\",\n  \"signature\": \"none_set\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.drafts",
+        "method": "get",
+        "params": {
+          "userId": "me",
+          "id": "r-1",
+          "format": "metadata"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.drafts",
+        "method": "update",
+        "params": {
+          "userId": "me",
+          "id": "r-1"
+        },
+        "raw": "To: dana@example.test\r\nSubject: Draft v2\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nNew body",
+        "jsonBody": {
+          "message": {
+            "raw": "<raw>",
+            "threadId": "t9"
+          }
+        }
+      }
+    ]
+  },
+  "send_drive_attachment": {
+    "text": "{\n  \"id\": \"s3\",\n  \"threadId\": \"s3\",\n  \"labelIds\": [\n    \"SENT\"\n  ],\n  \"signature\": \"none_set\",\n  \"attachments\": [\n    {\n      \"name\": \"report.pdf\",\n      \"mode\": \"attached\",\n      \"source\": \"drive\",\n      \"file_id\": \"1AbCdEfGhIjKlMnOpQrStUvWxYz012345\",\n      \"size\": 11,\n      \"sha256\": \"1f7598a9b8ee2bab9eb6f30e83145344b9a9933ee99a024e76470c692a04d596\"\n    }\n  ]\n}",
+    "calls": [
+      {
+        "service": "drive",
+        "resource": "files",
+        "method": "get",
+        "params": {
+          "fileId": "1AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+          "fields": "id,name,mimeType,size,webViewLink",
+          "supportsAllDrives": true
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "download": true,
+        "service": "drive",
+        "resource": "files",
+        "method": "get",
+        "params": {
+          "fileId": "1AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+          "supportsAllDrives": true
+        }
+      },
+      {
+        "upload": true,
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "send",
+        "params": {
+          "userId": "me"
+        },
+        "metadata": {},
+        "contentType": "message/rfc822",
+        "raw": "To: dana@example.test\r\nSubject: Report\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"=_gws_BOUNDARY\"\r\n\r\n--=_gws_BOUNDARY\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nAttached.\r\n--=_gws_BOUNDARY\r\nContent-Type: application/pdf;\r\n\tname=\"report.pdf\"\r\nContent-Disposition: attachment;\r\n\tfilename=\"report.pdf\"\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <report.pdf>\r\n\r\nUERGLUJZVEVTLTE=\r\n\r\n--=_gws_BOUNDARY--\r\n"
+      }
+    ]
+  },
+  "reply_reply_to": {
+    "text": "{\n  \"id\": \"r4\",\n  \"threadId\": \"t1\",\n  \"labelIds\": [\n    \"SENT\"\n  ],\n  \"signature\": \"none_set\",\n  \"to\": \"desk@example.test\",\n  \"reply_to_used\": true,\n  \"original_from\": \"sam@example.test\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "get",
+        "params": {
+          "userId": "me",
+          "id": "m1",
+          "format": "full"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "send",
+        "params": {
+          "userId": "me"
+        },
+        "raw": "To: desk@example.test\r\nSubject: Re: Plans\r\nIn-Reply-To: <orig@example.test>\r\nReferences: <orig@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"=_gws_BOUNDARY\"\r\n\r\n--=_gws_BOUNDARY\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSure.\n\nOn Fri, 4 Dec 2026 17:59:46 -0800, sam@example.test wrote:\n> Can we meet Tuesday?\n> Thanks\r\n--=_gws_BOUNDARY\r\nContent-Type: text/html; charset=utf-8\r\n\r\nSure.<br>\n<div class=\"gmail_quote gmail_quote_container\"><div dir=\"ltr\" class=\"gmail_attr\">On Sat, Dec 5, 2026 at 1:59 AM, <a href=\"mailto:sam@example.test\">sam@example.test</a> wrote:<br></div><blockquote class=\"gmail_quote\" style=\"margin:0 0 0 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex\"><div dir=\"ltr\"><div dir=\"ltr\">Can we meet Tuesday?<br>Thanks</div></div></blockquote></div>\r\n--=_gws_BOUNDARY--\r\n",
+        "jsonBody": {
+          "raw": "<raw>",
+          "threadId": "t1"
+        }
+      }
+    ]
+  },
+  "reply_self_sent": {
+    "text": "{\n  \"id\": \"r5\",\n  \"threadId\": \"t1\",\n  \"labelIds\": [\n    \"SENT\"\n  ],\n  \"signature\": \"none_set\",\n  \"to\": \"dana@example.test\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "get",
+        "params": {
+          "userId": "me",
+          "id": "m1",
+          "format": "full"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "send",
+        "params": {
+          "userId": "me"
+        },
+        "raw": "To: dana@example.test\r\nSubject: Re: Plans\r\nIn-Reply-To: <orig@example.test>\r\nReferences: <orig@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"=_gws_BOUNDARY\"\r\n\r\n--=_gws_BOUNDARY\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nFollowing up.\n\nOn Fri, 4 Dec 2026 17:59:46 -0800, me@example.test wrote:\n> Can we meet Tuesday?\n> Thanks\r\n--=_gws_BOUNDARY\r\nContent-Type: text/html; charset=utf-8\r\n\r\nFollowing up.<br>\n<div class=\"gmail_quote gmail_quote_container\"><div dir=\"ltr\" class=\"gmail_attr\">On Sat, Dec 5, 2026 at 1:59 AM, <a href=\"mailto:me@example.test\">me@example.test</a> wrote:<br></div><blockquote class=\"gmail_quote\" style=\"margin:0 0 0 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex\"><div dir=\"ltr\"><div dir=\"ltr\">Can we meet Tuesday?<br>Thanks</div></div></blockquote></div>\r\n--=_gws_BOUNDARY--\r\n",
+        "jsonBody": {
+          "raw": "<raw>",
+          "threadId": "t1"
+        }
+      }
+    ]
+  },
+  "reply_expected_refused": {
+    "isError": true,
+    "text": "Error: gmail_reply: nothing was sent. This reply would go to To: desk@example.test, which is not what expected_to names (sam@example.test). Not expected: desk@example.test. Named but not addressed: sam@example.test. The recipients come from the original message's Reply-To, From, To and Cc. If they are right, call again with expected_to listing all of them or without it; if they are not, send a new message to the people you mean.",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "get",
+        "params": {
+          "userId": "me",
+          "id": "m1",
+          "format": "full"
+        }
+      }
+    ]
+  },
+  "send_signature_false": {
+    "text": "{\n  \"id\": \"s4\",\n  \"threadId\": \"s4\",\n  \"labelIds\": [\n    \"SENT\"\n  ],\n  \"signature\": \"suppressed\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "send",
+        "params": {
+          "userId": "me"
+        },
+        "raw": "To: dana@example.test\r\nSubject: Plain\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nNo signature here.",
+        "jsonBody": {
+          "raw": "<raw>"
+        }
+      }
+    ]
+  },
+  "send_body_and_html": {
+    "text": "{\n  \"id\": \"s5\",\n  \"threadId\": \"s5\",\n  \"labelIds\": [\n    \"SENT\"\n  ],\n  \"signature\": \"applied\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "send",
+        "params": {
+          "userId": "me"
+        },
+        "raw": "To: dana@example.test\r\nSubject: Both\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"=_gws_BOUNDARY\"\r\n\r\n--=_gws_BOUNDARY\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nPlain version.\r\n--=_gws_BOUNDARY\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>HTML <b>version</b>.</p><br clear=\"all\"><br clear=\"all\"><div><div dir=\"ltr\" class=\"gmail_signature\" data-smartmail=\"gmail_signature\"><div>Sam Rivers</div></div></div>\r\n--=_gws_BOUNDARY--\r\n",
+        "jsonBody": {
+          "raw": "<raw>"
+        }
+      }
+    ]
+  },
+  "forward_html_body": {
+    "text": "{\n  \"id\": \"f3\",\n  \"threadId\": \"f3\",\n  \"labelIds\": [\n    \"SENT\"\n  ],\n  \"signature\": \"none_set\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "get",
+        "params": {
+          "userId": "me",
+          "id": "m1",
+          "format": "full"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "send",
+        "params": {
+          "userId": "me"
+        },
+        "raw": "To: x@example.test\r\nSubject: Fwd: Plans\r\nIn-Reply-To: <orig@example.test>\r\nReferences: <orig@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"=_gws_BOUNDARY\"\r\n\r\n--=_gws_BOUNDARY\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\n\n---------- Forwarded message ---------\nFrom: Sam Lee <sam@example.test>\nDate: Fri, 4 Dec 2026 17:59:46 -0800\nSubject: Plans\nTo: x@example.test\n\nCan we meet Tuesday?\nThanks\r\n--=_gws_BOUNDARY\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Have a <i>look</i>.</p><br>\n<div class=\"gmail_quote gmail_quote_container\"><div dir=\"ltr\" class=\"gmail_attr\">---------- Forwarded message ---------<br><b>From:</b> Sam Lee &lt;sam@example.test&gt;<br><b>Date:</b> Fri, 4 Dec 2026 17:59:46 -0800<br><b>Subject:</b> Plans<br><b>To:</b> x@example.test<br></div><br><div dir=\"ltr\"><div dir=\"ltr\">Can we meet Tuesday?<br>Thanks</div></div></div>\r\n--=_gws_BOUNDARY--\r\n",
+        "jsonBody": {
+          "raw": "<raw>"
+        }
+      }
+    ]
+  },
+  "forward_no_original_attachments": {
+    "text": "{\n  \"id\": \"f4\",\n  \"threadId\": \"f4\",\n  \"labelIds\": [\n    \"SENT\"\n  ],\n  \"signature\": \"none_set\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "get",
+        "params": {
+          "userId": "me",
+          "id": "m1",
+          "format": "full"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "send",
+        "params": {
+          "userId": "me"
+        },
+        "raw": "To: x@example.test\r\nSubject: Fwd: Plans\r\nIn-Reply-To: <orig@example.test>\r\nReferences: <orig@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"=_gws_BOUNDARY\"\r\n\r\n--=_gws_BOUNDARY\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nText only.\n\n---------- Forwarded message ---------\nFrom: Sam Lee <sam@example.test>\nDate: Fri, 4 Dec 2026 17:59:46 -0800\nSubject: Plans\nTo: x@example.test\n\nCan we meet Tuesday?\nThanks\r\n--=_gws_BOUNDARY\r\nContent-Type: text/html; charset=utf-8\r\n\r\nText only.<br>\n<div class=\"gmail_quote gmail_quote_container\"><div dir=\"ltr\" class=\"gmail_attr\">---------- Forwarded message ---------<br><b>From:</b> Sam Lee &lt;sam@example.test&gt;<br><b>Date:</b> Fri, 4 Dec 2026 17:59:46 -0800<br><b>Subject:</b> Plans<br><b>To:</b> x@example.test<br></div><br><div dir=\"ltr\"><div dir=\"ltr\">Can we meet Tuesday?<br>Thanks</div></div></div>\r\n--=_gws_BOUNDARY--\r\n",
+        "jsonBody": {
+          "raw": "<raw>"
+        }
+      }
+    ]
+  },
+  "update_draft_thread_id": {
+    "text": "{\n  \"id\": \"r-2\",\n  \"message\": {\n    \"id\": \"dm3\",\n    \"threadId\": \"t42\",\n    \"labelIds\": [\n      \"DRAFT\"\n    ]\n  },\n  \"gmail_url\": \"https://mail.google.com/mail/u/0/#drafts?compose=dm3\",\n  \"signature\": \"none_set\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.drafts",
+        "method": "update",
+        "params": {
+          "userId": "me",
+          "id": "r-2"
+        },
+        "raw": "To: dana@example.test\r\nSubject: Draft v3\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nBody",
+        "jsonBody": {
+          "message": {
+            "raw": "<raw>",
+            "threadId": "t42"
+          }
+        }
+      }
+    ]
+  },
+  "create_draft_bcc_html": {
+    "text": "{\n  \"id\": \"r-3\",\n  \"message\": {\n    \"id\": \"dm4\",\n    \"threadId\": \"dm4\",\n    \"labelIds\": [\n      \"DRAFT\"\n    ]\n  },\n  \"gmail_url\": \"https://mail.google.com/mail/u/0/#drafts?compose=dm4\",\n  \"signature\": \"applied\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.drafts",
+        "method": "create",
+        "params": {
+          "userId": "me"
+        },
+        "raw": "To: dana@example.test\r\nSubject: Hidden\r\nBcc: hidden@example.test, Pat <pat@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"=_gws_BOUNDARY\"\r\n\r\n--=_gws_BOUNDARY\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHi there\r\n--=_gws_BOUNDARY\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hi <b>there</b></p><br clear=\"all\"><br clear=\"all\"><div><div dir=\"ltr\" class=\"gmail_signature\" data-smartmail=\"gmail_signature\"><div>Sam Rivers</div></div></div>\r\n--=_gws_BOUNDARY--\r\n",
+        "jsonBody": {
+          "message": {
+            "raw": "<raw>"
+          }
+        }
+      }
+    ]
+  },
+  "send_non_ascii_subject": {
+    "text": "{\n  \"id\": \"s6\",\n  \"threadId\": \"s6\",\n  \"labelIds\": [\n    \"SENT\"\n  ],\n  \"signature\": \"none_set\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "send",
+        "params": {
+          "userId": "me"
+        },
+        "raw": "To: =?UTF-8?B?Sm9zw6kgTXXDsW96?= <jose@example.test>\r\nSubject: =?UTF-8?B?UsOpdW5pb24gY2Fmw6kg4piVIOaXpeacrA==?=\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nBonjour à tous.",
+        "jsonBody": {
+          "raw": "<raw>"
+        }
+      }
+    ]
+  },
+  "reply_no_message_id": {
+    "text": "{\n  \"id\": \"r6\",\n  \"threadId\": \"t1\",\n  \"labelIds\": [\n    \"SENT\"\n  ],\n  \"signature\": \"none_set\",\n  \"to\": \"sam@example.test\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.settings.sendAs",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "get",
+        "params": {
+          "userId": "me",
+          "id": "m1",
+          "format": "full"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "send",
+        "params": {
+          "userId": "me"
+        },
+        "raw": "To: sam@example.test\r\nSubject: Re: Plans\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"=_gws_BOUNDARY\"\r\n\r\n--=_gws_BOUNDARY\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nNoted.\n\nOn Fri, 4 Dec 2026 17:59:46 -0800, sam@example.test wrote:\n> Can we meet Tuesday?\n> Thanks\r\n--=_gws_BOUNDARY\r\nContent-Type: text/html; charset=utf-8\r\n\r\nNoted.<br>\n<div class=\"gmail_quote gmail_quote_container\"><div dir=\"ltr\" class=\"gmail_attr\">On Sat, Dec 5, 2026 at 1:59 AM, <a href=\"mailto:sam@example.test\">sam@example.test</a> wrote:<br></div><blockquote class=\"gmail_quote\" style=\"margin:0 0 0 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex\"><div dir=\"ltr\"><div dir=\"ltr\">Can we meet Tuesday?<br>Thanks</div></div></blockquote></div>\r\n--=_gws_BOUNDARY--\r\n",
+        "jsonBody": {
+          "raw": "<raw>",
+          "threadId": "t1"
+        }
+      }
+    ]
+  }
+}

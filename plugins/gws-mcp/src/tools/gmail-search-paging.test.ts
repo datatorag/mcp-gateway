@@ -165,3 +165,40 @@ describe("a read that fails fails the search, as before", () => {
     await expect(handleGmail(client, "gmail_search", { query: "x" })).rejects.toThrow("Gmail said no");
   });
 });
+
+/* An empty page_token is no page token: it does not turn on the paged answer,
+ * and Gmail is never sent pageToken "". A caller that echoes back an absent
+ * next_page_token as "" gets the answer it would get with page_token left
+ * out. */
+describe("an empty page_token is read as absent", () => {
+  for (const [tool, args] of [
+    ["gmail_search", { query: "in:inbox" }],
+    ["gmail_list", { label: "INBOX" }],
+  ] as const) {
+    it(`${tool} page_token "": the list answer, and no pageToken sent`, async () => {
+      const { client, calls } = fakeClient([listed(["m1"]), metadataMessage("m1")]);
+      const answer = payload(await handleGmail(client, tool, { ...args, page_token: "" }));
+      expect(Array.isArray(answer)).toBe(true);
+      expect("pageToken" in (calls[0].params as object)).toBe(false);
+    });
+
+    it(`${tool} page_token "" with nothing matched: the sentence, as with page_token left out`, async () => {
+      const { client } = fakeClient([{ data: { resultSizeEstimate: 0 } }]);
+      expect(payload(await handleGmail(client, tool, { ...args, page_token: "" }))).toBe("No messages found.");
+    });
+
+    it(`${tool} page_token "" with paged: false is not refused`, async () => {
+      const { client, calls } = fakeClient([listed(["m1"]), metadataMessage("m1")]);
+      const answer = payload(await handleGmail(client, tool, { ...args, page_token: "", paged: false }));
+      expect(Array.isArray(answer)).toBe(true);
+      expect("pageToken" in (calls[0].params as object)).toBe(false);
+    });
+
+    it(`${tool} page_token "" with paged: true: the paged answer, and no pageToken sent`, async () => {
+      const { client, calls } = fakeClient([listed(["m1"]), metadataMessage("m1")]);
+      const answer = payload(await handleGmail(client, tool, { ...args, page_token: "", paged: true }));
+      expect(answer.count).toBe(1);
+      expect("pageToken" in (calls[0].params as object)).toBe(false);
+    });
+  }
+});
