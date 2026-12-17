@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { firstArray, resultJson } from "../result-json";
+import { expectOk, firstArray, resultJson } from "../result-json";
 
 type EventTime = { date?: string; dateTime?: string; timeZone?: string };
 type Event = { id?: string; start?: EventTime; end?: EventTime };
@@ -54,7 +54,7 @@ export const ca6CalendarAllDay: TestCase = {
     if (allDay.end?.date !== "2028-12-02") throw new Error(`the all-day event ends ${JSON.stringify(allDay.end)}, not 2028-12-02`);
     ctx.evidence("dates made an all-day event: start.date is set and start.dateTime is not");
 
-    await ctx.call(
+    expectOk("calendar_update_event", await ctx.call(
       "gws-mcp__calendar_update_event",
       {
         event_id,
@@ -64,7 +64,7 @@ export const ca6CalendarAllDay: TestCase = {
         send_updates: "none",
       },
       { as: "sender" }
-    );
+    ));
     const timed = await get();
     if (!timed.start?.dateTime || timed.start.date !== undefined) {
       throw new Error(`after the update to a time, the start is ${JSON.stringify(timed.start)}`);
@@ -86,11 +86,11 @@ export const ca6CalendarAllDay: TestCase = {
     }
     ctx.evidence(`a listing with time_zone Asia/Tokyo wrote the start as ${mine.start.dateTime}`);
 
-    await ctx.call(
+    expectOk("calendar_update_event", await ctx.call(
       "gws-mcp__calendar_update_event",
       { event_id, start: "2028-12-01", end: "2028-12-02", send_updates: "none" },
       { as: "sender" }
-    );
+    ));
     const back = await get();
     if (back.start?.date !== "2028-12-01" || back.start?.dateTime !== undefined) {
       throw new Error(`after the update back to a date, the start is ${JSON.stringify(back.start)}`);

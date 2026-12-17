@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { firstArray, resultJson } from "../result-json";
+import { expectOk, firstArray, resultJson } from "../result-json";
 
 /**
  * SH5 (Sheets scenario, last step): the lifecycle removes the spreadsheet
@@ -51,7 +51,7 @@ export const sh5SheetsDelete: TestCase = {
       throw new Error("the spreadsheet this scenario created is already not in Drive, so the delete proves nothing");
     }
 
-    await ctx.call("gws-mcp__sheets_delete", { spreadsheet_id }, { as: "sender" });
+    expectOk("sheets_delete", await ctx.call("gws-mcp__sheets_delete", { spreadsheet_id }, { as: "sender" }));
 
     const after = await remaining();
     ctx.evidence(`after the delete, Drive lists ${after}`);

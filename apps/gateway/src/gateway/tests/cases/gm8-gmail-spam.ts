@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson } from "../result-json";
+import { expectOk, resultJson } from "../result-json";
 
 type Spam = { message_id?: string; in_spam?: boolean; labelIds?: string[] };
 
@@ -37,7 +37,7 @@ export const gm8GmailSpam: TestCase = {
       if (!(await labels()).includes("TRASH")) await ctx.call("gws-mcp__gmail_trash", { message_id }, { as: "reader" });
     });
 
-    if ((await labels()).includes("TRASH")) await ctx.call("gws-mcp__gmail_untrash", { message_id }, { as: "reader" });
+    if ((await labels()).includes("TRASH")) expectOk("gmail_untrash", await ctx.call("gws-mcp__gmail_untrash", { message_id }, { as: "reader" }));
     // Untrash restores a message's labels but not always INBOX, so the start
     // is made known: in the inbox, not in spam.
     const start = await labels();

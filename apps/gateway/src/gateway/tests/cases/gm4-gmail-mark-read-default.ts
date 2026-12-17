@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson } from "../result-json";
+import { expectOk, resultJson } from "../result-json";
 
 /**
  * GM4 (Gmail scenario): `gmail_mark_read` removes UNREAD only when it is
@@ -71,17 +71,17 @@ export const gm4GmailMarkReadDefault: TestCase = {
     });
 
     // A known state first: unread and not starred.
-    await ctx.call(
+    expectOk("gmail_label_message", await ctx.call(
       "gws-mcp__gmail_label_message",
       { message_id: messageId, add_labels: ["UNREAD"], remove_labels: ["STARRED"] },
       { as: "reader" }
-    );
+    ));
     const before = await labels();
     if (!before.includes("UNREAD") || before.includes("STARRED")) {
       throw new Error("the message could not be put into an unread, unstarred state, so the assertions prove nothing");
     }
 
-    await ctx.call("gws-mcp__gmail_mark_read", { message_id: messageId, add_labels: ["STARRED"] }, { as: "reader" });
+    expectOk("gmail_mark_read", await ctx.call("gws-mcp__gmail_mark_read", { message_id: messageId, add_labels: ["STARRED"] }, { as: "reader" }));
     const starred = await labels();
     ctx.evidence(`after add_labels alone: starred=${starred.includes("STARRED")}, unread=${starred.includes("UNREAD")}`);
     if (!starred.includes("STARRED")) {
@@ -91,7 +91,7 @@ export const gm4GmailMarkReadDefault: TestCase = {
       throw new Error("asked only to add a label, the call also marked the message read");
     }
 
-    await ctx.call("gws-mcp__gmail_mark_read", { message_id: messageId }, { as: "reader" });
+    expectOk("gmail_mark_read", await ctx.call("gws-mcp__gmail_mark_read", { message_id: messageId }, { as: "reader" }));
     const read = await labels();
     ctx.evidence(`after no labels: unread=${read.includes("UNREAD")}, starred=${read.includes("STARRED")}`);
     if (read.includes("UNREAD")) {

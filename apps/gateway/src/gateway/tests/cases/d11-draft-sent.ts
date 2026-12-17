@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { firstArray, resultJson } from "../result-json";
+import { expectOk, firstArray, resultJson } from "../result-json";
 import { deliveredFromSearch, arrivalQuery } from "../mail-parts";
 
 /**
@@ -44,7 +44,7 @@ export const d11DraftSent: TestCase = {
       await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: draftId }, { as: "sender" });
     });
 
-    await ctx.call("gws-mcp__gmail_send_draft", { draft_id: draftId }, { as: "sender" });
+    expectOk("gmail_send_draft", await ctx.call("gws-mcp__gmail_send_draft", { draft_id: draftId }, { as: "sender" }));
     sentAlready = true;
 
     const received = await ctx.until(

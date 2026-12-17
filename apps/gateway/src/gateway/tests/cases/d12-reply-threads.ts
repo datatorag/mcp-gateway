@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { firstArray, resultJson } from "../result-json";
+import { expectOk, firstArray, resultJson } from "../result-json";
 import { deliveredFromSearch, arrivalQuery, searchHits } from "../mail-parts";
 
 /**
@@ -45,11 +45,11 @@ export const d12ReplyThreads: TestCase = {
     if (!originalThread) throw new Error("the sender's copy reports no thread id, so threading cannot be checked");
 
     const token = `reply-${ctx.stamp}`;
-    await ctx.call(
+    expectOk("gmail_reply", await ctx.call(
       "gws-mcp__gmail_reply",
       { message_id: from.receivedId, body: `Replying from the smoke suite. ${token}` },
       { as: "reader" }
-    );
+    ));
 
     /* REGISTERED BEFORE THE WAIT. The reply has already been sent by this
      * point, so a `until` that times out would otherwise leave live mail in

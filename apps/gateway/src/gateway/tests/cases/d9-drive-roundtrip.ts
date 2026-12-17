@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { firstArray, resultJson } from "../result-json";
+import { expectOk, firstArray, resultJson } from "../result-json";
 
 /**
  * D9 (smoke row D9): the Drive WRITE path, which had never been
@@ -46,7 +46,7 @@ export const d9DriveRoundTrip: TestCase = {
       await ctx.call("gws-mcp__docs_delete", { document_id: fileId }, { as: "sender" });
     });
 
-    await ctx.call("gws-mcp__drive_rename_file", { file_id: fileId, name: renamed }, { as: "sender" });
+    expectOk("drive_rename_file", await ctx.call("gws-mcp__drive_rename_file", { file_id: fileId, name: renamed }, { as: "sender" }));
 
     // FOUND BY THE NEW NAME, not merely reported renamed. A rename that
     // answered success without landing would still return a 200.
@@ -66,7 +66,7 @@ export const d9DriveRoundTrip: TestCase = {
       throw new Error(`the file still reads as its old name after a rename that reported success`);
     }
 
-    await ctx.call("gws-mcp__docs_delete", { document_id: fileId }, { as: "sender" });
+    expectOk("docs_delete", await ctx.call("gws-mcp__docs_delete", { document_id: fileId }, { as: "sender" }));
     deleted = true;
 
     if ((await inFolder()).some((f) => f.id === fileId)) {

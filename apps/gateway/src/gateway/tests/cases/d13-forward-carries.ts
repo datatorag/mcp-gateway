@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson } from "../result-json";
+import { expectOk, resultJson } from "../result-json";
 import { deliveredFromSearch, arrivalQuery } from "../mail-parts";
 
 /**
@@ -24,7 +24,7 @@ export const d13ForwardCarries: TestCase = {
     }
 
     const note = `note-${ctx.stamp}`;
-    await ctx.call(
+    expectOk("gmail_forward", await ctx.call(
       "gws-mcp__gmail_forward",
       {
         // gmail_forward takes no subject: it derives its own from the
@@ -35,7 +35,7 @@ export const d13ForwardCarries: TestCase = {
         body: `Forwarded by the smoke suite. ${note}`,
       },
       { as: "reader" }
-    );
+    ));
 
     const forwarded = await ctx.until(
       "the forward to arrive",

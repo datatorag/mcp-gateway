@@ -195,7 +195,8 @@ export const SCENARIOS: Scenario[] = [
       "GM18", // a new message sent with a thread id joins that conversation for both sides
       "GM19", // a reply draft is addressed, titled, threaded, and quoted like a reply
       "GM20", // a draft update can keep the fields it is not given, and still replaces when asked
-      /* Search and reading (read only: nothing is sent or moved). */
+      /* Search and reading. GM13 is read only; GM15 sends the reader one
+       * message of its own to read, and trashes it. */
       "GM13", // a paged search continues with its token, and the ids view reads no message
       "GM15", // an email reads as its HTML, or as text keeping its links
       /* And taking something out of it. */

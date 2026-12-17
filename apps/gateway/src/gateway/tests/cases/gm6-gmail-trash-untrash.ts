@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson } from "../result-json";
+import { expectOk, resultJson } from "../result-json";
 
 type Moved = { message_id?: string; in_trash?: boolean; labelIds?: string[] };
 
@@ -60,7 +60,7 @@ export const gm6GmailTrashUntrash: TestCase = {
     // A known state first, so the untrash below is tested on a message
     // that is in Trash however this step found it.
     if (!started) {
-      await ctx.call("gws-mcp__gmail_trash", { message_id }, { as: "reader" });
+      expectOk("gmail_trash", await ctx.call("gws-mcp__gmail_trash", { message_id }, { as: "reader" }));
       if (!(await labels()).includes("TRASH")) {
         throw new Error("the message could not be put in Trash to begin with, so the untrash below proves nothing");
       }
