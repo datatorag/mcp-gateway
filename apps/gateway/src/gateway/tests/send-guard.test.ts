@@ -579,9 +579,10 @@ describe("the one gws_run write", () => {
  * THE HOLE THE GATE FOUND, pinned in the direction that was missing.
  *
  * The guard resolved a reply's recipient as `replyTo ?? from`, reasoning
- * that a reply goes where Reply-To points. `gmail_reply` does not agree: it
- * composes `To:` from the original's `From` alone and never reads Reply-To.
- * So an original with `From: <stranger>`, `Reply-To: <our sender>` and a
+ * that a reply goes where Reply-To points. `gmail_reply` did not agree then:
+ * it composed `To:` from the original's `From` alone. (Since SCRUM-368 it
+ * honours Reply-To the way Gmail does; the guard requires both headers to be
+ * permitted, so it holds either way.) So an original with `From: <stranger>`, `Reply-To: <our sender>` and a
  * smoke subject passed the guard and would have been replied to at the
  * stranger's address — and the reader mailbox takes outside mail, so both
  * headers are somebody else's to set.
