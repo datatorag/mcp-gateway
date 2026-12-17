@@ -62,44 +62,48 @@ const threeTabs = {
     { properties: { title: "HiddenThird", hidden: true, gridProperties: { rowCount: 1000, columnCount: 26 } } },
   ],
 };
-/** values.get echoes the whole requested range on the tab it read. */
-const wideValues = { range: "Wide!A1:Z1000", majorDimension: "ROWS", values: [["c01", "c02"], ["1", "2"]] };
+/** values.batchGet echoes each whole tab it read, its values trimmed to
+ * where the data ends (GWS step 2 reads every grid tab in one call). */
+const tabValues: Record<string, { range: string; values?: string[][] }> = {
+  "'Wide'": { range: "Wide!A1:AD5", values: [["c01", "c02"], ["1", "2"]] },
+  "'Second'": { range: "Second!A1:Z1000", values: [["s"]] },
+  "'HiddenThird'": { range: "HiddenThird!A1:Z1000" },
+  "'Only'": { range: "Only!A1:Z1000", values: [["a"]] },
+  "'Secret'": { range: "Secret!A1:E10", values: [["hidden"]] },
+  "'Shown'": { range: "Shown!A1:E10", values: [["a"]] },
+};
 
 /** A spreadsheet answer for whichever of the two Sheets calls was sent. */
-function sheetAnswer(url: URL, meta: unknown, values: unknown): Response | undefined {
+function sheetAnswer(url: URL, meta: unknown): Response | undefined {
   if (url.hostname !== "sheets.googleapis.com") return undefined;
-  return url.pathname.includes("/values/") ? json(values) : json(meta);
+  if (!url.pathname.endsWith("values:batchGet")) return json(meta);
+  return json({
+    spreadsheetId: "sheet",
+    valueRanges: url.searchParams.getAll("ranges").map((r) => ({ majorDimension: "ROWS", ...tabValues[r] })),
+  });
 }
 
 describe("drive_read_file on a Google Sheet reports tabs and grid", () => {
   it("a 3-tab sheet with one hidden tab and a 30-column grid", async () => {
-    const sent = google(({ url }) =>
-      sheetAnswer(url, threeTabs, wideValues) ?? json({ name: "repro", mimeType: GOOGLE_SHEET })
-    );
+    const sent = google(({ url }) => sheetAnswer(url, threeTabs) ?? json({ name: "repro", mimeType: GOOGLE_SHEET }));
     const res = await call("drive_read_file", { file_id: "sheet-1" });
     expect(res.isError).toBeFalsy();
     const out = body(res);
-    // The read itself is unchanged: the first tab, A1:Z1000.
+    // GWS step 2: the whole tab, read with every tab in one values.batchGet.
     expect(out.content).toEqual([["c01", "c02"], ["1", "2"]]);
-    const read = sent.find((s) => s.url.pathname.includes("/values/"))!;
-    expect(decodeURIComponent(read.url.pathname)).toMatch(/\/values\/A1:Z1000$/);
-    // One extra call, for the tab properties only.
-    const meta = sent.find((s) => s.url.hostname === "sheets.googleapis.com" && !s.url.pathname.includes("/values/"))!;
+    const meta = sent.find((s) => s.url.hostname === "sheets.googleapis.com" && !s.url.pathname.endsWith("values:batchGet"))!;
     expect(decodeURIComponent(meta.url.pathname)).toBe("/v4/spreadsheets/sheet-1");
     expect(meta.url.searchParams.get("fields")).toBe(SHEET_FIELDS);
-    expect(out.coverage).toEqual({
-      complete: false,
-      tabs: { total: 3, returned: 1, not_returned: ["Second", "HiddenThird (hidden)"] },
-      grid: { columns: 30, rows: 5, returned: "Wide!A1:Z1000" },
-      truncated: false,
-    });
+    const batch = sent.find((s) => s.url.pathname.endsWith("values:batchGet"))!;
+    expect(batch.url.searchParams.getAll("ranges")).toEqual(["'Wide'", "'Second'", "'HiddenThird'"]);
+    expect(out.coverage).toEqual(THREE_TABS_COVERAGE);
     // Beside the existing keys, which keep their names and order.
     expect(Object.keys(out)).toEqual(["fileId", "name", "mimeType", "content", "coverage"]);
   });
 
   it("an .xlsx is reported from its converted copy", async () => {
     const sent = google(({ method, url }) => {
-      const sheets = sheetAnswer(url, threeTabs, wideValues);
+      const sheets = sheetAnswer(url, threeTabs);
       if (sheets) return sheets;
       if (method === "POST" && decodeURIComponent(url.pathname).endsWith("/files/xlsx-1/copy")) {
         return json({ id: "tmp-1", mimeType: GOOGLE_SHEET });
@@ -110,41 +114,34 @@ describe("drive_read_file on a Google Sheet reports tabs and grid", () => {
     const res = await call("drive_read_file", { file_id: "xlsx-1" });
     expect(res.isError).toBeFalsy();
     const out = body(res);
-    expect(out.coverage).toEqual({
-      complete: false,
-      tabs: { total: 3, returned: 1, not_returned: ["Second", "HiddenThird (hidden)"] },
-      grid: { columns: 30, rows: 5, returned: "Wide!A1:Z1000" },
-      truncated: false,
-    });
-    const meta = sent.find((s) => s.url.hostname === "sheets.googleapis.com" && !s.url.pathname.includes("/values/"))!;
+    expect(out.coverage).toEqual(THREE_TABS_COVERAGE);
+    const meta = sent.find((s) => s.url.hostname === "sheets.googleapis.com" && !s.url.pathname.endsWith("values:batchGet"))!;
     expect(decodeURIComponent(meta.url.pathname)).toBe("/v4/spreadsheets/tmp-1");
   });
 
-  it("a sheet that fits the read is complete", async () => {
+  it("a sheet read whole is complete", async () => {
     const one = { sheets: [{ properties: { title: "Only", gridProperties: { rowCount: 1000, columnCount: 26 } } }] };
-    google(({ url }) =>
-      sheetAnswer(url, one, { range: "Only!A1:Z1000", values: [["a"]] }) ?? json({ name: "s", mimeType: GOOGLE_SHEET })
-    );
+    google(({ url }) => sheetAnswer(url, one) ?? json({ name: "s", mimeType: GOOGLE_SHEET }));
     const out = body(await call("drive_read_file", { file_id: "sheet-2" }));
     expect(out.coverage).toEqual({
       complete: true,
       tabs: { total: 1, returned: 1, not_returned: [] },
+      tab_list: [{ title: "Only", hidden: false, rows: 1000, columns: 26, used: "Only!A1:A1" }],
       grid: { columns: 26, rows: 1000, returned: "Only!A1:Z1000" },
       truncated: false,
     });
   });
 
-  it("a hidden first tab is not the tab read: the range names the first visible one", async () => {
+  it("a hidden first tab is not the tab read: the first visible one is", async () => {
     const hiddenFirst = {
       sheets: [
         { properties: { title: "Secret", hidden: true, gridProperties: { rowCount: 10, columnCount: 5 } } },
         { properties: { title: "Shown", gridProperties: { rowCount: 10, columnCount: 5 } } },
       ],
     };
-    google(({ url }) =>
-      sheetAnswer(url, hiddenFirst, { range: "Shown!A1:Z1000", values: [["a"]] }) ?? json({ name: "s", mimeType: GOOGLE_SHEET })
-    );
+    google(({ url }) => sheetAnswer(url, hiddenFirst) ?? json({ name: "s", mimeType: GOOGLE_SHEET }));
     const out = body(await call("drive_read_file", { file_id: "sheet-3" }));
+    expect(out.content).toEqual([["a"]]);
     expect(out.coverage).toMatchObject({
       complete: false,
       tabs: { total: 2, returned: 1, not_returned: ["Secret (hidden)"] },
@@ -152,6 +149,20 @@ describe("drive_read_file on a Google Sheet reports tabs and grid", () => {
     });
   });
 });
+
+/* The three tabs: the first read whole, the other two named, and every tab
+ * listed with its grid and where its data ends (GWS step 2). */
+const THREE_TABS_COVERAGE = {
+  complete: false,
+  tabs: { total: 3, returned: 1, not_returned: ["Second", "HiddenThird (hidden)"] },
+  tab_list: [
+    { title: "Wide", hidden: false, rows: 5, columns: 30, used: "Wide!A1:B2" },
+    { title: "Second", hidden: false, rows: 1000, columns: 26, used: "Second!A1:A1" },
+    { title: "HiddenThird", hidden: true, rows: 1000, columns: 26, used: null },
+  ],
+  grid: { columns: 30, rows: 5, returned: "Wide!A1:AD5" },
+  truncated: false,
+};
 
 /* A Document as documents.get returns it without includeTabsContent: the
  * first tab's body, headers, footers, and footnotes on the Document. */

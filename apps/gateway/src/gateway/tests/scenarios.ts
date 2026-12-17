@@ -248,6 +248,8 @@ export const SCENARIOS: Scenario[] = [
       "DR9", // reading a PDF is an error that names the download route, and it is not counted
       "DR10", // a search cut by its page size says so
       "DR11", // a search names the account whose Drive it searched
+      "DR12", // a workbook tab read past the budget continues where it said, with no row twice
+      "DR13", // a workbook read names every tab and where its data ends, and reads a hidden tab by name
       "DR5", // a shared folder is readable by the reader, and listed as recent
       "FD3", // a Drive file named by drive_file downloads as the bytes Drive stored
       "FD4", // a Doc named by drive_export downloads as a PDF

@@ -47,6 +47,31 @@ export interface SlidesCoverage {
   outline_only?: { start_slide: number; end_slide: number };
 }
 
+/** One tab of a workbook (GWS step 2): its title, whether it is hidden, its
+ * grid size (none for a chart sheet), and `used`, the range from A1 to its
+ * last row and column holding data, null when it holds none, absent when its
+ * values were not read. */
+export interface TabListEntry {
+  title: string;
+  hidden: boolean;
+  rows?: number;
+  columns?: number;
+  used?: string | null;
+}
+
+/** The rows of a workbook tab this answer holds (GWS step 2), 1-based and
+ * inclusive, against the rows holding data (`total`), with the A1 address of
+ * the block. `narrow` names the rows at the end that came with columns A to Z
+ * only, as before, because their other columns did not fit the answer
+ * budget; next reads them again in full. */
+export interface RowsCoverage {
+  total: number;
+  start_row: number;
+  end_row: number;
+  range?: string;
+  narrow?: { start_row: number; end_row: number };
+}
+
 /** What a read found and did not return, by kind, with zeros, for the kinds
  * that apply to the file. */
 export type SkippedCounts = Record<string, number>;
@@ -59,6 +84,9 @@ export interface CoverageParts {
   grid?: GridCoverage;
   range?: RangeCoverage;
   slides?: SlidesCoverage;
+  /** Every tab of a workbook, with its grid and used range. */
+  tab_list?: TabListEntry[];
+  rows?: RowsCoverage;
   /** True when the range leaves out part of the body (judged by the reader,
    * which knows where the body starts). */
   rangePartial?: boolean;
@@ -76,8 +104,8 @@ export interface CoverageParts {
   paragraphs_only_from?: number;
   /** A part whose fuller form is over the size cap on its own, returned in
    * its old form; no call returns it whole, so `next` moves past it. A
-   * document names its positions, a deck its slide. */
-  full_form_too_large?: { start_index: number; end_index: number } | { start_slide: number };
+   * document names its positions, a deck its slide, a workbook its row. */
+  full_form_too_large?: { start_index: number; end_index: number } | { start_slide: number } | { start_row: number };
 }
 
 export interface Coverage extends CoverageParts {
@@ -124,9 +152,11 @@ export function buildCoverage(parts: CoverageParts, truncated: boolean): Coverag
   return {
     complete,
     ...(parts.tabs ? { tabs: parts.tabs } : {}),
+    ...(parts.tab_list ? { tab_list: parts.tab_list } : {}),
     ...(parts.grid ? { grid: parts.grid } : {}),
     ...(parts.range ? { range: parts.range } : {}),
     ...(parts.slides ? { slides: parts.slides } : {}),
+    ...(parts.rows ? { rows: parts.rows } : {}),
     ...(parts.skipped ? { skipped: parts.skipped } : {}),
     ...(parts.unavailable ? { unavailable: parts.unavailable } : {}),
     ...(parts.next ? { next: parts.next } : {}),

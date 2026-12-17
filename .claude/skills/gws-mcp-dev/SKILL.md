@@ -330,7 +330,8 @@ gateway deploy carries it. What goes with it:
   `grid` (the tab's grid size against the A1 range read, not where data
   ends) and `skipped` (counts per kind, zeros included) where they apply.
   The reader counts (`readDocument` in `src/readers/document.ts`,
-  `readDeck` in `src/readers/deck.ts`, `sheetCoverage` in `drive.ts`); the
+  `readDeck` in `src/readers/deck.ts`, `readWorkbook` in
+  `src/readers/workbook.ts`); the
   builder alone decides `complete`, and `truncated` comes from `capText` in
   `response.ts`, the same 900 KB cap `jsonResponse` uses (a cut answer
   carries the block in a second content part), or from a reader that
@@ -401,8 +402,36 @@ gateway deploy carries it. What goes with it:
   inside a returned group goes under `*_in_groups`. Tests
   pin the old answer for a text-only deck and for one with tables and
   groups (elements byte for byte), captured from origin/main's code: with only the keys in its `ADDED_KEYS` list removed, today's
-  answer equals it byte for byte, and no other key may appear. The
-  workbook reader (`readers/workbook.ts`) is the next change.
+  answer equals it byte for byte, and no other key may appear.
+  A workbook, and an Excel file through its converted copy, is read by
+  `readWorkbook` (`src/readers/workbook.ts`), called by `drive_read_file`.
+  Two Google calls whatever the number of tabs: the tab properties, then
+  one `values.batchGet` with every grid tab quoted (`'Tab1'`; an unquoted
+  `Tab1` is a cell), split by grid size (`GRID_CELLS_PER_CALL`) under the
+  10 MB transport limit; a chart sheet is not asked for. The trimmed values
+  give each tab's `used` (A1 to its last row and column with data), which
+  `usedRanges` also hands `sheets_get_metadata` (a tab gains `used`; a
+  failed read adds `used_unavailable` and never fails the structure; an
+  answer past the cap with `used` goes without it). `content` stays rows,
+  now every row and column with data, squared to the used width. Coverage
+  keeps `tabs` and `grid` (`returned` is the range read, Google's echo of
+  the whole tab) and adds `tab_list`, `rows` (with `narrow`) and `next`;
+  the tab list sits in coverage, outside the cap. A call made the old way
+  keeps origin/main's A1:Z1000 block (rebuilt from the full values exactly
+  as `values.get` trimmed it, `oldBlock`) whole in its first answer, then
+  full rows in order while the added characters fit `ANSWER_BUDGET`; rows
+  of the old block that did not fit stay in old form under `rows.narrow`,
+  and `next` (`{tab, start_row}`) returns them again in full (old content
+  first over no repeats, as for decks). `tab`, `start_row`, and `max_rows`
+  are opt-in: whole rows held to the budget, `next` carrying `max_rows`,
+  ranged pages never repeating. A row over the cap alone is
+  `full_form_too_large: {start_row}`. When the fuller read fails on a call
+  made the old way, the answer is origin/main's (`values.get` of A1:Z1000).
+  `sheets_read` is unchanged. Tests run against a stand-in for the Sheets
+  API (`readers/workbook.sheets-api.test-helper.ts`) that answers the old
+  and the new read from one model, so origin/main's answers
+  (`workbook.main-answers.fixture.json`, captured by running its code) and
+  today's come from the same cells.
 - **An Office file is not a Google file** (SCRUM-455). Which Office types
   convert to which Google type is one function, `googleTypeFor` in
   `src/tools/office-files.ts`. `drive-ops.ts` holds the two Drive steps

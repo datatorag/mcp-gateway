@@ -1,6 +1,6 @@
 # Google read tools: return the content they leave out (step 2)
 
-Status: Docs and Slides built (the first two of three changes). Workbooks are the next.
+Status: Docs, Slides, and Workbooks built (the three changes).
 
 Step 1 (`2026-12-14-gws-visible-omissions.md`) made every Google read say what it left out.
 Step 2 returns it. This note holds the rules; the code holds the detail.
@@ -124,8 +124,48 @@ use the deck's txt export, which flattens a table to one cell per line.
 `drive_read_file` takes `start_slide` and `end_slide` for a Slides or PowerPoint file, so the
 `next` it gives is a call it can make; for any other type of file they are refused.
 
-## Next
+## Workbooks (the third change)
 
-- **Workbooks** (`readers/workbook.ts`, Sheets and Excel): every column and row that holds data,
-  every tab listed, another tab by name, paging by rows within the budget, and where each tab's
-  data ends.
+The reader is `plugins/gws-mcp/src/readers/workbook.ts`, called by `drive_read_file` on a Google
+Sheet or an Excel file. Its used ranges are also what `sheets_get_metadata` reports.
+`sheets_read` is unchanged.
+
+- **Two calls, whatever the number of tabs.** The tab properties (the mask the read already
+  sent), then one `values.batchGet` with every grid tab's name quoted (`'Tab1'`, a quote inside a
+  name doubled), because an unquoted `Tab1` is read as a cell. A chart sheet has no cells and is
+  not asked for. Tabs whose grids pass 250,000 cells in all are split over several calls, to stay
+  under the transport's 10 MB limit. The values come back trimmed to where the data ends, so each
+  tab's used range is known with no extra call.
+- **What a read returns.** `content` stays rows of cell values, now with every row and column of
+  the tab that holds data, each row as wide as the widest. Coverage keeps `tabs` and `grid` with
+  their meaning (`grid.returned` is the range read, as Google echoes it, now the whole tab) and
+  adds `tab_list` (every tab: title, hidden, grid rows and columns, `used`), `rows` (the rows the
+  answer holds, with their A1 address, when it is not the whole tab), and `next`. The tab list is
+  in coverage, outside the size cap, so it never pushes old content out of an answer.
+- **Old content first.** A call made the old way (no `tab`, `start_row`, or `max_rows`) returns,
+  in its first answer, the leftmost visible tab's A1:Z1000 exactly as the read returned it
+  before, measured compact as the tool writes it, up to the 900 KB cap. The rest of the tab is
+  new content, held to the answer budget: rows go in full, in order, while the added characters
+  fit, and a row inside the old block that did not fit comes in its old form (columns A to Z),
+  named in `coverage.rows.narrow`. `next` (`{tab, start_row}`) is at the first row not given in
+  full. As with Slides, old content first wins over no repeats: the call from `next` returns the
+  narrow rows again in full; ranged pages never repeat a row.
+- **A range.** `tab` names a tab by its title (a hidden one included), `start_row` and `max_rows`
+  read whole rows. Such a call is new and opt-in, so its whole content is held to the budget;
+  `next` carries `max_rows` on. `tab: "all"` is a Doc's and is refused for a workbook unless a tab
+  has that title.
+- **Stops.** `truncated` is true only when the old block itself passes the cap. A row whose full
+  form passes the cap on its own is named in `full_form_too_large: {start_row}`, and `next` moves
+  past it.
+- **When the fuller read fails** on a call made the old way (the tab properties, or the
+  `values.batchGet` holding the tab read), the answer is the read as it was before: `values.get`
+  of A1:Z1000 with its coverage. A call with the new arguments gets the failure. A failed call
+  for other tabs leaves only those tabs without `used`.
+- **`sheets_get_metadata`.** Each tab gains `used` (`null` for a grid tab with no data, absent for
+  a chart sheet), from the same `values.batchGet`. The values are read and dropped; no cell is in
+  the answer. A failed read leaves those tabs without `used` and adds `used_unavailable`; it never
+  fails the structure. An answer that would pass the size cap with `used` goes as before.
+
+`drive_read_file` takes `tab`, `start_row`, and `max_rows` for a Sheet or Excel file, so the
+`next` it gives is a call it can make; `start_row` and `max_rows` are refused for any other type
+of file.

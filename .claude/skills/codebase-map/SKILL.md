@@ -273,7 +273,7 @@ edit means the design-time check was skipped.
 | The gateway's production compose file, one file for both ways of starting it: by digest from the pipeline (`GATEWAY_IMAGE` set, no build) and built from a checkout by the scripted path. A person installs a copy on the host for the pipeline | `docker/docker-compose.prod.yml` |
 | Env var names + SSM flow docs | `.env.example` |
 | Meta-tool migration decision doc | `docs/architecture/2026-04-22-meta-tool-migration.md` |
-| Google read tools: what a read returns and says it left out (coverage, the answer budget, compact JSON, one reader per type: `plugins/gws-mcp/src/readers/document.ts` for Docs and Word, `readers/deck.ts` for Slides and PowerPoint) | `docs/architecture/2026-12-14-gws-visible-omissions.md`, `docs/architecture/2026-12-16-gws-return-the-content.md` |
+| Google read tools: what a read returns and says it left out (coverage, the answer budget, compact JSON, one reader per type: `plugins/gws-mcp/src/readers/document.ts` for Docs and Word, `readers/deck.ts` for Slides and PowerPoint, `readers/workbook.ts` for Sheets and Excel, whose used ranges `sheets_get_metadata` also reports) | `docs/architecture/2026-12-14-gws-visible-omissions.md`, `docs/architecture/2026-12-16-gws-return-the-content.md` |
 | Architecture decision records (ADRs) | `docs/architecture/decisions/` (TEMPLATE.md there) |
 
 ## Commands

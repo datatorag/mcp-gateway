@@ -135,7 +135,7 @@ describe("the reads say what they leave out (GWS step 1, item 5)", () => {
       expect(text).toContain(word);
     }
     const props = allTools.find((t) => t.name === "drive_read_file")!.inputSchema.properties;
-    expect(Object.keys(props)).toEqual(["file_id", "tab", "start_index", "start_slide", "end_slide"]);
+    expect(Object.keys(props)).toEqual(["file_id", "tab", "start_index", "start_slide", "end_slide", "start_row", "max_rows"]);
   });
 
   it("slides_get names what the outline leaves out", () => {
@@ -159,6 +159,21 @@ describe("the reads say what they leave out (GWS step 1, item 5)", () => {
     for (const word of ["the slides slides_get returns, from the same reader", "speaker notes", "start_slide and end_slide", "outline_only", "return it again in full", "full_form_too_large", "elements holds no table or group", "position among the slide's page elements"]) {
       expect(text).toContain(word);
     }
+  });
+
+  it("drive_read_file says what a workbook read returns, how it continues, and takes tab, start_row, and max_rows (GWS step 2)", () => {
+    const text = described("drive_read_file");
+    for (const word of ["every row and column that holds data", "A1:Z1000 that it returned before", "100,000 characters", "coverage.rows.narrow", "tab and start_row", "max_rows", "coverage.tab_list", "used, the range from A1", "full_form_too_large"]) {
+      expect(text).toContain(word);
+    }
+  });
+
+  it("sheets_get_metadata names used, how it is read, and what a failed read says (GWS step 2)", () => {
+    const text = described("sheets_get_metadata");
+    for (const word of ["used, the range from A1", "values.batchGet", "used_unavailable", "not part of the response at any spreadsheet size"]) {
+      expect(text).toContain(word);
+    }
+    expect(text).not.toContain("without reading any cell");
   });
 
   it("drive_search names the cap, the fields, and the account", () => {

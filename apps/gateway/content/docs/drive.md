@@ -20,8 +20,9 @@ faqs:
       are converted to the matching Google format in a temporary copy that is
       read and then deleted; .txt and .csv are returned as they are. Anything
       else, PDFs included, returns an Unsupported file type error. A Sheet read
-      through the Drive reader is its first tab, up to column Z and row 1000;
-      the Sheets tools read the rest. A Doc read through it returns the same
+      through the Drive reader is one tab, the first visible one unless another
+      is named, with every row and column that holds data, in parts when it is
+      long. A Doc read through it returns the same
       text the Docs read tool returns, tables, links, headers, footers, and
       footnotes included.
   - q: Does reading a Drive file download it to my computer?
@@ -58,7 +59,7 @@ the conversation to be read.
 | Tool | Description |
 |------|-------------|
 | `drive_search` | Search files using Drive query syntax, e.g. `name contains 'report'` or `mimeType='application/vnd.google-apps.spreadsheet'`. Returns names, IDs, types and modification dates, and the `account` it searched. `page_size` defaults to 20, at most 1000; when Drive has more matches, the answer says `truncated: true` |
-| `drive_read_file` | Read a file's text content by file ID. Handles Google Docs, Sheets and Slides, Office `.docx`/`.xlsx`/`.pptx` and the older `.doc`/`.xls`/`.ppt` (converted automatically), and `.txt`/`.csv`. Returns the extracted text directly, with no local download, and a `coverage` field that says what the read left out. For a Doc or Word file, `tab` and `start_index` work as they do on `docs_get`; for a deck or PowerPoint file, `start_slide` and `end_slide` work as they do on `slides_get` |
+| `drive_read_file` | Read a file's text content by file ID. Handles Google Docs, Sheets and Slides, Office `.docx`/`.xlsx`/`.pptx` and the older `.doc`/`.xls`/`.ppt` (converted automatically), and `.txt`/`.csv`. Returns the extracted text directly, with no local download, and a `coverage` field that says what the read left out. For a Doc or Word file, `tab` and `start_index` work as they do on `docs_get`; for a deck or PowerPoint file, `start_slide` and `end_slide` work as they do on `slides_get`; for a Sheet or Excel file, `tab` names the tab, and `start_row` and `max_rows` read a range of rows |
 | `drive_create_folder` | Create a new folder, optionally inside a parent folder |
 | `drive_rename_file` | Rename a file or folder by ID. Changes the name only: content, location and sharing are untouched. Works on any file or folder the account can edit |
 | `drive_upload_file` | Put a file into Drive, named by a [file reference](/docs/file-references): an email, one of its attachments, a file from another connected account's Drive (as stored, or a Google file exported, such as a Doc as a PDF), a file your agent already holds (up to 1 MB), or a file you send from your computer through an upload link (up to 25 MB). The receipt includes the SHA-256 Drive reports for what it stored and whether it matches what was sent, and the owners and sharing of the folder it went into |
@@ -74,19 +75,36 @@ the conversation to be read.
 
 | Type | Read as |
 |------|---------|
-| Google Docs, Sheets, Slides | Extracted text, the same extraction the dedicated tools use. A Sheet comes back as its first visible tab only, up to column Z and row 1000; use `sheets_read` for another tab or a larger range. A Doc comes back as `docs_get` returns it in text mode, from the same reader: its top tab (or the one `tab` names) with tables as rows, link addresses, and headers, footers, and footnotes. A deck comes back as `slides_get` returns it, from the same reader: each slide's text, tables, grouped shapes, speaker notes, number, and picture count |
+| Google Docs, Sheets, Slides | Extracted text, the same extraction the dedicated tools use. A Sheet comes back as one tab, its first visible tab unless `tab` names another (a hidden one included), with every row and column that holds data; see [Reading a Sheet or Excel file](#reading-a-sheet-or-excel-file). A Doc comes back as `docs_get` returns it in text mode, from the same reader: its top tab (or the one `tab` names) with tables as rows, link addresses, and headers, footers, and footnotes. A deck comes back as `slides_get` returns it, from the same reader: each slide's text, tables, grouped shapes, speaker notes, number, and picture count |
 | `.docx`, `.xlsx`, `.pptx`, and the older `.doc`, `.xls`, `.ppt` | Converted to the matching Google format in a temporary copy, read, and the copy deleted |
 | `.txt`, `.csv` | Returned as-is |
 | Anything else, **PDFs included**, and an Office file Google could not convert | An `Unsupported file type` tool error that names the type and the `file_download_link` reference that downloads the file. It does not count against your plan |
 
 Every read says what it left out in a `coverage` field beside the content:
 
-- for a Sheet or Excel file, the tabs not read (hidden ones marked) and the tab's grid size against the range read, so columns past Z or rows past 1000 show up;
+- for a Sheet or Excel file, the tabs not read (hidden ones marked), every tab with its grid size and where its data ends, the tab's grid size against the range read, which rows the answer holds when it is not the whole tab, and `next` when the read stopped before the end;
 - for a Doc or Word file, the tabs not read, and how many tables of contents (and, for a partial read, tables, links, headers, footers, and footnotes) were left out, with `next` when the read stopped before the end;
 - for a deck, how many pictures, charts, and videos were skipped, which slides were read when they are not the whole deck, and `next` when the read stopped before the end;
 - for every file, whether the answer was cut at the size limit, and `complete`, which is true only when nothing was left out.
 
-`coverage` counts what was left out; it does not return it. Another tab of a Sheet is read another way, with `sheets_read`. Answers are compact JSON, with the same keys as before.
+`coverage` counts what was left out; it does not return it. Answers are compact JSON, with the same keys as before.
+
+### Reading a Sheet or Excel file
+
+`content` is the tab's rows of cell values, every row as wide as the widest, and every row and
+column that holds data. `coverage.tab_list` names every tab with whether it is hidden, its grid's
+rows and columns, and `used`, the range from A1 to its last row and column holding data, such as
+`Wide!A1:AD1100`. `tab` reads another tab by its title.
+
+A read without `tab`, `start_row`, or `max_rows` returns the cells in A1:Z1000 it returned before,
+then the rest of the tab up to 100,000 characters more. When the rest does not fit, rows that came
+with columns A to Z only are named in `coverage.rows.narrow`, and `coverage.next` holds the `tab`
+and `start_row` of the call that returns them in full and goes on.
+
+A read with `tab`, `start_row`, or `max_rows` returns whole rows from `start_row` (1 when absent),
+up to 100,000 characters or `max_rows` rows, and `coverage.next` holds the call that continues.
+Pages joined by `coverage.next` hold every row once. A row too large to return even on its own is
+named in `coverage.full_form_too_large`, and the read moves past it.
 
 PDFs are the common surprise: the tool reads text out of documents, not out of
 scanned or rendered pages. To read a PDF or an image, copy it with

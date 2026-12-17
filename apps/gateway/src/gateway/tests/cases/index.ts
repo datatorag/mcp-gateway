@@ -106,6 +106,8 @@ import { dr8XlsxCoverage } from "./dr8-xlsx-coverage";
 import { dr9PdfUnreadable } from "./dr9-pdf-unreadable";
 import { dr10DriveSearchCut } from "./dr10-drive-search-cut";
 import { dr11DriveSearchAccount } from "./dr11-drive-search-account";
+import { dr12WorkbookBudget } from "./dr12-workbook-budget";
+import { dr13WorkbookTabs } from "./dr13-workbook-tabs";
 import { dc1DocsCoverage } from "./dc1-docs-coverage";
 import { dc2DocsTabs } from "./dc2-docs-tabs";
 import { dc3DocsSections } from "./dc3-docs-sections";
@@ -342,6 +344,8 @@ export const CASES: TestCase[] = [
   dr9PdfUnreadable,
   dr10DriveSearchCut,
   dr11DriveSearchAccount,
+  dr12WorkbookBudget,
+  dr13WorkbookTabs,
   dc1DocsCoverage,
   dc2DocsTabs,
   dc3DocsSections,
