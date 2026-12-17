@@ -59,6 +59,27 @@ describe("a token-bearing client talks to Google directly", () => {
     expect(JSON.parse(String(init.body))).toEqual({ summary: "x" });
   });
 
+  // SCRUM-531 PR 2: the one header a caller may add, for a conditional
+  // write. Absent unless asked for, so every other request is unchanged.
+  it("sends If-Match only when ifMatch is given, and a 412 comes back typed with its status", async () => {
+    const requests = withFetch((_url, init) =>
+      (init.headers as Record<string, string>)["If-Match"] === '"stale"'
+        ? json({ error: { code: 412, message: "Precondition Failed", errors: [{ reason: "conditionNotMet" }] } }, 412)
+        : json({ id: "s1" })
+    );
+    const client = new GwsClient({ accessToken: TOKEN });
+    await client.api("calendar", "events", "patch", { params: { calendarId: "primary", eventId: "s1" }, jsonBody: { recurrence: [] }, ifMatch: '"e1"' });
+    await client.api("calendar", "events", "patch", { params: { calendarId: "primary", eventId: "s1" }, jsonBody: { recurrence: [] } });
+    expect((requests[0].init.headers as Record<string, string>)["If-Match"]).toBe('"e1"');
+    expect(requests[1].init.headers as Record<string, string>).not.toHaveProperty("If-Match");
+    const err = (await client
+      .api("calendar", "events", "patch", { params: { calendarId: "primary", eventId: "s1" }, jsonBody: { recurrence: [] }, ifMatch: '"stale"' })
+      .catch((e: Error) => e)) as Error & { status?: number; reason?: string };
+    expect(err.status).toBe(412);
+    expect(err.reason).toBe("conditionNotMet");
+    expect(requests).toHaveLength(3);
+  });
+
   // There is no stored login to fall back to. The known-bad forms are a
   // client that sends the request anyway, with no Authorization header, and
   // one that starts a process to find a login.

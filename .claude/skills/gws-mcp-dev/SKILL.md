@@ -506,6 +506,15 @@ gateway deploy carries it. What goes with it:
   sends each the way Google keeps it, and a refusal names the field and
   says "Nothing was sent." A changed old call is pinned by name in
   `calendar-compat.test.ts`.
+- **An order or reach the API lacks is built, bounded, or refused, never
+  faked** (SCRUM-531 PR 2). `calendar_list_events`' `startTimeDesc` reads
+  the whole window in ascending pages up to a stated cap and refuses past
+  it rather than answer part of it; `calendar_delete_event`'s
+  `this_and_following` rewrites the series' one RRULE
+  (`src/tools/calendar-series.ts`), only ever to shorten it, asks Google
+  (`events.instances`) what remains before the cut, sends `If-Match` on the
+  etag it read (`ifMatch`, the transport's one caller header), and refuses
+  anything else. Both are opt-in, so the old call is unchanged and pinned.
 - **Bytes do not travel through a tool response.** `gmail_get_attachment`
   returns a text attachment as text, up to a stated size, and for anything
   else a description with the size and the save-to-Drive route. A new tool
@@ -523,7 +532,8 @@ gateway deploy carries it. What goes with it:
   schema by `send-guard.calendar.test.ts`, so a new calendar parameter
   needs its rule in the same change), every attendee field holds only the
   reader or the sender, an update or delete reaches only an event the run
-  created (or an occurrence of one), attachments only the doc fixture, and
+  created (or an occurrence of one; a this_and_following delete only an
+  occurrence, never the series id), attachments only the doc fixture, and
   reminders are popup only. Notion (SCRUM-366): a write reaches only the
   fixture page, data source and database and what the run created (known by
   the id each create answered with, not by title), every create is titled
