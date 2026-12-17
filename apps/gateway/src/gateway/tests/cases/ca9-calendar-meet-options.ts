@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Event = {
   id?: string;
@@ -48,7 +49,7 @@ export const ca9CalendarMeetOptions: TestCase = {
       const id = created.id;
       if (!id) throw new Error("calendar_create_event returned no id");
       ctx.defer(`delete ${summary}`, async () => {
-        await ctx.call("gws-mcp__calendar_delete_event", { event_id: id, send_updates: "none" }, { as: "sender" });
+        cleanupOk(ctx, "gws-mcp__calendar_delete_event", await ctx.call("gws-mcp__calendar_delete_event", { event_id: id, send_updates: "none" }, { as: "sender" }));
       });
       return id;
     };

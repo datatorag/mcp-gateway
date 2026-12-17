@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, firstArray, resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type EventTime = { date?: string; dateTime?: string; timeZone?: string };
 type Event = { id?: string; start?: EventTime; end?: EventTime };
@@ -41,7 +42,7 @@ export const ca6CalendarAllDay: TestCase = {
     const event_id = created.id;
     if (!event_id) throw new Error("calendar_create_event returned no id, so there is nothing to read back");
     ctx.defer("delete the created event", async () => {
-      await ctx.call("gws-mcp__calendar_delete_event", { event_id, send_updates: "none" }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__calendar_delete_event", await ctx.call("gws-mcp__calendar_delete_event", { event_id, send_updates: "none" }, { as: "sender" }));
     });
 
     const get = async () =>

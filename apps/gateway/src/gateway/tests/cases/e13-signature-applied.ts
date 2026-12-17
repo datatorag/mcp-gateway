@@ -112,9 +112,7 @@ export const e13SignatureApplied: TestCase = {
       const sentId = resultJson<{ id?: string }>("gmail_send", sent).id;
       if (sentId) {
         ctx.defer(`trash the sent copy (${suffix})`, async () => {
-          if (!(await ctx.trashOwnMessage(sentId, { as: "sender" }))) {
-            ctx.evidence("RESIDUE: a sent copy could not be trashed");
-          }
+          await ctx.trashOwnMessage(sentId, { as: "sender" });
         });
       }
 
@@ -131,9 +129,7 @@ export const e13SignatureApplied: TestCase = {
         { everyMs: 5_000, forMs: 120_000 }
       );
       ctx.defer(`trash the received message (${suffix})`, async () => {
-        if (!(await ctx.trashOwnMessage(id, { as: "reader" }))) {
-          ctx.evidence("RESIDUE: a received message could not be trashed");
-        }
+        await ctx.trashOwnMessage(id, { as: "reader" });
       });
 
       /* THE SENT COPY IS WHAT THE PRODUCT MADE, and it is what the claims

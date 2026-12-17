@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { firstArray, resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Comment = { id?: string; type?: string; parent_id?: string | null; body?: string | null; selection?: string | null };
 
@@ -43,8 +44,7 @@ export const cf5ConfluenceThreads: TestCase = {
     ).id;
     if (!page_id) throw new Error("confluence_create_page answered without an id, so there is nothing to comment on");
     ctx.defer("delete the created page", async () => {
-      const gone = await ctx.call("atlassian-mcp__confluence_delete_page", { page_id }, { as: "atlassian" });
-      if (gone.isError) ctx.evidence("RESIDUE: the commented page could not be deleted and is still in the space");
+      cleanupOk(ctx, "atlassian-mcp__confluence_delete_page", await ctx.call("atlassian-mcp__confluence_delete_page", { page_id }, { as: "atlassian" }));
     });
 
     const add = async (args: Record<string, unknown>, what: string) => {

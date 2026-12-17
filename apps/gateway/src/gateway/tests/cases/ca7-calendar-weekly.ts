@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, firstArray, resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Listed = { id?: string; summary?: string; recurring_event_id?: string };
 
@@ -49,7 +50,7 @@ export const ca7CalendarWeekly: TestCase = {
     let seriesDeleted = false;
     ctx.defer("delete the series", async () => {
       if (seriesDeleted) return;
-      await ctx.call("gws-mcp__calendar_delete_event", { event_id: series, send_updates: "none" }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__calendar_delete_event", await ctx.call("gws-mcp__calendar_delete_event", { event_id: series, send_updates: "none" }, { as: "sender" }));
     });
 
     const occurrences = async () => {

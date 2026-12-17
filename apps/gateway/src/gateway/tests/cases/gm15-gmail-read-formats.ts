@@ -59,16 +59,12 @@ export const gm15GmailReadFormats: TestCase = {
       { everyMs: 5_000, forMs: 120_000 }
     );
     ctx.defer("trash the received message", async () => {
-      if (!(await ctx.trashOwnMessage(received, { as: "reader" }))) {
-        ctx.evidence("RESIDUE: a received message could not be trashed");
-      }
+      await ctx.trashOwnMessage(received, { as: "reader" });
     });
     ctx.defer("trash the sent copy", async () => {
       // One mailbox: the sent copy IS the received message, trashed above.
       if (!sentId || sentId === received) return;
-      if (!(await ctx.trashOwnMessage(sentId, { as: "sender" }))) {
-        ctx.evidence("RESIDUE: the sent copy could not be trashed");
-      }
+      await ctx.trashOwnMessage(sentId, { as: "sender" });
     });
 
     const read = async (args: Record<string, unknown>) =>

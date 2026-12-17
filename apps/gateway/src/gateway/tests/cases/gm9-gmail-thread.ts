@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson } from "../result-json";
+import { cleanupAll, cleanupOk } from "../cleanup";
 
 type ThreadMessages = { messages?: { id?: string; labelIds?: string[] }[] };
 type ThreadMoved = { thread_id?: string; message_count?: number; messages?: { message_id?: string; in_trash?: boolean }[] };
@@ -58,11 +59,20 @@ export const gm9GmailThread: TestCase = {
     const none = (rows: string[][], label: string) => rows.every((l) => !l.includes(label));
 
     ctx.defer("leave the thread unstarred and in Trash", async () => {
-      const rows = await messages();
-      if (!none(rows, "STARRED")) {
-        await ctx.call("gws-mcp__gmail_label_message", { thread_id, remove_labels: ["STARRED"] }, { as: "reader" });
-      }
-      if (!all(await messages(), "TRASH")) await ctx.call("gws-mcp__gmail_trash_thread", { thread_id }, { as: "reader" });
+      // Two steps, each tried whatever the other answered.
+      await cleanupAll(
+        [
+          async () => {
+            if (!none(await messages(), "STARRED")) {
+              cleanupOk(ctx, "gws-mcp__gmail_label_message", await ctx.call("gws-mcp__gmail_label_message", { thread_id, remove_labels: ["STARRED"] }, { as: "reader" }));
+            }
+          },
+          async () => {
+            if (!all(await messages(), "TRASH")) cleanupOk(ctx, "gws-mcp__gmail_trash_thread", await ctx.call("gws-mcp__gmail_trash_thread", { thread_id }, { as: "reader" }));
+          },
+        ],
+        (step) => step()
+      );
     });
 
     const start = await messages();

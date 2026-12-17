@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { firstArray, resultJson } from "../result-json";
+import { cleanupAll, cleanupOk } from "../cleanup";
 
 /**
  * GM2 (Gmail scenario): listing is BOUNDED, and a filter that matches
@@ -75,11 +76,11 @@ export const gm2GmailList: TestCase = {
     ctx.defer("remove the empty label", async () => {
       const res = await ctx.call("gws-mcp__gmail_list_labels", {}, { as: "reader" });
       const rows = (firstArray(resultJson("gmail_list_labels", res)) ?? []) as { id?: string; name?: string }[];
-      for (const row of rows) {
+      await cleanupAll(rows, async (row) => {
         if (row.id && row.name === emptyLabel) {
-          await ctx.call("gws-mcp__gmail_delete_label", { label_id: row.id }, { as: "reader" });
+          cleanupOk(ctx, "gws-mcp__gmail_delete_label", await ctx.call("gws-mcp__gmail_delete_label", { label_id: row.id }, { as: "reader" }));
         }
-      }
+      });
     });
 
     const made = await ctx.call("gws-mcp__gmail_create_label", { name: emptyLabel }, { as: "reader" });

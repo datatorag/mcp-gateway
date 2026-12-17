@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Spam = { message_id?: string; in_spam?: boolean; labelIds?: string[] };
 
@@ -34,7 +35,7 @@ export const gm8GmailSpam: TestCase = {
     };
 
     ctx.defer("leave the message in Trash", async () => {
-      if (!(await labels()).includes("TRASH")) await ctx.call("gws-mcp__gmail_trash", { message_id }, { as: "reader" });
+      if (!(await labels()).includes("TRASH")) cleanupOk(ctx, "gws-mcp__gmail_trash", await ctx.call("gws-mcp__gmail_trash", { message_id }, { as: "reader" }));
     });
 
     if ((await labels()).includes("TRASH")) expectOk("gmail_untrash", await ctx.call("gws-mcp__gmail_untrash", { message_id }, { as: "reader" }));

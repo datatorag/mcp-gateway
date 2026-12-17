@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, firstArray, resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * D5 (smoke row D5): an event created two years out is listed, then
@@ -50,11 +51,11 @@ export const d5CalendarRoundTrip: TestCase = {
     let deleted = false;
     ctx.defer("delete the created event", async () => {
       if (deleted) return;
-      await ctx.call(
+      cleanupOk(ctx, "gws-mcp__calendar_delete_event", await ctx.call(
         "gws-mcp__calendar_delete_event",
         { event_id: eventId, send_updates: "none" },
         { as: "sender" }
-      );
+      ));
     });
 
     const listed = async () => {

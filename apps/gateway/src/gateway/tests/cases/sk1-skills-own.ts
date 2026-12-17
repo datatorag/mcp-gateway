@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson, resultText } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Written = { slug?: string; version?: string; layer?: string; created?: boolean; updated?: boolean };
 
@@ -73,6 +74,7 @@ export const sk1SkillsOwn: TestCase = {
     ctx.defer("delete the created skill", async () => {
       if (deleted) return;
       const gone = await ctx.call("skills_delete", { slug });
+      cleanupOk(ctx, "skills_delete", gone);
       if (/^No skill of yours named/.test(resultText(gone).trim())) {
         ctx.evidence("RESIDUE: the created skill was already gone at cleanup, so something else removed it");
       }

@@ -1,6 +1,7 @@
 import type { TestCase } from "../types";
 import { expectOk, firstArray, resultJson } from "../result-json";
 import { deliveredFromSearch, arrivalQuery } from "../mail-parts";
+import { cleanupOk } from "../cleanup";
 
 /**
  * D11 (smoke row D11): a draft that is sent must LEAVE the drafts
@@ -41,7 +42,7 @@ export const d11DraftSent: TestCase = {
     let sentAlready = false;
     ctx.defer("delete the draft if it was never sent", async () => {
       if (sentAlready) return;
-      await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: draftId }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__gmail_delete_draft", await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: draftId }, { as: "sender" }));
     });
 
     expectOk("gmail_send_draft", await ctx.call("gws-mcp__gmail_send_draft", { draft_id: draftId }, { as: "sender" }));
@@ -60,9 +61,7 @@ export const d11DraftSent: TestCase = {
       { everyMs: 5_000, forMs: 120_000 }
     );
     ctx.defer("trash the received message", async () => {
-      if (!(await ctx.trashOwnMessage(received, { as: "reader" }))) {
-        ctx.evidence("RESIDUE: a received message could not be trashed");
-      }
+      await ctx.trashOwnMessage(received, { as: "reader" });
     });
     ctx.evidence("the sent draft arrived in the reader mailbox");
 

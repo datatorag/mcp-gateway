@@ -45,15 +45,11 @@ export const e14SignatureSuppressed: TestCase = {
       { everyMs: 5_000, forMs: 120_000 }
     );
     ctx.defer("trash the received message", async () => {
-      if (!(await ctx.trashOwnMessage(received, { as: "reader" }))) {
-        ctx.evidence("RESIDUE: a received message could not be trashed");
-      }
+      await ctx.trashOwnMessage(received, { as: "reader" });
     });
     ctx.defer("trash the sent copy", async () => {
       if (!sentId) return;
-      if (!(await ctx.trashOwnMessage(sentId, { as: "sender" }))) {
-        ctx.evidence("RESIDUE: a sent copy could not be trashed");
-      }
+      await ctx.trashOwnMessage(sentId, { as: "sender" });
     });
 
     // SUPPRESSED, not merely absent. "unavailable" would mean the lookup

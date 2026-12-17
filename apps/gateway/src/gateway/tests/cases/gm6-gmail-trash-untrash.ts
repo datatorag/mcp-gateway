@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Moved = { message_id?: string; in_trash?: boolean; labelIds?: string[] };
 
@@ -53,7 +54,7 @@ export const gm6GmailTrashUntrash: TestCase = {
     // message ends in Trash, which is where a run's mail belongs.
     ctx.defer("leave the message in Trash", async () => {
       if (!(await labels()).includes("TRASH")) {
-        await ctx.call("gws-mcp__gmail_trash", { message_id }, { as: "reader" });
+        cleanupOk(ctx, "gws-mcp__gmail_trash", await ctx.call("gws-mcp__gmail_trash", { message_id }, { as: "reader" }));
       }
     });
 

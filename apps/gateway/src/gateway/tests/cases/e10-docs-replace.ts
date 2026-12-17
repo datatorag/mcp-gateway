@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson, resultText } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * E10 (smoke row E10): the NESTED `replaceAllText` shape works, and the
@@ -60,7 +61,7 @@ export const e10DocsReplace: TestCase = {
     const document_id = resultJson<{ documentId?: string }>("docs_create", created).documentId;
     if (!document_id) throw new Error("docs_create returned no document id");
     ctx.defer("delete the scratch doc", async () => {
-      await ctx.call("gws-mcp__docs_delete", { document_id }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__docs_delete", await ctx.call("gws-mcp__docs_delete", { document_id }, { as: "sender" }));
     });
 
     expectOk("docs_write", await ctx.call("gws-mcp__docs_write", { document_id, text: before }, { as: "sender" }));

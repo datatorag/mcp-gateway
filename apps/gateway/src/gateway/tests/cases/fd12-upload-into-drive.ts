@@ -2,6 +2,7 @@ import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
 import { contentFile } from "../content-file";
 import { uploadThroughLink } from "../upload-link";
+import { cleanupOk } from "../cleanup";
 
 type Upload = { file?: { id?: string | null }; sent?: { bytes?: number; sha256?: string }; checksum_match?: boolean | null };
 
@@ -32,8 +33,7 @@ export const fd12UploadIntoDrive: TestCase = {
     const file_id = receipt.file?.id;
     if (typeof file_id !== "string") throw new Error("drive_upload_file answered no file id");
     ctx.defer("trash the uploaded file", async () => {
-      const res = await ctx.call("gws-mcp__drive_trash_file", { file_id }, { as: "sender" });
-      if (res.isError) ctx.evidence("RESIDUE: the uploaded file could not be trashed");
+      cleanupOk(ctx, "gws-mcp__drive_trash_file", await ctx.call("gws-mcp__drive_trash_file", { file_id }, { as: "sender" }));
     });
     ctx.evidence(`sent hash is the case's: ${receipt.sent?.sha256 === file.sha256}; Drive's checksum matches: ${receipt.checksum_match}`);
     if (receipt.sent?.sha256 !== file.sha256) throw new Error("what reached Drive is not the file the case uploaded");

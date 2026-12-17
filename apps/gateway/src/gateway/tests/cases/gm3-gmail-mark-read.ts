@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * GM3 (Gmail scenario): marking a message read really clears UNREAD, and
@@ -72,9 +73,11 @@ export const gm3GmailMarkRead: TestCase = {
      * attempt's defer runs last, and it is the one holding the true
      * original state. That ordering is load-bearing, not incidental. */
     ctx.defer("leave the message as it was found", async () => {
-      await (startedUnread
-        ? ctx.call("gws-mcp__gmail_label_message", { message_id: messageId, add_labels: ["UNREAD"] }, { as: "reader" })
-        : ctx.call("gws-mcp__gmail_mark_read", { message_id: messageId, remove_labels: ["UNREAD"] }, { as: "reader" }));
+      if (startedUnread) {
+        cleanupOk(ctx, "gws-mcp__gmail_label_message", await ctx.call("gws-mcp__gmail_label_message", { message_id: messageId, add_labels: ["UNREAD"] }, { as: "reader" }));
+      } else {
+        cleanupOk(ctx, "gws-mcp__gmail_mark_read", await ctx.call("gws-mcp__gmail_mark_read", { message_id: messageId, remove_labels: ["UNREAD"] }, { as: "reader" }));
+      }
     });
 
     // A known state first, so the assertion does not depend on how the

@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk } from "../result-json";
+import { cleanupAll, cleanupOk } from "../cleanup";
 
 /**
  * SH4 (Sheets scenario): a renamed tab answers to its new name and stops
@@ -32,9 +33,9 @@ export const sh4SheetsRename: TestCase = {
      * knew the name it expected would leak the tab on exactly the failure
      * this case exists to find. */
     ctx.defer("remove the renamed tab", async () => {
-      for (const title of [after, before]) {
-        await ctx.call("gws-mcp__sheets_delete_tab", { spreadsheet_id, title }, { as: "sender" }).catch(() => {});
-      }
+      await cleanupAll([after, before], async (title) => {
+        cleanupOk(ctx, "gws-mcp__sheets_delete_tab", await ctx.call("gws-mcp__sheets_delete_tab", { spreadsheet_id, title }, { as: "sender" }));
+      });
     });
 
     expectOk("sheets_rename_tab", await ctx.call(

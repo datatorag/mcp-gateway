@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson } from "../result-json";
+import { cleanupAll, cleanupOk } from "../cleanup";
 
 /**
  * GM4 (Gmail scenario): `gmail_mark_read` removes UNREAD only when it is
@@ -57,17 +58,27 @@ export const gm4GmailMarkReadDefault: TestCase = {
     // which has no default of its own, so the undo cannot depend on the
     // behaviour under test.
     ctx.defer("leave the message as it was found", async () => {
-      await ctx.call(
-        "gws-mcp__gmail_label_message",
-        {
-          message_id: messageId,
-          ...(startedUnread ? { add_labels: ["UNREAD"] } : { remove_labels: ["UNREAD"] }),
-        },
-        { as: "reader" }
+      // Two steps, each tried whatever the other answered.
+      await cleanupAll(
+        [
+          async () => {
+            cleanupOk(ctx, "gws-mcp__gmail_label_message", await ctx.call(
+              "gws-mcp__gmail_label_message",
+              {
+                message_id: messageId,
+                ...(startedUnread ? { add_labels: ["UNREAD"] } : { remove_labels: ["UNREAD"] }),
+              },
+              { as: "reader" }
+            ));
+          },
+          async () => {
+            if (!startedStarred) {
+              cleanupOk(ctx, "gws-mcp__gmail_label_message", await ctx.call("gws-mcp__gmail_label_message", { message_id: messageId, remove_labels: ["STARRED"] }, { as: "reader" }));
+            }
+          },
+        ],
+        (step) => step()
       );
-      if (!startedStarred) {
-        await ctx.call("gws-mcp__gmail_label_message", { message_id: messageId, remove_labels: ["STARRED"] }, { as: "reader" });
-      }
     });
 
     // A known state first: unread and not starred.

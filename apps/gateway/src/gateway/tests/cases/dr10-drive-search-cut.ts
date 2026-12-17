@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Upload = { file?: { id?: string | null } };
 type Search = { files?: Array<{ id?: string }>; truncated?: boolean; more_results?: boolean };
@@ -41,8 +42,7 @@ export const dr10DriveSearchCut: TestCase = {
       const file_id = receipt.file?.id;
       if (typeof file_id !== "string") throw new Error("drive_upload_file answered no file id for a search file");
       ctx.defer(`trash ${name}`, async () => {
-        const res = await ctx.call("gws-mcp__drive_trash_file", { file_id }, { as: "sender" });
-        if (res.isError) ctx.evidence("RESIDUE: a search file could not be trashed");
+        cleanupOk(ctx, "gws-mcp__drive_trash_file", await ctx.call("gws-mcp__drive_trash_file", { file_id }, { as: "sender" }));
       });
     }
 

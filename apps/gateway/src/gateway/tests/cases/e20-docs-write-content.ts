@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * E20 (Docs scenario, SCRUM-456): docs_write takes `content`, the name an
@@ -19,8 +20,7 @@ export const e20DocsWriteContent: TestCase = {
     ).documentId;
     if (!documentId) throw new Error("docs_create returned no document id, so nothing can be cleaned up");
     ctx.defer("delete the created doc", async () => {
-      const res = await ctx.call("gws-mcp__docs_delete", { document_id: documentId }, { as: "sender" });
-      if (res.isError) ctx.evidence("RESIDUE: the created doc could not be deleted");
+      cleanupOk(ctx, "gws-mcp__docs_delete", await ctx.call("gws-mcp__docs_delete", { document_id: documentId }, { as: "sender" }));
     });
 
     const wrote = resultJson<{ aliased?: Record<string, string> }>(

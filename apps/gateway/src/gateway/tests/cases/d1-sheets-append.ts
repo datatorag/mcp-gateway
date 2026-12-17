@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * D1 (smoke row D1): a row appended to the scratch tab is really
@@ -42,7 +43,7 @@ export const d1SheetsAppend: TestCase = {
     // Registered IMMEDIATELY after the write, before the assertions, so a
     // failing read-back still cleans up after itself.
     ctx.defer("clear the appended row", async () => {
-      await ctx.call("gws-mcp__sheets_clear", { spreadsheet_id, range: written }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__sheets_clear", await ctx.call("gws-mcp__sheets_clear", { spreadsheet_id, range: written }, { as: "sender" }));
     });
 
     const read = await ctx.call("gws-mcp__sheets_read", { spreadsheet_id, range: tab }, { as: "sender" });

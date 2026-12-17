@@ -1,6 +1,7 @@
 import type { TestCase } from "../types";
 import { expectOk, firstArray, resultJson, resultText } from "../result-json";
 import { MISSING_DRIVE_FILE } from "../send-guard";
+import { cleanupOk } from "../cleanup";
 
 type Event = { id?: string; summary?: string; attachments?: { fileId?: string; title?: string; fileUrl?: string }[] };
 
@@ -44,7 +45,7 @@ export const ca10CalendarAttachments: TestCase = {
     const event_id = created.id;
     if (!event_id) throw new Error("calendar_create_event returned no id, so there is no attachment to read");
     ctx.defer("delete the event", async () => {
-      await ctx.call("gws-mcp__calendar_delete_event", { event_id, send_updates: "none" }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__calendar_delete_event", await ctx.call("gws-mcp__calendar_delete_event", { event_id, send_updates: "none" }, { as: "sender" }));
     });
     const get = async () =>
       resultJson<Event>("calendar_get_event", await ctx.call("gws-mcp__calendar_get_event", { event_id }, { as: "sender" }));

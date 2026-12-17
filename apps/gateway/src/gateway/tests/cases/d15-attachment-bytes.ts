@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson, resultText } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * D15 (smoke row D15): an attachment saved to Drive is THE SAME
@@ -90,7 +91,7 @@ export const d15AttachmentBytes: TestCase = {
     if (!fileId) throw new Error("the save returned no file id, so nothing can be verified or cleaned up");
 
     ctx.defer("delete the saved attachment", async () => {
-      await ctx.call("gws-mcp__docs_delete", { document_id: fileId }, { as: "reader" });
+      cleanupOk(ctx, "gws-mcp__docs_delete", await ctx.call("gws-mcp__docs_delete", { document_id: fileId }, { as: "reader" }));
     });
 
     const meta = resultJson<{ size?: string | number; md5Checksum?: string }>(

@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * D3 (smoke row D3): a draft is created, read back by id, and
@@ -39,7 +40,7 @@ export const d3GmailDraft: TestCase = {
     let deleted = false;
     ctx.defer("delete the created draft", async () => {
       if (deleted) return;
-      await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: draftId }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__gmail_delete_draft", await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: draftId }, { as: "sender" }));
     });
 
     ctx.evidence("the draft was created and reported an id");

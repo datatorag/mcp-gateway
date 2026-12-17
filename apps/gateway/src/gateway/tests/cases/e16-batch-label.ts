@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, firstArray, resultJson, resultText } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * E16 (smoke row E16): several messages labelled in ONE call, and
@@ -46,7 +47,7 @@ export const e16BatchLabel: TestCase = {
     const labelId = resultJson<{ id?: string }>("gmail_create_label", created).id;
     if (!labelId) throw new Error("gmail_create_label returned no id");
     ctx.defer("delete the batch label", async () => {
-      await ctx.call("gws-mcp__gmail_delete_label", { label_id: labelId }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__gmail_delete_label", await ctx.call("gws-mcp__gmail_delete_label", { label_id: labelId }, { as: "sender" }));
     });
 
     const carries = async (messageId: string) => {
@@ -64,11 +65,11 @@ export const e16BatchLabel: TestCase = {
       added
     );
     ctx.defer("remove the label from every message", async () => {
-      await ctx.call(
+      cleanupOk(ctx, "gws-mcp__gmail_label_message", await ctx.call(
         "gws-mcp__gmail_label_message",
         { message_ids: ids, remove_labels: [labelId] },
         { as: "sender" }
-      );
+      ));
     });
 
     // THE RESPONSE REPORTS PER MESSAGE, which is better than a count: the
