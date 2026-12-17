@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson, resultText } from "../result-json";
+import { expectOk, resultJson, resultText } from "../result-json";
 
 type Tab = { title?: string; sheetId?: number; rows?: number; columns?: number; frozenRows?: number };
 
@@ -34,7 +34,7 @@ export const sh6SheetsMetadata: TestCase = {
     ctx.defer("clear the marker cell", async () => {
       await ctx.call("gws-mcp__sheets_clear", { spreadsheet_id, range }, { as: "sender" });
     });
-    await ctx.call("gws-mcp__sheets_update", { spreadsheet_id, range, values: [[marker]] }, { as: "sender" });
+    expectOk("sheets_update", await ctx.call("gws-mcp__sheets_update", { spreadsheet_id, range, values: [[marker]] }, { as: "sender" }));
 
     const answered = await ctx.call("gws-mcp__sheets_get_metadata", { spreadsheet_id }, { as: "sender" });
     const meta = resultJson<{ spreadsheetId?: string; title?: string; tabCount?: number; tabs?: Tab[] }>(

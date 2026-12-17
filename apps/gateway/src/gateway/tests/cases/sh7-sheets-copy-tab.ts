@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson } from "../result-json";
+import { expectOk, resultJson } from "../result-json";
 
 type Tab = { title?: string; sheetId?: number };
 
@@ -49,12 +49,12 @@ export const sh7SheetsCopyTab: TestCase = {
       }
     });
 
-    await ctx.call("gws-mcp__sheets_add_tab", { spreadsheet_id, title: source }, { as: "sender" });
-    await ctx.call(
+    expectOk("sheets_add_tab", await ctx.call("gws-mcp__sheets_add_tab", { spreadsheet_id, title: source }, { as: "sender" }));
+    expectOk("sheets_update", await ctx.call(
       "gws-mcp__sheets_update",
       { spreadsheet_id, range: `${source}!A1:A1`, values: [[marker]] },
       { as: "sender" }
-    );
+    ));
     const before = await tabs();
 
     const copied = resultJson<{ sheetId?: number; title?: string }>(

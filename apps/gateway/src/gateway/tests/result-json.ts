@@ -47,6 +47,23 @@ export function resultJson<T = unknown>(what: string, result: ToolResult): T {
 }
 
 /**
+ * The answer itself, once it is known not to be an error.
+ *
+ * For a step whose answer the case does not otherwise read: a write whose
+ * effect a later read checks. Without it a refused write is discarded, the
+ * case goes on, and it fails at the read with a cause that is not the real
+ * one ("the event stayed all-day" for an update the gateway refused as an
+ * unknown argument). Throws with the tool's own words, at the step.
+ *
+ * Not for a call that is meant to be refused: those read `isError` and the
+ * words themselves.
+ */
+export function expectOk(what: string, result: ToolResult): ToolResult {
+  if (result.isError) throw new Error(`${what} answered with an error: ${clip(resultText(result).trim())}`);
+  return result;
+}
+
+/**
  * The first text block of an answer, alone (SCRUM-511).
  *
  * For a tool whose answer is its first block and whose later blocks are not

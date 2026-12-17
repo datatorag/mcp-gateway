@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson } from "../result-json";
+import { expectOk, resultJson } from "../result-json";
 
 type ThreadMessages = { messages?: { id?: string; labelIds?: string[] }[] };
 type ThreadMoved = { thread_id?: string; message_count?: number; messages?: { message_id?: string; in_trash?: boolean }[] };
@@ -68,7 +68,7 @@ export const gm9GmailThread: TestCase = {
     const start = await messages();
     ctx.evidence(`the thread holds ${start.length} message(s); in Trash: ${all(start, "TRASH")}`);
     if (!all(start, "TRASH")) {
-      await ctx.call("gws-mcp__gmail_trash_thread", { thread_id }, { as: "reader" });
+      expectOk("gmail_trash_thread", await ctx.call("gws-mcp__gmail_trash_thread", { thread_id }, { as: "reader" }));
       if (!all(await messages(), "TRASH")) throw new Error("the thread could not be put in Trash to begin with");
     }
 
@@ -81,11 +81,11 @@ export const gm9GmailThread: TestCase = {
     if (!none(afterUntrash, "TRASH")) throw new Error("a message of the thread still carries TRASH after untrash_thread");
     if ((restored.messages ?? []).some((m) => m.in_trash !== false)) throw new Error("the untrash_thread answer does not say every message left Trash");
 
-    await ctx.call("gws-mcp__gmail_label_message", { thread_id, add_labels: ["STARRED"] }, { as: "reader" });
+    expectOk("gmail_label_message", await ctx.call("gws-mcp__gmail_label_message", { thread_id, add_labels: ["STARRED"] }, { as: "reader" }));
     const starred = await messages();
     ctx.evidence(`after starring the thread, every message starred: ${all(starred, "STARRED")}`);
     if (!all(starred, "STARRED")) throw new Error("a thread-level label did not reach every message");
-    await ctx.call("gws-mcp__gmail_label_message", { thread_id, remove_labels: ["STARRED"] }, { as: "reader" });
+    expectOk("gmail_label_message", await ctx.call("gws-mcp__gmail_label_message", { thread_id, remove_labels: ["STARRED"] }, { as: "reader" }));
     if (!none(await messages(), "STARRED")) throw new Error("a thread-level unlabel did not reach every message");
 
     const trashed = resultJson<ThreadMoved>(

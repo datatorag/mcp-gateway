@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { firstArray, resultJson } from "../result-json";
+import { expectOk, firstArray, resultJson } from "../result-json";
 
 type Listed = { id?: string; summary?: string; recurring_event_id?: string };
 
@@ -71,7 +71,7 @@ export const ca7CalendarWeekly: TestCase = {
     const [, second, third] = three;
     if (!second.id || !third.id || second.id === series) throw new Error("an occurrence has no id of its own");
 
-    await ctx.call("gws-mcp__calendar_update_event", { event_id: second.id, summary: changed, send_updates: "none" }, { as: "sender" });
+    expectOk("calendar_update_event", await ctx.call("gws-mcp__calendar_update_event", { event_id: second.id, summary: changed, send_updates: "none" }, { as: "sender" }));
     const afterUpdate = await ctx.until("the one occurrence to carry its new title", async () => {
       const seen = await occurrences();
       return seen.some((e) => e.summary === changed) ? seen : undefined;
@@ -85,12 +85,12 @@ export const ca7CalendarWeekly: TestCase = {
     }
     ctx.evidence("an update by an occurrence id changed that occurrence only");
 
-    await ctx.call("gws-mcp__calendar_delete_event", { event_id: third.id, send_updates: "none" }, { as: "sender" });
+    expectOk("calendar_delete_event", await ctx.call("gws-mcp__calendar_delete_event", { event_id: third.id, send_updates: "none" }, { as: "sender" }));
     const two = await settle("one occurrence to leave the listing", 2);
     if (two.some((e) => e.id === third.id)) throw new Error("the deleted occurrence is still listed");
     ctx.evidence("a delete by an occurrence id left the other two");
 
-    await ctx.call("gws-mcp__calendar_delete_event", { event_id: series, send_updates: "none" }, { as: "sender" });
+    expectOk("calendar_delete_event", await ctx.call("gws-mcp__calendar_delete_event", { event_id: series, send_updates: "none" }, { as: "sender" }));
     seriesDeleted = true;
     await settle("the series to leave the listing", 0);
     ctx.evidence("a delete by the series id left none");

@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson, resultText } from "../result-json";
+import { expectOk, resultJson, resultText } from "../result-json";
 
 /**
  * E1 (smoke row E1): creating a label answers with the label's ID.
@@ -33,10 +33,10 @@ export const e1GmailLabel: TestCase = {
       await ctx.call("gws-mcp__gmail_delete_label", { label_id: labelId }, { as: "sender" });
     });
 
-    await ctx.call("gws-mcp__gmail_delete_label", { label_id: labelId }, { as: "sender" });
+    expectOk("gmail_delete_label", await ctx.call("gws-mcp__gmail_delete_label", { label_id: labelId }, { as: "sender" }));
     deleted = true;
 
-    const labels = await ctx.call("gws-mcp__gmail_list_labels", {}, { as: "sender" });
+    const labels = expectOk("gmail_list_labels", await ctx.call("gws-mcp__gmail_list_labels", {}, { as: "sender" }));
     const text = resultText(labels);
     if (text.includes(labelId)) {
       throw new Error("the label is still listed after a delete that reported success");

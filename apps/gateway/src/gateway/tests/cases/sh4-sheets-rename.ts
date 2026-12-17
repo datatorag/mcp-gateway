@@ -1,4 +1,5 @@
 import type { TestCase } from "../types";
+import { expectOk } from "../result-json";
 
 /**
  * SH4 (Sheets scenario): a renamed tab answers to its new name and stops
@@ -25,7 +26,7 @@ export const sh4SheetsRename: TestCase = {
     const before = `rename-old-${ctx.stamp}`.slice(0, 40);
     const after = `rename-new-${ctx.stamp}`.slice(0, 40);
 
-    await ctx.call("gws-mcp__sheets_add_tab", { spreadsheet_id, title: before }, { as: "sender" });
+    expectOk("sheets_add_tab", await ctx.call("gws-mcp__sheets_add_tab", { spreadsheet_id, title: before }, { as: "sender" }));
     /* Registered against BOTH names: at this point it is unknown which one
      * the tab will be carrying when cleanup runs, and a cleanup that only
      * knew the name it expected would leak the tab on exactly the failure
@@ -36,11 +37,11 @@ export const sh4SheetsRename: TestCase = {
       }
     });
 
-    await ctx.call(
+    expectOk("sheets_rename_tab", await ctx.call(
       "gws-mcp__sheets_rename_tab",
       { spreadsheet_id, title: before, new_title: after },
       { as: "sender" }
-    );
+    ));
 
     const renamed = await ctx.call(
       "gws-mcp__sheets_read",

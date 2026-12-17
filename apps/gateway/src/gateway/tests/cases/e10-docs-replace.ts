@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson, resultText } from "../result-json";
+import { expectOk, resultJson, resultText } from "../result-json";
 
 /**
  * E10 (smoke row E10): the NESTED `replaceAllText` shape works, and the
@@ -63,7 +63,7 @@ export const e10DocsReplace: TestCase = {
       await ctx.call("gws-mcp__docs_delete", { document_id }, { as: "sender" });
     });
 
-    await ctx.call("gws-mcp__docs_write", { document_id, text: before }, { as: "sender" });
+    expectOk("docs_write", await ctx.call("gws-mcp__docs_write", { document_id, text: before }, { as: "sender" }));
 
     // THE CORRECT SHAPE: matchCase nested inside containsText, which is
     // where the API wants it and where our description now says it goes.

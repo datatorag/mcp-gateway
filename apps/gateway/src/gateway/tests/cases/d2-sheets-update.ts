@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson } from "../result-json";
+import { expectOk, resultJson } from "../result-json";
 
 /**
  * D2 (smoke row D2): an updated cell reads back changed, and is put
@@ -30,11 +30,11 @@ export const d2SheetsUpdate: TestCase = {
     ctx.evidence(`the cell held ${original === "" ? "nothing" : `${original.length} characters`} before`);
 
     const marker = `d2-${ctx.stamp}`;
-    await ctx.call(
+    expectOk("sheets_update", await ctx.call(
       "gws-mcp__sheets_update",
       { spreadsheet_id, range: cell, values: [[marker]] },
       { as: "sender" }
-    );
+    ));
     ctx.defer("restore the cell's original value", async () => {
       await ctx.call(
         "gws-mcp__sheets_update",

@@ -1,6 +1,6 @@
 import type { TestCase } from "../types";
 import { jiraProjectKey } from "../jira-project";
-import { firstArray, resultJson } from "../result-json";
+import { expectOk, firstArray, resultJson } from "../result-json";
 
 /**
  * C11 (smoke row C11): the most destructive verb in the connector
@@ -90,7 +90,7 @@ export const c11JiraRoundTrip: TestCase = {
       }
     });
 
-    await ctx.call("atlassian-mcp__jira_delete_issue", { issue_key: key }, { as: "atlassian" });
+    expectOk("jira_delete_issue", await ctx.call("atlassian-mcp__jira_delete_issue", { issue_key: key }, { as: "atlassian" }));
     deleted = true;
 
     const after = await ctx.call("atlassian-mcp__jira_get_issue", { issue_key: key }, { as: "atlassian" });

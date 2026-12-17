@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson } from "../result-json";
+import { expectOk, resultJson } from "../result-json";
 
 /**
  * CA2 (Calendar scenario): an update changes the stored event.
@@ -64,11 +64,11 @@ export const ca2CalendarUpdate: TestCase = {
       );
     });
 
-    await ctx.call(
+    expectOk("calendar_update_event", await ctx.call(
       "gws-mcp__calendar_update_event",
       { event_id, summary: after, send_updates: "none" },
       { as: "sender" }
-    );
+    ));
 
     const reread = resultJson<{ id?: string; summary?: string }>(
       "calendar_get_event",

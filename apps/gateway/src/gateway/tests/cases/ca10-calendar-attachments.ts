@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { firstArray, resultJson, resultText } from "../result-json";
+import { expectOk, firstArray, resultJson, resultText } from "../result-json";
 import { MISSING_DRIVE_FILE } from "../send-guard";
 
 type Event = { id?: string; summary?: string; attachments?: { fileId?: string; title?: string; fileUrl?: string }[] };
@@ -77,11 +77,11 @@ export const ca10CalendarAttachments: TestCase = {
     }
     ctx.evidence("a file the account cannot read was refused in words, and the window lists no event for it");
 
-    await ctx.call(
+    expectOk("calendar_update_event", await ctx.call(
       "gws-mcp__calendar_update_event",
       { event_id, remove_attachments: [doc], send_updates: "none" },
       { as: "sender" }
-    );
+    ));
     const after = (await get()).attachments ?? [];
     if (after.length !== 0) throw new Error(`after remove_attachments the event still carries ${after.length} attachment(s)`);
     ctx.evidence("remove_attachments took the file off");

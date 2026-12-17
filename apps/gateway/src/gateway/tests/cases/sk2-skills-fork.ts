@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { firstArray, resultJson, resultText } from "../result-json";
+import { expectOk, firstArray, resultJson, resultText } from "../result-json";
 
 type Hit = { slug?: string; title?: string; layer?: string };
 type Written = { slug?: string; layer?: string; forked?: boolean; forkedFrom?: unknown };
@@ -104,7 +104,7 @@ export const sk2SkillsFork: TestCase = {
       );
     }
 
-    const removed = resultText(await ctx.call("skills_delete", { slug })).trim();
+    const removed = resultText(expectOk("skills_delete", await ctx.call("skills_delete", { slug }))).trim();
     if (/^No skill of yours named/.test(removed)) {
       throw new Error("skills_delete reported there was no copy of ours, immediately after the catalogue showed one");
     }

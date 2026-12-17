@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson, resultText } from "../result-json";
+import { expectOk, resultJson, resultText } from "../result-json";
 import { driveFileState } from "../drive-state";
 
 /**
@@ -52,11 +52,11 @@ export const d6SlidesRoundTrip: TestCase = {
       ?? deck.slides?.[0]?.placeholder_map?.TITLE;
     if (!titleId) throw new Error("the new deck reported no title placeholder to write into");
 
-    await ctx.call(
+    expectOk("slides_batch_update", await ctx.call(
       "gws-mcp__slides_batch_update",
       { presentation_id: presentationId, requests: [{ insertText: { objectId: titleId, text: marker } }] },
       { as: "sender" }
-    );
+    ));
 
     const read = await ctx.call(
       "gws-mcp__slides_get",

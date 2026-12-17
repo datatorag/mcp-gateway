@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson } from "../result-json";
+import { expectOk, resultJson } from "../result-json";
 
 /**
  * SH3 (Sheets scenario): formatting a table freezes the header and leaves
@@ -41,7 +41,7 @@ export const sh3SheetsFormatTable: TestCase = {
       [`row-${ctx.stamp}`, "second"],
     ];
 
-    await ctx.call("gws-mcp__sheets_update", { spreadsheet_id, range, values }, { as: "sender" });
+    expectOk("sheets_update", await ctx.call("gws-mcp__sheets_update", { spreadsheet_id, range, values }, { as: "sender" }));
     ctx.defer("clear the formatted range", async () => {
       await ctx.call("gws-mcp__sheets_clear", { spreadsheet_id, range }, { as: "sender" });
     });
@@ -67,11 +67,11 @@ export const sh3SheetsFormatTable: TestCase = {
 
     const before = await frozenRows();
 
-    await ctx.call(
+    expectOk("sheets_format_table", await ctx.call(
       "gws-mcp__sheets_format_table",
       { spreadsheet_id, range, header_rows: 1, freeze_header: true, banded: true },
       { as: "sender" }
-    );
+    ));
 
     const after = await frozenRows();
     ctx.evidence(`frozen rows went from ${before} to ${after}`);
