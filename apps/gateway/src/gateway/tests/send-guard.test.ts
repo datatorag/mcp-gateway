@@ -1008,9 +1008,12 @@ describe("the scrape tools in a test run", () => {
   });
 });
 
-/* The coverage cases (DR8 to DR11, DC1) write only files they make: an upload
- * by content reference into the fixture folder, a trash of that upload, and a
- * doc they create, edit with one batch update and delete. None sends,
+/* The coverage cases (DR8 to DR11, DC1 to DC4) write only files they make: an
+ * upload by content reference into the fixture folder, a trash of that upload,
+ * and a doc they create, edit with batch updates and delete. DC2 to DC4 add a
+ * tab, a header, a footer, and a footnote to their own doc and write into
+ * them; a doc's contents are outside this guard (see its header), and none of
+ * those requests reaches a person. None sends,
  * shares, notifies or moves mail, so each passes with no rule of its own,
  * and none is made a reason to add one. A send tool beside them is still
  * refused, so the pass is not a guard that lets everything through. */
@@ -1020,6 +1023,10 @@ describe("the coverage cases' writes", () => {
     ["gws-mcp__drive_trash_file", { file_id: "file-id" }],
     ["gws-mcp__docs_create", { title: "[smoke] doc coverage stamp" }],
     ["gws-mcp__docs_batch_update", { document_id: "doc-id", requests: [{ insertTable: { rows: 2, columns: 2, endOfSegmentLocation: { segmentId: "" } } }] }],
+    ["gws-mcp__docs_batch_update", { document_id: "doc-id", requests: [{ insertText: { location: { index: 1 }, text: "x\n" } }, { addDocumentTab: { tabProperties: { title: "DC2 second" } } }] }],
+    ["gws-mcp__docs_batch_update", { document_id: "doc-id", requests: [{ insertText: { location: { tabId: "t.x", index: 1 }, text: "x\n" } }] }],
+    ["gws-mcp__docs_batch_update", { document_id: "doc-id", requests: [{ createHeader: { type: "DEFAULT" } }, { createFooter: { type: "DEFAULT" } }, { createFootnote: { location: { index: 14 } } }] }],
+    ["gws-mcp__docs_batch_update", { document_id: "doc-id", requests: [{ insertText: { location: { segmentId: "kix.h", index: 0 }, text: "x" } }] }],
     ["gws-mcp__docs_delete", { document_id: "doc-id" }],
   ])("%s passes", async (tool, args) => {
     expect(await check(tool, args)).toEqual({ ok: true });

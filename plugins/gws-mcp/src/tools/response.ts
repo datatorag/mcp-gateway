@@ -1,4 +1,21 @@
-const MAX_RESPONSE_SIZE = 900_000; // ~900KB, under MCP's 1MB limit
+export const MAX_RESPONSE_SIZE = 900_000; // ~900KB, under MCP's 1MB limit
+
+/** The default answer budget of a content read, in characters of the content
+ * it returns (GWS step 2). Below the 900KB cap, so a default read also fits a
+ * context window. A reader that reaches it stops at a boundary of its own (a
+ * paragraph, a whole table row, a tab) and says in `coverage.next` how to
+ * continue; nothing is cut silently. The 900KB cap stays the last resort. */
+export const ANSWER_BUDGET = 100_000;
+
+/** How an answer's JSON is written. "compact" has no indentation: the same
+ * keys and types, about 45% smaller for tables, and no different to a caller
+ * that parses it (GWS step 2). Opted into per answer, so a tool that does not
+ * ask keeps the indented form. */
+export type JsonStyle = "pretty" | "compact";
+
+export function toJson(data: unknown, style: JsonStyle = "pretty"): string {
+  return style === "compact" ? JSON.stringify(data) : JSON.stringify(data, null, 2);
+}
 
 export function textResponse(text: string) {
   return {
@@ -48,8 +65,8 @@ export function capText(text: string): { text: string; truncated: boolean } {
   return { text: text.slice(0, MAX_RESPONSE_SIZE) + "\n\n... [truncated — response exceeded 900KB]", truncated: true };
 }
 
-export function jsonResponse(data: unknown) {
-  return textResponse(capText(JSON.stringify(data, null, 2)).text);
+export function jsonResponse(data: unknown, style: JsonStyle = "pretty") {
+  return textResponse(capText(toJson(data, style)).text);
 }
 
 /** Slice text to maxChars, appending a marker that reports how much was cut.

@@ -1,4 +1,4 @@
-import { capText, textResponse } from "./response.js";
+import { capText, textResponse, toJson, type JsonStyle } from "./response.js";
 
 /* GWS step 1, item 2: every read says what it left out. One block, built
  * here and nowhere else, so drive_read_file, docs_get, and slides_get cannot
@@ -21,6 +21,19 @@ export interface GridCoverage {
   returned: string;
 }
 
+/** The part of a document tab a ranged read asked for, against where the
+ * tab's body ends. Not complete when it starts after the body's start or
+ * ends before its end. */
+export interface RangeCoverage {
+  start_index: number;
+  end_index: number;
+  total_end_index: number;
+  /** What lies outside the range, by kind. `skipped` keeps counting only
+   * what was left out inside it, as it always has, so pages summed count
+   * each thing once. */
+  outside?: SkippedCounts;
+}
+
 /** What a read found and did not return, by kind, with zeros, for the kinds
  * that apply to the file. */
 export type SkippedCounts = Record<string, number>;
@@ -31,8 +44,26 @@ export type SkippedCounts = Record<string, number>;
 export interface CoverageParts {
   tabs?: TabsCoverage;
   grid?: GridCoverage;
+  range?: RangeCoverage;
+  /** True when the range leaves out part of the body (judged by the reader,
+   * which knows where the body starts). */
+  rangePartial?: boolean;
   skipped?: SkippedCounts;
   unavailable?: string;
+  /** The exact arguments of the call that continues this read, when the
+   * answer budget or the size cap stopped it at a boundary (GWS step 2). */
+  next?: Record<string, unknown>;
+  /** The reader stopped at a boundary because the answer reached the size
+   * cap: reported as `truncated`, as a cut answer always has been. */
+  cut?: boolean;
+  /** Where a one-tab read at the size cap went on with paragraph text only,
+   * so every paragraph the read returned before step 2 is still returned;
+   * `next` returns the rest from there. */
+  paragraphs_only_from?: number;
+  /** A part whose fuller form is over the size cap on its own, returned in
+   * its old form; no call returns it whole, so `next` moves past it. A
+   * document names its positions, a deck its slide. */
+  full_form_too_large?: { start_index: number; end_index: number } | { start_slide: number };
 }
 
 export interface Coverage extends CoverageParts {
@@ -61,18 +92,31 @@ function gridBeyondRead(grid: GridCoverage): boolean {
 
 /** The block: `complete` first, then the parts that apply, then `truncated`.
  * Not complete when anything was skipped, a tab or a cell lies beyond the
- * read, a count could not be made, or the answer was cut. */
+ * read, a range left part of the body out, a count could not be made, the
+ * budget stopped the read (`next`), or the answer was cut. */
 export function buildCoverage(parts: CoverageParts, truncated: boolean): Coverage {
   const skippedAny = Object.values(parts.skipped ?? {}).some((n) => n > 0);
   const tabsLeft = parts.tabs ? parts.tabs.total > parts.tabs.returned : false;
   const gridLeft = parts.grid ? gridBeyondRead(parts.grid) : false;
-  const complete = !skippedAny && !tabsLeft && !gridLeft && !parts.unavailable && !truncated;
+  const complete =
+    !skippedAny &&
+    !tabsLeft &&
+    !gridLeft &&
+    !parts.rangePartial &&
+    !parts.unavailable &&
+    !parts.next &&
+    !parts.full_form_too_large &&
+    !truncated;
   return {
     complete,
     ...(parts.tabs ? { tabs: parts.tabs } : {}),
     ...(parts.grid ? { grid: parts.grid } : {}),
+    ...(parts.range ? { range: parts.range } : {}),
     ...(parts.skipped ? { skipped: parts.skipped } : {}),
     ...(parts.unavailable ? { unavailable: parts.unavailable } : {}),
+    ...(parts.next ? { next: parts.next } : {}),
+    ...(parts.paragraphs_only_from !== undefined ? { paragraphs_only_from: parts.paragraphs_only_from } : {}),
+    ...(parts.full_form_too_large ? { full_form_too_large: parts.full_form_too_large } : {}),
     truncated,
   };
 }
@@ -81,12 +125,12 @@ export function buildCoverage(parts: CoverageParts, truncated: boolean): Coverag
  * is one JSON object with `coverage` as its last key. When it does not, the
  * answer is cut where `jsonResponse` cuts it and the block, marked truncated,
  * follows in a part of its own, so a cut answer still says it was cut. */
-export function coveredResponse(data: Record<string, unknown>, parts: CoverageParts) {
-  const capped = capText(JSON.stringify(data, null, 2));
+export function coveredResponse(data: Record<string, unknown>, parts: CoverageParts, style: JsonStyle = "pretty") {
+  const capped = capText(toJson(data, style));
   if (!capped.truncated) {
-    return textResponse(JSON.stringify({ ...data, coverage: buildCoverage(parts, false) }, null, 2));
+    return textResponse(toJson({ ...data, coverage: buildCoverage(parts, Boolean(parts.cut)) }, style));
   }
-  const block = JSON.stringify({ coverage: buildCoverage(parts, true) }, null, 2);
+  const block = toJson({ coverage: buildCoverage(parts, true) }, style);
   return { content: [{ type: "text" as const, text: capped.text }, { type: "text" as const, text: block }] };
 }
 

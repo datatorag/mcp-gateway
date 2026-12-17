@@ -25,7 +25,7 @@ const TOO_LARGE_ADVICE: Record<string, string> = {
   drive_read_file:
     'file_download_link saves the file: {"type":"drive_file","file_id":"<id>"} for a stored file, or ' +
     '{"type":"drive_export","file_id":"<id>","format":"pdf"} for a Google Docs, Sheets, or Slides file.',
-  docs_get: "Pass start_index and end_index to read it in parts.",
+  docs_get: "Pass tab to read one tab, or start_index and end_index to read it in parts.",
   gws_run: "Ask for less: fields, a narrower range, or fewer results per page.",
 };
 // gws_run is listed only for some accounts, so the advice for every other
