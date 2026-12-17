@@ -128,6 +128,7 @@ import { ca8CalendarAddAttendees } from "./ca8-calendar-add-attendees";
 import { ca9CalendarMeetOptions } from "./ca9-calendar-meet-options";
 import { ca10CalendarAttachments } from "./ca10-calendar-attachments";
 import { ca11CalendarSuggestMinutes } from "./ca11-calendar-suggest-minutes";
+import { ca12CalendarThisAndFollowing } from "./ca12-calendar-this-and-following";
 import { jr1JiraFields } from "./jr1-jira-fields";
 import { jr2JiraUsers } from "./jr2-jira-users";
 import { jr3JiraUpdate } from "./jr3-jira-update";
@@ -367,6 +368,7 @@ export const CASES: TestCase[] = [
   ca9CalendarMeetOptions,
   ca10CalendarAttachments,
   ca11CalendarSuggestMinutes,
+  ca12CalendarThisAndFollowing,
   jr1JiraFields,
   jr2JiraUsers,
   jr3JiraUpdate,

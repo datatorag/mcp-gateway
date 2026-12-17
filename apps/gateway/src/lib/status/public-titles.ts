@@ -42,6 +42,7 @@ export const PUBLIC_TITLES: Readonly<Record<string, string>> = {
   "CA9": "Add a Google Meet link to an event, reuse it, and set reminders, color, visibility, and availability",
   "CA10": "Attach a Drive file to an event, refuse one that cannot be read, and take the file off",
   "CA11": "Get suggested times inside working hours that start at half past",
+  "CA12": "List a weekly meeting latest to earliest, then delete one occurrence and every later one",
   "CF1": "Create a Confluence page, edit it and delete it",
   "CF2": "Comment on a Confluence page",
   "CF3": "List the pages in a space",

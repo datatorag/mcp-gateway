@@ -300,7 +300,7 @@ export const CALENDAR_ARGUMENTS: Record<string, readonly string[]> = {
     "add_attachments",
     "remove_attachments",
   ],
-  calendar_delete_event: ["event_id", "calendar_id", "send_updates", "account"],
+  calendar_delete_event: ["event_id", "this_and_following", "calendar_id", "send_updates", "account"],
   calendar_respond_to_event: ["event_id", "response", "comment", "calendar_id", "send_updates", "account"],
 };
 
@@ -437,7 +437,10 @@ const OCCURRENCE_SUFFIX = /^_\d{8}(T\d{6}Z)?$/;
  *     organizer of every event a case makes, and is allowed on the calendar
  *     only);
  *  4. update and delete reach only an event this run created, known by the
- *     id its create answered with, or an occurrence of one;
+ *     id its create answered with, or an occurrence of one; a delete with
+ *     this_and_following patches the SERIES of the occurrence it names, so
+ *     it reaches only an occurrence (never the series id itself) of a
+ *     series this run created;
  *  5. attachments name only the doc fixture (or MISSING_DRIVE_FILE, which
  *     names nothing);
  *  6. no email reminder, which would mail the runner's account if an event
@@ -472,8 +475,19 @@ function checkCalendar(
     const id = typeof args.event_id === "string" ? args.event_id : "";
     const own = scope?.created ?? new Set<string>();
     const series = id.includes("_") ? id.slice(0, id.indexOf("_")) : id;
-    const ownEvent = own.has(id) || (own.has(series) && OCCURRENCE_SUFFIX.test(id.slice(series.length)));
-    if (!ownEvent) {
+    const ownOccurrence = own.has(series) && OCCURRENCE_SUFFIX.test(id.slice(series.length));
+    if (args.this_and_following !== undefined) {
+      if (typeof args.this_and_following !== "boolean") {
+        return { ok: false, reason: "send refused: this_and_following must be true or false" };
+      }
+      if (args.this_and_following && !ownOccurrence) {
+        return {
+          ok: false,
+          reason: `send refused: ${name} with this_and_following may reach only an occurrence of a series this run created`,
+        };
+      }
+    }
+    if (!own.has(id) && !ownOccurrence) {
       return { ok: false, reason: `send refused: ${name} may reach only an event this run created, or an occurrence of one` };
     }
   }

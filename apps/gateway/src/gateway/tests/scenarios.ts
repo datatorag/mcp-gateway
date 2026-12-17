@@ -288,6 +288,7 @@ export const SCENARIOS: Scenario[] = [
       "CA9", // a Meet link added later is on the event and reusable; reminders, color, visibility, availability stored
       "CA10", // a Drive file attaches with its own title; an unreadable one is refused with nothing made
       "CA11", // suggested times respect a working day that starts at half past
+      "CA12", // a series lists latest to earliest; this and following from the third occurrence leaves two
       "NF5", // an event id calendar cannot find is refused naming the id and the account
     ],
   },

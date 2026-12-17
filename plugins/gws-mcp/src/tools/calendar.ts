@@ -9,6 +9,7 @@ import {
 import { requireNonBlank } from "./validate.js";
 import { freeSlots, isTimeZone, localLabel } from "./calendar-slots.js";
 import { checkTimeZoneArg, createEvent, updateEvent } from "./calendar-event.js";
+import { deleteThisAndFollowing } from "./calendar-series.js";
 
 interface RawAttendee {
   email?: string;
@@ -353,7 +354,7 @@ export const calendarTools: ToolDef[] = [
   {
     name: "calendar_list_events",
     description:
-      "List upcoming events from a Google Calendar. By default returns a compact view per event: id, title, start/end, location, plain-text description (HTML stripped, truncated), organizer email, attendee count plus your own response status, the full attendee roster when the meeting has 10 or fewer people, a recurring flag with the series ID (recurring_event_id) on each occurrence of a repeating event, attachments, and the video join link (Meet or conference-data providers like Zoom). Only large-meeting rosters, reminders, and raw HTML are dropped; full returns the raw Calendar API payload, or calendar_get_event for one event's complete detail.",
+      "List upcoming events from a Google Calendar. By default returns a compact view per event: id, title, start/end, location, plain-text description (HTML stripped, truncated), organizer email, attendee count plus the account's own response status, the full attendee roster when the meeting has 10 or fewer people, a recurring flag with the series ID (recurring_event_id) on each occurrence of a repeating event, attachments, and the video join link (Meet or conference-data providers like Zoom). Only large-meeting rosters, reminders, and raw HTML are dropped; full returns the raw Calendar API payload, or calendar_get_event for one event's complete detail.",
     inputSchema: {
       type: "object",
       properties: {
@@ -398,14 +399,14 @@ export const calendarTools: ToolDef[] = [
         },
         order_by: {
           type: "string",
-          enum: ["startTime", "updated"],
+          enum: ["startTime", "startTimeDesc", "updated"],
           description:
-            "\"startTime\" (default) orders events by when they start; \"updated\" orders them by when they were last changed.",
+            "\"startTime\" (default) orders events by when they start, earliest to latest; \"startTimeDesc\" from latest to earliest; \"updated\" orders them by when they were last changed. startTimeDesc reads the whole time range, up to 2,500 events, so it takes no page_token and its answer has no nextPageToken; a range holding more is refused rather than answered in part.",
         },
         full: {
           type: "boolean",
           description:
-            "Return the raw Calendar API response instead of the compact view: full attendee rosters, reminders, conferenceData, htmlLink, and original (often HTML) descriptions. On busy calendars this can be very large, and the default compact view is smaller.",
+            "Returns the raw Calendar API response in place of the compact view: full attendee rosters, reminders, conferenceData, htmlLink, and original (often HTML) descriptions. On busy calendars this can be very large, and the default compact view is smaller.",
         },
         time_zone: {
           type: "string",
@@ -447,13 +448,19 @@ export const calendarTools: ToolDef[] = [
   ...eventWriteTools,
   {
     name: "calendar_delete_event",
-    description: "Delete a calendar event by its event ID.",
+    description:
+      "Delete a calendar event by its event ID. For a repeating event, a series ID deletes every occurrence and one occurrence's ID deletes that occurrence only. With this_and_following, one occurrence's ID deletes that occurrence and every later one: the series' repeat rule is ended one second before it, other rule parts kept, and earlier occurrences stay. Returns a confirmation, and with this_and_following the series ID, the original start of the earliest deleted occurrence, and the series' repeat rule as Google stored it.",
     inputSchema: {
       type: "object",
       properties: {
         event_id: {
           type: "string",
           description: "The calendar event ID to delete",
+        },
+        this_and_following: {
+          type: "boolean",
+          description:
+            "true deletes this occurrence and every later one of its series (default: false). Takes one occurrence's ID. Refused for a series ID, an event that does not repeat, an occurrence that is not confirmed, a series that already ends before the occurrence, an occurrence with no confirmed one before it, a series whose rule cannot be ended safely (several RRULE lines, or an RDATE on or after the occurrence), and a series changed since it was read; each refusal changes nothing.",
         },
         ...calendarIdParam,
         ...sendUpdatesParam("cancellation"),
@@ -612,11 +619,17 @@ export async function handleCalendar(
       if (args.query) params.q = args.query;
       // SCRUM-474: the change-feed parameters, each sent only when given.
       // singleEvents stays true, which orderBy startTime requires.
-      if (args.order_by !== undefined) {
+      const descending = args.order_by === "startTimeDesc";
+      if (args.order_by !== undefined && !descending) {
         if (args.order_by !== "startTime" && args.order_by !== "updated") {
-          throw new Error(`calendar_list_events: order_by must be "startTime" or "updated".`);
+          throw new Error(`calendar_list_events: order_by must be "startTime" or "updated", or "startTimeDesc" for latest to earliest.`);
         }
         params.orderBy = args.order_by;
+      }
+      if (descending && args.page_token) {
+        throw new Error(
+          "calendar_list_events: startTimeDesc reads the whole window, so it takes no page_token; a narrower time_min and time_max reads less."
+        );
       }
       if (args.updated_min) params.updatedMin = args.updated_min;
       if (typeof args.show_deleted === "boolean") params.showDeleted = args.show_deleted;
@@ -627,17 +640,18 @@ export async function handleCalendar(
       const timeZone = checkTimeZoneArg("calendar_list_events", args.time_zone);
       if (timeZone) params.timeZone = timeZone;
 
-      const result = await client.api("calendar", "events", "list", {
-        params,
-      });
-      if (args.full) return jsonResponse(result.data);
-
-      const data = result.data as {
+      const data = (
+        descending
+          ? await listLatestFirst(client, params, params.maxResults as number)
+          : (await client.api("calendar", "events", "list", { params })).data
+      ) as {
         summary?: string;
         timeZone?: string;
         nextPageToken?: string;
         items?: RawEvent[];
       };
+      if (args.full) return jsonResponse(data);
+
       const maxDescriptionChars =
         (args.max_description_chars as number | undefined) ?? 500;
       const compact: Record<string, unknown> = {
@@ -671,6 +685,11 @@ export async function handleCalendar(
       return jsonResponse(await updateEvent(client, calendarId, args));
 
     case "calendar_delete_event": {
+      // Opt-in: without this_and_following: true the delete is the one call
+      // it always was (calendar-compat.test.ts).
+      if (args.this_and_following === true) {
+        return jsonResponse(await deleteThisAndFollowing(client, calendarId, args));
+      }
       await client.api("calendar", "events", "delete", {
         params: {
           calendarId,
@@ -733,6 +752,40 @@ export async function handleCalendar(
     default:
       throw new Error(`Unknown Calendar tool: ${toolName}`);
   }
+}
+
+/** Pages read for order_by startTimeDesc, and the events in each. */
+const DESC_PAGE_SIZE = 250;
+const DESC_MAX_PAGES = 10;
+
+/**
+ * order_by "startTimeDesc" (SCRUM-531, PR 2). Google has only ascending
+ * orders (startTimeDesc is a 400 invalidParameter, measured live), and
+ * reversing one page gives the latest of the earliest N, not the latest N.
+ * So the whole window is read in ascending pages of 250, up to 2,500 events,
+ * reversed, and cut to max_results. A window holding more is refused, never
+ * answered in part (ruled). The answer is Google's first page with the
+ * items replaced and no nextPageToken, so the compact and full views read it
+ * as they read any page.
+ */
+async function listLatestFirst(client: GwsClient, params: Record<string, unknown>, maxResults: number) {
+  const items: unknown[] = [];
+  let first: Record<string, unknown> | undefined;
+  let pageToken: string | undefined;
+  for (let page = 0; page < DESC_MAX_PAGES; page++) {
+    const pageParams = { ...params, maxResults: DESC_PAGE_SIZE, ...(pageToken ? { pageToken } : {}) };
+    const data = ((await client.api("calendar", "events", "list", { params: pageParams })).data ?? {}) as Record<string, unknown>;
+    first ??= data;
+    if (Array.isArray(data.items)) items.push(...data.items);
+    pageToken = typeof data.nextPageToken === "string" && data.nextPageToken !== "" ? data.nextPageToken : undefined;
+    if (!pageToken) {
+      const { nextPageToken: _token, ...rest } = first;
+      return { ...rest, items: items.reverse().slice(0, maxResults) };
+    }
+  }
+  throw new Error(
+    `calendar_list_events: startTimeDesc read ${items.length.toLocaleString("en-US")} events in this window and more remain, so the latest ones are not known; it reads at most ${(DESC_PAGE_SIZE * DESC_MAX_PAGES).toLocaleString("en-US")}. A narrower time_min and time_max lists the latest events of a smaller window.`
+  );
 }
 
 async function respondToEvent(client: GwsClient, calendarId: string, args: Record<string, unknown>) {
