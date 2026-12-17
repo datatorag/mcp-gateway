@@ -43,6 +43,10 @@ const DESCRIBED = [
   // SCRUM-531: the two event writes, rewritten with their new fields.
   "calendar_create_event",
   "calendar_update_event",
+  // Gmail parity, search and reading: paging, links, and body formats.
+  "gmail_search",
+  "gmail_list",
+  "gmail_read",
 ];
 
 /** Words that address the reader's behaviour instead of the tool's. */

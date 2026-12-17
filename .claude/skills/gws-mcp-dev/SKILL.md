@@ -274,6 +274,19 @@ gateway deploy carries it. What goes with it:
   never from arguments, and `create-server.ts` adds `account`, and when it
   was the default chosen over others `account_defaulted` and a sentence, to
   the tools in `ACCOUNT_ECHO_TOOLS` (only `drive_search` so far).
+- **A new answer shape is opt-in, and the old call is pinned** (Gmail
+  parity). An existing tool keeps every parameter's name and meaning and
+  every answer key's name and type; anything new is a parameter that asks
+  for it (`paged`, `view`, `format`, `body_format`) or a key after the old
+  ones. `gmail-old-shapes.test.ts` pins `gmail_search`, `gmail_list`,
+  `gmail_read` and `gmail_read_thread` called the old way, the sentence
+  `"No messages found."` included; a change that moves it is a break and
+  goes to a person before it is built. The gateway's `hasRealCorrespondence`
+  reads `gmail_list` as an array. A per-result read runs through
+  `mapLimited` (`src/tools/map-limited.ts`), ten at a time, never an
+  unbounded `Promise.all`. HTML turned into text keeping link targets is
+  `stripHtmlKeepingLinks` in `response.ts`, beside `stripHtml`, which is not
+  changed by it.
 - **A cut is said, and size advice is followable** (GWS step 1).
   `drive_search` asks for `nextPageToken` and answers `truncated` (and
   `more_results` with a sentence when Drive had more). A response over
