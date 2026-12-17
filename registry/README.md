@@ -49,6 +49,25 @@ Each part keeps the plugin's row count where it was, so each one's guard holds o
 parts can run, or roll back, in any order. A part past the last writes nothing and says how many
 there are. A diff that adds or removes rows is never split.
 
+### Only some of the changed rows
+
+To write the change for some of the rows that differ between two commits and leave the others
+as they are (switching one tool back to an earlier build while the rest stay current, for
+example), name them:
+
+```
+pnpm registry:diff <plugin slug> --from <running sha> --to <other sha> --out <dir> --only <tool>[,<tool>]
+```
+
+Both files then hold one guarded UPDATE per named tool and nothing else: every other changed
+row, and every added or removed row, is left out. The header carries one more line, "Limited by
+--only to: <names>.", so a reader knows other rows may differ between the two commits. The md5
+guards, the transaction and the one-row checks are the generator's usual ones. An UPDATE keeps the plugin's row count, so
+the final count check expects the count the plugin has now, both ways. A name that is not a row
+that changed between the two commits (a typo, an unchanged tool, an added or removed one) is
+refused by name, and nothing is written. A new plugin's diff cannot be limited. `--only` can be
+combined with `--chunk`.
+
 ### A new plugin
 
 A new plugin goes through the same command, from the running sha to the sha that adds it. When
