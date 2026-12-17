@@ -168,4 +168,31 @@ describe("hasRealCorrespondence", () => {
     expect(hasRealCorrespondence('"No messages found."')).toBe(false);
     expect(hasRealCorrespondence("not json")).toBe(false);
   });
+
+  /* gmail_list called the old way (label and max_results, as
+   * readCorrespondence calls it, pinned in suggestions.test.ts) still answers
+   * a bare array; its rows now carry cc after the keys they always had. The
+   * paged object is answered only on request, which readCorrespondence never
+   * makes. */
+  it("reads gmail_list rows that carry cc", () => {
+    const rows = JSON.stringify(
+      [
+        { from: "no-reply@accounts.example.com", cc: "team@example.com" },
+        { from: "Sam Lee <sam@example.com>", cc: "pat@example.com" },
+      ].map((r, i) => ({
+        id: String(i),
+        threadId: `t${i}`,
+        from: r.from,
+        to: "reader@example.com",
+        subject: "Plans",
+        date: "Fri, 4 Dec 2026 17:59:46 -0800",
+        snippet: "snippet",
+        labelIds: ["CATEGORY_PERSONAL", "INBOX"],
+        cc: r.cc,
+      })),
+      null,
+      2
+    );
+    expect(hasRealCorrespondence(rows)).toBe(true);
+  });
 });
