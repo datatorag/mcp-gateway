@@ -185,7 +185,19 @@ describe("gmail_forward: several recipients, cc, and bcc", () => {
 });
 
 /** threads.get with format metadata, as Gmail answers it. */
-function thread(messages: Array<{ id: string; at: string; subject: string; messageId?: string; references?: string }>) {
+type ThreadMessage = {
+  id: string;
+  at: string;
+  subject: string;
+  messageId?: string;
+  references?: string;
+  from?: string;
+  to?: string;
+  cc?: string;
+  snippet?: string;
+};
+
+function thread(messages: ThreadMessage[]) {
   return {
     data: {
       id: "t7",
@@ -195,8 +207,12 @@ function thread(messages: Array<{ id: string; at: string; subject: string; messa
         threadId: "t7",
         labelIds: ["INBOX"],
         internalDate: m.at,
+        ...(m.snippet ? { snippet: m.snippet } : {}),
         payload: {
           headers: [
+            ...(m.from ? [{ name: "From", value: m.from }] : []),
+            ...(m.to ? [{ name: "To", value: m.to }] : []),
+            ...(m.cc ? [{ name: "Cc", value: m.cc }] : []),
             { name: "Subject", value: m.subject },
             ...(m.messageId ? [{ name: "Message-ID", value: m.messageId }] : []),
             ...(m.references ? [{ name: "References", value: m.references }] : []),
@@ -207,12 +223,32 @@ function thread(messages: Array<{ id: string; at: string; subject: string; messa
   };
 }
 
+const ME = "Me <me@example.test>";
+
+/** gmail_send with thread_id against one thread; the request it sent and its answer. */
+async function sendIntoThread(t: ReturnType<typeof thread>, args: Record<string, unknown>) {
+  const { client, calls } = fakeClient([NO_SIG, t, SENT]);
+  const result = payload(await handleGmail(client, "gmail_send", { body: "More.", thread_id: "t7", ...args }));
+  const send = last(calls);
+  const mime = mimeOf(send);
+  return { result, calls, send, mime };
+}
+
 describe("gmail_send with thread_id", () => {
   const T = thread([
-    { id: "a", at: "1000", subject: "Plans", messageId: "<a@example.test>" },
-    { id: "b", at: "3000", subject: "Re: Plans", messageId: "<b@example.test>", references: "<a@example.test>" },
-    { id: "c", at: "2000", subject: "Re: Plans", messageId: "<c@example.test>" },
+    { id: "a", at: "1000", subject: "Plans", messageId: "<a@example.test>", from: ME, to: "dana@example.test" },
+    { id: "b", at: "3000", subject: "Re: Plans", messageId: "<b@example.test>", references: "<a@example.test>", from: "Dana <dana@example.test>", to: ME },
+    { id: "c", at: "2000", subject: "Re: Plans", messageId: "<c@example.test>", from: ME, to: "dana@example.test" },
   ]);
+
+  it("reads the thread's metadata with the headers it needs, as an array", async () => {
+    const { calls } = await sendIntoThread(T, { to: "dana@example.test", subject: "Re: Plans" });
+    expect(calls[1]).toMatchObject({
+      resource: "users.threads",
+      method: "get",
+      params: { userId: "me", id: "t7", format: "metadata", metadataHeaders: ["From", "To", "Cc", "Subject", "Message-ID", "References"] },
+    });
+  });
 
   it("joins the thread on its newest message, and says it threads for recipients", async () => {
     const { client, calls } = fakeClient([NO_SIG, T, SENT]);
@@ -248,6 +284,117 @@ describe("gmail_send with thread_id", () => {
     const { client, calls } = fakeClient([]);
     await expect(handleGmail(client, "gmail_send", { to: "d@example.test", subject: "Hi", body: "x", thread_id: "t 7" })).rejects.toThrow(/thread_id/);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("gmail_send with thread_id: the message it threads on", () => {
+  // The sender's thread: the original exchange with the reader, then a
+  // forward of it that landed in the same thread on the sender's side.
+  const ORIGINAL = { id: "o", at: "1000", subject: "Plans", messageId: "<o@example.test>", from: ME, to: "Reader <READER@Example.test>" };
+  const ANSWER = {
+    id: "r",
+    at: "2000",
+    subject: "Re: Plans",
+    messageId: "<r@example.test>",
+    references: "<o@example.test>",
+    from: "Reader <reader@example.test>",
+    to: ME,
+  };
+  const FORWARD = {
+    id: "f",
+    at: "3000",
+    subject: "Fwd: Plans",
+    messageId: "<f@example.test>",
+    references: "<o@example.test> <r@example.test>",
+    from: "Reader <reader@example.test>",
+    to: ME,
+  };
+
+  it("passes over a forward that is the newest message and joins the newest one the recipient received", async () => {
+    const { result, send, mime } = await sendIntoThread(thread([ORIGINAL, ANSWER, FORWARD]), { to: "reader@example.test", subject: "Re: Plans" });
+    expect((send.jsonBody as { threadId?: string }).threadId).toBe("t7");
+    expect(headerOf(mime, "In-Reply-To")).toBe("In-Reply-To: <r@example.test>");
+    expect(headerOf(mime, "References")).toBe("References: <o@example.test> <r@example.test>");
+    expect(result).toMatchObject({ thread_id: "t7", threaded_for_recipients: true });
+    expect(result.threading_note).toBeUndefined();
+  });
+
+  it("joins the original when it is the only message that is not a forward, matching addresses without case", async () => {
+    const { result, mime } = await sendIntoThread(thread([ORIGINAL, FORWARD]), { to: "Reader <reader@EXAMPLE.test>", subject: "Plans" });
+    expect(headerOf(mime, "In-Reply-To")).toBe("In-Reply-To: <o@example.test>");
+    expect(headerOf(mime, "References")).toBe("References: <o@example.test>");
+    expect(result).toMatchObject({ threaded_for_recipients: true });
+  });
+
+  it("reads Fw: in any case, and a body that opens with Gmail's forwarded marker, as a forward", async () => {
+    const fw = { ...FORWARD, subject: "FW: Plans" };
+    const marked = { ...FORWARD, id: "g", at: "4000", subject: "Plans", messageId: "<g@example.test>", snippet: "---------- Forwarded message --------- From: Me" };
+    const { mime, result } = await sendIntoThread(thread([ORIGINAL, ANSWER, fw, marked]), { to: "reader@example.test", subject: "Re: Plans" });
+    expect(headerOf(mime, "In-Reply-To")).toBe("In-Reply-To: <r@example.test>");
+    expect(result).toMatchObject({ threaded_for_recipients: true });
+  });
+
+  it("a named recipient who was never on the thread: still sent into it, threaded_for_recipients false, and the note names them", async () => {
+    const { result, send } = await sendIntoThread(thread([ORIGINAL, ANSWER]), {
+      to: "reader@example.test",
+      cc: "newcomer@example.test",
+      subject: "Re: Plans",
+    });
+    expect((send.jsonBody as { threadId?: string }).threadId).toBe("t7");
+    expect(result).toMatchObject({ thread_id: "t7", threaded_for_recipients: false });
+    expect(result.threading_note).toMatch(/newcomer@example\.test/);
+    expect(result.threading_note).toMatch(/never/);
+  });
+
+  it("a bcc recipient counts as a named recipient", async () => {
+    const { result } = await sendIntoThread(thread([ORIGINAL, ANSWER]), { to: "reader@example.test", bcc: "hidden@example.test", subject: "Re: Plans" });
+    expect(result).toMatchObject({ threaded_for_recipients: false });
+    expect(result.threading_note).toMatch(/hidden@example\.test/);
+  });
+
+  it("a thread holding only forwards: sent into it with no In-Reply-To, threaded_for_recipients false", async () => {
+    const onlyForwards = thread([
+      { ...FORWARD, id: "f1", at: "1000", messageId: "<f1@example.test>", references: undefined },
+      { ...FORWARD, id: "f2", at: "2000", subject: "Fw: Plans", messageId: "<f2@example.test>", references: "<f1@example.test>" },
+    ]);
+    const { result, send, mime } = await sendIntoThread(onlyForwards, { to: "reader@example.test", subject: "Plans" });
+    expect((send.jsonBody as { threadId?: string }).threadId).toBe("t7");
+    expect(headerOf(mime, "In-Reply-To")).toBeUndefined();
+    expect(headerOf(mime, "References")).toBeUndefined();
+    expect(result).toMatchObject({ threaded_for_recipients: false });
+    expect(result.threading_note).toMatch(/forward/);
+  });
+
+  describe("several recipients", () => {
+    const TO_BOTH = { id: "a", at: "1000", subject: "Plans", messageId: "<a@example.test>", from: ME, to: "dana@example.test", cc: "Eli <eli@example.test>" };
+    const DANA_ONLY = { id: "b", at: "2000", subject: "Re: Plans", messageId: "<b@example.test>", references: "<a@example.test>", from: "dana@example.test", to: ME };
+
+    it("joins the newest message every recipient received, not the newest message", async () => {
+      const { result, mime } = await sendIntoThread(thread([TO_BOTH, DANA_ONLY]), { to: "dana@example.test", cc: "eli@example.test", subject: "Re: Plans" });
+      expect(headerOf(mime, "In-Reply-To")).toBe("In-Reply-To: <a@example.test>");
+      expect(headerOf(mime, "References")).toBe("References: <a@example.test>");
+      expect(result).toMatchObject({ threaded_for_recipients: true });
+    });
+
+    it("when each was on the thread but no one message reached them all: false, and the note says so", async () => {
+      const toDana = { ...TO_BOTH, cc: undefined };
+      const toEli = { id: "c", at: "3000", subject: "Re: Plans", messageId: "<c@example.test>", references: "<a@example.test>", from: ME, to: "eli@example.test" };
+      const { result } = await sendIntoThread(thread([toDana, DANA_ONLY, toEli]), { to: "dana@example.test, eli@example.test", subject: "Re: Plans" });
+      expect(result).toMatchObject({ threaded_for_recipients: false });
+      expect(result.threading_note).toMatch(/no one message/i);
+    });
+  });
+
+  it("the chosen message has no Message-ID: false, and the note says so", async () => {
+    const { result } = await sendIntoThread(thread([{ ...ANSWER, messageId: undefined }, FORWARD]), { to: "reader@example.test", subject: "Re: Plans" });
+    expect(result).toMatchObject({ threaded_for_recipients: false });
+    expect(result.threading_note).toMatch(/Message-ID/);
+  });
+
+  it("the subject differs from the chosen message's: false, compared with that message and not the forward", async () => {
+    const { result } = await sendIntoThread(thread([ORIGINAL, ANSWER, FORWARD]), { to: "reader@example.test", subject: "Another topic" });
+    expect(result).toMatchObject({ threaded_for_recipients: false });
+    expect(result.threading_note).toMatch(/subject/);
   });
 });
 
