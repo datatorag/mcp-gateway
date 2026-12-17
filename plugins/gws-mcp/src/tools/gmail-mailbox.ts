@@ -12,6 +12,8 @@ import {
 } from "../internal/file-bytes/gmail-attachment.js";
 import { GMAIL_ID, readCapped } from "../internal/file-bytes/shared.js";
 import { mb } from "../attachments/fetch.js";
+import { mapLimited } from "./map-limited.js";
+import { ArgumentRefusal, missingArgumentsText } from "./argument-refusal.js";
 
 /**
  * Four mailbox calls that had no tool of their own (SCRUM-419): moving a
@@ -130,32 +132,41 @@ export const gmailMailboxTools: ToolDef[] = [
   {
     name: "gmail_mark_spam",
     description:
-      "Reports one Gmail message as spam. Takes the message ID. The message gets Gmail's SPAM label and leaves the inbox, as the Report spam button does, and Gmail deletes spam for good after 30 days; gmail_unmark_spam moves it back before then. Returns the message ID, whether it is now in spam, and the labels it carries afterwards. Acts on the one message named, not on the rest of its thread.",
+      "Reports one Gmail message, or a whole conversation, as spam. Takes the message ID, or the thread ID for every message in the thread, one of the two. The message gets Gmail's SPAM label and leaves the inbox, as the Report spam button does, and Gmail deletes spam for good after 30 days; gmail_unmark_spam moves it back before then. With message_id, returns the message ID, whether it is now in spam, and the labels it carries afterwards, and acts on the one message named, not on the rest of its thread. With thread_id, returns the thread ID and, for each message in it, the message ID and whether it is now in spam.",
     inputSchema: {
       type: "object",
       properties: {
         message_id: {
           type: "string",
-          description: "The ID of the message to report as spam.",
+          description: "The ID of the message to report as spam. Given in place of thread_id.",
+        },
+        thread_id: {
+          type: "string",
+          description:
+            "The ID of a thread to report as spam whole, every message in it, as gmail_search, gmail_list and gmail_read return it (threadId). Given in place of message_id.",
         },
       },
-      required: ["message_id"],
+      required: [],
     },
     annotations: MUTATE("Report email as spam"),
   },
   {
     name: "gmail_unmark_spam",
     description:
-      "Moves one Gmail message out of spam and back to the inbox, as the Not spam button does. Takes the message ID. Returns the message ID, whether it is still in spam, and the labels it carries afterwards.",
+      "Moves one Gmail message, or a whole conversation, out of spam and back to the inbox, as the Not spam button does. Takes the message ID, or the thread ID for every message in the thread, one of the two. With message_id, returns the message ID, whether it is still in spam, and the labels it carries afterwards. With thread_id, returns the thread ID and, for each message in it, the message ID and whether it is still in spam.",
     inputSchema: {
       type: "object",
       properties: {
         message_id: {
           type: "string",
-          description: "The ID of the message to move out of spam.",
+          description: "The ID of the message to move out of spam. Given in place of thread_id.",
+        },
+        thread_id: {
+          type: "string",
+          description: "The ID of a thread to move out of spam whole, every message in it. Given in place of message_id.",
         },
       },
-      required: ["message_id"],
+      required: [],
     },
     // Restores to the inbox; removes nothing a person would miss.
     annotations: CREATE("Move email out of spam"),
@@ -163,7 +174,7 @@ export const gmailMailboxTools: ToolDef[] = [
   {
     name: "gmail_list_drafts",
     description:
-      "Lists the drafts in a Gmail mailbox. Returns one entry per draft with its draft ID, the ID of the message it holds and that message's thread ID, plus a count and a page token when more drafts remain. The draft ID is what gmail_update_draft, gmail_send_draft and gmail_delete_draft take; the message ID is what gmail_read takes to show the draft's content. A mailbox with no drafts answers with a count of 0 and an empty list.",
+      "Lists the drafts in a Gmail mailbox. Returns one entry per draft with its draft ID, the ID of the message it holds and that message's thread ID, plus a count and a page token when more drafts remain. With view full, each entry also carries the draft's to, its subject, and Gmail's snippet of its body. The draft ID is what gmail_get_draft, gmail_update_draft, gmail_send_draft and gmail_delete_draft take; the message ID is what gmail_read takes to show the draft's content. A mailbox with no drafts answers with a count of 0 and an empty list.",
     inputSchema: {
       type: "object",
       properties: {
@@ -179,6 +190,12 @@ export const gmailMailboxTools: ToolDef[] = [
         page_token: {
           type: "string",
           description: "The nextPageToken from an earlier call, to read the page after it.",
+        },
+        view: {
+          type: "string",
+          enum: ["ids", "full"],
+          description:
+            "ids (the default): each draft's draft ID, message ID, and thread ID, from the list call alone. full: each draft also carries to, subject, and snippet (to and subject null when the draft has none), read with one Gmail call per draft, ten at a time; a draft that could not be read keeps its IDs alone and is named in not_read.",
         },
       },
       required: [],
@@ -267,14 +284,26 @@ async function setThreadTrashed(
 }
 
 async function setSpam(client: GwsClient, tool: string, args: Record<string, unknown>, spam: boolean) {
-  const id = requireId(tool, "message_id", args.message_id);
   // What Gmail's own buttons do: Report spam adds SPAM and takes the message
   // out of the inbox; Not spam does the reverse.
+  const jsonBody = spam
+    ? { addLabelIds: ["SPAM"], removeLabelIds: ["INBOX"] }
+    : { addLabelIds: ["INBOX"], removeLabelIds: ["SPAM"] };
+  const given = (v: unknown) => v !== undefined && v !== null;
+  if (given(args.thread_id)) {
+    if (given(args.message_id)) {
+      throw new Error(`${tool}: give message_id or thread_id, not both. Nothing was changed.`);
+    }
+    return setThreadSpam(client, tool, args, jsonBody);
+  }
+  // message_id left the schema's required list when thread_id joined it. A
+  // call with neither, the old call missing its one argument, is refused in
+  // the words the gateway refused it in before.
+  if (!given(args.message_id)) throw new ArgumentRefusal(missingArgumentsText(tool, ["message_id"], ["message_id"]));
+  const id = requireId(tool, "message_id", args.message_id);
   const result = await client.api("gmail", "users.messages", "modify", {
     params: { userId: "me", id },
-    jsonBody: spam
-      ? { addLabelIds: ["SPAM"], removeLabelIds: ["INBOX"] }
-      : { addLabelIds: ["INBOX"], removeLabelIds: ["SPAM"] },
+    jsonBody,
   });
   const message = (result.data ?? {}) as LabelledMessage;
   const labelIds = Array.isArray(message.labelIds) ? message.labelIds : [];
@@ -285,6 +314,30 @@ async function setSpam(client: GwsClient, tool: string, args: Record<string, unk
     labelIds,
   });
 }
+
+/** Spam on a whole thread: users.threads.modify applies the labels to every
+ * message in it, and the answer is each message's state as Gmail returned
+ * it, as the thread trash tools answer. */
+async function setThreadSpam(
+  client: GwsClient,
+  tool: string,
+  args: Record<string, unknown>,
+  jsonBody: { addLabelIds: string[]; removeLabelIds: string[] }
+) {
+  const id = requireId(tool, "thread_id", args.thread_id);
+  const result = await client.api("gmail", "users.threads", "modify", { params: { userId: "me", id }, jsonBody });
+  const thread = (result.data ?? {}) as { id?: string; messages?: LabelledMessage[] };
+  const messages = (Array.isArray(thread.messages) ? thread.messages : []).map((m) => {
+    const labelIds = Array.isArray(m.labelIds) ? m.labelIds : [];
+    return { message_id: m.id, in_spam: labelIds.includes("SPAM") };
+  });
+  return jsonResponse({ thread_id: thread.id ?? id, message_count: messages.length, messages });
+}
+
+/** How many drafts the full view reads at once. */
+const DRAFT_READS_AT_ONCE = 10;
+
+type DraftHeaders = { message?: { snippet?: string; payload?: { headers?: { name: string; value: string }[] } } };
 
 async function listDrafts(client: GwsClient, args: Record<string, unknown>) {
   const params: Record<string, unknown> = {
@@ -300,15 +353,40 @@ async function listDrafts(client: GwsClient, args: Record<string, unknown>) {
     drafts?: { id?: string; message?: { id?: string; threadId?: string } }[];
     nextPageToken?: string;
   };
-  const drafts = (Array.isArray(data.drafts) ? data.drafts : []).map((d) => ({
+  const drafts: Record<string, unknown>[] = (Array.isArray(data.drafts) ? data.drafts : []).map((d) => ({
     draft_id: d.id,
     message_id: d.message?.id,
     thread_id: d.message?.threadId,
   }));
+  // view full reads each draft's headers, ten at a time. A draft that cannot
+  // be read (sent or deleted since the list) keeps its ids and is named, so
+  // one draft does not cost the whole list.
+  const failed = new Set<Record<string, unknown>>();
+  if (args.view === "full") {
+    await mapLimited(drafts, DRAFT_READS_AT_ONCE, async (entry) => {
+      let read: DraftHeaders;
+      try {
+        read = ((await client.api("gmail", "users.drafts", "get", {
+          params: { userId: "me", id: entry.draft_id, format: "metadata" },
+        })).data ?? {}) as DraftHeaders;
+      } catch {
+        failed.add(entry);
+        return;
+      }
+      const header = (name: string) =>
+        read.message?.payload?.headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? null;
+      entry.to = header("To");
+      entry.subject = header("Subject");
+      entry.snippet = read.message?.snippet ?? "";
+    });
+  }
+  // In list order, whatever order the reads finished in.
+  const notRead = drafts.filter((d) => failed.has(d)).map((d) => String(d.draft_id));
   return jsonResponse({
     count: drafts.length,
     drafts,
     ...(data.nextPageToken ? { nextPageToken: data.nextPageToken } : {}),
+    ...(notRead.length > 0 ? { not_read: notRead } : {}),
   });
 }
 

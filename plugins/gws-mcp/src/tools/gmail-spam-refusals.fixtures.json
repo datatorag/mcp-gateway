@@ -1,0 +1,13 @@
+{
+  "_note": "Captured by running main's gateway refusal (validateArguments and argumentRefusalText in apps/gateway/src/gateway/argument-validation.ts, at 5f2fc20b) on main's own schemas for gmail_mark_spam and gmail_unmark_spam, for an old-style call with no message_id. The plugin answers that call in exactly these words now that message_id is no longer required (a thread_id may stand in its place). Never regenerate this from a later commit.",
+  "mark_spam_missing_id": {
+    "tool": "gmail_mark_spam",
+    "args": {},
+    "text": "gmail_mark_spam: missing required argument: message_id. Required: message_id. Nothing was sent."
+  },
+  "unmark_spam_missing_id": {
+    "tool": "gmail_unmark_spam",
+    "args": {},
+    "text": "gmail_unmark_spam: missing required argument: message_id. Required: message_id. Nothing was sent."
+  }
+}

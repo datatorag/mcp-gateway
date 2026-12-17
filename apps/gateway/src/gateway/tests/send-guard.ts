@@ -219,6 +219,10 @@ const READ_METHODS = new Set([
  * trashing it does. */
 const MAILBOX_MOVING_TOOLS = new Set(["gmail_trash", "gmail_untrash", "gmail_mark_spam", "gmail_unmark_spam"]);
 
+/** The two of them that also take a whole thread (Gmail parity, the small
+ * items). With a thread_id they take the thread rule below. */
+const THREAD_SPAM_TOOLS = new Set(["gmail_mark_spam", "gmail_unmark_spam"]);
+
 /** The same, for a whole conversation at once (SCRUM-428). Every message in
  * the thread is held to the rule, read at the moment of the call: a thread
  * this run started can be answered by anyone, and one stranger's reply in it
@@ -778,6 +782,16 @@ export async function checkSend(
    * standing fixture message carries the prefix and no run's stamp, so it
    * can be neither trashed nor restored from here. */
   if (MAILBOX_MOVING_TOOLS.has(name)) {
+    /* SPAM ON A THREAD takes the thread rule: every message in it carries
+     * this run's stamp, read now. A message id beside it is refused, as the
+     * plugin refuses it, so the guard never checks one id while the tool acts
+     * on the other. Anything but an absent or null thread_id is a thread. */
+    if (THREAD_SPAM_TOOLS.has(name) && args.thread_id !== undefined && args.thread_id !== null) {
+      if (args.message_id !== undefined && args.message_id !== null) {
+        return { ok: false, reason: `send refused: ${name} names a message and a thread; it takes one of the two` };
+      }
+      return checkOwnThread(name, String(args.thread_id), opts.lookups, opts.runStamp ?? "");
+    }
     const id = String(args.message_id ?? "");
     // The id checked is the id sent, character for character. A padded id
     // would be looked up trimmed here and sent untrimmed to the tool.

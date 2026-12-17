@@ -1,0 +1,228 @@
+{
+  "_note": "Captured by running main's code at 5f2fc20b on the fixtures in gmail-small-old-shapes.test.ts, before draft content, thread spam, and label colours. Each entry is the answer text, whether it was an error, and every Google request the call made. Never regenerate this from a later commit: it is the old behavior the old calls must keep.",
+  "list_drafts_default": {
+    "isError": false,
+    "text": "{\n  \"count\": 2,\n  \"drafts\": [\n    {\n      \"draft_id\": \"r-7295494201659373405\",\n      \"message_id\": \"1a2811d84885d012\",\n      \"thread_id\": \"1a2811d84885d012\"\n    },\n    {\n      \"draft_id\": \"r-1188020321458831020\",\n      \"message_id\": \"1a27f5a0c3e1b9d4\",\n      \"thread_id\": \"1a27f1e2b0c4a8f7\"\n    }\n  ]\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.drafts",
+        "method": "list",
+        "params": {
+          "userId": "me",
+          "maxResults": 20
+        }
+      }
+    ]
+  },
+  "list_drafts_none": {
+    "isError": false,
+    "text": "{\n  \"count\": 0,\n  \"drafts\": []\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.drafts",
+        "method": "list",
+        "params": {
+          "userId": "me",
+          "maxResults": 20
+        }
+      }
+    ]
+  },
+  "list_drafts_paged": {
+    "isError": false,
+    "text": "{\n  \"count\": 1,\n  \"drafts\": [\n    {\n      \"draft_id\": \"r-7295494201659373405\",\n      \"message_id\": \"1a2811d84885d012\",\n      \"thread_id\": \"1a2811d84885d012\"\n    }\n  ],\n  \"nextPageToken\": \"11223344556\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.drafts",
+        "method": "list",
+        "params": {
+          "userId": "me",
+          "maxResults": 1,
+          "q": "subject:invoice",
+          "pageToken": "09876543210"
+        }
+      }
+    ]
+  },
+  "mark_spam": {
+    "isError": false,
+    "text": "{\n  \"message_id\": \"1a243edcd30ad6e5\",\n  \"thread_id\": \"1a243edcd30ad6e5\",\n  \"in_spam\": true,\n  \"labelIds\": [\n    \"SPAM\",\n    \"CATEGORY_PERSONAL\"\n  ]\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "modify",
+        "params": {
+          "userId": "me",
+          "id": "1a243edcd30ad6e5"
+        },
+        "jsonBody": {
+          "addLabelIds": [
+            "SPAM"
+          ],
+          "removeLabelIds": [
+            "INBOX"
+          ]
+        }
+      }
+    ]
+  },
+  "unmark_spam": {
+    "isError": false,
+    "text": "{\n  \"message_id\": \"1a243edcd30ad6e5\",\n  \"thread_id\": \"1a243edcd30ad6e5\",\n  \"in_spam\": false,\n  \"labelIds\": [\n    \"CATEGORY_PERSONAL\",\n    \"INBOX\"\n  ]\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.messages",
+        "method": "modify",
+        "params": {
+          "userId": "me",
+          "id": "1a243edcd30ad6e5"
+        },
+        "jsonBody": {
+          "addLabelIds": [
+            "INBOX"
+          ],
+          "removeLabelIds": [
+            "SPAM"
+          ]
+        }
+      }
+    ]
+  },
+  "mark_spam_bad_id": {
+    "isError": true,
+    "text": "Error: gmail_mark_spam: message_id must be a Gmail ID of letters, digits, _ and -.",
+    "calls": []
+  },
+  "create_label": {
+    "isError": false,
+    "text": "{\n  \"id\": \"Label_7\",\n  \"name\": \"Clients/Acme\",\n  \"messageListVisibility\": \"show\",\n  \"labelListVisibility\": \"labelShow\",\n  \"type\": \"user\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.labels",
+        "method": "create",
+        "params": {
+          "userId": "me"
+        },
+        "jsonBody": {
+          "name": "Clients/Acme"
+        }
+      }
+    ]
+  },
+  "create_label_exists": {
+    "isError": false,
+    "text": "{\n  \"id\": \"Label_7\",\n  \"name\": \"Clients/Acme\",\n  \"type\": \"user\",\n  \"color\": {\n    \"textColor\": \"#ffffff\",\n    \"backgroundColor\": \"#4a86e8\"\n  },\n  \"existed\": true\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.labels",
+        "method": "create",
+        "params": {
+          "userId": "me"
+        },
+        "jsonBody": {
+          "name": "Clients/Acme"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.labels",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      }
+    ]
+  },
+  "create_label_empty_body": {
+    "isError": false,
+    "text": "{\n  \"id\": \"Label_7\",\n  \"name\": \"Clients/Acme\",\n  \"type\": \"user\",\n  \"color\": {\n    \"textColor\": \"#ffffff\",\n    \"backgroundColor\": \"#4a86e8\"\n  }\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.labels",
+        "method": "create",
+        "params": {
+          "userId": "me"
+        },
+        "jsonBody": {
+          "name": "Clients/Acme"
+        }
+      },
+      {
+        "service": "gmail",
+        "resource": "users.labels",
+        "method": "list",
+        "params": {
+          "userId": "me"
+        }
+      }
+    ]
+  },
+  "update_label_rename": {
+    "isError": false,
+    "text": "{\n  \"id\": \"Label_7\",\n  \"name\": \"Clients/Acme Corp\",\n  \"messageListVisibility\": \"hide\",\n  \"labelListVisibility\": \"labelHide\",\n  \"type\": \"user\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.labels",
+        "method": "patch",
+        "params": {
+          "userId": "me",
+          "id": "Label_7"
+        },
+        "jsonBody": {
+          "name": "Clients/Acme Corp"
+        }
+      }
+    ]
+  },
+  "update_label_visibility": {
+    "isError": false,
+    "text": "{\n  \"id\": \"Label_7\",\n  \"name\": \"Clients/Acme Corp\",\n  \"messageListVisibility\": \"hide\",\n  \"labelListVisibility\": \"labelHide\",\n  \"type\": \"user\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.labels",
+        "method": "patch",
+        "params": {
+          "userId": "me",
+          "id": "Label_7"
+        },
+        "jsonBody": {
+          "labelListVisibility": "labelHide",
+          "messageListVisibility": "hide"
+        }
+      }
+    ]
+  },
+  "update_label_empty_body": {
+    "isError": false,
+    "text": "{\n  \"id\": \"Label_7\",\n  \"name\": \"Clients/Acme Corp\"\n}",
+    "calls": [
+      {
+        "service": "gmail",
+        "resource": "users.labels",
+        "method": "patch",
+        "params": {
+          "userId": "me",
+          "id": "Label_7"
+        },
+        "jsonBody": {
+          "name": "Clients/Acme Corp"
+        }
+      }
+    ]
+  },
+  "update_label_nothing": {
+    "isError": true,
+    "text": "Error: Provide at least one of name, label_list_visibility or message_list_visibility",
+    "calls": []
+  }
+}

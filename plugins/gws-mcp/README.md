@@ -8,7 +8,7 @@ This server powers the Google Workspace connector of [DataToRAG](https://datator
 
 | Service | Tools | Operations |
 |---------|-------|------------|
-| **Gmail** | 27 | send, reply, forward, read, read thread, search, list, create draft, update draft, send draft, delete draft, mark read, list filters, create label, list labels, update label, delete label, label message or thread, save attachment to Drive, trash, untrash, trash thread, untrash thread, mark spam, unmark spam, list drafts, get attachment |
+| **Gmail** | 28 | send, reply, forward, read, read thread, search, list, create draft, get draft, update draft, send draft, delete draft, mark read, list filters, create label, list labels, update label, delete label, label message or thread, save attachment to Drive, trash, untrash, trash thread, untrash thread, mark spam (a message or a thread), unmark spam (a message or a thread), list drafts, get attachment |
 | **Calendar** | 9 | list events, get event, create, update, delete, freebusy, respond to an invitation, list calendars, suggest a time |
 | **Contacts** | 7 | search, get, list, create, update, delete, directory search |
 | **Drive** | 12 | search, read file, create folder, rename, copy, upload a referenced file, get file, move, trash, share, list permissions, list recent files |
@@ -17,7 +17,7 @@ This server powers the Google Workspace connector of [DataToRAG](https://datator
 | **Slides** | 4 | get, create, batch update, delete |
 | **Tasks** | 7 | list task lists, create task list, list tasks, create, update, complete, delete |
 
-**87 tools total.** All tools support shared (team) Drives.
+**88 tools total.** All tools support shared (team) Drives.
 
 The plugin also serves a raw API fallback for internal use; the gateway does not list it to users, and the counts above leave it out.
 
@@ -38,6 +38,12 @@ The signature goes in the message's **HTML part only**, as the stored markup unc
 **gmail_search / gmail_list**: Results are flattened to `{id, threadId, from, to, subject, date, snippet, labelIds}` per message instead of the raw metadata payload, with `cc` after them when the message has one. The answer is that list, or the sentence `"No messages found."`, unless `paged: true` or a `page_token` asks for the paged answer, one object whatever matched: `{count, messages, has_more, next_page_token, result_size_estimate}`. `view: "ids"` answers each message's id and threadId from the list call alone; otherwise each message is read, at most ten at a time. `include_spam_trash: true` includes Spam and Trash. Results are not filtered: a message in Spam or Trash carries its `SPAM` or `TRASH` label id.
 
 **gmail_send_draft / gmail_delete_draft** — Send or permanently delete an existing draft by its draft ID. `gmail_send_draft` sends a reviewed draft and removes it from Drafts (no orphaned draft left behind), completing the create → review → send loop. A draft written by the draft tools already carries its signature, so it is sent unchanged and reports `already_present`: a draft is signed once. For a draft that does not (one written in Gmail's UI with signatures off, or with `signature: false`), it rewrites the stored MIME to insert the signature into the HTML part, keeping every header and the plain part untouched, and inserting above a quoted reply; a `text/plain`-only draft gains an HTML part the same way a plain send does. A draft holding files (`multipart/mixed` or `multipart/related`) is signed in its first, text part only and its files are carried back byte for byte, never decoded. A draft it will not rewrite is sent exactly as written and reports `skipped_unsupported_draft`: a first part that is not text, nesting past mixed > related > text, an encoding it cannot re-emit, a part declaring a charset other than UTF-8 or US-ASCII, or a message whose bytes are not valid UTF-8 (both would be mangled by the rewrite). Nothing in the signature path can cost you the send — a failed read, a rewrite Gmail rejects and a rewrite too large to transmit all fall through to sending the draft untouched. When the signature does not fit the encoding the HTML part declares (an emoji in a `7bit` part, or an over-long line), that part is re-encoded as base64 rather than shipped as invalid MIME. `gmail_delete_draft` deletes immediately (does not move to Trash).
+
+**gmail_get_draft / gmail_list_drafts**: `gmail_get_draft` reads one draft by its draft ID and answers its ids, `to`, `cc`, `bcc` and `subject` (null when absent), its body and its attachments; `format` is `text` (the default), `text_with_links`, `html` (adds `html_body` and `html_origin`) or `metadata` (Gmail's snippet in place of the body). It reads the draft once, in full. `gmail_list_drafts` answers ids alone by default; `view: "full"` adds each draft's `to`, `subject` and snippet, one metadata read per draft, ten at a time, and names in `not_read` any draft that could not be read.
+
+**gmail_mark_spam / gmail_unmark_spam**: `message_id` acts on one message, as before; `thread_id` acts on every message of a conversation through `users.threads.modify` and answers each message's `in_spam`. One of the two; a call with neither is refused in the gateway's old words.
+
+**gmail_create_label / gmail_update_label colors**: `background_color` and `text_color` are given as a pair, each from Gmail's fixed label palette (the list in `src/tools/label-colors.ts`, from Gmail's Discovery document); anything else is refused before the call, with the palette. `gmail_create_label` also takes `label_list_visibility` and `message_list_visibility`. A name that already exists is returned unchanged, `existed: true`, and when settings were given `settings_applied: false`: nothing is applied to an existing label.
 
 **gmail_mark_read** — Marks messages as read by removing the UNREAD label. Also supports adding/removing arbitrary labels (STARRED, IMPORTANT, etc.) via `add_labels` and `remove_labels` arrays. Pass `message_id` for a single message, or `message_ids` (up to 1000) to modify a batch in one API call via `users.messages.batchModify`. Removes UNREAD by default when no label arrays are given.
 

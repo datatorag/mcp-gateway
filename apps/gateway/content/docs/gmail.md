@@ -119,13 +119,14 @@ DataToRAG is an MCP server whose Gmail tools let an agent work in your inbox: se
 | `gmail_update_draft` | Update an existing draft. By default this replaces the whole draft: files it held are dropped unless passed again in `attachments`. `merge: true` keeps everything the call does not pass. See [Changing part of a draft](#changing-part-of-a-draft) |
 | `gmail_send_draft` | Send an existing draft. A draft that already carries the signature is sent unchanged; one without gets it, including a draft that holds files |
 | `gmail_delete_draft` | Delete a draft for good. It is removed at once, not moved to Trash |
-| `gmail_list_drafts` | List the drafts in the mailbox: each draft's ID, the ID of the message it holds and its thread, optionally narrowed with a Gmail search `query`. The draft ID feeds `gmail_update_draft`, `gmail_send_draft` and `gmail_delete_draft` |
+| `gmail_get_draft` | Read one draft by its draft ID: its To, Cc, Bcc and subject, its body, and its attachments. `format` takes `text` (the default), `text_with_links`, `html`, or `metadata` (Gmail's snippet in place of the body). See [Reading a draft](#reading-a-draft) |
+| `gmail_list_drafts` | List the drafts in the mailbox: each draft's ID, the ID of the message it holds and its thread, optionally narrowed with a Gmail search `query`. `view: "full"` adds each draft's To, subject, and snippet. The draft ID feeds `gmail_get_draft`, `gmail_update_draft`, `gmail_send_draft` and `gmail_delete_draft` |
 | `gmail_mark_read` | Mark messages as read, for a single message or a batch of up to 1,000 IDs. With no labels given it removes UNREAD; with `add_labels` or `remove_labels` given it applies exactly those and nothing else. For label changes beyond read state, use `gmail_label_message` |
 | `gmail_label_message` | Label many messages in one call: `message_ids` (up to 1,000) with `add_labels` and `remove_labels`, one `batchModify` request, a per-message outcome in the result; `message_id` for a single message; `thread_id` for every message of one conversation. Removing INBOX archives a message; removing UNREAD marks it read |
-| `gmail_create_label` | Create a label. Nested labels use `/` in the name (e.g., `Alerts/Invoices`). Returns the created label, including its ID. If a label with that name already exists, it returns that label with `existed: true` instead of an error |
+| `gmail_create_label` | Create a label. Nested labels use `/` in the name (e.g., `Alerts/Invoices`). Returns the created label, including its ID. Takes a color (`background_color` and `text_color`) and where it shows (`label_list_visibility`, `message_list_visibility`). If a label with that name already exists, it returns that label with `existed: true` instead of an error, unchanged. See [Label colors](#label-colors) |
 | `gmail_list_filters` | List the mailbox's Gmail filters with their criteria and actions. Read-only; useful for seeing why a message was archived or labeled before anyone read it. Filters cannot be created or deleted here; see "What the Gmail tools cannot do" |
 | `gmail_list_labels` | List every label, system and user-created, with its ID, name, and type. Label IDs feed `gmail_label_message`, `gmail_update_label`, and `gmail_delete_label` |
-| `gmail_update_label` | Rename a label or change its visibility. Takes the label ID, not the name. Renaming keeps the label on already-labeled messages |
+| `gmail_update_label` | Rename a label, or change its visibility or its color. Takes the label ID, not the name. Renaming keeps the label on already-labeled messages |
 | `gmail_delete_label` | Delete a label by ID. The label is removed from every message carrying it; the messages themselves are not deleted. System labels (INBOX, UNREAD, SENT) cannot be deleted |
 | `gmail_save_attachment_to_drive` | Save an email attachment directly to Google Drive. The file streams from Gmail into Drive, so a large attachment arrives whole |
 | `gmail_get_attachment` | Describe one attachment by message ID and part ID: file name, type, size and a current attachment ID. A text attachment (plain text, CSV, JSON, XML, HTML, calendar files) of up to 0.5 MB comes back as text; anything else, or anything larger, is described with its size and no content. File bytes are never returned as base64 |
@@ -133,8 +134,8 @@ DataToRAG is an MCP server whose Gmail tools let an agent work in your inbox: se
 | `gmail_untrash` | Take one message out of Trash |
 | `gmail_trash_thread` | Move every message of a conversation to Trash in one call |
 | `gmail_untrash_thread` | Take every message of a conversation out of Trash |
-| `gmail_mark_spam` | Report one message as spam: it moves to the Spam folder and leaves the inbox |
-| `gmail_unmark_spam` | Take one message out of Spam and back to the inbox |
+| `gmail_mark_spam` | Report one message as spam: it moves to the Spam folder and leaves the inbox. `thread_id` in place of `message_id` reports every message of a conversation |
+| `gmail_unmark_spam` | Take one message out of Spam and back to the inbox. `thread_id` in place of `message_id` does it for every message of a conversation |
 
 ## Searching a page at a time
 
@@ -255,6 +256,18 @@ With `merge: true` the draft is read first and everything you do not pass is kep
 - **Files.** With no `attachments`, the draft's files, inline images included, are carried over. `attachments` replaces them, and `attachments: []` removes them all.
 
 The response adds `merged: true` and `kept`, naming what was carried over, for example `["to", "cc", "body", "attachments"]`.
+
+## Reading a draft
+
+`gmail_get_draft` takes a draft ID, the `id` that `gmail_create_draft` answers or the `draft_id` that `gmail_list_drafts` lists, and answers the draft's `draft_id`, `message_id`, and `thread_id`, then its `to`, `cc`, `bcc`, and `subject` (each `null` when the draft has none), its `body`, and its `attachments` with their part ids. `format` chooses the body the way `gmail_read`'s does: `text`, the default; `text_with_links`, which keeps each link's address; `html`, which adds `html_body`; or `metadata`, which gives Gmail's `snippet` in place of the body. A draft that has been sent or deleted no longer exists and answers as not found.
+
+`gmail_list_drafts` answers ids alone by default, as it always has. With `view: "full"` each draft also carries its `to`, `subject`, and `snippet`, read one draft at a time behind the list (ten at once). A draft that could not be read, for example one sent while the list was read, keeps its ids and is named in `not_read`.
+
+## Label colors
+
+`gmail_create_label` and `gmail_update_label` take `background_color` and `text_color`, given together. Gmail colors labels from a fixed palette of 113 hex values (for example `#4a86e8` with `#ffffff` text), and takes no other value: a color outside it, or one without the other, is refused before anything is created or changed, and the refusal lists the palette. Gmail colors only the labels you create, so a system label such as INBOX takes no color.
+
+`gmail_create_label` also takes `label_list_visibility` (`labelShow`, `labelShowIfUnread`, or `labelHide`) and `message_list_visibility` (`show` or `hide`). When a label with that name already exists, it is returned as it is, with `existed: true`, and nothing you passed is applied to it; when you passed a color or a visibility, `settings_applied: false` says so. A label the call created answers `settings_applied: true`. A call with only a name answers exactly as before.
 
 ## How your Gmail signature is added
 
