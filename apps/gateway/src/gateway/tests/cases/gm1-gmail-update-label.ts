@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { firstArray, resultJson } from "../result-json";
+import { expectOk, firstArray, resultJson } from "../result-json";
 
 /**
  * GM1 (Gmail scenario): a renamed label answers to its new name and stops
@@ -57,7 +57,7 @@ export const gm1GmailUpdateLabel: TestCase = {
       throw new Error("the label that was just created is not in the listing, so the rename would prove nothing");
     }
 
-    await ctx.call("gws-mcp__gmail_update_label", { label_id: labelId, name: after }, { as: "sender" });
+    expectOk("gmail_update_label", await ctx.call("gws-mcp__gmail_update_label", { label_id: labelId, name: after }, { as: "sender" }));
 
     const ended = await names();
     ctx.evidence(`labels went from ${started.length} to ${ended.length}`);

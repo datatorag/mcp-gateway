@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson } from "../result-json";
+import { expectOk, resultJson } from "../result-json";
 
 /**
  * GM3 (Gmail scenario): marking a message read really clears UNREAD, and
@@ -79,14 +79,14 @@ export const gm3GmailMarkRead: TestCase = {
 
     // A known state first, so the assertion does not depend on how the
     // message happened to arrive.
-    await ctx.call("gws-mcp__gmail_label_message", { message_id: messageId, add_labels: ["UNREAD"] }, { as: "reader" });
+    expectOk("gmail_label_message", await ctx.call("gws-mcp__gmail_label_message", { message_id: messageId, add_labels: ["UNREAD"] }, { as: "reader" }));
 
     const unread = await labels();
     if (!unread.includes("UNREAD")) {
       throw new Error("the message could not be put into an unread state, so the next assertion proves nothing");
     }
 
-    await ctx.call("gws-mcp__gmail_mark_read", { message_id: messageId, remove_labels: ["UNREAD"] }, { as: "reader" });
+    expectOk("gmail_mark_read", await ctx.call("gws-mcp__gmail_mark_read", { message_id: messageId, remove_labels: ["UNREAD"] }, { as: "reader" }));
     const read = await labels();
     ctx.evidence(`after marking read, unread=${read.includes("UNREAD")}`);
     if (read.includes("UNREAD")) {

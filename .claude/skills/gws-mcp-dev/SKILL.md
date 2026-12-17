@@ -440,6 +440,15 @@ gateway deploy carries it. What goes with it:
   not list (SCRUM-392), and the gateway's check reads the same
   `x-alias-of` (SCRUM-458): an alias satisfies its canonical's `required`
   there, which a new alias gets for free.
+- **A field Google accepts silently is checked before the request**
+  (SCRUM-531, `docs/architecture/2026-12-16-calendar-event-writes.md`).
+  A made-up Drive attachment, a made-up Meet code, reminder minutes over
+  the limit, attachments without `supportsAttachments`, and Meet on a
+  patch without `conferenceDataVersion` are all stored or dropped by
+  Calendar without a word, so `src/tools/calendar-event.ts` checks or
+  sends each the way Google keeps it, and a refusal names the field and
+  says "Nothing was sent." A changed old call is pinned by name in
+  `calendar-compat.test.ts`.
 - **Bytes do not travel through a tool response.** `gmail_get_attachment`
   returns a text attachment as text, up to a stated size, and for anything
   else a description with the size and the save-to-Drive route. A new tool
@@ -451,7 +460,14 @@ gateway deploy carries it. What goes with it:
   to mail the run itself sent. The same holds past mail (SCRUM-428): a
   thread move needs every message in the thread to carry the run's stamp,
   a share goes only to a fixture account and with notify false, and an
-  RSVP needs send_updates none. Notion (SCRUM-366): a write reaches only the
+  RSVP needs send_updates none. Calendar writes (SCRUM-531): the four
+  notifying tools need send_updates none, an argument the guard has no
+  rule for is refused (`CALENDAR_ARGUMENTS`, held equal to the plugin's
+  schema by `send-guard.calendar.test.ts`, so a new calendar parameter
+  needs its rule in the same change), every attendee field holds only the
+  reader or the sender, an update or delete reaches only an event the run
+  created (or an occurrence of one), attachments only the doc fixture, and
+  reminders are popup only. Notion (SCRUM-366): a write reaches only the
   fixture page, data source and database and what the run created (known by
   the id each create answered with, not by title), every create is titled
   with the smoke prefix and run stamp, and a comment or page content may not

@@ -185,7 +185,8 @@ export const SCENARIOS: Scenario[] = [
       "GM10", // the original and its reply read as one thread, oldest to newest
       "GM11", // a message id gmail cannot find is refused naming the id and the mailbox
       "GM12", // a raw thread read names gmail_read_thread, and a raw call no tool covers does not
-      /* Search and reading (read only: nothing is sent or moved). */
+      /* Search and reading. GM13 is read only; GM15 sends the reader one
+       * message of its own to read, and trashes it. */
       "GM13", // a paged search continues with its token, and the ids view reads no message
       "GM15", // an email reads as its HTML, or as text keeping its links
       /* And taking something out of it. */
@@ -267,6 +268,13 @@ export const SCENARIOS: Scenario[] = [
       "CA3", // freebusy is busy where an event was made and free beside it
       "CA4", // the calendar list is compact; a suggested slot leaves once an event takes it
       "CA5", // an answer to an invitation is what the organizer then sees
+      // SCRUM-531: the event fields. Each makes, checks and removes its own events.
+      "CA6", // a date-only event is all-day, turns timed and back; a listing uses the zone asked for
+      "CA7", // a weekly series lists each occurrence with its series; one occurrence or all are reached by id
+      "CA8", // adding and removing a guest keeps the others; replacing the list drops them
+      "CA9", // a Meet link added later is on the event and reusable; reminders, color, visibility, availability stored
+      "CA10", // a Drive file attaches with its own title; an unreadable one is refused with nothing made
+      "CA11", // suggested times respect a working day that starts at half past
       "NF5", // an event id calendar cannot find is refused naming the id and the account
     ],
   },

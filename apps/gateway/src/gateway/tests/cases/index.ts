@@ -113,6 +113,12 @@ import { ca2CalendarUpdate } from "./ca2-calendar-update";
 import { ca3CalendarFreebusy } from "./ca3-calendar-freebusy";
 import { ca4CalendarCalendarsSuggest } from "./ca4-calendar-calendars-suggest";
 import { ca5CalendarRespond } from "./ca5-calendar-respond";
+import { ca6CalendarAllDay } from "./ca6-calendar-all-day";
+import { ca7CalendarWeekly } from "./ca7-calendar-weekly";
+import { ca8CalendarAddAttendees } from "./ca8-calendar-add-attendees";
+import { ca9CalendarMeetOptions } from "./ca9-calendar-meet-options";
+import { ca10CalendarAttachments } from "./ca10-calendar-attachments";
+import { ca11CalendarSuggestMinutes } from "./ca11-calendar-suggest-minutes";
 import { jr1JiraFields } from "./jr1-jira-fields";
 import { jr2JiraUsers } from "./jr2-jira-users";
 import { jr3JiraUpdate } from "./jr3-jira-update";
@@ -337,6 +343,12 @@ export const CASES: TestCase[] = [
   ca3CalendarFreebusy,
   ca4CalendarCalendarsSuggest,
   ca5CalendarRespond,
+  ca6CalendarAllDay,
+  ca7CalendarWeekly,
+  ca8CalendarAddAttendees,
+  ca9CalendarMeetOptions,
+  ca10CalendarAttachments,
+  ca11CalendarSuggestMinutes,
   jr1JiraFields,
   jr2JiraUsers,
   jr3JiraUpdate,

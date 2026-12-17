@@ -8,6 +8,7 @@ import {
 } from "./response.js";
 import { requireNonBlank } from "./validate.js";
 import { freeSlots, isTimeZone, localLabel } from "./calendar-slots.js";
+import { checkTimeZoneArg, createEvent, updateEvent } from "./calendar-event.js";
 
 interface RawAttendee {
   email?: string;
@@ -106,7 +107,12 @@ function compactEvent(event: RawEvent, maxDescriptionChars: number) {
       (e) => e.entryPointType === "video" && e.uri
     )?.uri;
   if (joinLink) out.join_link = joinLink;
-  if (event.recurringEventId) out.recurring = true;
+  if (event.recurringEventId) {
+    out.recurring = true;
+    // SCRUM-531: the series ID, which an update or delete takes to reach
+    // every occurrence.
+    out.recurring_event_id = event.recurringEventId;
+  }
   if (event.attachments && event.attachments.length > 0) {
     out.attachments = event.attachments.map((a) => ({
       title: a.title,
@@ -136,11 +142,218 @@ function sendUpdatesParam(action: "invite" | "update" | "cancellation" | "respon
   } as const;
 }
 
+/** Attendee strings share one shape: comma-separated bare addresses. */
+const addressList = (what: string) => ({ type: "string", description: `Comma-separated email addresses ${what}.` }) as const;
+
+const EXAMPLE_ZONE = '"America/Los_Angeles"';
+
+// SCRUM-531: the event fields create and update both take, flat, one
+// top-level name per idea, so the gateway's argument check and the runner's
+// send guard read each by name.
+const eventOptionParams = {
+  reminders: {
+    type: "array",
+    items: {
+      type: "object",
+      properties: {
+        method: { type: "string", enum: ["popup", "email"] },
+        minutes: { type: "number" },
+      },
+      required: ["method", "minutes"],
+    },
+    description:
+      'Reminders for this event, replacing the calendar\'s defaults: up to 5 entries of {"method": "popup" or "email", "minutes": 0 to 40320 before the start}. An email reminder goes to the calendar\'s own account. An empty list means no reminders.',
+  },
+  use_default_reminders: {
+    type: "boolean",
+    description: "true puts the calendar's default reminders back. Not given together with reminders.",
+  },
+  color_id: {
+    type: "string",
+    enum: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"],
+    description: 'The event color, "1" to "11", as Google Calendar numbers its event colors.',
+  },
+  visibility: {
+    type: "string",
+    enum: ["default", "public", "private", "confidential"],
+    description: "Who can see the event's details on a shared calendar: default (the calendar's setting), public, private, or confidential.",
+  },
+  availability: {
+    type: "string",
+    enum: ["busy", "free"],
+    description: "Whether the event blocks time in free/busy: busy (the default) or free. Sent as Google's transparency.",
+  },
+  guests_can_modify: {
+    type: "boolean",
+    description: "Whether guests can change the event (Google's default: false).",
+  },
+  guests_can_invite_others: {
+    type: "boolean",
+    description: "Whether guests can invite others (Google's default: true). Google keeps this only on an event that has guests.",
+  },
+  guests_can_see_other_guests: {
+    type: "boolean",
+    description: "Whether guests can see the guest list (Google's default: true). Google keeps this only on an event that has guests.",
+  },
+} as const;
+
+const RECURRENCE_FORM =
+  'RFC 5545 lines: RRULE, and optionally EXDATE and RDATE. Weekly on Mondays for ten weeks: ["RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=10"]. Every weekday until a date: ["RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;UNTIL=20270630T000000Z"].';
+
+const eventWriteTools: ToolDef[] = [
+  {
+    name: "calendar_create_event",
+    description:
+      "Creates an event on a Google Calendar. Takes a title, a start, and an end, and optionally guests, optional guests, rooms, a description, a location, a Google Meet link (new or existing), a repeat rule, reminders, a color, visibility, busy or free, guests' permissions, and Drive files to attach. A start and end written as dates (2027-02-01) make an all-day event; with a time they make a timed event. A repeating timed event needs time_zone, so its occurrences keep their local time across daylight saving changes: a weekly meeting is a timed start and end, a time_zone, and recurrence [\"RRULE:FREQ=WEEKLY;BYDAY=MO\"]. Returns the created event as the Calendar API answers it. With send_updates left at its default, every guest is emailed an invitation.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        summary: {
+          type: "string",
+          description: "Event title",
+        },
+        start: {
+          type: "string",
+          description:
+            'When the event starts: an ISO 8601 time ("2027-02-01T10:00:00-08:00", or "2027-02-01T10:00:00" read in time_zone), or a date ("2027-02-01") for an all-day event.',
+        },
+        end: {
+          type: "string",
+          description:
+            'When the event ends, in the same form as start. For an all-day event this is the day after the last day: a one-day event on 1 February ends "2027-02-02".',
+        },
+        time_zone: {
+          type: "string",
+          description: `The IANA time zone the start and end are in, such as ${EXAMPLE_ZONE}. Times written without an offset are read in it, and a repeating event keeps its local time in it. Needed when recurrence is set on a timed event. Not used for all-day events. Default: the offset in start and end, and the calendar's time zone for display.`,
+        },
+        recurrence: {
+          type: "array",
+          items: { type: "string" },
+          description: `How the event repeats, as ${RECURRENCE_FORM}`,
+        },
+        attendees: addressList("of guests"),
+        optional_attendees: addressList("of optional guests"),
+        rooms: addressList("of rooms or other bookable resources, as the organization's directory lists them"),
+        description: {
+          type: "string",
+          description: "Event description or agenda",
+        },
+        location: {
+          type: "string",
+          description: "Event location (physical address or room name)",
+        },
+        add_meet: {
+          type: "boolean",
+          description: "Attach a new Google Meet link to the event (default: false).",
+        },
+        meet_url: {
+          type: "string",
+          description:
+            'An existing Google Meet link or meeting code ("abc-defg-hij") to put on this event in place of a new one. Its format is checked; whether the meeting exists is not.',
+        },
+        ...eventOptionParams,
+        attachments: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Drive files to attach, up to 25, each a file ID or a Drive link. Each file is read before the event is created: a file the account cannot read is refused and nothing is created. Attaching does not share the file; guests open it only with their own access.",
+        },
+        ...calendarIdParam,
+        ...sendUpdatesParam("invite"),
+      },
+      required: ["summary", "start", "end"],
+    },
+    annotations: CREATE("Create calendar event"),
+  },
+  {
+    name: "calendar_update_event",
+    description:
+      "Changes an existing event. Only the fields given are changed. The event ID decides the reach for a repeating event: a series ID (from calendar_get_event, or recurring_event_id in calendar_list_events) changes every occurrence, and an occurrence ID changes that occurrence only. Changing start or end on a series ID moves every occurrence and discards changes made to single occurrences, including deleted ones, which come back. attendees replaces the whole guest list, and a guest who stays keeps their recorded response when the list can be read and Google takes it, with replies_not_kept saying why when not; add_attendees, add_optional_attendees, add_rooms, and remove_attendees change the list without touching anyone else, and are refused when Google shows this account only part of the list, as it can for an account that is not the organizer. Returns the updated event as the Calendar API answers it, plus not_on_event naming any remove_attendees address that was not on the event and not_attached naming any remove_attachments file that was not attached. With send_updates left at its default, guests are emailed: invitations to people added, cancellations to people removed, and an update to the rest.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        event_id: {
+          type: "string",
+          description: "The event to change: an event ID, a series ID, or one occurrence's ID.",
+        },
+        summary: {
+          type: "string",
+          description: "New event title",
+        },
+        start: {
+          type: "string",
+          description:
+            'The new start: an ISO 8601 time, or a date ("2027-02-01") for an all-day event, as on calendar_create_event. A timed event becomes all-day, or the reverse, when start and end are both given in the other form.',
+        },
+        end: {
+          type: "string",
+          description: "The new end, in the same form as start. For an all-day event this is the day after the last day.",
+        },
+        time_zone: {
+          type: "string",
+          description: `The IANA time zone the new start and end are in, such as ${EXAMPLE_ZONE}. Given with start or end.`,
+        },
+        recurrence: {
+          type: "array",
+          items: { type: "string" },
+          description: `Replaces the repeat rule, as ${RECURRENCE_FORM} Taken on a series ID or a single event, and refused on one occurrence's ID, where Google ignores it. An empty list stops the event repeating. A timed event with no stored time zone needs time_zone with it. This and following occurrences change in two calls: the series' RRULE given an UNTIL before the chosen occurrence, then a new repeating event from that occurrence on.`,
+        },
+        attendees: {
+          type: "string",
+          description:
+            "Comma-separated email addresses. Replaces the whole guest list; a guest who stays keeps their recorded response and optional flag when the list can be read beforehand and Google takes them, and the answer's replies_not_kept says why when not. add_attendees and remove_attendees change the list without replacing it.",
+        },
+        add_attendees: addressList(
+          "to add as guests. Guests already there are kept as they are; an address already on the list becomes a required guest and keeps its response"
+        ),
+        add_optional_attendees: addressList("to add as optional guests, kept the same way as add_attendees"),
+        add_rooms: addressList("of rooms or other bookable resources to add"),
+        remove_attendees: addressList(
+          "of guests or rooms to take off. An address that is not on the event is named in not_on_event and changes nothing"
+        ),
+        description: {
+          type: "string",
+          description: "New event description",
+        },
+        location: {
+          type: "string",
+          description: "New event location",
+        },
+        add_meet: {
+          type: "boolean",
+          description: "Attach a new Google Meet link. An event that already has one keeps it.",
+        },
+        meet_url: {
+          type: "string",
+          description:
+            'An existing Google Meet link or meeting code ("abc-defg-hij") to put on this event, replacing any conference already on it. Its format is checked; whether the meeting exists is not.',
+        },
+        ...eventOptionParams,
+        add_attachments: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Drive files to attach, up to 25, each a file ID or a Drive link, read before anything is changed as on calendar_create_event. Files already attached stay.",
+        },
+        remove_attachments: {
+          type: "array",
+          items: { type: "string" },
+          description: "Attached files to take off, each a file ID or a Drive link. A file that is not attached is named in not_attached.",
+        },
+        ...calendarIdParam,
+        ...sendUpdatesParam("update"),
+      },
+      required: ["event_id"],
+    },
+    annotations: MUTATE("Update calendar event"),
+  },
+];
+
 export const calendarTools: ToolDef[] = [
   {
     name: "calendar_list_events",
     description:
-      "List upcoming events from a Google Calendar. By default returns a compact view per event: id, title, start/end, location, plain-text description (HTML stripped, truncated), organizer email, attendee count plus your own response status, the full attendee roster when the meeting has 10 or fewer people, a recurring flag, attachments, and the video join link (Meet or conference-data providers like Zoom). Only large-meeting rosters, reminders, and raw HTML are dropped — use full for the raw Calendar API payload, or calendar_get_event for one event's complete detail.",
+      "List upcoming events from a Google Calendar. By default returns a compact view per event: id, title, start/end, location, plain-text description (HTML stripped, truncated), organizer email, attendee count plus your own response status, the full attendee roster when the meeting has 10 or fewer people, a recurring flag with the series ID (recurring_event_id) on each occurrence of a repeating event, attachments, and the video join link (Meet or conference-data providers like Zoom). Only large-meeting rosters, reminders, and raw HTML are dropped; full returns the raw Calendar API payload, or calendar_get_event for one event's complete detail.",
     inputSchema: {
       type: "object",
       properties: {
@@ -165,7 +378,8 @@ export const calendarTools: ToolDef[] = [
         },
         query: {
           type: "string",
-          description: "Free-text search query to filter events",
+          description:
+            "Free text matched against titles, descriptions, locations, and guests. A text match, not a search by meaning.",
         },
         page_token: {
           type: "string",
@@ -191,7 +405,12 @@ export const calendarTools: ToolDef[] = [
         full: {
           type: "boolean",
           description:
-            "Return the raw Calendar API response instead of the compact view: full attendee rosters, reminders, conferenceData, htmlLink, and original (often HTML) descriptions. On busy calendars this can be very large — prefer the default compact view for triage and agenda use.",
+            "Return the raw Calendar API response instead of the compact view: full attendee rosters, reminders, conferenceData, htmlLink, and original (often HTML) descriptions. On busy calendars this can be very large, and the default compact view is smaller.",
+        },
+        time_zone: {
+          type: "string",
+          description:
+            'The IANA time zone answers are written in, such as "Asia/Tokyo": each time carries that zone\'s offset, and all-day events keep their dates. Sent as Google\'s timeZone. The answer\'s timeZone stays the calendar\'s own. Default: the calendar\'s time zone.',
         },
         max_description_chars: {
           type: "number",
@@ -225,94 +444,7 @@ export const calendarTools: ToolDef[] = [
     },
     annotations: READ("Get calendar event"),
   },
-  {
-    name: "calendar_create_event",
-    description:
-      "Create a new calendar event. Supports setting title, time, attendees, description, location, and Google Meet links.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        summary: {
-          type: "string",
-          description: "Event title",
-        },
-        start: {
-          type: "string",
-          description:
-            "Start time in ISO 8601 format (e.g., \"2024-06-15T14:00:00-07:00\")",
-        },
-        end: {
-          type: "string",
-          description:
-            "End time in ISO 8601 format (e.g., \"2024-06-15T15:00:00-07:00\")",
-        },
-        attendees: {
-          type: "string",
-          description:
-            "Comma-separated email addresses of attendees",
-        },
-        description: {
-          type: "string",
-          description: "Event description or agenda",
-        },
-        location: {
-          type: "string",
-          description: "Event location (physical address or room name)",
-        },
-        add_meet: {
-          type: "boolean",
-          description:
-            "Attach a Google Meet video conference link to the event (default: false)",
-        },
-        ...calendarIdParam,
-        ...sendUpdatesParam("invite"),
-      },
-      required: ["summary", "start", "end"],
-    },
-    annotations: CREATE("Create calendar event"),
-  },
-  {
-    name: "calendar_update_event",
-    description:
-      "Update an existing calendar event. Only provided fields are changed.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        event_id: {
-          type: "string",
-          description: "The calendar event ID to update",
-        },
-        summary: {
-          type: "string",
-          description: "New event title",
-        },
-        start: {
-          type: "string",
-          description: "New start time (ISO 8601)",
-        },
-        end: {
-          type: "string",
-          description: "New end time (ISO 8601)",
-        },
-        attendees: {
-          type: "string",
-          description: "Comma-separated email addresses (replaces existing attendees)",
-        },
-        description: {
-          type: "string",
-          description: "New event description",
-        },
-        location: {
-          type: "string",
-          description: "New event location",
-        },
-        ...calendarIdParam,
-        ...sendUpdatesParam("update"),
-      },
-      required: ["event_id"],
-    },
-    annotations: MUTATE("Update calendar event"),
-  },
+  ...eventWriteTools,
   {
     name: "calendar_delete_event",
     description: "Delete a calendar event by its event ID.",
@@ -405,7 +537,7 @@ export const calendarTools: ToolDef[] = [
   {
     name: "calendar_suggest_time",
     description:
-      `Suggests meeting times when everyone named is free. Takes the attendees' addresses, a duration and a time range, and reads their free/busy along with the connected account's own. Returns candidate start and end times inside working hours, in order of time, each as an ISO time and as a local time in the time zone used. Working hours default to 9 to 17 in the account's primary calendar time zone, and weekends are skipped unless include_weekends is true. Starts fall on the quarter hour. An attendee whose free/busy cannot be read (another organization that does not share it, or a misspelled address) is listed under could_not_check, and the suggestions then leave that person out. The range can span at most 31 days. Nothing is booked; calendar_create_event books a chosen slot.`,
+      `Suggests meeting times when everyone named is free. Takes the attendees' addresses, a duration and a time range, and reads their free/busy along with the connected account's own. Returns candidate start and end times inside working hours, in order of time, each as an ISO time and as a local time in the time zone used. Working hours, whole hours or HH:mm, default to 9 to 17 in the account's primary calendar time zone, and weekends are skipped unless include_weekends is true. Starts fall on the quarter hour. An attendee whose free/busy cannot be read (another organization that does not share it, or a misspelled address) is listed under could_not_check, and the suggestions then leave that person out. The range can span at most 31 days. Nothing is booked; calendar_create_event books a chosen slot.`,
     inputSchema: {
       type: "object",
       properties: {
@@ -431,12 +563,12 @@ export const calendarTools: ToolDef[] = [
             'The IANA time zone working hours are read in, such as "Europe/London" (default: the primary calendar\'s time zone).',
         },
         working_hours_start: {
-          type: "number",
-          description: "The hour the working day starts, 0 to 23 (default: 9).",
+          type: ["number", "string"],
+          description: 'When the working day starts: a whole hour from 0 to 23, or a time written HH:mm such as "09:30" (default: 9).',
         },
         working_hours_end: {
-          type: "number",
-          description: "The hour the working day ends, 1 to 24 (default: 17).",
+          type: ["number", "string"],
+          description: 'When the working day ends: a whole hour from 1 to 24, or a time written HH:mm such as "17:30", up to "24:00" (default: 17).',
         },
         include_weekends: {
           type: "boolean",
@@ -456,38 +588,6 @@ export const calendarTools: ToolDef[] = [
     annotations: READ("Suggest a meeting time"),
   },
 ];
-
-function buildEventBody(args: Record<string, unknown>) {
-  const body: Record<string, unknown> = {};
-
-  if (args.summary) body.summary = args.summary;
-  if (args.description) body.description = args.description;
-  if (args.location) body.location = args.location;
-
-  if (args.start) {
-    body.start = { dateTime: args.start };
-  }
-  if (args.end) {
-    body.end = { dateTime: args.end };
-  }
-
-  if (args.attendees) {
-    body.attendees = (args.attendees as string)
-      .split(",")
-      .map((e) => ({ email: e.trim() }));
-  }
-
-  if (args.add_meet) {
-    body.conferenceData = {
-      createRequest: {
-        requestId: `meet-${Date.now()}`,
-        conferenceSolutionKey: { type: "hangoutsMeet" },
-      },
-    };
-  }
-
-  return body;
-}
 
 export async function handleCalendar(
   client: GwsClient,
@@ -523,6 +623,9 @@ export async function handleCalendar(
       // The compact view has always handed back a nextPageToken; this is the
       // argument that takes it (SCRUM-419).
       if (args.page_token) params.pageToken = args.page_token;
+      // SCRUM-531: answers written in the zone asked for.
+      const timeZone = checkTimeZoneArg("calendar_list_events", args.time_zone);
+      if (timeZone) params.timeZone = timeZone;
 
       const result = await client.api("calendar", "events", "list", {
         params,
@@ -561,33 +664,11 @@ export async function handleCalendar(
       return jsonResponse(event);
     }
 
-    case "calendar_create_event": {
-      const params: Record<string, unknown> = {
-        calendarId,
-        sendUpdates: (args.send_updates as string) || "all",
-      };
-      if (args.add_meet) {
-        params.conferenceDataVersion = 1;
-      }
+    case "calendar_create_event":
+      return jsonResponse(await createEvent(client, calendarId, args));
 
-      const result = await client.api("calendar", "events", "insert", {
-        params,
-        jsonBody: buildEventBody(args),
-      });
-      return jsonResponse(result.data);
-    }
-
-    case "calendar_update_event": {
-      const result = await client.api("calendar", "events", "patch", {
-        params: {
-          calendarId,
-          eventId: args.event_id,
-          sendUpdates: (args.send_updates as string) || "all",
-        },
-        jsonBody: buildEventBody(args),
-      });
-      return jsonResponse(result.data);
-    }
+    case "calendar_update_event":
+      return jsonResponse(await updateEvent(client, calendarId, args));
 
     case "calendar_delete_event": {
       await client.api("calendar", "events", "delete", {
@@ -706,6 +787,36 @@ function boundedInt(name: string, value: unknown, fallback: number, min: number,
   return n;
 }
 
+const HH_MM = /^(\d{2}):(\d{2})$/;
+
+/**
+ * A working-day bound: a whole hour as a number, exactly as before, or
+ * "HH:mm" (SCRUM-531). The end may be "24:00", the end of the day. The label
+ * keeps the old "9:00" form for whole hours and shows the minutes otherwise.
+ */
+function workingTime(name: string, value: unknown, fallback: number, isEnd: boolean) {
+  const [lo, hi] = isEnd ? [1, 24] : [0, 23];
+  let hour: number;
+  let minute = 0;
+  if (typeof value === "string" && value !== "") {
+    const match = value.match(HH_MM);
+    hour = match ? Number(match[1]) : NaN;
+    minute = match ? Number(match[2]) : NaN;
+    const total = hour * 60 + minute;
+    const ok = match !== null && minute < 60 && (isEnd ? total >= 1 && total <= 24 * 60 : total <= 23 * 60 + 59);
+    if (!ok) {
+      throw new Error(
+        isEnd
+          ? `calendar_suggest_time: ${name} must be a whole hour from ${lo} to ${hi} or a time written HH:mm up to "24:00", such as "17:30".`
+          : `calendar_suggest_time: ${name} must be a whole hour from ${lo} to ${hi} or a time written HH:mm, such as "09:30".`
+      );
+    }
+  } else {
+    hour = boundedInt(name, value, fallback, lo, hi);
+  }
+  return { hour, minute, minutes: hour * 60 + minute, label: `${hour}:${String(minute).padStart(2, "0")}` };
+}
+
 async function suggestTime(client: GwsClient, args: Record<string, unknown>) {
   const attendees = String(args.attendees ?? "")
     .split(",")
@@ -719,9 +830,9 @@ async function suggestTime(client: GwsClient, args: Record<string, unknown>) {
     throw new Error("calendar_suggest_time: time_min and time_max must be ISO 8601 times, with time_max after time_min.");
   }
   if (end - start > MAX_RANGE_MS) throw new Error("calendar_suggest_time: the range can span at most 31 days.");
-  const dayStartHour = boundedInt("working_hours_start", args.working_hours_start, 9, 0, 23);
-  const dayEndHour = boundedInt("working_hours_end", args.working_hours_end, 17, 1, 24);
-  if (dayEndHour <= dayStartHour) throw new Error("calendar_suggest_time: working_hours_end must be after working_hours_start.");
+  const dayStart = workingTime("working_hours_start", args.working_hours_start, 9, false);
+  const dayEnd = workingTime("working_hours_end", args.working_hours_end, 17, true);
+  if (dayEnd.minutes <= dayStart.minutes) throw new Error("calendar_suggest_time: working_hours_end must be after working_hours_start.");
   const max = boundedInt("max_suggestions", args.max_suggestions, 5, 1, 20);
 
   let timeZone = typeof args.time_zone === "string" && args.time_zone.trim() !== "" ? args.time_zone.trim() : "";
@@ -760,8 +871,10 @@ async function suggestTime(client: GwsClient, args: Record<string, unknown>) {
     windowStart: start,
     windowEnd: end,
     durationMinutes: duration,
-    dayStartHour,
-    dayEndHour,
+    dayStartHour: dayStart.hour,
+    dayStartMinute: dayStart.minute,
+    dayEndHour: dayEnd.hour,
+    dayEndMinute: dayEnd.minute,
     includeWeekends: args.include_weekends === true,
     timeZone,
     max,
@@ -769,7 +882,7 @@ async function suggestTime(client: GwsClient, args: Record<string, unknown>) {
   return jsonResponse({
     time_zone: timeZone,
     duration_minutes: duration,
-    working_hours: `${dayStartHour}:00-${dayEndHour}:00`,
+    working_hours: `${dayStart.label}-${dayEnd.label}`,
     include_weekends: args.include_weekends === true,
     checked,
     could_not_check: couldNotCheck,

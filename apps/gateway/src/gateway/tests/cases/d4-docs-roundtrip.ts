@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson, resultText } from "../result-json";
+import { expectOk, resultJson, resultText } from "../result-json";
 import { driveFileState } from "../drive-state";
 
 /**
@@ -46,7 +46,7 @@ export const d4DocsRoundTrip: TestCase = {
       await ctx.call("gws-mcp__docs_delete", { document_id: documentId }, { as: "sender" });
     });
 
-    await ctx.call("gws-mcp__docs_write", { document_id: documentId, text: marker }, { as: "sender" });
+    expectOk("docs_write", await ctx.call("gws-mcp__docs_write", { document_id: documentId, text: marker }, { as: "sender" }));
 
     const read = await ctx.call(
       "gws-mcp__docs_get",

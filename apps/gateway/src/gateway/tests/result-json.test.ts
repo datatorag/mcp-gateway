@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { firstArray, firstBlockJson, firstTextBlock, namedToolHint, resultJson, resultText } from "./result-json";
+import { expectOk, firstArray, firstBlockJson, firstTextBlock, namedToolHint, resultJson, resultText } from "./result-json";
 
 const ok = (text: string) => ({ content: [{ type: "text", text }] });
 
@@ -130,5 +130,32 @@ describe("the first text block alone", () => {
     expect(() => firstTextBlock("exec", blocks("  "))).toThrow(/no text at all/);
     expect(() => firstBlockJson("exec", blocks("name: project-get"))).toThrow(/did not answer JSON in its first block/);
     expect(() => firstBlockJson("exec", blocks("[1]"))).toThrow(/did not answer a JSON object/);
+  });
+});
+
+describe("expectOk", () => {
+  it("answers the result itself when it is not an error", () => {
+    const answer = ok("done");
+    expect(expectOk("calendar_update_event", answer)).toBe(answer);
+  });
+
+  it("throws naming the tool and carrying its own words when it errored", () => {
+    const refused = { ...ok('unknown argument "colour" (did you mean "color"?)'), isError: true };
+    expect(() => expectOk("calendar_update_event", refused)).toThrow(
+      'calendar_update_event answered with an error: unknown argument "colour" (did you mean "color"?)'
+    );
+  });
+
+  it("clips a very long error to about 300 characters", () => {
+    const message = (() => {
+      try {
+        expectOk("t", { ...ok("x".repeat(5000)), isError: true });
+      } catch (err) {
+        return (err as Error).message;
+      }
+      return "";
+    })();
+    expect(message.length).toBeLessThan(400);
+    expect(message.endsWith("...")).toBe(true);
   });
 });
