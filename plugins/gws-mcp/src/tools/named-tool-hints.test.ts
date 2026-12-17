@@ -86,6 +86,11 @@ describe("namedToolLine: only when the named tool returns what the raw call aske
     expect(namedToolLine("calendar", "events", "list", { ...window, singleEvents: true }, undefined)).toMatch(/^calendar_list_events /);
   });
 
+  it("an event listing in a time zone is covered, since calendar_list_events takes time_zone (SCRUM-531)", () => {
+    const window = { calendarId: "primary", timeMin: "2026-01-01T00:00:00Z", timeMax: "2026-01-08T00:00:00Z", maxResults: 20, singleEvents: true };
+    expect(namedToolLine("calendar", "events", "list", { ...window, timeZone: "Asia/Tokyo" }, undefined)).toMatch(/^calendar_list_events /);
+  });
+
   it("a contacts call says nothing when it asks for fields the contacts tools do not request", () => {
     expect(namedToolLine("people", "people", "get", { resourceName: "people/c1", personFields: "addresses,birthdays" }, undefined)).toBeUndefined();
     expect(namedToolLine("people", "people", "get", { resourceName: "people/c1", personFields: "names,emailAddresses" }, undefined)).toMatch(

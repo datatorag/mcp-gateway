@@ -88,6 +88,9 @@ export interface SlotOptions {
   durationMinutes: number;
   dayStartHour: number;
   dayEndHour: number;
+  /** Minutes past the hour, for a working day given as HH:mm (SCRUM-531). */
+  dayStartMinute?: number;
+  dayEndMinute?: number;
   includeWeekends: boolean;
   timeZone: string;
   max: number;
@@ -110,10 +113,10 @@ export function freeSlots(busyIn: Interval[], o: SlotOptions): Interval[] {
     // a date walk that does not slip across a change of offset.
     const noon = Date.UTC(first.y, first.m - 1, first.d + day, 12);
     const date = zonedDate(noon, o.timeZone);
-    const dayStart = zonedToUtc(date.y, date.m, date.d, o.dayStartHour, 0, o.timeZone);
+    const dayStart = zonedToUtc(date.y, date.m, date.d, o.dayStartHour, o.dayStartMinute ?? 0, o.timeZone);
     if (dayStart >= o.windowEnd) break;
     if (!o.includeWeekends && (date.weekday === 0 || date.weekday === 6)) continue;
-    const dayEnd = zonedToUtc(date.y, date.m, date.d, o.dayEndHour, 0, o.timeZone);
+    const dayEnd = zonedToUtc(date.y, date.m, date.d, o.dayEndHour, o.dayEndMinute ?? 0, o.timeZone);
     let from = Math.max(dayStart, o.windowStart);
     const to = Math.min(dayEnd, o.windowEnd);
     from = Math.ceil(from / STEP_MS) * STEP_MS;

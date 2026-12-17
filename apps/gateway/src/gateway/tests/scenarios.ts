@@ -267,6 +267,13 @@ export const SCENARIOS: Scenario[] = [
       "CA3", // freebusy is busy where an event was made and free beside it
       "CA4", // the calendar list is compact; a suggested slot leaves once an event takes it
       "CA5", // an answer to an invitation is what the organizer then sees
+      // SCRUM-531: the event fields. Each makes, checks and removes its own events.
+      "CA6", // a date-only event is all-day, turns timed and back; a listing uses the zone asked for
+      "CA7", // a weekly series lists each occurrence with its series; one occurrence or all are reached by id
+      "CA8", // adding and removing a guest keeps the others; replacing the list drops them
+      "CA9", // a Meet link added later is on the event and reusable; reminders, color, visibility, availability stored
+      "CA10", // a Drive file attaches with its own title; an unreadable one is refused with nothing made
+      "CA11", // suggested times respect a working day that starts at half past
       "NF5", // an event id calendar cannot find is refused naming the id and the account
     ],
   },
