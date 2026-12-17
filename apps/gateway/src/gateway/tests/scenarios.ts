@@ -327,6 +327,9 @@ export const SCENARIOS: Scenario[] = [
       "D6", // a deck is created, its title placeholder filled, read back, deleted
       "C6", // the fixture deck has exactly one slide with its control title
       "NF4", // a presentation id slides cannot find is refused naming the id and the account
+      /* What a read returns, each on a deck it makes and deletes. */
+      "S1", // a slide's table rows, the text inside a group, and its notes come back, and it says complete
+      "S2", // start_slide and end_slide return that slide alone, with its number
     ],
   },
   {

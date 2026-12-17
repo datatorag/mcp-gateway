@@ -381,13 +381,16 @@ const deck = {
     },
   ],
 };
+/* GWS step 2 returns the table, the group's text, and the notes, so they
+ * count 0; the picture and the chart are still left out and counted, and
+ * videos are counted beside them (readers/deck.test.ts holds the rest). */
 const DECK_COVERAGE = {
   complete: false,
-  skipped: { tables: 1, groups: 1, images: 1, charts: 1, notes: 1 },
+  skipped: { tables: 0, groups: 0, images: 1, charts: 1, notes: 0, videos: 0 },
   truncated: false,
 };
 
-describe("slides_get and drive_read_file on Slides report what the outline skipped", () => {
+describe("slides_get and drive_read_file on Slides report what the read skipped", () => {
   it("a deck with a table, a group, an image, a chart, and notes", async () => {
     const sent = google(() => json(deck));
     const res = await call("slides_get", { presentation_id: "deck-1" });
@@ -395,8 +398,8 @@ describe("slides_get and drive_read_file on Slides report what the outline skipp
     const out = body(res);
     expect(out.coverage).toEqual(DECK_COVERAGE);
     expect(Object.keys(out)).toEqual(["presentationId", "title", "slides", "coverage"]);
-    // Notes are counted, never returned.
-    expect(res.content[0].text).not.toContain("Speaker notes text");
+    // Notes are returned now (GWS step 2), without their last newline.
+    expect((out.slides as Array<{ notes?: string }>)[0].notes).toBe("Speaker notes text");
     // Still one call, with no fields mask: the notes page comes with it.
     expect(sent).toHaveLength(1);
     expect(sent[0].url.searchParams.has("fields")).toBe(false);
@@ -414,7 +417,7 @@ describe("slides_get and drive_read_file on Slides report what the outline skipp
     const out = body(await call("slides_get", { presentation_id: "d" }));
     expect(out.coverage).toEqual({
       complete: true,
-      skipped: { tables: 0, groups: 0, images: 0, charts: 0, notes: 0 },
+      skipped: { tables: 0, groups: 0, images: 0, charts: 0, notes: 0, videos: 0 },
       truncated: false,
     });
   });

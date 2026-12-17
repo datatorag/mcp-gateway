@@ -130,6 +130,8 @@ export const PUBLIC_TITLES: Readonly<Record<string, string>> = {
   "NF2": "Reading a Google Doc that cannot be found is refused, naming the document and the account",
   "NF3": "Reading a spreadsheet that cannot be found is refused, naming the spreadsheet and the account",
   "NF4": "Reading a presentation that cannot be found is refused, naming the presentation and the account",
+  "S1": "Read a slide with its tables, the text inside its groups, and its speaker notes",
+  "S2": "Read one slide of a presentation by its number",
   "NF5": "Reading a calendar event that cannot be found is refused, naming the event and the account",
   "NF6": "Reading a contact that cannot be found is refused, naming the contact and the account",
   "NF7": "Reading a task list that cannot be found is refused, naming the list and the account",

@@ -34,6 +34,19 @@ export interface RangeCoverage {
   outside?: SkippedCounts;
 }
 
+/** The slides of a deck against the ones read (GWS step 2): the deck's
+ * count, and the first and last slide numbers (1-based) this answer holds.
+ * `outline_only` names the slides at the end of the answer that came with
+ * their placeholder and text elements only, because their tables, groups,
+ * notes, and picture counts did not fit under the size cap; skipped counts
+ * what they left out, and next reads them again in full. */
+export interface SlidesCoverage {
+  total: number;
+  start_slide: number;
+  end_slide: number;
+  outline_only?: { start_slide: number; end_slide: number };
+}
+
 /** What a read found and did not return, by kind, with zeros, for the kinds
  * that apply to the file. */
 export type SkippedCounts = Record<string, number>;
@@ -45,6 +58,7 @@ export interface CoverageParts {
   tabs?: TabsCoverage;
   grid?: GridCoverage;
   range?: RangeCoverage;
+  slides?: SlidesCoverage;
   /** True when the range leaves out part of the body (judged by the reader,
    * which knows where the body starts). */
   rangePartial?: boolean;
@@ -88,7 +102,7 @@ function gridBeyondRead(grid: GridCoverage): boolean {
 
 /** The block: `complete` first, then the parts that apply, then `truncated`.
  * Not complete when anything was skipped, a tab or a cell lies beyond the
- * read, a range left part of the body out, a count could not be made, the
+ * read, a range left part of the body or deck out, a count could not be made, the
  * budget stopped the read (`next`), or the answer was cut. */
 export function buildCoverage(parts: CoverageParts, truncated: boolean): Coverage {
   const skippedAny = Object.values(parts.skipped ?? {}).some((n) => n > 0);
@@ -101,6 +115,7 @@ export function buildCoverage(parts: CoverageParts, truncated: boolean): Coverag
     ...(parts.tabs ? { tabs: parts.tabs } : {}),
     ...(parts.grid ? { grid: parts.grid } : {}),
     ...(parts.range ? { range: parts.range } : {}),
+    ...(parts.slides ? { slides: parts.slides } : {}),
     ...(parts.skipped ? { skipped: parts.skipped } : {}),
     ...(parts.unavailable ? { unavailable: parts.unavailable } : {}),
     ...(parts.next ? { next: parts.next } : {}),
