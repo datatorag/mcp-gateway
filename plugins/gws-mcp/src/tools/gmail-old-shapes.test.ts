@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../create-server.js";
@@ -220,6 +221,70 @@ describe("gmail_read_thread, called the old way", () => {
       expect(Object.keys(answer).slice(0, 4)).toEqual(["thread_id", "depth", "message_count", "messages"]);
       expect(Object.keys(answer.messages[0]).slice(0, 11)).toEqual(OLD_MESSAGE.slice(0, 11));
       expect("body" in answer.messages[0]).toBe(false);
+    });
+  }
+});
+
+/* gmail_read for three more message shapes: a plain part alone, a
+ * multipart/alternative message, and an HTML-only message whose HTML is over
+ * 512 KB. Each view called the old way (no arguments, text_only, and
+ * max_body_chars) answers exactly what main answered at 0ce75b19, captured by
+ * running that code on these fixtures before any change: the literal text
+ * where it is short, and its length and SHA-256 where it is not, with the
+ * stated truncation marker kept as a literal. */
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+const PIN_HEADERS = [
+  { name: "From", value: "Sam Lee <sam@example.test>" },
+  { name: "To", value: "reader@example.test" },
+  { name: "Subject", value: "Plans" },
+  { name: "Date", value: "Fri, 4 Dec 2026 17:59:46 -0800" },
+];
+const plainOnly = {
+  id: "p1", threadId: "tp1", labelIds: ["INBOX"], snippet: "Plain only", internalDate: "1765000000000", historyId: "1", sizeEstimate: 900,
+  payload: { partId: "", mimeType: "text/plain", filename: "", headers: PIN_HEADERS, body: { size: 33, data: b64("Plain only.\r\nSee https://example.test/x\r\n") } },
+};
+const ALT_HTML = '<div dir="ltr">Alt <a href="https://example.test/y">link</a> body</div>';
+const alternative = {
+  id: "a1", threadId: "ta1", labelIds: ["INBOX"], snippet: "Alt body", internalDate: "1765000000000", historyId: "1", sizeEstimate: 900,
+  payload: {
+    partId: "", mimeType: "multipart/alternative", filename: "", headers: PIN_HEADERS, body: { size: 0 },
+    parts: [
+      { partId: "0", mimeType: "text/plain", filename: "", headers: [], body: { size: 20, data: b64("Alt link body\r\n") } },
+      { partId: "1", mimeType: "text/html", filename: "", headers: [], body: { size: ALT_HTML.length, data: b64(ALT_HTML) } },
+    ],
+  },
+};
+const BIG_HTML = "<div>" + '<p>Row <a href="https://example.test/r">r</a> &amp; more</p>'.repeat(10500) + "</div>";
+const bigHtml = {
+  id: "h1", threadId: "th1", labelIds: ["INBOX"], snippet: "Row r", internalDate: "1765000000000", historyId: "1", sizeEstimate: BIG_HTML.length,
+  payload: { partId: "", mimeType: "text/html", filename: "", headers: PIN_HEADERS, body: { size: BIG_HTML.length, data: b64(BIG_HTML) } },
+};
+
+describe("gmail_read on more message shapes, against main's literal output", () => {
+  it("the HTML fixture is over 512 KB", () => {
+    expect(BIG_HTML.length).toBe(630011);
+    expect(BIG_HTML.length).toBeGreaterThan(512 * 1024);
+  });
+
+  const PINS: Array<[string, typeof plainOnly | typeof alternative | typeof bigHtml, Record<string, unknown>, { text?: string; length: number; sha256: string; bodyTail?: string }]> = [
+    ["plain full", plainOnly, {}, { length: 721, sha256: "45c530a1b99c3a9061fface1ba01f0712b28ad00c67b7f0f703b9ae9830ac460" }],
+    ["plain text_only", plainOnly, { text_only: true }, { text: "{\n  \"id\": \"p1\",\n  \"threadId\": \"tp1\",\n  \"from\": \"Sam Lee <sam@example.test>\",\n  \"to\": \"reader@example.test\",\n  \"subject\": \"Plans\",\n  \"date\": \"Fri, 4 Dec 2026 17:59:46 -0800\",\n  \"snippet\": \"Plain only\",\n  \"labelIds\": [\n    \"INBOX\"\n  ],\n  \"body\": \"Plain only.\\r\\nSee https://example.test/x\\r\\n\",\n  \"attachments\": []\n}", length: 314, sha256: "449907ef6fcccd9d719cd34494a7b3e4e68518d8fcb528fbc31942aeeaed6972" }],
+    ["plain max", plainOnly, { max_body_chars: 40 }, { text: "{\n  \"id\": \"p1\",\n  \"threadId\": \"tp1\",\n  \"from\": \"Sam Lee <sam@example.test>\",\n  \"to\": \"reader@example.test\",\n  \"subject\": \"Plans\",\n  \"date\": \"Fri, 4 Dec 2026 17:59:46 -0800\",\n  \"snippet\": \"Plain only\",\n  \"labelIds\": [\n    \"INBOX\"\n  ],\n  \"body\": \"Plain only.\\r\\nSee https://example.test/x\\r\\n\u2026[truncated 1 of 41 chars]\",\n  \"attachments\": []\n}", length: 340, sha256: "b7594af1c02adb9ff34ccae09d4894bbab71ab8da43457b38efc5fdf2b7410eb" }],
+    ["alt full", alternative, {}, { length: 1175, sha256: "3aa76bea72f7d6103716acd479a2cf7095ced86c092092bd21ff5b4968c78a7c" }],
+    ["alt text_only", alternative, { text_only: true }, { text: "{\n  \"id\": \"a1\",\n  \"threadId\": \"ta1\",\n  \"from\": \"Sam Lee <sam@example.test>\",\n  \"to\": \"reader@example.test\",\n  \"subject\": \"Plans\",\n  \"date\": \"Fri, 4 Dec 2026 17:59:46 -0800\",\n  \"snippet\": \"Alt body\",\n  \"labelIds\": [\n    \"INBOX\"\n  ],\n  \"body\": \"Alt link body\\r\\n\",\n  \"attachments\": []\n}", length: 284, sha256: "ab667a1d4b84eb328e969a998b51e9e025e2076a27095c96fffc8f8c29ac7752" }],
+    ["alt max", alternative, { max_body_chars: 40 }, { text: "{\n  \"id\": \"a1\",\n  \"threadId\": \"ta1\",\n  \"from\": \"Sam Lee <sam@example.test>\",\n  \"to\": \"reader@example.test\",\n  \"subject\": \"Plans\",\n  \"date\": \"Fri, 4 Dec 2026 17:59:46 -0800\",\n  \"snippet\": \"Alt body\",\n  \"labelIds\": [\n    \"INBOX\"\n  ],\n  \"body\": \"Alt link body\\r\\n\",\n  \"attachments\": []\n}", length: 284, sha256: "ab667a1d4b84eb328e969a998b51e9e025e2076a27095c96fffc8f8c29ac7752" }],
+    ["big full", bigHtml, {}, { length: 840682, sha256: "80706f9500e0c54d407e494e0c17fd14980f769655c1143f0621af3155ab247a" }],
+    ["big text_only", bigHtml, { text_only: true }, { length: 113925, sha256: "2e4f1c0cb89ccc31b2c51c2c62307d12221ded2df619ccce07c564022ddf2b9d", bodyTail: "e Row r & more Row r & more Row r & more Row r & more\n\u2026[truncated 105723 of 630011 chars of HTML before text extraction]" }],
+    ["big max", bigHtml, { max_body_chars: 40 }, { text: "{\n  \"id\": \"h1\",\n  \"threadId\": \"th1\",\n  \"from\": \"Sam Lee <sam@example.test>\",\n  \"to\": \"reader@example.test\",\n  \"subject\": \"Plans\",\n  \"date\": \"Fri, 4 Dec 2026 17:59:46 -0800\",\n  \"snippet\": \"Row r\",\n  \"labelIds\": [\n    \"INBOX\"\n  ],\n  \"body\": \"Row r & more Row r & more Row r & more R\\n\u2026[truncated 113620 of 113660 chars]\",\n  \"attachments\": []\n}", length: 341, sha256: "167c13347597c27e3f0e26218565c45b18967505646a9ec3e322e778aba26676", bodyTail: "Row r & more Row r & more Row r & more R\n\u2026[truncated 113620 of 113660 chars]" }],
+  ];
+
+  for (const [label, message, args, pin] of PINS) {
+    it(`${label}: the same answer as main`, async () => {
+      const { text } = await call("gmail_read", { message_id: message.id, ...args }, [{ data: message }]);
+      if (pin.text !== undefined) expect(text).toBe(pin.text);
+      expect(text.length).toBe(pin.length);
+      expect(sha256(text)).toBe(pin.sha256);
+      if (pin.bodyTail !== undefined) expect((JSON.parse(text) as { body: string }).body.endsWith(pin.bodyTail)).toBe(true);
     });
   }
 });

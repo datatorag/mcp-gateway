@@ -84,8 +84,11 @@ export function replyRedirected(
  * Throws; returns nothing. The message names both sets and the difference,
  * so the caller can see the redirect it was protected from. */
 export function assertExpectedRecipients(
-  recipients: { to: Mailbox[]; cc: Mailbox[] },
-  expectedTo: unknown
+  recipients: { to: Mailbox[]; cc: Mailbox[]; bcc?: Mailbox[] },
+  expectedTo: unknown,
+  /** Whether the caller gave to, cc, or bcc. Only the refusal's last
+   * sentence differs, so a call made the old way is refused in the old words. */
+  overridden = false
 ): void {
   if (expectedTo === undefined || expectedTo === null) return;
   if (typeof expectedTo !== "string") {
@@ -97,7 +100,8 @@ export function assertExpectedRecipients(
       "gmail_reply: expected_to holds no email address. Name the address or addresses the reply should go to, or leave it out."
     );
   }
-  const actual = [...recipients.to, ...recipients.cc].map((m) => m.address);
+  const bcc = recipients.bcc ?? [];
+  const actual = [...recipients.to, ...recipients.cc, ...bcc].map((m) => m.address);
   const keys = (list: string[]) => new Set(list.map(addressKey));
   const expectedSet = keys(expected);
   const actualSet = keys(actual);
@@ -105,14 +109,119 @@ export function assertExpectedRecipients(
   const unreached = expected.filter((a) => !actualSet.has(addressKey(a)));
   if (unexpected.length === 0 && unreached.length === 0) return;
   const cc = recipients.cc.length > 0 ? `, Cc: ${recipients.cc.map((m) => m.address).join(", ")}` : "";
+  const bccText = bcc.length > 0 ? `, Bcc: ${bcc.map((m) => m.address).join(", ")}` : "";
   throw new Error(
     "gmail_reply: nothing was sent. This reply would go to " +
-      `To: ${recipients.to.map((m) => m.address).join(", ")}${cc}, ` +
+      `To: ${recipients.to.map((m) => m.address).join(", ")}${cc}${bccText}, ` +
       `which is not what expected_to names (${expected.join(", ")}).` +
       (unexpected.length > 0 ? ` Not expected: ${unexpected.join(", ")}.` : "") +
       (unreached.length > 0 ? ` Named but not addressed: ${unreached.join(", ")}.` : "") +
-      " The recipients come from the original message's Reply-To, From, To and Cc. If they are right, call again with expected_to listing all of them or without it; if they are not, send a new message to the people you mean."
+      (overridden
+        ? " The recipients are the to, cc, and bcc given, and for a To or Cc not given, the original message's Reply-To, From, To and Cc. If they are right, call again with expected_to listing all of them or without it; if they are not, send a new message to the people you mean."
+        : " The recipients come from the original message's Reply-To, From, To and Cc. If they are right, call again with expected_to listing all of them or without it; if they are not, send a new message to the people you mean.")
   );
+}
+
+/** The fields a reply's recipients can be given in. */
+export type RecipientField = "to" | "cc" | "bcc";
+
+/** The entries of an address list, split on the commas that separate them:
+ * not one inside a quoted name, an angle address, or a comment. */
+function addressEntries(list: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  let quoted = false;
+  let angle = 0;
+  let paren = 0;
+  for (let i = 0; i < list.length; i++) {
+    const ch = list[i];
+    if (quoted && ch === "\\" && i + 1 < list.length) {
+      current += ch + list[++i];
+      continue;
+    }
+    if (ch === '"' && angle === 0 && paren === 0) quoted = !quoted;
+    else if (!quoted && ch === "<") angle++;
+    else if (!quoted && ch === ">" && angle > 0) angle--;
+    else if (!quoted && ch === "(") paren++;
+    else if (!quoted && ch === ")" && paren > 0) paren--;
+    if (ch === "," && !quoted && angle === 0 && paren === 0) {
+      out.push(current);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  out.push(current);
+  return out.map((s) => s.trim()).filter(Boolean);
+}
+
+/** Recipients a caller gave in `to`, `cc`, or `bcc` of a reply, read with the
+ * same parser the original's headers are read with. Undefined when the field
+ * was left out; an empty list for an empty string. Every entry has to read as
+ * one address, or the call is refused naming the field: an entry dropped in
+ * silence would send the reply to fewer people than the caller wrote, and the
+ * addresses checked against expected_to are exactly the addresses sent. */
+export function givenRecipients(tool: string, field: RecipientField, value: unknown): Mailbox[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") {
+    throw new Error(`${tool}: ${field} must be a string of email addresses, comma separated.`);
+  }
+  const parsed = parseAddressList(value);
+  if (parsed.length !== addressEntries(value).length) {
+    throw new Error(
+      `${tool}: ${field} holds an entry that does not read as one email address. Write each recipient as an address or as Name <address>, comma separated. Nothing was sent.`
+    );
+  }
+  return parsed;
+}
+
+/** Mailboxes as a header value, keeping each display name a caller gave.
+ * A name holding a character that has a meaning in an address list is
+ * quoted, so the header reads back as the same mailboxes. */
+export function mailboxLine(mailboxes: Mailbox[]): string {
+  return mailboxes
+    .map((m) => {
+      if (!m.name) return m.address;
+      const name = /[",;:<>@()\\[\].]/.test(m.name) ? `"${m.name.replace(/(["\\])/g, "\\$1")}"` : m.name;
+      return `${name} <${m.address}>`;
+    })
+    .join(", ");
+}
+
+/** Who a reply goes to once the caller's own recipients are applied.
+ *
+ * `to` and `cc`, when given, replace what replyRecipients would work out from
+ * the original; `bcc` is added, since an original never supplies one. A field
+ * not given is worked out exactly as before. With no field given this is
+ * replyRecipients, unchanged. `overridden` names the fields given in place of
+ * worked-out ones; `redirected` is replyRedirected, asked only when the To was
+ * worked out, since a To the caller wrote was not redirected by anyone. */
+export function replyAddressing(
+  original: Pick<OriginalMessage, "from" | "replyTo" | "to" | "cc" | "selfSent">,
+  opts: { replyAll?: boolean; ownAddresses?: string[]; to?: Mailbox[]; cc?: Mailbox[]; bcc?: Mailbox[] }
+): { to: Mailbox[]; cc: Mailbox[]; bcc: Mailbox[]; overridden: Array<"to" | "cc">; redirected: boolean } {
+  const overridden: Array<"to" | "cc"> = [];
+  if (opts.to) overridden.push("to");
+  if (opts.cc) overridden.push("cc");
+  let to: Mailbox[];
+  let cc: Mailbox[];
+  if (!opts.to) {
+    const computed = replyRecipients(original, { replyAll: opts.replyAll, ownAddresses: opts.ownAddresses });
+    to = computed.to;
+    cc = opts.cc ?? computed.cc;
+  } else {
+    to = opts.to;
+    // Reply all with a given To: the original's Cc, less the account's own
+    // addresses and anyone already in To, as replyRecipients does.
+    cc =
+      opts.cc ??
+      (opts.replyAll
+        ? distinctMailboxes(parseAddressList(original.cc), [...(opts.ownAddresses ?? []), ...to.map((m) => m.address)])
+        : []);
+  }
+  const bcc = opts.bcc ?? [];
+  const redirected = !opts.to && replyRedirected(original, [...to, ...cc]);
+  return { to, cc, bcc, overridden, redirected };
 }
 
 /** Who a reply goes to, the way Gmail's own Reply and Reply all decide it.
@@ -322,7 +431,7 @@ export function forwardSubject(subject: string): string {
 /** `References` accumulates the thread; `In-Reply-To` is the immediate parent.
  * Both are dropped when the original carried no `Message-ID`, which is legal
  * and must not produce an empty header. */
-export function threadHeaders(o: OriginalMessage): string[] {
+export function threadHeaders(o: Pick<OriginalMessage, "messageId" | "references">): string[] {
   const id = singleLine(o.messageId);
   if (!id) return [];
   const prior = o.references ? singleLine(o.references) : "";

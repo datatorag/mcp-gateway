@@ -47,6 +47,12 @@ const DESCRIBED = [
   "gmail_search",
   "gmail_list",
   "gmail_read",
+  // Gmail parity, sending and drafts: cc, bcc, overrides, thread_id, reply drafts, and merge.
+  "gmail_send",
+  "gmail_reply",
+  "gmail_forward",
+  "gmail_create_draft",
+  "gmail_update_draft",
 ];
 
 /** Words that address the reader's behaviour instead of the tool's. */

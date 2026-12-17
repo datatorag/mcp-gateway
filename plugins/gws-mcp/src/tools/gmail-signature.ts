@@ -14,7 +14,10 @@ export type SignatureState =
   | "suppressed"
   | "already_present"
   | "unavailable"
-  | "skipped_unsupported_draft";
+  | "skipped_unsupported_draft"
+  /** gmail_update_draft with merge and no body: the stored body was kept as
+   * it was, with whatever signature it held, and no lookup was made. */
+  | "unchanged";
 
 /** Gmail's own marker on a signature block, as both a class and a data
  * attribute. Web writes both, older messages and the phone app write one or

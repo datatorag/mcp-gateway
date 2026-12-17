@@ -288,7 +288,27 @@ gateway deploy carries it. What goes with it:
   `mapLimited` (`src/tools/map-limited.ts`), ten at a time, never an
   unbounded `Promise.all`. HTML turned into text keeping link targets is
   `stripHtmlKeepingLinks` in `response.ts`, beside `stripHtml`, which is not
-  changed by it.
+  changed by it. The send and draft tools are pinned the same way, by the
+  REQUEST: `gmail-send-old-shapes.test.ts` replays each old call and compares
+  every Google request, raw MIME decoded (the boundary normalised), and the
+  answer with `gmail-send-old-shapes.fixtures.json`, captured from main
+  before the change; never regenerate it from a later commit. An answer key
+  an old call gains is declared there by name (`ADDED`). A field a schema
+  stops requiring because it became conditional (`to` and `subject` on a
+  reply draft or a merge) is required by the handler in the plugin's own
+  words (`requireFields` in `gmail.ts`). An empty `page_token` is no page
+  token.
+- **A reply and a reply draft are one builder** (Gmail parity, sending).
+  `gmail-reply.ts` owns who a reply goes to: `replyRecipients` works it out
+  from the original, and `replyAddressing` applies a caller's `to` and `cc`
+  (replacing) and `bcc` (adding); given recipients go through
+  `givenRecipients`, which refuses an entry that does not read as one
+  address, so what `expected_to` checks is what is sent. `gmail.ts`'s
+  `addressReply`, `replyEnvelope`, and `replyBodiesFor` are shared by
+  `gmail_reply` and `gmail_create_draft` with `reply_to_message_id`.
+  `gmail_send`'s `thread_id` goes through `threadJoin`, which reads the
+  thread's newest message; `gmail_update_draft`'s `merge` is `mergeDraft`,
+  which carries stored files through the forward's original-parts path.
 - **A cut is said, and size advice is followable** (GWS step 1).
   `drive_search` asks for `nextPageToken` and answers `truncated` (and
   `more_results` with a sentence when Drive had more). A response over
@@ -444,7 +464,14 @@ gateway deploy carries it. What goes with it:
   reaction or reply only a message the run posted there (known by the ts its
   post answered with); a DM goes only to the `slack` role's own address;
   every message carries the label and no "@" or `<@`, `<!`, `<#`. A new
-  `slack_` write tool is refused until it has a rule.
+  `slack_` write tool is refused until it has a rule. Gmail (Gmail parity):
+  every argument of a mail tool is on `GMAIL_ARGUMENTS` in the guard, held
+  equal to the plugin's schema by a test, and an argument with no rule is
+  refused, so a new recipient field on a Gmail tool needs its rule in the
+  same change. A reply's `to`, `cc`, and `bcc`, a forward's recipients, a
+  send's `thread_id` (only a thread whose every message carries the run's
+  stamp), a reply draft (checked as a reply), and a merge (checked on the
+  stored draft with the call's fields over it) each have one.
 
 ## Gotchas
 

@@ -84,6 +84,12 @@ import { gm11GmailNotFound } from "./gm11-gmail-not-found";
 import { gm12RawCallNamesTool } from "./gm12-raw-call-names-tool";
 import { gm13GmailSearchPaging } from "./gm13-gmail-search-paging";
 import { gm15GmailReadFormats } from "./gm15-gmail-read-formats";
+import { gm16GmailReplyOverrides } from "./gm16-gmail-reply-overrides";
+import { gm17GmailForwardSeveral } from "./gm17-gmail-forward-several";
+import { gm18GmailSendIntoThread } from "./gm18-gmail-send-into-thread";
+import { gm19GmailReplyDraft } from "./gm19-gmail-reply-draft";
+import { gm20GmailMergeDraft } from "./gm20-gmail-merge-draft";
+import { gm23GmailBcc } from "./gm23-gmail-bcc";
 import { nf1DriveNotFound } from "./nf1-drive-not-found";
 import { nf2DocsNotFound } from "./nf2-docs-not-found";
 import { nf3SheetsNotFound } from "./nf3-sheets-not-found";
@@ -312,6 +318,12 @@ export const CASES: TestCase[] = [
   gm12RawCallNamesTool,
   gm13GmailSearchPaging,
   gm15GmailReadFormats,
+  gm16GmailReplyOverrides,
+  gm17GmailForwardSeveral,
+  gm18GmailSendIntoThread,
+  gm19GmailReplyDraft,
+  gm20GmailMergeDraft,
+  gm23GmailBcc,
   nf1DriveNotFound,
   nf2DocsNotFound,
   nf3SheetsNotFound,
