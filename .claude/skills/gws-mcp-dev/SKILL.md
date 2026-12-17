@@ -190,7 +190,10 @@ gateway deploy carries it. What goes with it:
    table does not resync itself (SCRUM-138). Generate the file, never write
    it by hand: `pnpm registry:diff <slug> --from <running gateway sha> --to
    <new gateway sha>` writes `forward.sql` and `rollback.sql` from the two
-   commits' tool files in CI. Every statement is guarded by the md5 of the
+   commits' tool files in CI. `--only <tool>[,<tool>]` limits both files
+   to the named changed rows (UPDATEs only; a name that is not a changed
+   row is refused by name), for switching one tool's row back to an
+   earlier build. Every statement is guarded by the md5 of the
    row as the running commit served it, both files are headed NOT RUN, and
    the command opens no database connection. The pair is committed under
    `registry/` and run on production by the `registry` workflow, approved
