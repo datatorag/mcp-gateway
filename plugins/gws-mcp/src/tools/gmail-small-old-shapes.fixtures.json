@@ -1,5 +1,5 @@
 {
-  "_note": "Captured by running main's code at 5f2fc20b on the fixtures in gmail-small-old-shapes.test.ts, before draft content, thread spam, and label colours. Each entry is the answer text, whether it was an error, and every Google request the call made. Never regenerate this from a later commit: it is the old behavior the old calls must keep.",
+  "_note": "Captured by running main's code on the fixtures in gmail-small-old-shapes.test.ts: every entry at 5f2fc20b except mark_spam_null_id and unmark_spam_null_id, at 2c63e424, whose Gmail code is the same, before draft content, thread spam, and label colours. Each entry is the answer text, whether it was an error, and every Google request the call made. Never regenerate this from a later commit: it is the old behavior the old calls must keep.",
   "list_drafts_default": {
     "isError": false,
     "text": "{\n  \"count\": 2,\n  \"drafts\": [\n    {\n      \"draft_id\": \"r-7295494201659373405\",\n      \"message_id\": \"1a2811d84885d012\",\n      \"thread_id\": \"1a2811d84885d012\"\n    },\n    {\n      \"draft_id\": \"r-1188020321458831020\",\n      \"message_id\": \"1a27f5a0c3e1b9d4\",\n      \"thread_id\": \"1a27f1e2b0c4a8f7\"\n    }\n  ]\n}",
@@ -223,6 +223,16 @@
   "update_label_nothing": {
     "isError": true,
     "text": "Error: Provide at least one of name, label_list_visibility or message_list_visibility",
+    "calls": []
+  },
+  "mark_spam_null_id": {
+    "isError": true,
+    "text": "Error: gmail_mark_spam: missing required parameter \"message_id\".",
+    "calls": []
+  },
+  "unmark_spam_null_id": {
+    "isError": true,
+    "text": "Error: gmail_unmark_spam: missing required parameter \"message_id\".",
     "calls": []
   }
 }

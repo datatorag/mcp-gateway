@@ -73,6 +73,10 @@ export const OLD_CALLS: Array<[string, string, Record<string, unknown>, () => Pl
   ["mark_spam", "gmail_mark_spam", { message_id: "1a243edcd30ad6e5" }, () => [MODIFIED_SPAM]],
   ["unmark_spam", "gmail_unmark_spam", { message_id: "1a243edcd30ad6e5" }, () => [MODIFIED_INBOX]],
   ["mark_spam_bad_id", "gmail_mark_spam", { message_id: "not an id" }, () => []],
+  // message_id sent as null, straight to the plugin. The gateway let this
+  // through on main (the key is present), so the plugin's words were the answer.
+  ["mark_spam_null_id", "gmail_mark_spam", { message_id: null }, () => []],
+  ["unmark_spam_null_id", "gmail_unmark_spam", { message_id: null }, () => []],
   ["create_label", "gmail_create_label", { name: "Clients/Acme" }, () => [CREATED]],
   [
     "create_label_exists",
@@ -137,6 +141,23 @@ describe("a spam call with no message_id, made the old way, is refused in the ga
       expect(now.isError).toBe(true);
       expect(now.text).toBe(pinned.text);
       expect(now.calls).toHaveLength(0);
+    });
+  }
+});
+
+/* view: "ids" is the default made explicit. A call naming it makes exactly
+ * the requests, and gives exactly the answer, main gives the same call with
+ * no view, held against main's own capture of that call. */
+describe("gmail_list_drafts with view ids answers as main answers the call with no view", () => {
+  const pinned = () => JSON.parse(readFileSync(fixtures, "utf8")) as Record<string, Recorded>;
+  for (const key of ["list_drafts_default", "list_drafts_none", "list_drafts_paged"]) {
+    it(key, async () => {
+      const [, tool, args, plan] = OLD_CALLS.find(([k]) => k === key)!;
+      const was = pinned()[key];
+      const now = await call(tool, { ...args, view: "ids" }, plan());
+      expect(now.isError).toBe(was.isError);
+      expect(now.text).toBe(was.text);
+      expect(now.calls).toEqual(was.calls);
     });
   }
 });
