@@ -385,6 +385,48 @@ describe("gmail_send with thread_id: the message it threads on", () => {
     });
   });
 
+  describe("a message its sender addressed to themselves", () => {
+    // The sender's thread with the reader, in thread order. The reader then
+    // wrote to themselves and forwarded the conversation, and the newest
+    // reply was the reader's to themselves with the sender in Bcc, which the
+    // sender's copy does not show. A message sent to oneself is held twice in
+    // that mailbox, the sent copy and the delivered one, and Gmail can group
+    // the two in different conversations.
+    const READER = "Reader <reader@example.test>";
+    const PROD_SHAPE = thread([
+      { id: "p1", at: "1000", subject: "Plans", messageId: "<p1@example.test>", from: ME, to: READER },
+      { id: "p2", at: "2000", subject: "Re: Plans", messageId: "<p2@example.test>", references: "<p1@example.test>", from: READER, to: ME },
+      { id: "p3", at: "3000", subject: "Re: Plans", messageId: "<p3@example.test>", references: "<p1@example.test> <p2@example.test>", from: READER, to: READER, cc: ME },
+      { id: "p4", at: "4000", subject: "Fwd: Plans", messageId: "<p4@example.test>", references: "<p1@example.test> <p2@example.test> <p3@example.test>", from: READER, to: ME, cc: READER },
+      { id: "p5", at: "5000", subject: "Fwd: Plans", messageId: "<p5@example.test>", references: "<p4@example.test>", from: READER, to: READER },
+      { id: "p6", at: "6000", subject: "Re: Plans", messageId: "<p6@example.test>", references: "<p4@example.test> <p5@example.test>", from: READER, to: "reader@EXAMPLE.test" },
+    ]);
+
+    it("is passed over like a forward: the reply between two different people is the one threaded on", async () => {
+      const { result, send, mime } = await sendIntoThread(PROD_SHAPE, { to: "reader@example.test", subject: "Re: Plans" });
+      expect((send.jsonBody as { threadId?: string }).threadId).toBe("t7");
+      expect(headerOf(mime, "In-Reply-To")).toBe("In-Reply-To: <p2@example.test>");
+      expect(headerOf(mime, "References")).toBe("References: <p1@example.test> <p2@example.test>");
+      expect(result).toMatchObject({ thread_id: "t7", threaded_for_recipients: true });
+      expect(result.threading_note).toBeUndefined();
+    });
+
+    it("a thread where every message that is not a forward was addressed by its sender to themselves: false, with no In-Reply-To, and the note says why", async () => {
+      const selfOnly = thread([
+        { id: "q1", at: "1000", subject: "Plans", messageId: "<q1@example.test>", from: READER, to: READER, cc: ME },
+        { id: "q2", at: "2000", subject: "Fwd: Plans", messageId: "<q2@example.test>", references: "<q1@example.test>", from: READER, to: ME },
+        { id: "q3", at: "3000", subject: "Re: Plans", messageId: "<q3@example.test>", references: "<q1@example.test>", from: READER, cc: "READER@example.test" },
+      ]);
+      const { result, send, mime } = await sendIntoThread(selfOnly, { to: "reader@example.test", subject: "Re: Plans" });
+      expect((send.jsonBody as { threadId?: string }).threadId).toBe("t7");
+      expect(headerOf(mime, "In-Reply-To")).toBeUndefined();
+      expect(headerOf(mime, "References")).toBeUndefined();
+      expect(result).toMatchObject({ thread_id: "t7", threaded_for_recipients: false });
+      expect(result.threading_note).toMatch(/to themselves/);
+      expect(result.threading_note).toMatch(/twice/);
+    });
+  });
+
   it("the chosen message has no Message-ID: false, and the note says so", async () => {
     const { result } = await sendIntoThread(thread([{ ...ANSWER, messageId: undefined }, FORWARD]), { to: "reader@example.test", subject: "Re: Plans" });
     expect(result).toMatchObject({ threaded_for_recipients: false });
