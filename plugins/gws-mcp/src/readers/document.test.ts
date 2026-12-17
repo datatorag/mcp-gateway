@@ -645,8 +645,9 @@ describe("a read that fit the old cap returns every paragraph in its first answe
     const out = body(await call("docs_get", { document_id: "d" }));
     // Every paragraph, as the old read returned it.
     expect(out.text).toBe(first + restText);
-    const cov = out.coverage as { next?: Record<string, unknown>; paragraphs_only_from?: number };
+    const cov = out.coverage as { next?: Record<string, unknown>; paragraphs_only_from?: number; truncated?: boolean };
     expect(cov.paragraphs_only_from).toBe(1);
+    expect(cov.truncated).toBe(false);
     expect(cov.next).toEqual({ tab: "t.0", start_index: 1, end_index: 1 + first.length });
     const again = body(await call("docs_get", { document_id: "d", ...cov.next }));
     expect(again.text).toBe(`Linked words (${url}) here\n`);
@@ -688,7 +689,10 @@ describe("a read that fit the old cap returns every paragraph in its first answe
     expect(withoutRows).toBe(paras.join(""));
     expect(text).toContain("| row 0 ");
     const cov = out.coverage as { complete: boolean; truncated: boolean; next?: { start_index: number }; paragraphs_only_from?: number; skipped: Record<string, number> };
-    expect(cov).toMatchObject({ complete: false, truncated: true });
+    // Every paragraph the old read returned is here, so the answer is not
+    // truncated, as main said; complete, paragraphs_only_from, and next
+    // carry what was left out.
+    expect(cov).toMatchObject({ complete: false, truncated: false });
     expect(cov.skipped.tables).toBe(1);
     expect(cov.next?.start_index).toBeGreaterThan(rows[0].startIndex);
     expect(cov.paragraphs_only_from).toBe(cov.next?.start_index);
@@ -696,6 +700,98 @@ describe("a read that fit the old cap returns every paragraph in its first answe
     const rest = body(await call("docs_get", { document_id: "d", ...cov.next }));
     const stoppedRow = rows.findIndex((r) => r.startIndex === cov.next?.start_index);
     expect(String(rest.text).startsWith(`| row ${stoppedRow} `)).toBe(true);
+  });
+});
+
+/* ---------- the cap is held against the answer as it is really sent ---------- */
+
+describe("a ranged read that stops at the cap stays under it with the slice fields it really carries", () => {
+  it("text that fills the cap for the unclipped slice still fits once nextStartIndex and clipped true are added", async () => {
+    // A doc over the old cap: paragraphs, then one more than fits. The
+    // paragraphs fill the answer to exactly 900,000 characters as measured
+    // with the slice an unclipped read carries; the stop adds nextStartIndex.
+    const doc = { documentId: "d", title: "t" };
+    const tail = `tail `.padEnd(49_999, "z") + "\n";
+    // totalEndIndex has six digits for a body this size, so its length in
+    // the envelope is fixed before the sizes are chosen.
+    const envelopeFor = (total: number) =>
+      JSON.stringify({ documentId: "d", title: "t", text: "", totalEndIndex: total, clipped: false }).length;
+    let room = MAX - envelopeFor(999_999);
+    const content: unknown[] = [];
+    const texts: string[] = [];
+    let at = 1;
+    for (let n = 0; room > 0; n++) {
+      const size = Math.min(10_001, room) - 1;
+      const t = `m${n} `.padEnd(size - 1, "m") + "\n";
+      content.push(para(at, t));
+      texts.push(t);
+      at += t.length;
+      room -= jsonLength(t) - 2;
+    }
+    content.push(para(at, tail));
+    texts.push(tail);
+    const total = at + tail.length;
+    expect(String(total).length).toBe(6);
+    docs({ ...doc, body: { content } }, oneTab({ content }));
+
+    const res = await call("docs_get", { document_id: "d", start_index: 1 });
+    expect(res.content).toHaveLength(1);
+    const out = body(res);
+    const { coverage: _block, ...answer } = out;
+    expect(JSON.stringify(answer).length).toBeLessThanOrEqual(MAX);
+    expect(out).toMatchObject({ clipped: true });
+    const cov = out.coverage as { truncated: boolean; next?: Record<string, unknown> };
+    expect(cov.truncated).toBe(true);
+    const rest = body(await call("docs_get", { document_id: "d", ...cov.next }));
+    expect(String(out.text) + String(rest.text)).toBe(texts.join(""));
+  });
+});
+
+/* ---------- next never repeats the call it answers ---------- */
+
+describe("a paragraph whose full form is over the cap on its own", () => {
+  it("following next ends, never repeats arguments, and names the paragraph in full_form_too_large", async () => {
+    const doc = { documentId: "d", title: "t" };
+    const url = `https://example.com/${"u".repeat(950_000)}`;
+    const p1 = "Opening paragraph\n";
+    const p2words = "a link too long";
+    const p3 = "Closing paragraph\n";
+    const p2Start = 1 + p1.length;
+    const p3Start = p2Start + p2words.length + 1;
+    const content = [
+      para(1, p1),
+      para(p2Start, { textRun: { content: p2words, textStyle: { link: { url } } }, len: p2words.length }, "\n"),
+      para(p3Start, p3),
+    ];
+    docs({ ...doc, body: { content } }, oneTab({ content }));
+
+    const seen = new Set<string>();
+    let args: Record<string, unknown> = {};
+    const answers: Array<Record<string, unknown>> = [];
+    for (let step = 0; step < 6; step++) {
+      const key = JSON.stringify(args);
+      expect(seen.has(key), `repeated arguments ${key}`).toBe(false);
+      seen.add(key);
+      const out = body(await call("docs_get", { document_id: "d", ...args }));
+      answers.push(out);
+      const next = (out.coverage as { next?: Record<string, unknown> }).next;
+      if (!next) break;
+      expect(next).not.toEqual({ tab: "t.0", ...args });
+      args = next;
+    }
+    const last = answers[answers.length - 1];
+    expect((last.coverage as { next?: unknown }).next).toBeUndefined();
+    // The call that met the paragraph returned it in its old form, said
+    // why, and moved on.
+    const met = answers.find((a) => (a.coverage as { full_form_too_large?: unknown }).full_form_too_large);
+    expect(met).toBeDefined();
+    expect((met!.coverage as Record<string, unknown>).full_form_too_large).toEqual({ start_index: p2Start, end_index: p3Start });
+    expect(String(met!.text).startsWith(`${p2words}\n`)).toBe(true);
+    expect(met!.coverage).toMatchObject({ complete: false });
+    expect(((met!.coverage as { skipped: Record<string, number> }).skipped).links).toBe(1);
+    // Every paragraph's text reached the caller.
+    const all = answers.map((a) => String(a.text)).join("");
+    for (const t of [p1, p2words, p3]) expect(all).toContain(t);
   });
 });
 

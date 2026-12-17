@@ -20,7 +20,8 @@ export const docsTools: ToolDef[] = [
       '"index" returns the top tab\'s paragraphs as runs with startIndex and endIndex, the positions docs_batch_update takes. ' +
       '"full" returns the API\'s whole response for the top tab, styles included. Index and full modes carry no coverage block and take no tab. ' +
       'start_index and end_index read part of a tab, in the character positions mode "index" reports; ' +
-      "a ranged answer also reports totalEndIndex, clipped, and nextStartIndex when more content follows.",
+      "a ranged answer also reports totalEndIndex, clipped, and nextStartIndex when more content follows; when coverage.next is absent from a ranged answer, nextStartIndex is the start_index of the part that follows. " +
+      "A part whose fuller text is over the size limit by itself is returned as its plain text and named in coverage.full_form_too_large by start_index and end_index.",
     inputSchema: {
       type: "object",
       properties: {

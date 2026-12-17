@@ -80,7 +80,15 @@ A document whose paragraphs fit under the size limit returns every paragraph
 in its first answer, as it always has. If the tables and link addresses
 do not all fit beside them, the answer carries the paragraphs in full, as much
 of the rest as fits, `coverage.paragraphs_only_from` (where only paragraph text
-follows), and `coverage.next` to read the rest from there.
+follows), and `coverage.next` to read the rest from there. Such an answer has
+`coverage.truncated: false`, since nothing the read returned before is missing;
+`truncated` is true only when an answer stops short of paragraph text. A part
+whose fuller text is over the size limit by itself (a link with an enormous
+address, say) comes back as its plain text, named in
+`coverage.full_form_too_large`, and `coverage.next` moves past it.
+
+On a ranged read with no `coverage.next`, `nextStartIndex` is where the
+following part starts.
 
 A read of part of a tab (`start_index`, `end_index`) counts what it left out
 inside the range in `coverage.skipped`, and what lies outside the range in

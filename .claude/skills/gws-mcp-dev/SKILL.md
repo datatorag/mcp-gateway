@@ -324,7 +324,11 @@ gateway deploy carries it. What goes with it:
   least what it returned. The cap is measured against the answer's real
   envelope (the caller passes its answer `shape`), and when the fuller text
   does not fit but the old paragraph text does, every paragraph still comes
-  in the first answer (`paragraphs_only_from`, then `next`). A table row
+  in the first answer (`paragraphs_only_from`, then `next`), with
+  `truncated` false: it is true only when an answer stops short of old
+  paragraph text. `next` never equals the call's own arguments; a unit
+  whose fuller text is over the cap alone comes back plain, named in
+  `full_form_too_large`, and `next` moves past it. A table row
   belongs to the page where it starts and a link target to the page holding
   the link's end, so pages never repeat. On a ranged read `skipped` counts
   only inside the range, as before; outside goes in `range.outside`. Index

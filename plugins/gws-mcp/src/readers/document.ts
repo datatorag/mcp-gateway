@@ -511,6 +511,12 @@ interface TabRead {
    * next call reads that one unit, so it is never asked for the same thing
    * twice. */
   plainUnitEnd?: number;
+  /** A unit whose fuller text is over the budget on its own, returned in its
+   * old form: no call can return it whole, so the read moves past it. */
+  fullFormTooLarge?: { start_index: number; end_index: number };
+  /** Whether the answer stops short of paragraph text the old read returned:
+   * the one case reported as `truncated`. */
+  shortOfOld: boolean;
   skipped: SkippedCounts;
 }
 
@@ -547,9 +553,12 @@ function takeTab(walk: TabWalk, budget: Budget, keepParagraphs = false): TabRead
   const sectionsText = walk.reachesEnd ? walk.sections.text : "";
 
   const richTotal = walk.units.reduce((n, u) => n + budget.cost(u.text), 0) + (sectionsText ? budget.cost(sectionsText) : 0);
+  const startLeft = budget.left;
   let reserved = 0;
   let protect = false;
-  if (keepParagraphs && richTotal > budget.left) {
+  let fullFormTooLarge: TabRead["fullFormTooLarge"];
+  let shortOfOld = false;
+  if (keepParagraphs && richTotal > budget.left && walk.units.some((u) => u.plain !== undefined)) {
     const plainTotal = walk.units.reduce((n, u) => n + (u.plain === undefined ? 0 : budget.cost(u.plain)), 0);
     if (plainTotal <= budget.left) {
       protect = true;
@@ -567,7 +576,7 @@ function takeTab(walk: TabWalk, budget: Budget, keepParagraphs = false): TabRead
     return true;
   };
 
-  for (const unit of walk.units) {
+  for (const [i, unit] of walk.units.entries()) {
     if (protect && unit.plain !== undefined) reserved -= budget.cost(unit.plain);
     if (plainFrom !== undefined) {
       if (unit.plain !== undefined) {
@@ -583,11 +592,21 @@ function takeTab(walk: TabWalk, budget: Budget, keepParagraphs = false): TabRead
       continue;
     }
     stoppedAt = unit.start;
-    if (!protect) break;
+    if (!protect) {
+      shortOfOld = walk.units.slice(i).some((u) => u.plain !== undefined);
+      break;
+    }
     plainFrom = unit.start;
     if (text === "") {
-      const i = walk.units.indexOf(unit);
-      plainUnitEnd = walk.units[i + 1]?.start ?? walk.totalEndIndex;
+      const after = walk.units[i + 1]?.start ?? walk.totalEndIndex;
+      if (budget.cost(unit.text) > startLeft) {
+        // No answer can carry this unit's fuller text: name it and move on,
+        // so next never asks for the same thing again.
+        fullFormTooLarge = { start_index: unit.start, end_index: after };
+        stoppedAt = walk.units[i + 1]?.start ?? (sectionsText ? walk.totalEndIndex : undefined);
+      } else {
+        plainUnitEnd = after;
+      }
     }
     if (unit.plain !== undefined) {
       text += unit.plain;
@@ -603,7 +622,15 @@ function takeTab(walk: TabWalk, budget: Budget, keepParagraphs = false): TabRead
       stoppedAt = walk.totalEndIndex;
     }
   }
-  return { text, stoppedAt, plainFrom, plainUnitEnd, skipped: skippedOf(walk, linksReturned, rowsReturned, sectionsReturned) };
+  return {
+    text,
+    stoppedAt,
+    plainFrom,
+    plainUnitEnd,
+    fullFormTooLarge,
+    shortOfOld,
+    skipped: skippedOf(walk, linksReturned, rowsReturned, sectionsReturned),
+  };
 }
 
 const addSkipped = (a: SkippedCounts, b: SkippedCounts): SkippedCounts =>
@@ -689,10 +716,19 @@ function readOneTab(tab: TabContent, args: DocumentReadArgs, tabId: string | und
     ...(ranged ? { slice: sliceAt(to) } : {}),
     ...(inlineObjects !== undefined ? { inlineObjects } : {}),
   });
-  // The envelope of the answer that returns everything asked for: the one
-  // the old read answered when it fit.
-  const envelope = JSON.stringify(args.shape("", parts(fullTo))).length - 2;
-  const read = takeTab(walk, capBudget(envelope), true);
+  // The envelope is everything in the answer but the text's own characters
+  // (its two quotes included), measured from the answer the read will send.
+  // First with the slice of an answer that returns everything asked for, the
+  // one the old read sent when it fit. When the read stops short of the
+  // range's end, the slice it sends carries nextStartIndex and clipped true,
+  // so it is measured again with that slice at its longest and read again.
+  const envelopeOf = (p: AnswerParts) => JSON.stringify(args.shape("", p)).length;
+  const sliceEnd = (r: TabRead) => (r.plainFrom !== undefined ? fullTo : (r.stoppedAt ?? fullTo));
+  let read = takeTab(walk, capBudget(envelopeOf(parts(fullTo))), true);
+  if (ranged && sliceEnd(read) < walk.totalEndIndex && fullTo === walk.totalEndIndex) {
+    const longest: AnswerParts = { ...parts(fullTo), slice: { totalEndIndex: walk.totalEndIndex, clipped: true, nextStartIndex: walk.totalEndIndex } };
+    read = takeTab(walk, capBudget(envelopeOf(longest)), true);
+  }
 
   const coverage: CoverageParts = { skipped: read.skipped };
   if (ranged) {
@@ -700,19 +736,26 @@ function readOneTab(tab: TabContent, args: DocumentReadArgs, tabId: string | und
     coverage.range = { start_index: startAt, end_index: fullTo, total_end_index: walk.totalEndIndex, outside: walk.outside };
     coverage.rangePartial = startAt > walk.bodyStart || fullTo < walk.totalEndIndex;
   }
+  // truncated means the answer stops short of what the old read returned;
+  // when every old paragraph is here, complete, paragraphs_only_from, and
+  // next say what is left.
+  if (read.shortOfOld) coverage.cut = true;
+  if (read.fullFormTooLarge) coverage.full_form_too_large = read.fullFormTooLarge;
   if (read.stoppedAt !== undefined) {
-    coverage.cut = true;
     const endAt = read.plainUnitEnd !== undefined ? Math.min(read.plainUnitEnd, args.end ?? Infinity) : args.end;
-    coverage.next = {
+    const next = {
       ...(tabId ? { tab: tabId } : {}),
       start_index: read.stoppedAt,
       ...(endAt !== undefined ? { end_index: endAt } : {}),
     };
+    // A next equal to the call being answered would be followed forever.
+    const same = next.start_index === (args.start ?? walk.bodyStart) && (next as { end_index?: number }).end_index === args.end;
+    if (!same) coverage.next = next;
   }
   if (read.plainFrom !== undefined) coverage.paragraphs_only_from = read.plainFrom;
   // The slice fields describe the paragraphs returned: with paragraphs kept
   // past the stop, they reach as far as the old read did.
-  const to = read.plainFrom !== undefined ? fullTo : (read.stoppedAt ?? fullTo);
+  const to = sliceEnd(read);
   return { text: read.text, answer: parts(to), coverage };
 }
 
