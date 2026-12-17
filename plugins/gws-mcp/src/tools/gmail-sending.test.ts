@@ -303,10 +303,10 @@ describe("gmail_create_draft as a reply draft", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("without reply_to_message_id, to and subject are still required, in the plugin's old words", async () => {
+  it("without reply_to_message_id, to and subject are still required, in the gateway's old words", async () => {
     const { client } = fakeClient([]);
-    await expect(handleGmail(client, "gmail_create_draft", { subject: "S", body: "x" })).rejects.toThrow('gmail_create_draft: missing required parameter "to".');
-    await expect(handleGmail(client, "gmail_create_draft", { body: "x" })).rejects.toThrow('gmail_create_draft: missing required parameters "to", "subject".');
+    await expect(handleGmail(client, "gmail_create_draft", { subject: "S", body: "x" })).rejects.toThrow('gmail_create_draft: missing required argument: to. Required: to, subject. Nothing was sent.');
+    await expect(handleGmail(client, "gmail_create_draft", { body: "x" })).rejects.toThrow('gmail_create_draft: missing required arguments: to, subject. Required: to, subject. Nothing was sent.');
   });
 });
 
@@ -423,10 +423,10 @@ describe("gmail_update_draft with merge", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("without merge, to and subject are still required, in the plugin's old words", async () => {
+  it("without merge, to and subject are still required, in the gateway's old words", async () => {
     const { client } = fakeClient([]);
     await expect(handleGmail(client, "gmail_update_draft", { draft_id: "r-1", body: "x" })).rejects.toThrow(
-      'gmail_update_draft: missing required parameters "to", "subject".'
+      'gmail_update_draft: missing required arguments: to, subject. Required: draft_id, to, subject. Nothing was sent.'
     );
   });
 });

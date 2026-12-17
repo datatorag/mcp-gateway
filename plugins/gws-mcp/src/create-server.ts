@@ -11,6 +11,7 @@ import { officeFileRefusal } from "./tools/office-files.js";
 import { notFoundAnswer } from "./tools/not-found.js";
 import { withAliased, withFields } from "./tools/response.js";
 import { withNamedToolLine } from "./tools/named-tool-hints.js";
+import { ArgumentRefusal } from "./tools/argument-refusal.js";
 import { ResponseTooLargeError } from "./google-api/errors.js";
 import { accountEcho, type CallContext } from "./call-context.js";
 
@@ -88,7 +89,14 @@ export function createMcpServer(client?: GwsClient, context: CallContext = {}): 
       const notFound = office ?? (await notFoundAnswer(client, err));
       const advice = err instanceof ResponseTooLargeError ? ` ${tooLargeAdvice(name)}` : "";
       return {
-        content: [{ type: "text" as const, text: notFound ?? `Error: ${errorMessage(err)}${advice}` }],
+        // An argument refusal is answered in its own words alone, so words
+        // written to match the gateway's refusal reach the caller unchanged.
+        content: [
+          {
+            type: "text" as const,
+            text: notFound ?? (err instanceof ArgumentRefusal ? err.message : `Error: ${errorMessage(err)}${advice}`),
+          },
+        ],
         isError: true,
         _meta: errorMetaField(errorMetaFor(err)),
       };

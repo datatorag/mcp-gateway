@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { GwsClient } from "../gws-client.js";
 import { deleteResponse, jsonResponse, stripHtml, stripHtmlKeepingLinks, truncate } from "./response.js";
 import { mapLimited } from "./map-limited.js";
+import { ArgumentRefusal, missingArgumentsText } from "./argument-refusal.js";
 import {
   appendToHtml,
   applySignature,
@@ -969,18 +970,15 @@ function assertHeadersSingleLine(args: Record<string, unknown>): void {
   }
 }
 
-/** The plugin's own words for a missing required argument (validate.ts), for
- * fields the schema stopped requiring when they became conditional: `to` and
- * `subject` on gmail_create_draft without reply_to_message_id, and on
+/** Fields the schema stopped requiring when they became conditional: `to`
+ * and `subject` on gmail_create_draft without reply_to_message_id, and on
  * gmail_update_draft without merge. A call made the old way is refused in the
- * words it was refused in before. */
-function requireFields(tool: string, args: Record<string, unknown>, keys: string[]): void {
+ * words the gateway refused it in before, Required list and "Nothing was
+ * sent." included, since the gateway no longer refuses it. `required` is the
+ * tool's old required list, as the gateway read it from the old schema. */
+function requireFields(tool: string, args: Record<string, unknown>, keys: string[], required: string[]): void {
   const missing = keys.filter((k) => args[k] === undefined || args[k] === null);
-  if (missing.length > 0) {
-    throw new Error(
-      `${tool}: missing required ${missing.length === 1 ? "parameter" : "parameters"} ${missing.map((k) => `"${k}"`).join(", ")}.`
-    );
-  }
+  if (missing.length > 0) throw new ArgumentRefusal(missingArgumentsText(tool, missing, required));
 }
 
 /** A Gmail message or thread id: letters, digits, _ and -. */
@@ -2117,7 +2115,7 @@ export async function handleGmail(
       if (args.reply_all !== undefined && args.reply_all !== null) {
         throw new Error(`${toolName}: reply_all is taken only with reply_to_message_id, which names the message the draft replies to. Nothing was written.`);
       }
-      requireFields(toolName, args, ["to", "subject"]);
+      requireFields(toolName, args, ["to", "subject"], ["to", "subject"]);
       const entries = parseAttachments(args.attachments, supplied);
       if (entries.length > 0) return sendWithAttachments(client, toolName, args, entries);
       const signed = await applySignature(client, args, resolveBody(toolName, args));
@@ -2131,7 +2129,7 @@ export async function handleGmail(
     case "gmail_update_draft": {
       assertHeadersSingleLine(args);
       if (args.merge === true) return mergeDraft(client, args, supplied);
-      requireFields(toolName, args, ["to", "subject"]);
+      requireFields(toolName, args, ["to", "subject"], ["draft_id", "to", "subject"]);
       const entries = parseAttachments(args.attachments, supplied);
       const bodies = resolveBody(toolName, args);
       const threadOf = () =>

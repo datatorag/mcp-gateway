@@ -35,7 +35,8 @@ items follow.
   no signature is added. `attachments` replaces the files, and an empty list removes them.
 - **A field that became conditional keeps its old refusal.** Where `to` and `subject` stopped being
   required in a schema (a reply draft, a merge), a call made the old way without them is refused in
-  the plugin's own words for a missing argument.
+  the words the gateway refused it in before, its Required list and "Nothing was sent." included,
+  pinned against the old gateway's own output.
 - **Nothing new sends without the gate.** No tool was added. Each changed tool keeps its name, its
   annotation, and its classification as a write, and the dashboard agent's approval gate is by
   name, so every new parameter passes through the gate its tool already had.

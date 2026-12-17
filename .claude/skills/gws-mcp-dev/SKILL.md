@@ -296,8 +296,11 @@ gateway deploy carries it. What goes with it:
   before the change; never regenerate it from a later commit. An answer key
   an old call gains is declared there by name (`ADDED`). A field a schema
   stops requiring because it became conditional (`to` and `subject` on a
-  reply draft or a merge) is required by the handler in the plugin's own
-  words (`requireFields` in `gmail.ts`). An empty `page_token` is no page
+  reply draft or a merge) is required by the handler in the gateway's old
+  refusal words (`requireFields` in `gmail.ts`, `missingArgumentsText` and
+  `ArgumentRefusal` in `src/tools/argument-refusal.ts`, answered without the
+  `Error:` prefix), pinned against main's capture in
+  `gmail-draft-refusals.fixtures.json`. An empty `page_token` is no page
   token.
 - **A reply and a reply draft are one builder** (Gmail parity, sending).
   `gmail-reply.ts` owns who a reply goes to: `replyRecipients` works it out

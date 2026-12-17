@@ -23,5 +23,9 @@ options sends exactly what it sent before.
   you do not pass, files included. `cc: ""` clears a field. Without `merge`, an update still
   replaces the whole draft.
 
+One fix to the search and list paging from earlier today: an empty `page_token` on
+`gmail_search` or `gmail_list` now reads as no page token and answers the usual list. For a day it
+turned on the paged answer and sent Gmail an empty token.
+
 Every tool that sends or addresses mail still asks for approval in the dashboard agent exactly as
 before. Details are on the [Gmail docs page](/docs/gmail).
