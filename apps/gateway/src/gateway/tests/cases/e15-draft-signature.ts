@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson, resultText } from "../result-json";
+import { expectOk, resultJson, resultText } from "../result-json";
 import { countSignatureBlocks, deliveredFromSearch, partText, type MailPart, arrivalQuery } from "../mail-parts";
 
 /**
@@ -76,11 +76,11 @@ export const e15DraftSignature: TestCase = {
     if (afterCreate !== 1) throw new Error(`a new draft carries ${afterCreate} signature blocks, not one`);
 
     // 2. UPDATING IT MUST NOT ADD A SECOND.
-    await ctx.call(
+    expectOk("gmail_update_draft", await ctx.call(
       "gws-mcp__gmail_update_draft",
       { draft_id: signedDraft, to, subject, body: `Edited by the smoke suite. draft-${ctx.stamp}` },
       { as: "sender" }
-    );
+    ));
     const afterUpdate = countSignatureBlocks(await draftHtml(signedDraft));
     ctx.evidence(`after update: ${afterUpdate} signature block(s)`);
     if (afterUpdate !== 1) {
@@ -109,7 +109,7 @@ export const e15DraftSignature: TestCase = {
 
     /** Sends a draft and returns the delivered message's html. */
     const sendAndRead = async (draftId: string, label: string) => {
-      const sent = await ctx.call("gws-mcp__gmail_send_draft", { draft_id: draftId }, { as: "sender" });
+      const sent = expectOk("gmail_send_draft", await ctx.call("gws-mcp__gmail_send_draft", { draft_id: draftId }, { as: "sender" }));
       const id = await ctx.until(
         `the ${label} draft to arrive`,
         async () => {

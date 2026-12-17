@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson } from "../result-json";
+import { expectOk, resultJson } from "../result-json";
 
 type Guest = { email?: string; optional?: boolean; responseStatus?: string };
 type RawEvent = { id?: string; attendees?: Guest[] };
@@ -78,11 +78,11 @@ export const ca8CalendarAddAttendees: TestCase = {
       },
       { everyMs: 3_000, forMs: 60_000 }
     );
-    await ctx.call(
+    expectOk("calendar_respond_to_event", await ctx.call(
       "gws-mcp__calendar_respond_to_event",
       { event_id, response: "tentative", send_updates: "none" },
       { as: "reader" }
-    );
+    ));
     await ctx.until(
       "the organizer to see the reader's tentative answer",
       async () => (guest(await read("sender"), reader)?.responseStatus === "tentative" ? true : undefined),
@@ -96,31 +96,31 @@ export const ca8CalendarAddAttendees: TestCase = {
       if (entry.responseStatus !== "tentative") throw new Error(`after ${step}, the reader's answer is ${entry.responseStatus}, not tentative`);
     };
 
-    await ctx.call(
+    expectOk("calendar_update_event", await ctx.call(
       "gws-mcp__calendar_update_event",
       { event_id, add_optional_attendees: ctx.address("sender"), send_updates: "none" },
       { as: "sender" }
-    );
+    ));
     const added = await read("sender");
     if (!guest(added, sender)) throw new Error("add_optional_attendees did not put the sender on the guest list");
     readerIntact(added, "adding a guest");
     ctx.evidence("adding a guest kept the reader optional and tentative");
 
-    await ctx.call(
+    expectOk("calendar_update_event", await ctx.call(
       "gws-mcp__calendar_update_event",
       { event_id, remove_attendees: ctx.address("sender"), send_updates: "none" },
       { as: "sender" }
-    );
+    ));
     const removed = await read("sender");
     if (guest(removed, sender)) throw new Error("remove_attendees left the sender on the guest list");
     readerIntact(removed, "removing a guest");
     ctx.evidence("removing a guest kept the reader optional and tentative");
 
-    await ctx.call(
+    expectOk("calendar_update_event", await ctx.call(
       "gws-mcp__calendar_update_event",
       { event_id, attendees: ctx.address("sender"), send_updates: "none" },
       { as: "sender" }
-    );
+    ));
     const replaced = await read("sender");
     if (guest(replaced, reader)) throw new Error("attendees naming only the sender kept the reader, so it no longer replaces the list");
     if (!guest(replaced, sender)) throw new Error("attendees naming the sender did not put the sender on the list");

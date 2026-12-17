@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson } from "../result-json";
+import { expectOk, resultJson } from "../result-json";
 
 type Event = {
   id?: string;
@@ -73,7 +73,7 @@ export const ca9CalendarMeetOptions: TestCase = {
     ctx.evidence("reminder popup 10, color 5, visibility private, and availability free are stored");
     if (stored.hangoutLink) throw new Error("the event already has a Meet link before one was added, so the update would prove nothing");
 
-    await ctx.call("gws-mcp__calendar_update_event", { event_id: first, add_meet: true, send_updates: "none" }, { as: "sender" });
+    expectOk("calendar_update_event", await ctx.call("gws-mcp__calendar_update_event", { event_id: first, add_meet: true, send_updates: "none" }, { as: "sender" }));
     const link = await ctx.until(
       "the Meet link to be on the event",
       async () => (await get(first)).hangoutLink,

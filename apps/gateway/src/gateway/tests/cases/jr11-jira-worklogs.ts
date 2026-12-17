@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson } from "../result-json";
+import { expectOk, resultJson } from "../result-json";
 
 type Worklogs = {
   total?: number;
@@ -56,11 +56,11 @@ export const jr11JiraWorklogs: TestCase = {
       await ctx.call("atlassian-mcp__jira_add_worklog", { issue_key, time_spent: "15m", comment: marker }, { as: "atlassian" })
     );
     if (!first.worklog?.id) throw new Error("jira_add_worklog answered without a worklog id");
-    await ctx.call(
+    expectOk("jira_add_worklog", await ctx.call(
       "atlassian-mcp__jira_add_worklog",
       { issue_key, time_spent: "1h", started: "2028-11-20T17:00:00Z" },
       { as: "atlassian" }
-    );
+    ));
 
     const after = await read();
     ctx.evidence(`after two worklogs: ${after.worklogs?.length} listed, ${after.total_time_spent_seconds} seconds in total`);

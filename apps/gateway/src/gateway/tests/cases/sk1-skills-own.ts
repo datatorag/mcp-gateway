@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson, resultText } from "../result-json";
+import { expectOk, resultJson, resultText } from "../result-json";
 
 type Written = { slug?: string; version?: string; layer?: string; created?: boolean; updated?: boolean };
 
@@ -84,7 +84,7 @@ export const sk1SkillsOwn: TestCase = {
     const firstVersion = created.version;
 
     /** The skill as `skills_get` renders it. Prose by design. */
-    const shown = async () => resultText(await ctx.call("skills_get", { slug }));
+    const shown = async () => resultText(expectOk("skills_get", await ctx.call("skills_get", { slug })));
 
     const afterCreate = await shown();
     if (/^No skill named/.test(afterCreate.trim())) {
@@ -127,7 +127,7 @@ export const sk1SkillsOwn: TestCase = {
     }
     ctx.evidence(`the skill's version hash changed across the update (${firstVersion.length} characters)`);
 
-    const removed = resultText(await ctx.call("skills_delete", { slug })).trim();
+    const removed = resultText(expectOk("skills_delete", await ctx.call("skills_delete", { slug }))).trim();
     if (/^No skill of yours named/.test(removed)) {
       throw new Error("skills_delete reported there was no such skill of ours, immediately after we read it");
     }

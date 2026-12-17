@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { firstArray, resultJson, resultText } from "../result-json";
+import { expectOk, firstArray, resultJson, resultText } from "../result-json";
 
 /**
  * E16 (smoke row E16): several messages labelled in ONE call, and
@@ -50,7 +50,7 @@ export const e16BatchLabel: TestCase = {
     });
 
     const carries = async (messageId: string) => {
-      const res = await ctx.call("gws-mcp__gmail_read", { message_id: messageId }, { as: "sender" });
+      const res = expectOk("gmail_read", await ctx.call("gws-mcp__gmail_read", { message_id: messageId }, { as: "sender" }));
       return resultText(res).includes(labelId);
     };
 
@@ -91,11 +91,11 @@ export const e16BatchLabel: TestCase = {
     }
     ctx.evidence("all three carry the label");
 
-    await ctx.call(
+    expectOk("gmail_label_message", await ctx.call(
       "gws-mcp__gmail_label_message",
       { message_ids: ids, remove_labels: [labelId] },
       { as: "sender" }
-    );
+    ));
     for (const id of ids) {
       if (await carries(id)) {
         throw new Error("a message still carries the label after a batch removal that reported success");

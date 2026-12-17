@@ -1,5 +1,5 @@
 import type { TestCase } from "../types";
-import { resultJson } from "../result-json";
+import { expectOk, resultJson } from "../result-json";
 
 type Listing = { count?: number; drafts?: { draft_id?: string; message_id?: string }[] };
 
@@ -61,7 +61,7 @@ export const gm5GmailListDrafts: TestCase = {
     ctx.evidence(`the draft is listed, with ${present.message_id ? "a" : "no"} message id beside it`);
     if (!present.message_id) throw new Error("the listed draft carries no message id, so its content cannot be read");
 
-    await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: draftId }, { as: "sender" });
+    expectOk("gmail_delete_draft", await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: draftId }, { as: "sender" }));
     deleted = true;
 
     await ctx.until(
