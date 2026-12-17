@@ -155,11 +155,13 @@ export const SCENARIOS: Scenario[] = [
        * part of this lifecycle that touches nothing else. */
       "E1", //  creating a label answers with its id, and it is removed again
       "GM1", // a renamed label drops its old name
+      "GM22", // a label takes a color and visibility, changes color, and an existing one is left as it is
       "E2", //  an account with no filters answers an empty list, not ""
       /* Drafts. D3's never leaves; E15's does, which makes E15 THE FIRST
        * STEP THAT SENDS, because sending a draft is still sending. */
       "D3", //  a draft is created, read back by id, and deleted
       "GM5", // a created draft is listed under its id, and leaves the list when deleted
+      "GM24", // a draft reads back by its id in each view, and the drafts list shows its content
       "E15", // a draft is signed once on write and not again on send
       /* THE MESSAGE THE REST OF THE LIFECYCLE IS ABOUT. Four steps below
        * consume it, and they are exactly the ones that declare
@@ -178,6 +180,7 @@ export const SCENARIOS: Scenario[] = [
       "GM6", // untrash takes the Trash label off and trash puts it back
       "GM8", // spam takes a message out of the inbox and not spam brings it back
       "GM9", // a label and a trash on a thread reach every message in it
+      "GM21", // spam on a thread GM21 sends for itself reaches every message in it, and not spam brings them back
       "E16", // three messages labelled in one call, and unlabelled together
       /* Answering it. */
       "D12", // a reply lands in the original's thread

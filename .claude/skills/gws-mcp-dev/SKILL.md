@@ -304,7 +304,16 @@ gateway deploy carries it. What goes with it:
   `ArgumentRefusal` in `src/tools/argument-refusal.ts`, answered without the
   `Error:` prefix), pinned against main's capture in
   `gmail-draft-refusals.fixtures.json`. An empty `page_token` is no page
-  token.
+  token. The small items are pinned the same way:
+  `gmail-small-old-shapes.test.ts` replays old calls of
+  `gmail_list_drafts`, the two spam tools and the two label tools against
+  `gmail-small-old-shapes.fixtures.json`, and `message_id` leaving the spam
+  tools' required list keeps its old refusal through
+  `gmail-spam-refusals.fixtures.json`. A setting an existing object is not
+  given is said, never applied silently: `gmail_create_label` returns an
+  existing label unchanged with `settings_applied: false`. Gmail's label
+  palette is `LABEL_COLORS` in `src/tools/label-colors.ts`, copied from the
+  Discovery document, and `labelColor` checks the pair before any request.
 - **A reply and a reply draft are one builder** (Gmail parity, sending).
   `gmail-reply.ts` owns who a reply goes to: `replyRecipients` works it out
   from the original, and `replyAddressing` applies a caller's `to` and `cc`
@@ -445,7 +454,10 @@ gateway deploy carries it. What goes with it:
   the tool cannot take, `page_all`, a `fields` mask the tool does not honor
   (it is not neutral), a body field it lacks. A raw thread read is the one
   entry that describes instead: "gmail_read_thread reads this thread in one
-  call: ...", naming what it leaves out. The line is added once, in
+  call: ...", naming what it leaves out. A raw draft read has no entry on
+  purpose: a leading line would move the JSON out of the first part, which
+  changes what an existing caller reads (and the runner's guard reads drafts
+  through a raw `users.drafts.get`). The line is added once, in
   `create-server.ts` after the alias note (`withNamedToolLine`), never inside
   a handler. The matcher reads rules as own properties and never throws,
   because the Google call has already run. A new named tool that does a raw
@@ -493,7 +505,9 @@ gateway deploy carries it. What goes with it:
   name. `gmail_trash` and `gmail_untrash` would have been callable on any
   message from a test case until they were added to it; they are now held
   to mail the run itself sent. The same holds past mail (SCRUM-428): a
-  thread move needs every message in the thread to carry the run's stamp,
+  thread move needs every message in the thread to carry the run's stamp
+  (spam on a thread too, `gmail_mark_spam` and `gmail_unmark_spam` with a
+  `thread_id`, and a message id beside it is refused),
   a share goes only to a fixture account and with notify false, and an
   RSVP needs send_updates none. Calendar writes (SCRUM-531): the four
   notifying tools need send_updates none, an argument the guard has no

@@ -992,6 +992,59 @@ describe("the SCRUM-428 tools are held to what a run may touch", () => {
   });
 });
 
+/* Gmail parity, the small items: spam on a whole thread takes the thread
+ * rule the thread trash tools have. Every message in the thread carries this
+ * run's stamp and the smoke prefix, read at the moment of the call, so a case
+ * can never report a real conversation in a fixture mailbox as spam. */
+describe("spam on a thread is held to a thread this run made", () => {
+  const STAMP = "a1b2c3d4";
+  const own = `${SUBJECT_PREFIX} delivery ${STAMP}-GM21`;
+  const opts = (lookupsOver: Partial<GuardLookups> = {}, over: Record<string, unknown> = {}) => ({
+    readerEmail: READER,
+    senderEmail: "sender@example.test",
+    lookups: { readDraft: async () => null, readMessage: vi.fn().mockResolvedValue({ subject: own }), ...lookupsOver },
+    runStamp: STAMP,
+    ...over,
+  });
+
+  it.each(["gws-mcp__gmail_mark_spam", "gws-mcp__gmail_unmark_spam"])("%s ALLOWS a thread whose every message carries this run's stamp", async (tool) => {
+    const readThreadSubjects = vi.fn().mockResolvedValue([own, `Re: ${own}`]);
+    expect(await checkSend(tool, { thread_id: "t1" }, opts({ readThreadSubjects }))).toEqual({ ok: true });
+    expect(readThreadSubjects).toHaveBeenCalledWith("t1");
+  });
+
+  it.each(["gws-mcp__gmail_mark_spam", "gws-mcp__gmail_unmark_spam"])(
+    "%s REFUSES a thread with one message that is not this run's, one it cannot read, a padded or empty id, and no stamp",
+    async (tool) => {
+      for (const subjects of [[own, "Quarterly numbers"], [], null]) {
+        const verdict = await checkSend(tool, { thread_id: "t1" }, opts({ readThreadSubjects: async () => subjects }));
+        expect(verdict.ok, JSON.stringify(subjects)).toBe(false);
+      }
+      expect((await checkSend(tool, { thread_id: "t1" }, opts())).ok).toBe(false);
+      for (const thread_id of [" t1", ""]) {
+        expect((await checkSend(tool, { thread_id }, opts({ readThreadSubjects: async () => [own] }))).ok, JSON.stringify(thread_id)).toBe(false);
+      }
+      for (const runStamp of [undefined, ""]) {
+        expect((await checkSend(tool, { thread_id: "t1" }, opts({ readThreadSubjects: async () => [own] }, { runStamp }))).ok).toBe(false);
+      }
+    }
+  );
+
+  it("REFUSES a message id and a thread id together, even when both are this run's", async () => {
+    const verdict = await checkSend(
+      "gws-mcp__gmail_mark_spam",
+      { message_id: "m1", thread_id: "t1" },
+      opts({ readThreadSubjects: async () => [own] })
+    );
+    expect(verdict.ok).toBe(false);
+  });
+
+  it("a trash tool does not take the thread rule: a thread id there names no message", async () => {
+    const verdict = await checkSend("gws-mcp__gmail_trash", { thread_id: "t1" }, opts({ readThreadSubjects: async () => [own] }));
+    expect(verdict.ok).toBe(false);
+  });
+});
+
 /* SCRUM-510: a scrape spends the company's money on every run, and no case
  * can scrape a page of our own (the address guard refuses the gateway's own
  * host by name), so a test run may start none. scrape_result starts nothing
