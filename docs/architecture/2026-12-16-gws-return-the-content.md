@@ -84,18 +84,21 @@ mask, as before, so the notes page comes with it; the layouts and masters in the
 (hundreds of thousands of characters on a new deck) are trimmed, never passed on. It does not
 use the deck's txt export, which flattens a table to one cell per line.
 
-- **A slide.** The keys it had, unchanged and first: `objectId`, `placeholder_map`, and
-  `elements`, whose leading entries are the placeholder and text shapes exactly as before. After
-  them, in page order, each table as `{objectId, table: [[cell text]]}` (rows in order, an empty
-  cell as `""`) and each group as `{objectId, group: [children]}`, the children written by the
-  same rules, so text inside groups comes back. Then `n` (1-based), `notes` (the speaker notes
-  shape's text, `""` when none), and `images` (pictures on the slide, inside groups too).
-  `slides_create` builds its answer from the same outline function.
+- **A slide.** The keys it had, exactly as before and first: `objectId`, `placeholder_map`, and
+  `elements`, the placeholder and text shapes and nothing else, so a caller sending insertText
+  to each element's id never reaches a table. Then the new keys: `n` (1-based), `notes` (the
+  speaker notes shape's text, `""` when none), `images` (pictures on the slide, inside groups
+  too), `tables` (each `{objectId, position, table: [[cell text]]}`, rows in order, an empty cell
+  as `""`), and `groups` (each `{objectId, position, group: [children]}`, the children written as
+  elements are, so text inside groups comes back). `position` is the item's place among the
+  slide's page elements, counting from 1. `slides_create` builds its answer from the same outline
+  function.
 - **How much.** A read returns its whole range (the deck by default) up to the 900 KB cap; the
   answer budget does not apply, because a slide read always returned the whole deck.
   `start_slide` and `end_slide` (1-based, inclusive) read a range.
-- **Old content first.** Under the cap, as many slides as fit go in their old form (the old keys
-  and `n`), then the new content of each, slide by slide in order, while the answer still fits.
+- **Old content first.** Under the cap, as many slides as fit go in their old form (origin/main's
+  slide exactly, with no new key, measured compact as the tool writes it; origin/main wrote
+  `drive_read_file` compact and `slides_get` pretty, so any deck it returned whole fits), then the new content of each, slide by slide in order, while the answer still fits.
   A deck whose old answer fitted therefore returns every old element in its first answer. That
   holds for a call made the old way (no `start_slide` or `end_slide`); a ranged call, as `next`
   makes, returns whole slides in full while they fit. The cap holds exactly what the size check sees,
@@ -110,8 +113,11 @@ use the deck's txt export, which flattens a table to one cell per line.
   comes in old form, named in `full_form_too_large: {"start_slide": N}`, and `next` moves past
   it, so no `next` equals the arguments of the call it answers.
 - **Coverage.** `skipped` keeps its keys and their meaning, what was found and not returned:
-  tables, groups, and notes now count 0 for a slide returned in full; pictures, charts, and
-  (new) videos are counted at any depth. A deck with a video used to say `complete: true` while
+  tables, groups, and notes now count 0 for a slide returned in full; `images` and `charts` still
+  count top-level elements, a group counted once with what is inside it, and so does the new
+  `videos`. What is left out inside a group that is returned is counted under
+  `images_in_groups`, `charts_in_groups`, and `videos_in_groups`, so one answer never mixes
+  meanings. A deck with a video used to say `complete: true` while
   leaving it out; it now says false, a fix to what the read said. `slides` (`{total, start_slide, end_slide}`) appears
   when the read is a range or stopped early, and `complete` is false when it leaves slides out.
 

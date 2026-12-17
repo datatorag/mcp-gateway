@@ -10,15 +10,17 @@ export const slidesTools: ToolDef[] = [
     name: "slides_get",
     description:
       "Reads a Google Slides presentation. Returns its ID and title and, per slide, the slide's objectId, a placeholder_map from placeholder type (TITLE, BODY, SUBTITLE) to objectId, " +
-      "and elements: each placeholder or text shape with its objectId, placeholder type, and text, without layout or styling, then the slide's tables, each as objectId and table, its rows of cell text in order with an empty cell as \"\", " +
-      "and its groups, each as objectId and group, the elements inside it written the same way. These are the objectIds slides_batch_update takes. " +
-      "Each slide also has n, its number in the deck counting from 1; notes, the text of its speaker notes (\"\" when there are none); and images, the number of pictures on it. " +
+      "and elements: each placeholder or text shape with its objectId, placeholder type, and text, without layout or styling. These are the objectIds slides_batch_update takes; elements holds no table or group. " +
+      "Each slide also has n, its number in the deck counting from 1; notes, the text of its speaker notes (\"\" when there are none); images, the number of pictures on it; " +
+      "tables, each with its objectId, its position among the slide's page elements counting from 1, and table, its rows of cell text in order with an empty cell as \"\"; " +
+      "and groups, each with its objectId, position, and group, the elements inside it written as elements are. " +
       "The pictures themselves, linked Sheets charts, and videos are not returned. start_slide and end_slide read a range of slides. " +
-      "A deck past the size limit returns every slide's placeholder and text elements, then the rest of each slide in order while it fits, and stops after a whole slide; coverage.next holds the start_slide of the call that continues it. " +
-      "A slide named in coverage.slides.outline_only came with its placeholder and text elements only, and the calls that continue from coverage.next return it again in full. " +
-      "A slide whose full form alone passes the size limit comes with its placeholder and text elements only, named in coverage.full_form_too_large. " +
-      "A coverage block counts what was left out (tables, groups, images, charts, videos, and notes, as the number of slides whose notes hold text), names the slides read when they are not the whole deck, " +
-      "says whether the answer stopped at the size limit, and has complete, which is true when nothing was left out.",
+      "A deck past the size limit returns every slide's objectId, placeholder_map, and elements, then the rest of each slide in order while it fits, and stops after a whole slide; coverage.next holds the start_slide of the call that continues it. " +
+      "A slide named in coverage.slides.outline_only came with objectId, placeholder_map, and elements and nothing else, and the calls that continue from coverage.next return it again in full. " +
+      "A slide whose full form alone passes the size limit comes with those three keys, named in coverage.full_form_too_large. " +
+      "A coverage block counts what was left out (tables, groups, top-level images, charts, and videos, a group counted once with what is inside it; the same kinds inside a returned group as images_in_groups, charts_in_groups, and videos_in_groups; " +
+      "and notes, as the number of slides whose notes hold text), names the slides read when they are not the whole deck, says in truncated whether the answer stopped short of a slide's placeholder and text elements, " +
+      "and has complete, which is true when nothing was left out.",
     inputSchema: {
       type: "object",
       properties: {

@@ -352,11 +352,15 @@ gateway deploy carries it. What goes with it:
   `drive_read_file` both call with their answer's `shape`; the cap holds
   exactly what `capText` sees, the data as the tool writes it without the
   coverage block (attached outside the cap, as always), no reserve, so a
-  deck that came back whole before still does. A slide keeps its old keys first
-  (`objectId`, `placeholder_map`, `elements` led by the text shapes as
-  before; `slides_create` uses the same `outlineSlide`), then tables
-  (`{objectId, table}`) and groups (`{objectId, group}`) appended to
-  `elements`, then `n`, `notes`, and `images`. `start_slide` / `end_slide`
+  deck that came back whole before still does. A slide keeps its old keys first and
+  exactly (`objectId`, `placeholder_map`, `elements` holding only the text
+  shapes, never a table or group, so an insertText walk over elements still
+  works; `slides_create` uses the same `outlineSlide`), then `n`, `notes`,
+  `images`, `tables` (`{objectId, position, table}`), and `groups`
+  (`{objectId, position, group}`). The old form is origin/main's slide with
+  no new key, so any deck origin/main returned whole (`drive_read_file` was
+  compact there, `slides_get` pretty) keeps every slide's old content in
+  its first answer. `start_slide` / `end_slide`
   read a range (coverage `slides`). It is whole up to the 900 KB cap, never
   held to the budget. A call made the old way (no range) puts the OLD content
   first: every slide's old form that fits, then each slide's new content in
@@ -369,9 +373,11 @@ gateway deploy carries it. What goes with it:
   slide whose full form passes the cap alone comes in old form under
   `full_form_too_large: {start_slide}` and `next` moves past it: no `next`
   equals the call's own arguments. `skipped` keeps its
-  keys and meaning (found and not returned), with `videos` added. A test
-  pins the old answer for a text-only deck, captured from origin/main's
-  code: with only the keys in its `ADDED_KEYS` list removed, today's
+  keys and meaning (found and not returned; images, charts, and the new
+  videos count top-level elements, a group once), and what is left out
+  inside a returned group goes under `*_in_groups`. Tests
+  pin the old answer for a text-only deck and for one with tables and
+  groups (elements byte for byte), captured from origin/main's code: with only the keys in its `ADDED_KEYS` list removed, today's
   answer equals it byte for byte, and no other key may appear. The
   workbook reader (`readers/workbook.ts`) is the next change.
 - **An Office file is not a Google file** (SCRUM-455). Which Office types

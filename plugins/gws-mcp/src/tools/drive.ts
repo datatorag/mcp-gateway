@@ -66,10 +66,11 @@ export const driveTools: ToolDef[] = [
       "A read that stops at the size limit or at that budget ends at a paragraph or a whole table row, and coverage.next holds the tab and start_index of the call that continues it. " +
       "A read from start_index runs to the end of the tab, so a ranged answer with no coverage.next reached the end. " +
       "A Sheet or Excel file returns the cell values of the leftmost visible tab in A1:Z1000; other tabs, and columns and rows past that range, are not returned. " +
-      "A Slides or PowerPoint file returns the slides slides_get returns, from the same reader: each slide's elements with its tables and groups, its speaker notes, n, and its number of pictures; " +
+      "A Slides or PowerPoint file returns the slides slides_get returns, from the same reader: each slide's objectId, placeholder_map, and elements as before (elements holds no table or group), " +
+      "then n, its speaker notes, its number of pictures, and its tables and groups, each with its position among the slide's page elements; " +
       "start_slide and end_slide read a range of slides, and a deck past the size limit stops after a whole slide with coverage.next holding the start_slide of the call that continues it; " +
-      "a slide named in coverage.slides.outline_only came with its placeholder and text elements only, and the calls that continue from coverage.next return it again in full; " +
-      "a slide whose full form alone passes the size limit comes with its placeholder and text elements only, named in coverage.full_form_too_large. " +
+      "a slide named in coverage.slides.outline_only came with objectId, placeholder_map, and elements and nothing else, and the calls that continue from coverage.next return it again in full; " +
+      "a slide whose full form alone passes the size limit comes with those three keys, named in coverage.full_form_too_large. " +
       "The answer carries a coverage block that says what this read left out: the tabs not returned (hidden ones marked), the tab's grid size against the range read, counts of what was skipped, " +
       "whether the answer was cut at the size limit, and complete, which is true when nothing was left out. " +
       "A PDF, markdown or other text type it does not read, a saved email, an image, or an Office file whose conversion failed is answered as an error that names the type; " +

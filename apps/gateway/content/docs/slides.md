@@ -47,8 +47,8 @@ DataToRAG is an MCP server whose Google Slides tools let an agent read presentat
 
 `slides_get`, and `drive_read_file` on a deck or a PowerPoint file, return each slide with:
 
-- `objectId`, `placeholder_map`, and `elements`, as before: each placeholder or text shape with its `objectId`, placeholder type, and text;
-- after those, in `elements`, each table as `{"objectId": ..., "table": [["Tier", "Price"], ["Pro", ""]]}`, its rows in order with empty cells kept, and each group as `{"objectId": ..., "group": [...]}`, holding the shapes inside it written the same way;
+- `objectId`, `placeholder_map`, and `elements`, exactly as before: each placeholder or text shape with its `objectId`, placeholder type, and text, and no table or group;
+- `tables`, each as `{"objectId": ..., "position": 2, "table": [["Tier", "Price"], ["Pro", ""]]}`, its rows in order with empty cells kept, and `groups`, each as `{"objectId": ..., "position": 4, "group": [...]}`, holding the shapes inside it written as `elements` are; `position` is the item's place among the slide's page elements, counting from 1;
 - `n`, the slide's number in the deck, counting from 1;
 - `notes`, the text of its speaker notes, or `""` when there are none;
 - `images`, how many pictures are on the slide. The pictures themselves are not returned.
@@ -62,8 +62,10 @@ of the call that continues it. A slide that came with its text only is named in
 in full. A slide too large to return in full even on its own comes with its text, named in
 `coverage.full_form_too_large`. `truncated` is true only when a slide's text was left out.
 
-The `coverage` field says what the read left out: linked Sheets charts, videos, and pictures are
-counted in `skipped`, `slides` names the slides read when they are not the whole deck, and
+The `coverage` field says what the read left out: linked Sheets charts, videos, and pictures on the
+slide are counted in `skipped` as before (a group counted once, with what is inside it), and those
+inside a group that is returned are counted in `images_in_groups`, `charts_in_groups`, and
+`videos_in_groups`; `slides` names the slides read when they are not the whole deck, and
 `complete` is true only when nothing was left out, so a deck with a video reports `complete: false`.
 
 ## Scopes the Google Slides tools need

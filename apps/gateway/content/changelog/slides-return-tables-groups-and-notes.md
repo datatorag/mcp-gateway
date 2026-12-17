@@ -9,11 +9,12 @@ connector: "google-workspace"
 of each slide by default. The change on December 14 made these reads count what they left out;
 this one returns it.
 
-**Tables, grouped text, and speaker notes come back.** Each table is in the slide's `elements` as
-its rows of cell text, in order, with an empty cell kept as `""`. A group of shapes is in
-`elements` with the shapes inside it, so text in a group is no longer missed. Each slide has
-`notes`, the text of its speaker notes. Every key the answer had before is still there, with the
-same object IDs, so your agent can still pass them to `slides_batch_update`.
+**Tables, grouped text, and speaker notes come back.** Each slide has `tables`, each table as its
+rows of cell text, in order, with an empty cell kept as `""`, and `groups`, each group with the
+shapes inside it, so text in a group is no longer missed. Both carry each item's object ID and its
+position on the slide. Each slide has `notes`, the text of its speaker notes. `elements` is
+unchanged: it holds the same placeholder and text shapes as before and no table or group, so an
+agent that sends text to each element's object ID with `slides_batch_update` works as it did.
 
 **Each slide has its number and a picture count.** `n` is the slide's place in the deck, counting
 from 1. `images` is how many pictures are on the slide. The pictures themselves, linked Sheets

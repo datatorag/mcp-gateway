@@ -382,11 +382,12 @@ const deck = {
   ],
 };
 /* GWS step 2 returns the table, the group's text, and the notes, so they
- * count 0; the picture and the chart are still left out and counted, and
- * videos are counted beside them (readers/deck.test.ts holds the rest). */
+ * count 0; the picture and the chart are still left out and counted as
+ * before, and videos and what is left out inside a returned group are
+ * counted beside them (readers/deck.test.ts holds the rest). */
 const DECK_COVERAGE = {
   complete: false,
-  skipped: { tables: 0, groups: 0, images: 1, charts: 1, notes: 0, videos: 0 },
+  skipped: { tables: 0, groups: 0, images: 1, charts: 1, notes: 0, videos: 0, images_in_groups: 0, charts_in_groups: 0, videos_in_groups: 0 },
   truncated: false,
 };
 
@@ -417,7 +418,7 @@ describe("slides_get and drive_read_file on Slides report what the read skipped"
     const out = body(await call("slides_get", { presentation_id: "d" }));
     expect(out.coverage).toEqual({
       complete: true,
-      skipped: { tables: 0, groups: 0, images: 0, charts: 0, notes: 0, videos: 0 },
+      skipped: { tables: 0, groups: 0, images: 0, charts: 0, notes: 0, videos: 0, images_in_groups: 0, charts_in_groups: 0, videos_in_groups: 0 },
       truncated: false,
     });
   });

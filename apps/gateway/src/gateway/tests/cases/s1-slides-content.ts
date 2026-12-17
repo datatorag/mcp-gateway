@@ -3,7 +3,15 @@ import { resultJson, resultText } from "../result-json";
 
 type Element = { objectId?: string; text?: string; table?: string[][]; group?: Element[] };
 type Read = {
-  slides?: Array<{ objectId?: string; n?: number; elements?: Element[]; notes?: unknown; images?: unknown }>;
+  slides?: Array<{
+    objectId?: string;
+    n?: number;
+    elements?: Element[];
+    notes?: unknown;
+    images?: unknown;
+    tables?: Array<{ objectId?: string; table?: string[][] }>;
+    groups?: Array<{ objectId?: string; group?: Element[] }>;
+  }>;
   coverage?: { complete?: boolean; skipped?: Record<string, number> };
 };
 type Page = { slideProperties?: { notesPage?: { notesProperties?: { speakerNotesObjectId?: string } } } };
@@ -35,9 +43,9 @@ const box = (objectId: string, pageObjectId: string, translateX: number) => ({
  * S1 (Slides scenario, GWS return the content): one slide holding a 2x3
  * table with one empty cell, a group of two text boxes, and speaker notes is
  * read by slides_get, and the answer carries the table's rows in order (the
- * empty cell as ""), both texts inside the group, the notes, n 1, and
- * images 0, so the coverage block has nothing left to count and says
- * complete.
+ * empty cell as "") under tables, both texts inside the group under groups,
+ * neither of them in elements, the notes, n 1, and images 0, so the coverage
+ * block has nothing left to count and says complete.
  *
  * THE DECK IS MADE BY THE CASE, EACH RUN: created with the smoke prefix and
  * the run stamp, its own first slide given the table, its cells' text, two
@@ -112,8 +120,9 @@ export const s1SlidesContent: TestCase = {
     const read = resultJson<Read>("slides_get", await ctx.call("gws-mcp__slides_get", { presentation_id: presentationId }, { as: "sender" }));
     const slide = read.slides?.[0];
     const elements = slide?.elements ?? [];
-    const table = elements.find((e) => e.objectId === IDS.table)?.table;
-    const group = elements.find((e) => e.objectId === IDS.group)?.group ?? [];
+    const table = slide?.tables?.find((t) => t.objectId === IDS.table)?.table;
+    const group = slide?.groups?.find((g) => g.objectId === IDS.group)?.group ?? [];
+    const inElements = elements.filter((e) => e.objectId === IDS.table || e.objectId === IDS.group).length;
     const groupTexts = group.map((c) => (c.text ?? "").trim());
     ctx.evidence(
       `slides ${read.slides?.length}, n ${slide?.n}, table ${JSON.stringify(table)}, group texts ${JSON.stringify(groupTexts)}, ` +
@@ -122,6 +131,7 @@ export const s1SlidesContent: TestCase = {
 
     if (read.slides?.length !== 1) throw new Error(`the deck read back ${read.slides?.length} slides, not 1`);
     if (slide?.n !== 1) throw new Error(`the slide's n is ${String(slide?.n)}, not 1`);
+    if (inElements > 0) throw new Error("the table or the group came back in elements, where an insertText walk would reach it");
     if (JSON.stringify(table) !== JSON.stringify(CELLS)) throw new Error("the table did not come back as its rows of cell text, the empty cell kept");
     if (!groupTexts.includes(LEFT) || !groupTexts.includes(RIGHT)) throw new Error("the group did not come back with both of its texts");
     if (slide?.notes !== notes) throw new Error("the speaker notes did not come back as written");

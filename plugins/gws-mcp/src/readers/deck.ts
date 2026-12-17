@@ -7,18 +7,26 @@ import { MAX_RESPONSE_SIZE } from "../tools/response.js";
  * and by drive_read_file. It returns the slides and their coverage from the
  * same pass, so the two tools cannot drift.
  *
- * WHAT A SLIDE RETURNS. The keys it always had, unchanged and first:
+ * WHAT A SLIDE RETURNS. The keys it always had, exactly as before and first:
  * `objectId`, `placeholder_map` (top-level placeholders), and `elements`,
- * whose leading entries are the placeholder and text shapes exactly as
- * before ({objectId, placeholderType?, text?}, text raw). After them, in
- * page order, each table as {objectId, table: [[cell text]]} (rows in order,
- * every cell kept, an empty one as "") and each group as
- * {objectId, group: [children]}, the children rendered by the same rules, so
- * text inside groups comes back. Then `n` (1-based), `notes` (the speaker
- * notes shape's text, "" when none) and `images` (pictures on the slide,
- * inside groups too). Cell and notes text drop the last paragraph's newline.
- * Pictures, linked charts, and videos are counted in coverage.skipped and
- * not returned.
+ * the placeholder and text shapes ({objectId, placeholderType?, text?}, text
+ * raw) and nothing else, so a caller sending insertText to each element's id
+ * never reaches a table. Then the new keys: `n` (1-based), `notes` (the
+ * speaker notes shape's text, "" when none), `images` (pictures on the slide,
+ * inside groups too), `tables` (each {objectId, position, table: [[cell
+ * text]]}, rows in order, every cell kept, an empty one as "") and `groups`
+ * (each {objectId, position, group: [children]}, the children written as
+ * elements are, a table or group inside as {objectId, table} or
+ * {objectId, group}). `position` is the element's place in the slide's page
+ * elements, counting from 1. Cell and notes text drop the last paragraph's
+ * newline. Pictures, linked charts, and videos are not returned; coverage
+ * counts them.
+ *
+ * COVERAGE COUNTS keep origin/main's meaning: `images`, `charts`, and
+ * `videos` count top-level elements left out, a group counted once with
+ * what is inside it. Inside a group that is returned, what is left out is
+ * counted under `images_in_groups`, `charts_in_groups`, and
+ * `videos_in_groups`.
  *
  * Read from presentations.get with no fields mask, as before: the notes page
  * comes with it, and the layouts and masters in the raw answer (about 355,000
@@ -34,9 +42,11 @@ import { MAX_RESPONSE_SIZE } from "../tools/response.js";
  * still does.
  *
  * A call made the old way (no start_slide or end_slide) puts old content
- * first: as many slides as fit in their old form (the old keys and `n`),
- * then, slide by slide in order, the new content of each while the answer
- * fits. So a deck whose old answer fitted still returns every old element in
+ * first: as many slides as fit in their old form (origin/main's slide
+ * exactly, with no new key), then, slide by slide in order, the new content
+ * of each while the answer fits. Old forms are measured as the tool writes
+ * them, compact; origin/main wrote drive_read_file compact and slides_get
+ * pretty, so any deck it returned whole fits here in old form. So a deck whose old answer fitted still returns every old element in
  * its first answer. Slides that came in old form only are named in
  * coverage.slides.outline_only, and next (at the first of them) returns them
  * again in full: old content first wins over no repeats. A ranged call, as
@@ -125,7 +135,8 @@ function outlineElement(el: PageElement): OutlineElement | undefined {
   return result;
 }
 
-/** A table or group, rendered with what is inside it; undefined otherwise. */
+/** A table or group inside a group, rendered with what is inside it;
+ * undefined otherwise. */
 function containerElement(el: PageElement): unknown {
   if (el.table) {
     return { objectId: el.objectId, table: (el.table.tableRows ?? []).map((r) => (r.tableCells ?? []).map((c) => trimmed(c.text))) };
@@ -155,13 +166,23 @@ function speakerNotes(slide: Slide): TextContent | undefined {
   return (page?.pageElements ?? []).find((el) => el.objectId === id)?.shape?.text;
 }
 
-const KINDS = ["tables", "groups", "images", "charts", "notes", "videos"] as const;
+const KINDS = [
+  "tables",
+  "groups",
+  "images",
+  "charts",
+  "notes",
+  "videos",
+  "images_in_groups",
+  "charts_in_groups",
+  "videos_in_groups",
+] as const;
 type Counts = Record<(typeof KINDS)[number], number>;
 
 /** One slide in its two forms, as the JSON each takes in the answer, with
- * what each leaves out. The outline form is the old answer's slide and `n`;
- * its counts are the old ones (a table, group, picture, chart, or video on
- * the slide, counted once each, and notes that hold text). */
+ * what each leaves out. The outline form is origin/main's slide exactly; its
+ * counts are origin/main's (a table, group, picture, chart, or video on the
+ * slide, counted once each, and notes that hold text). */
 interface SlideForms {
   outline: string;
   full: string;
@@ -183,13 +204,22 @@ export function outlineSlide(slide: Slide) {
 
 function slideForms(slide: Slide, n: number): SlideForms {
   const top = slide.pageElements ?? [];
-  const { objectId, placeholder_map: placeholderMap, elements } = outlineSlide(slide);
-  const containers = top.map(containerElement).filter((e) => e !== undefined);
+  const outline = outlineSlide(slide);
+  // Tables and groups beside elements, never in them, each with its place in
+  // the slide's page elements.
+  const tables: unknown[] = [];
+  const groups: unknown[] = [];
+  top.forEach((el, i) => {
+    const rendered = el.table || el.elementGroup ? (containerElement(el) as Record<string, unknown>) : undefined;
+    if (!rendered) return;
+    const { objectId, ...rest } = rendered;
+    (el.table ? tables : groups).push({ objectId, position: i + 1, ...rest });
+  });
   const notes = trimmed(speakerNotes(slide));
   const deep = deepCounts(top);
-  const outline = { objectId, placeholder_map: placeholderMap, elements, n };
-  const full = { objectId, placeholder_map: placeholderMap, elements: [...elements, ...containers], n, notes, images: deep.images };
-  const outlineLeft: Counts = { tables: 0, groups: 0, images: 0, charts: 0, notes: notes.trim() ? 1 : 0, videos: 0 };
+  const full = { ...outline, n, notes, images: deep.images, tables, groups };
+  const zero = { images_in_groups: 0, charts_in_groups: 0, videos_in_groups: 0 };
+  const outlineLeft: Counts = { tables: 0, groups: 0, images: 0, charts: 0, notes: notes.trim() ? 1 : 0, videos: 0, ...zero };
   for (const el of top) {
     if (el.table) outlineLeft.tables++;
     if (el.elementGroup) outlineLeft.groups++;
@@ -201,7 +231,19 @@ function slideForms(slide: Slide, n: number): SlideForms {
     outline: JSON.stringify(outline),
     full: JSON.stringify(full),
     outlineLeft,
-    fullLeft: { tables: 0, groups: 0, images: deep.images, charts: deep.charts, notes: 0, videos: deep.videos },
+    // In full form the groups are returned: top-level pictures, charts, and
+    // videos keep origin/main's keys, and those inside groups get their own.
+    fullLeft: {
+      tables: 0,
+      groups: 0,
+      images: outlineLeft.images,
+      charts: outlineLeft.charts,
+      notes: 0,
+      videos: outlineLeft.videos,
+      images_in_groups: deep.images - outlineLeft.images,
+      charts_in_groups: deep.charts - outlineLeft.charts,
+      videos_in_groups: deep.videos - outlineLeft.videos,
+    },
   };
 }
 

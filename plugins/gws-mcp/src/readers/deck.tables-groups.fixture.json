@@ -1,0 +1,99 @@
+{
+  "presentationId": "deck-rich",
+  "title": "Pricing review",
+  "slides": [
+    {
+      "objectId": "rich_1",
+      "pageType": "SLIDE",
+      "pageElements": [
+        {
+          "objectId": "rich_1_title",
+          "shape": {
+            "shapeType": "TEXT_BOX",
+            "placeholder": { "type": "TITLE" },
+            "text": { "textElements": [{ "paragraphMarker": {} }, { "textRun": { "content": "Pricing\n" } }] }
+          }
+        },
+        {
+          "objectId": "rich_1_table",
+          "table": {
+            "rows": 2,
+            "columns": 3,
+            "tableRows": [
+              {
+                "tableCells": [
+                  { "location": { "rowIndex": 0, "columnIndex": 0 }, "text": { "textElements": [{ "paragraphMarker": {} }, { "textRun": { "content": "Tier\n" } }] } },
+                  { "location": { "rowIndex": 0, "columnIndex": 1 }, "text": { "textElements": [{ "paragraphMarker": {} }, { "textRun": { "content": "Price\n" } }] } },
+                  { "location": { "rowIndex": 0, "columnIndex": 2 }, "text": { "textElements": [{ "paragraphMarker": {} }, { "textRun": { "content": "Notes\n" } }] } }
+                ]
+              },
+              {
+                "tableCells": [
+                  { "location": { "rowIndex": 1, "columnIndex": 0 }, "text": { "textElements": [{ "paragraphMarker": {} }, { "textRun": { "content": "Pro\n" } }] } },
+                  { "location": { "rowIndex": 1, "columnIndex": 1 }, "text": { "textElements": [{ "paragraphMarker": {} }, { "textRun": { "content": "price-49\n" } }] } },
+                  { "location": { "rowIndex": 1, "columnIndex": 2 } }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "objectId": "rich_1_box",
+          "shape": {
+            "shapeType": "TEXT_BOX",
+            "text": { "textElements": [{ "paragraphMarker": {} }, { "textRun": { "content": "Below the table\n" } }] }
+          }
+        },
+        {
+          "objectId": "rich_1_group",
+          "elementGroup": {
+            "children": [
+              { "objectId": "rich_1_left", "shape": { "shapeType": "TEXT_BOX", "text": { "textElements": [{ "paragraphMarker": {} }, { "textRun": { "content": "grouped-left\n" } }] } } },
+              { "objectId": "rich_1_right", "shape": { "shapeType": "TEXT_BOX", "text": { "textElements": [{ "paragraphMarker": {} }, { "textRun": { "content": "grouped-right\n" } }] } } },
+              { "objectId": "rich_1_inner_pic", "image": { "contentUrl": "https://example.com/inner" } },
+              { "objectId": "rich_1_inner_chart", "sheetsChart": { "spreadsheetId": "sp-1", "chartId": 3 } }
+            ]
+          }
+        },
+        { "objectId": "rich_1_pic", "image": { "contentUrl": "https://example.com/pic" } }
+      ],
+      "slideProperties": {
+        "layoutObjectId": "l1",
+        "masterObjectId": "m1",
+        "notesPage": {
+          "objectId": "rich_1_notes",
+          "pageType": "NOTES",
+          "notesProperties": { "speakerNotesObjectId": "rich_1_speaker" },
+          "pageElements": [
+            {
+              "objectId": "rich_1_speaker",
+              "shape": {
+                "shapeType": "TEXT_BOX",
+                "placeholder": { "type": "BODY", "index": 1 },
+                "text": { "textElements": [{ "paragraphMarker": {} }, { "textRun": { "content": "Say the price twice.\n" } }] }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "objectId": "rich_2",
+      "pageType": "SLIDE",
+      "pageElements": [
+        {
+          "objectId": "rich_2_title",
+          "shape": {
+            "shapeType": "TEXT_BOX",
+            "placeholder": { "type": "TITLE" },
+            "text": { "textElements": [{ "paragraphMarker": {} }, { "textRun": { "content": "Next steps\n" } }] }
+          }
+        },
+        { "objectId": "rich_2_chart", "sheetsChart": { "spreadsheetId": "sp-1", "chartId": 9 } }
+      ],
+      "slideProperties": { "layoutObjectId": "l1", "masterObjectId": "m1" }
+    }
+  ],
+  "layouts": [{ "objectId": "l1", "pageType": "LAYOUT", "pageElements": [] }],
+  "masters": [{ "objectId": "m1", "pageType": "MASTER", "pageElements": [] }]
+}
