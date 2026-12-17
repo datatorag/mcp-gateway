@@ -18,6 +18,12 @@ runner's rules are the calendar branch of `apps/gateway/src/gateway/tests/send-g
   timed `start` or `end` also sends `"date": null`, and a replaced guest list carries the recorded
   response and optional flag of a guest who stays. Neither changes what the call does to an event
   beyond that.
+- **The carry is best effort, so an old call never does worse than before.** If the read that
+  carries the replies fails for any reason, the old request goes out unchanged. If the patch that
+  carries them is refused with a 400 or 403, it is sent once more exactly as before; a 401 or 404 is
+  not retried, and neither is the old-shape request itself. Either way the answer gains one key,
+  `replies_not_kept`, with the reason. The normal path adds nothing. A read that a new parameter
+  also needs is not best effort and fails as any read does.
 - The existing runner cases pass unedited.
 
 ## Parameter shape

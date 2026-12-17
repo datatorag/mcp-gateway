@@ -268,7 +268,7 @@ const eventWriteTools: ToolDef[] = [
   {
     name: "calendar_update_event",
     description:
-      "Changes an existing event. Only the fields given are changed. The event ID decides the reach for a repeating event: a series ID (from calendar_get_event, or recurring_event_id in calendar_list_events) changes every occurrence, and an occurrence ID changes that occurrence only. Changing start or end on a series ID moves every occurrence and discards changes made to single occurrences, including deleted ones, which come back. attendees replaces the whole guest list, and a guest who stays keeps their recorded response; add_attendees, add_optional_attendees, add_rooms, and remove_attendees change the list without touching anyone else, and are refused when Google shows this account only part of the list, as it can for an account that is not the organizer. Returns the updated event as the Calendar API answers it, plus not_on_event naming any remove_attendees address that was not on the event and not_attached naming any remove_attachments file that was not attached. With send_updates left at its default, guests are emailed: invitations to people added, cancellations to people removed, and an update to the rest.",
+      "Changes an existing event. Only the fields given are changed. The event ID decides the reach for a repeating event: a series ID (from calendar_get_event, or recurring_event_id in calendar_list_events) changes every occurrence, and an occurrence ID changes that occurrence only. Changing start or end on a series ID moves every occurrence and discards changes made to single occurrences, including deleted ones, which come back. attendees replaces the whole guest list, and a guest who stays keeps their recorded response when the list can be read and Google takes it, with replies_not_kept saying why when not; add_attendees, add_optional_attendees, add_rooms, and remove_attendees change the list without touching anyone else, and are refused when Google shows this account only part of the list, as it can for an account that is not the organizer. Returns the updated event as the Calendar API answers it, plus not_on_event naming any remove_attendees address that was not on the event and not_attached naming any remove_attachments file that was not attached. With send_updates left at its default, guests are emailed: invitations to people added, cancellations to people removed, and an update to the rest.",
     inputSchema: {
       type: "object",
       properties: {
@@ -301,7 +301,7 @@ const eventWriteTools: ToolDef[] = [
         attendees: {
           type: "string",
           description:
-            "Comma-separated email addresses. Replaces the whole guest list; a guest who stays keeps their recorded response and optional flag. add_attendees and remove_attendees change the list without replacing it.",
+            "Comma-separated email addresses. Replaces the whole guest list; a guest who stays keeps their recorded response and optional flag when the list can be read beforehand and Google takes them, and the answer's replies_not_kept says why when not. add_attendees and remove_attendees change the list without replacing it.",
         },
         add_attendees: addressList(
           "to add as guests. Guests already there are kept as they are; an address already on the list becomes a required guest and keeps its response"

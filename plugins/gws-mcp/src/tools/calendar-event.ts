@@ -37,6 +37,12 @@ const MAX_REMINDERS = 5;
 const MAX_REMINDER_MINUTES = 40320;
 const MAX_ATTACHMENTS = 25;
 
+/** `replies_not_kept` in an update's answer: why a replaced guest list went
+ * out without the replies and optional flags of guests who stayed. Absent
+ * when they were carried, or when there was nothing to carry. */
+const REPLIES_UNREAD = "the guest list could not be read first";
+const REPLIES_REFUSED = "Google refused the replies; the list was sent without them";
+
 /** The update arguments that edit the guest list without replacing it. */
 export const GUEST_EDITS = ["add_attendees", "add_optional_attendees", "add_rooms", "remove_attendees"] as const;
 
@@ -354,9 +360,22 @@ export async function updateEvent(client: GwsClient, calendarId: string, args: A
     ...(args.add_meet ? ["hangoutLink", "conferenceData"] : []),
   ];
   const eventId = args.event_id;
-  const stored = (
-    fields.length > 0 ? ((await client.api("calendar", "events", "get", { params: { calendarId, eventId, fields: fields.join(",") } })).data ?? {}) : {}
-  ) as {
+  // An attendees replace made the old way reads the list only to carry
+  // replies, so that read is best effort: if it fails, the old request goes
+  // out unchanged. A read any new parameter needs still fails loudly.
+  const carryOnlyRead = replacesGuests && fields.length === 1;
+  let repliesNotKept: string | undefined;
+  const readStored = async () =>
+    fields.length > 0 ? ((await client.api("calendar", "events", "get", { params: { calendarId, eventId, fields: fields.join(",") } })).data ?? {}) : {};
+  let storedData: unknown;
+  try {
+    storedData = await readStored();
+  } catch (err) {
+    if (!carryOnlyRead) throw err;
+    storedData = {};
+    repliesNotKept = REPLIES_UNREAD;
+  }
+  const stored = storedData as {
     attendees?: Attendee[];
     attendeesOmitted?: boolean;
     organizer?: { email?: string };
@@ -392,11 +411,15 @@ export async function updateEvent(client: GwsClient, calendarId: string, args: A
   if (lines) body.recurrence = lines;
 
   const current = Array.isArray(stored.attendees) ? stored.attendees : [];
+  // Exactly what the tool sent for attendees before the carry existed.
+  const bareAttendees = replacesGuests ? legacyAttendees(args.attendees).map((email) => ({ email })) : undefined;
+  let carried = false;
   if (replacesGuests) {
     // Still a replace, in the caller's order. A guest who stays keeps the
     // response and optional flag Google recorded (ruled, SCRUM-531).
     body.attendees = legacyAttendees(args.attendees).map((email) => {
       const kept = current.find((a) => sameAddress(a.email, email));
+      if (kept?.optional || kept?.responseStatus) carried = true;
       return {
         email,
         ...(kept?.optional ? { optional: true } : {}),
@@ -461,11 +484,23 @@ export async function updateEvent(client: GwsClient, calendarId: string, args: A
   try {
     data = (await client.api("calendar", "events", "patch", { params, jsonBody: body })).data;
   } catch (err) {
-    throw withRecurrenceWords(tool, lines, err);
+    // A patch that carried replies and was refused for its content is sent
+    // once more exactly as the tool sent it before the carry: never on 401
+    // or 404, and never for a body that carried nothing.
+    if (!(carried && err instanceof GwsApiError && (err.status === 400 || err.status === 403))) {
+      throw withRecurrenceWords(tool, lines, err);
+    }
+    try {
+      data = (await client.api("calendar", "events", "patch", { params, jsonBody: { ...body, attendees: bareAttendees } })).data;
+    } catch (retryErr) {
+      throw withRecurrenceWords(tool, lines, retryErr);
+    }
+    repliesNotKept = REPLIES_REFUSED;
   }
-  if (notOnEvent.length === 0 && notAttached.length === 0) return data;
+  if (notOnEvent.length === 0 && notAttached.length === 0 && repliesNotKept === undefined) return data;
   return {
     ...((data ?? {}) as Record<string, unknown>),
+    ...(repliesNotKept !== undefined ? { replies_not_kept: repliesNotKept } : {}),
     ...(notOnEvent.length > 0 ? { not_on_event: notOnEvent } : {}),
     ...(notAttached.length > 0 ? { not_attached: notAttached } : {}),
   };

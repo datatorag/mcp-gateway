@@ -431,6 +431,91 @@ describe("a guest list Google did not send whole is never patched back (SCRUM-53
   });
 });
 
+describe("the reply carry on an attendees replace is best effort: an old call never does worse than before (SCRUM-531)", () => {
+  const STORED = { id: "e", summary: "x" };
+  const read = { attendees: [{ email: "a@example.com", responseStatus: "accepted", optional: true }] };
+  const args = { event_id: "e", attendees: "a@example.com, b@example.com", send_updates: "none" };
+  /** Exactly the patch the tool sent before the carry existed. */
+  const BARE_PATCH = {
+    service: "calendar",
+    resource: "events",
+    method: "patch",
+    params: { calendarId: "primary", eventId: "e", sendUpdates: "none" },
+    jsonBody: { attendees: [{ email: "a@example.com" }, { email: "b@example.com" }] },
+  };
+  const apiError = (status: number, reason: string, message: string) =>
+    new GwsApiError(`API error: {"error":{"code":${status},"message":"${message}","reason":"${reason}"}}`, status, reason, {
+      service: "calendar",
+      resource: "events",
+      pathParams: { calendarId: "primary", eventId: "e" },
+    });
+  const answer = (r: { content: { text: string }[] }) => JSON.parse(r.content[0].text);
+
+  it("a failed pre-read sends exactly the old patch, and the answer says the replies were not kept", async () => {
+    const { client, calls } = scriptedClient([apiError(403, "rateLimitExceeded", "Rate Limit Exceeded"), STORED]);
+    const result = await handleCalendar(client, "calendar_update_event", args);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({ method: "get", params: { fields: "attendees" } });
+    expect(calls[1]).toEqual(BARE_PATCH);
+    expect(answer(result)).toEqual({ ...STORED, replies_not_kept: "the guest list could not be read first" });
+  });
+
+  it("a carried patch refused with a 400 about attendees is retried once with exactly the old body", async () => {
+    const { client, calls } = scriptedClient([read, apiError(400, "invalid", "Invalid attendee responseStatus."), STORED]);
+    const result = await handleCalendar(client, "calendar_update_event", args);
+    expect(calls).toHaveLength(3);
+    expect((calls[1].jsonBody as { attendees: unknown }).attendees).toEqual([
+      { email: "a@example.com", optional: true, responseStatus: "accepted" },
+      { email: "b@example.com" },
+    ]);
+    expect(calls[2]).toEqual(BARE_PATCH);
+    expect(answer(result)).toEqual({ ...STORED, replies_not_kept: "Google refused the replies; the list was sent without them" });
+  });
+
+  it("a carried patch refused with a 403 is retried the same way", async () => {
+    const { client, calls } = scriptedClient([read, apiError(403, "forbidden", "Forbidden"), STORED]);
+    await handleCalendar(client, "calendar_update_event", args);
+    expect(calls).toHaveLength(3);
+    expect(calls[2]).toEqual(BARE_PATCH);
+  });
+
+  it.each([
+    [404, "notFound", "Not Found"],
+    [401, "authError", "Invalid Credentials"],
+  ])("a %i on the carried patch is not retried", async (status, reason, message) => {
+    const refusal = apiError(status, reason, message);
+    const { client, calls } = scriptedClient([read, refusal]);
+    const error = await handleCalendar(client, "calendar_update_event", args).catch((e: unknown) => e);
+    expect(error).toBe(refusal);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("a refusal of the retry surfaces as it did before, and the bare call is not retried again", async () => {
+    const second = apiError(400, "invalid", "Invalid attendee email.");
+    const { client, calls } = scriptedClient([read, apiError(400, "invalid", "Invalid attendee responseStatus."), second]);
+    const error = await handleCalendar(client, "calendar_update_event", args).catch((e: unknown) => e);
+    expect(error).toBe(second);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("a patch that carried nothing is already the old body, so a 400 is not retried", async () => {
+    const refusal = apiError(400, "invalid", "Invalid attendee email.");
+    const { client, calls } = scriptedClient([{ attendees: [] }, refusal]);
+    const error = await handleCalendar(client, "calendar_update_event", args).catch((e: unknown) => e);
+    expect(error).toBe(refusal);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual(BARE_PATCH);
+  });
+
+  it("a read that also serves a new parameter still fails loudly", async () => {
+    const refusal = apiError(403, "rateLimitExceeded", "Rate Limit Exceeded");
+    const { client, calls } = scriptedClient([refusal]);
+    const error = await handleCalendar(client, "calendar_update_event", { ...args, add_meet: true }).catch((e: unknown) => e);
+    expect(error).toBe(refusal);
+    expect(calls).toHaveLength(1);
+  });
+});
+
 describe("Google Meet (SCRUM-531)", () => {
   it("add_meet on update sends a create request with conferenceDataVersion 1", async () => {
     const { calls } = await update({ event_id: "e", add_meet: true, send_updates: "none" }, [{ data: {} }, { data: {} }]);
