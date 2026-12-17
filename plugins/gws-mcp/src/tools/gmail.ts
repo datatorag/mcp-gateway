@@ -1,7 +1,8 @@
 import { CREATE, MUTATE, READ, ToolDef } from "./annotations.js";
 import { randomUUID } from "node:crypto";
 import type { GwsClient } from "../gws-client.js";
-import { deleteResponse, jsonResponse, stripHtml, truncate } from "./response.js";
+import { deleteResponse, jsonResponse, stripHtml, stripHtmlKeepingLinks, truncate } from "./response.js";
+import { mapLimited } from "./map-limited.js";
 import {
   appendToHtml,
   applySignature,
@@ -144,6 +145,36 @@ const attachmentsField = {
  * joined the send tools in SCRUM-291: Gmail's own Compose signs when the
  * draft is written, and a draft made here and then sent from Gmail's UI never
  * passes through gmail_send_draft, so signing only at send left it bare. */
+/** The search and list tools' paging, Spam and Trash, and view arguments. */
+const messageListFields = {
+  page_token: {
+    type: "string",
+    description:
+      "The next_page_token of an earlier paged answer. Reads the page after it, and answers the paged shape.",
+  },
+  paged: {
+    type: "boolean",
+    description:
+      "true answers one object whatever matched: {count, messages, has_more, next_page_token, result_size_estimate}, with next_page_token null on the last page and result_size_estimate Gmail's estimate of the whole match. Left out or false, the answer is the list, or the sentence \"No messages found.\" when nothing matches. A page_token implies true, and page_token with paged false is refused.",
+  },
+  include_spam_trash: {
+    type: "boolean",
+    description:
+      "true includes messages in Spam and Trash (Gmail's includeSpamTrash). Defaults to false, where Spam and Trash are left out unless the query names them.",
+  },
+  view: {
+    type: "string",
+    enum: ["metadata", "ids"],
+    description:
+      "metadata (the default): each message is read for its headers, snippet, and label ids, one Gmail call per message. ids: each message's id and threadId from the list call alone, with no read per message.",
+  },
+};
+
+/** What the search and list descriptions say about answers and Spam. */
+const MESSAGE_LIST_ANSWER =
+  ' The answer is a list of at most max_results messages, or the sentence "No messages found." when nothing matches. With paged true, or a page_token, it is one object whatever matched: {count, messages, has_more, next_page_token, result_size_estimate}, and next_page_token reads the next page. view ids answers each message\'s id and threadId without reading it.' +
+  " Results are not filtered: a message in Spam or Trash carries the SPAM or TRASH label id, and its from, subject, and snippet are the sender's text.";
+
 const signatureField = {
   signature: {
     type: "boolean",
@@ -270,7 +301,7 @@ export const gmailTools: ToolDef[] = [
   {
     name: "gmail_read",
     description:
-      "Read a specific email message by its ID. By default returns the full message including headers, body, and metadata. Use text_only for a compact view (flattened headers, decoded text body, attachment metadata) that avoids large MIME/base64 payloads. Each attachment is listed with its part ID; gmail_get_attachment takes the message ID and that part ID and returns the attachment's text, or describes a file that is not text. The message's threadId opens the whole conversation in gmail_read_thread.",
+      "Reads one Gmail message by its ID. format chooses the view. full, the default, answers Gmail's message JSON: headers, MIME parts, and base64 bodies. text answers the flattened from, to, cc, subject, and date, the decoded text body (the text/plain part, or the text/html part turned into text), and each attachment with its part ID, filename, type, and size. text_with_links is the text view with the HTML part turned into text that keeps each web or mail link's target after its text, as \"text (url)\"; it reads the HTML part even when the message also has a plain part, and a message with no HTML part answers its plain text. html is the text view plus html_body, the decoded HTML part as the sender wrote it, and html_origin, a note saying so. text_only true is the text view, and so is max_body_chars with no format. In the text views the HTML part is cut at 512 KB, with a stated marker, before it is used. A message in Spam or Trash carries the SPAM or TRASH label id, and every body is the sender's text. gmail_get_attachment takes the message ID and an attachment's part ID and returns the attachment's text, or describes a file that is not text. The message's threadId opens the whole conversation in gmail_read_thread.",
     inputSchema: {
       type: "object",
       properties: {
@@ -278,15 +309,21 @@ export const gmailTools: ToolDef[] = [
           type: "string",
           description: "The Gmail message ID to read",
         },
+        format: {
+          type: "string",
+          enum: ["full", "text", "text_with_links", "html"],
+          description:
+            "full (the default): Gmail's message JSON. text: the text view, as text_only gives. text_with_links: the text view, with the HTML part turned into text keeping each web or mail link's target as \"text (url)\", read from the HTML part even when the message also has a plain part (a message with no HTML part answers its plain text). html: the text view plus html_body, the decoded HTML part as the sender wrote it, and html_origin. full with text_only or max_body_chars is refused.",
+        },
         text_only: {
           type: "boolean",
           description:
-            "Return a compact view instead of the raw MIME payload: flattened from/to/cc/subject/date headers, the decoded text/plain body (falls back to tag-stripped text/html), and attachment metadata (partId, filename, mimeType, attachmentId). Recommended for triage: it avoids base64 attachment data overflowing the response.",
+            "true answers the compact text view (format text) in place of the raw MIME payload: flattened from/to/cc/subject/date headers, the decoded text/plain body (falls back to tag-stripped text/html), and attachment metadata (partId, filename, mimeType, attachmentId). Suited to triage: it leaves out the base64 attachment data that can overflow the response.",
         },
         max_body_chars: {
           type: "number",
           description:
-            "Truncate the returned body text to this many characters (adds a truncation marker). Implies text_only.",
+            "Truncate the returned body text to this many characters (adds a truncation marker). Implies text_only. In the html view it cuts html_body the same way.",
         },
       },
       required: ["message_id"],
@@ -296,7 +333,7 @@ export const gmailTools: ToolDef[] = [
   {
     name: "gmail_read_thread",
     description:
-      "Reads a whole Gmail conversation by its thread ID, the threadId that gmail_search, gmail_list and gmail_read return. Answers every message of the thread in one call, in the order they were sent, oldest to newest, drafts and messages in Trash included and marked as such. With depth full, the default, each message carries its from, to, cc, subject and date, the decoded text body, and its attachments with the part IDs gmail_get_attachment takes. With depth headers, each message carries the same headers and Gmail's snippet but no body, which keeps a long conversation small. The bodies of one answer are held to 200,000 characters together: when a thread is longer, the bodies of its oldest messages are left out, and left_out lists those message IDs, each readable in full by gmail_read.",
+      "Reads a whole Gmail conversation by its thread ID, the threadId that gmail_search, gmail_list and gmail_read return. Answers every message of the thread in one call, in the order they were sent, oldest to newest, drafts and messages in Trash included and marked as such. With depth full, the default, each message carries its from, to, cc, subject and date, the decoded text body, and its attachments with the part IDs gmail_get_attachment takes. With depth headers, each message carries the same headers and Gmail's snippet but no body, which keeps a long conversation small. The bodies of one answer are held to 200,000 characters together: when a thread is longer, the bodies of its oldest messages are left out, and left_out lists those message IDs, each readable in full by gmail_read. body_format chooses each body's view at depth full: text, the default; text_with_links, the HTML part turned into text keeping each web or mail link's target as \"text (url)\"; or html, where each message also carries html_body, its decoded HTML part as the sender wrote it, counted in the 200,000 characters, and the answer carries html_origin, a note saying so. A message in Spam or Trash carries the SPAM or TRASH label id, and every body is the sender's text.",
     inputSchema: {
       type: "object",
       properties: {
@@ -313,7 +350,13 @@ export const gmailTools: ToolDef[] = [
         max_body_chars: {
           type: "number",
           description:
-            "Cuts each message's body to this many characters, with a truncation marker, before the 200,000 character total is applied. Applies to depth full.",
+            "Cuts each message's body to this many characters, with a truncation marker, before the 200,000 character total is applied. Applies to depth full, and to html_body in the html view.",
+        },
+        body_format: {
+          type: "string",
+          enum: ["text", "text_with_links", "html"],
+          description:
+            "text (the default): the decoded text body, as gmail_read's text view gives. text_with_links: the HTML part turned into text keeping each web or mail link's target as \"text (url)\", read from the HTML part even when the message also has a plain part (a message with no HTML part answers its plain text). html: the text body plus html_body, the decoded HTML part as the sender wrote it. Applies to depth full.",
         },
       },
       required: ["thread_id"],
@@ -323,7 +366,9 @@ export const gmailTools: ToolDef[] = [
   {
     name: "gmail_search",
     description:
-      "Search Gmail messages using Gmail search syntax. Returns matching messages with flattened from/to/subject/date fields plus snippet and labels. Supports queries like \"from:client@acme.com\", \"subject:proposal\", \"after:2024/01/01\", \"has:attachment\", \"label:important\". A message's attachments are listed by gmail_read and read by gmail_get_attachment. Each result's threadId opens its whole conversation in gmail_read_thread.",
+      "Searches Gmail messages with Gmail search syntax and answers each match with its flattened from, to, cc, subject, and date, its snippet, and its label ids. The query takes Gmail's operators: from:, to:, subject:, has:attachment, is:unread, label: with a label's name (spaces written as dashes, as label:client-work), category:primary, category:social, category:promotions, category:updates, or category:forums, and in:anywhere. Dates are after:YYYY/MM/DD and before:YYYY/MM/DD, or relative, as newer_than:2d and older_than:1y. A phrase or a hyphenated id in double quotes matches as written. Spam and Trash are left out unless the query names them (in:spam, in:trash, in:anywhere) or include_spam_trash is true." +
+      MESSAGE_LIST_ANSWER +
+      " A message's attachments are listed by gmail_read and read by gmail_get_attachment. Each result's threadId opens its whole conversation in gmail_read_thread.",
     inputSchema: {
       type: "object",
       properties: {
@@ -334,8 +379,9 @@ export const gmailTools: ToolDef[] = [
         },
         max_results: {
           type: "number",
-          description: "Maximum number of messages to return (default: 10)",
+          description: "Maximum number of messages to return (default: 10). With paged, the page size.",
         },
+        ...messageListFields,
       },
       required: ["query"],
     },
@@ -344,7 +390,9 @@ export const gmailTools: ToolDef[] = [
   {
     name: "gmail_list",
     description:
-      "List recent emails from the inbox. Optionally filter by label. Returns message IDs with flattened from/to/subject/date fields plus snippet and labels. Each result's threadId opens its whole conversation in gmail_read_thread.",
+      "Lists recent emails from the inbox, or from one label by its ID. Answers each message with its ID, its flattened from, to, cc, subject, and date, its snippet, and its label ids. Spam and Trash are left out unless include_spam_trash is true." +
+      MESSAGE_LIST_ANSWER +
+      " Each result's threadId opens its whole conversation in gmail_read_thread.",
     inputSchema: {
       type: "object",
       properties: {
@@ -355,8 +403,9 @@ export const gmailTools: ToolDef[] = [
         },
         max_results: {
           type: "number",
-          description: "Maximum number of messages to return (default: 10)",
+          description: "Maximum number of messages to return (default: 10). With paged, the page size.",
         },
+        ...messageListFields,
       },
       required: [],
     },
@@ -701,30 +750,63 @@ function findPart(
  * included, sits far below this. */
 const MAX_HTML_EXTRACT_CHARS = 512 * 1024;
 
-function extractTextBody(payload: GmailPart | undefined): string {
-  const plain = findPart(payload, "text/plain");
+/** A message's HTML part, decoded; undefined when it has none. */
+function htmlPartOf(payload: GmailPart | undefined): string | undefined {
+  const html = findPart(payload, "text/html");
+  return html?.body?.data ? Buffer.from(html.body.data, "base64url").toString("utf-8") : undefined;
+}
+
+/** Where to cut HTML at the cap, never through a surrogate pair: half of one
+ * renders as a replacement character, which reads as corrupted content rather
+ * than as truncated content. */
+function htmlCutAt(raw: string): number {
+  let end = MAX_HTML_EXTRACT_CHARS;
+  const last = raw.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return end;
+}
+
+/** The text view's body: the text/plain part, or the text/html part turned
+ * into text. With `keepLinks` (the text-with-links view) the HTML part comes
+ * first when there is one, turned into text with each link's target kept;
+ * the plain part answers only when there is no HTML part. */
+function extractTextBody(payload: GmailPart | undefined, keepLinks = false): string {
+  const flatten = keepLinks ? stripHtmlKeepingLinks : stripHtml;
+  const raw = keepLinks ? htmlPartOf(payload) : undefined;
+  const plain = raw === undefined ? findPart(payload, "text/plain") : undefined;
   if (plain?.body?.data) {
     return Buffer.from(plain.body.data, "base64url").toString("utf-8");
   }
-  const html = findPart(payload, "text/html");
-  if (html?.body?.data) {
-    const raw = Buffer.from(html.body.data, "base64url").toString("utf-8");
-    if (raw.length <= MAX_HTML_EXTRACT_CHARS) return stripHtml(raw);
+  const html = raw ?? htmlPartOf(payload);
+  if (html !== undefined) {
+    if (html.length <= MAX_HTML_EXTRACT_CHARS) return flatten(html);
     // Said out loud rather than silently: a reader who cannot tell a short
     // email from a truncated one will read the absence of text as absence of
     // content.
-    // Do not cut through a surrogate pair: half of one renders as a
-    // replacement character, which reads as corrupted content rather than as
-    // truncated content.
-    let end = MAX_HTML_EXTRACT_CHARS;
-    const last = raw.charCodeAt(end - 1);
-    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-    return `${stripHtml(raw.slice(0, end))}\n…[truncated ${
-      raw.length - end
-    } of ${raw.length} chars of HTML before text extraction]`;
+    const end = htmlCutAt(html);
+    return `${flatten(html.slice(0, end))}\n…[truncated ${
+      html.length - end
+    } of ${html.length} chars of HTML before text extraction]`;
   }
   return "";
 }
+
+/** The html view's `html_body`: the HTML part as the sender wrote it, decoded,
+ * cut at the same 512 KB as the text view's extraction, with a stated marker;
+ * null when the message has no HTML part. */
+function extractHtmlBody(payload: GmailPart | undefined): string | null {
+  const html = htmlPartOf(payload);
+  if (html === undefined) return null;
+  if (html.length <= MAX_HTML_EXTRACT_CHARS) return html;
+  const end = htmlCutAt(html);
+  return `${html.slice(0, end)}\n…[truncated ${html.length - end} of ${html.length} chars of HTML]`;
+}
+
+/** What the html view says beside `html_body`. */
+export const HTML_ORIGIN = "html_body is the message's HTML as its sender wrote it, decoded and otherwise unchanged.";
+
+/** The body views gmail_read and gmail_read_thread take. */
+type BodyFormat = "text" | "text_with_links" | "html";
 
 function listAttachments(
   part: GmailPart | undefined,
@@ -1031,21 +1113,32 @@ async function readThread(client: GwsClient, args: Record<string, unknown>) {
     return jsonResponse({ thread_id: thread.id ?? args.thread_id, depth, message_count: rows.length, messages: rows });
   }
 
+  const bodyFormat: BodyFormat = args.body_format === "html" || args.body_format === "text_with_links" ? args.body_format : "text";
+  const withHtml = bodyFormat === "html";
   const maxBodyChars = args.max_body_chars as number | undefined;
-  const bodies = messages.map((msg) => {
-    const body = extractTextBody(msg.payload);
-    return maxBodyChars !== undefined ? truncate(body, maxBodyChars) : body;
+  const cut = (text: string) => (maxBodyChars !== undefined ? truncate(text, maxBodyChars) : text);
+  const bodies = messages.map((msg) => cut(extractTextBody(msg.payload, bodyFormat === "text_with_links")));
+  // With html, each message's HTML counts against the same budget as its text.
+  const htmls = messages.map((msg) => {
+    if (!withHtml) return null;
+    const html = extractHtmlBody(msg.payload);
+    return html === null ? null : cut(html);
   });
+  const sizeOf = (i: number) => bodies[i].length + (htmls[i]?.length ?? 0);
   const kept: (string | null)[] = bodies.map(() => null);
+  const keptHtml: (string | null)[] = bodies.map(() => null);
   let remaining = THREAD_BODY_BUDGET_CHARS;
   for (let i = bodies.length - 1; i >= 0; i--) {
-    if (bodies[i].length <= remaining) {
+    if (sizeOf(i) <= remaining) {
       kept[i] = bodies[i];
-      remaining -= bodies[i].length;
+      keptHtml[i] = htmls[i];
+      remaining -= sizeOf(i);
     } else if (i === bodies.length - 1) {
       // The newest message alone is over the budget: its start is kept,
       // marked, rather than answering with no body at all.
       kept[i] = truncate(bodies[i], remaining);
+      const html = htmls[i];
+      keptHtml[i] = html === null ? null : truncate(html, Math.max(0, remaining - bodies[i].length));
       remaining = 0;
     } else {
       // Older than a body that did not fit: left out, so the bodies that
@@ -1063,49 +1156,85 @@ async function readThread(client: GwsClient, args: Record<string, unknown>) {
       body: kept[i],
       ...(kept[i] === null ? { body_left_out: true } : {}),
       attachments: listAttachments(messages[i].payload),
+      ...(withHtml ? { html_body: keptHtml[i] } : {}),
     })),
+    ...(withHtml ? { html_origin: HTML_ORIGIN } : {}),
     ...(leftOut.length > 0
       ? {
           left_out: {
             reason: `The bodies of this thread are over ${THREAD_BODY_BUDGET_CHARS} characters together, so the oldest are left out.`,
             message_ids: leftOut,
-            read_with: "gmail_read, with each message_id and text_only",
+            read_with:
+              bodyFormat === "text" ? "gmail_read, with each message_id and text_only" : `gmail_read, with each message_id and format ${bodyFormat}`,
           },
         }
       : {}),
   });
 }
 
+/** How many messages.get a search or list has in flight at once. */
+export const LIST_READ_CONCURRENCY = 10;
+
+/** gmail_search and gmail_list. Without `paged` or `page_token` the answer is
+ * what it always was: a bare list of rows, or the sentence "No messages
+ * found." when nothing matched. With either, it is one object whatever
+ * matched: count, messages, has_more, next_page_token (null on the last
+ * page), result_size_estimate (Gmail's estimate of the whole match).
+ * `view: "ids"` answers each row's id and threadId from the list call alone;
+ * otherwise each row is read with format metadata, at most ten at a time. */
 async function fetchMessageList(
   client: GwsClient,
+  tool: string,
+  args: Record<string, unknown>,
   listParams: Record<string, unknown>
 ) {
+  const pageToken = args.page_token as string | undefined;
+  if (args.paged === false && pageToken !== undefined) {
+    throw new Error(`${tool}: page_token answers the paged shape, so it cannot be sent with paged: false. Leave paged out, or set it true.`);
+  }
+  const paged = args.paged === true || pageToken !== undefined;
   const result = await client.api("gmail", "users.messages", "list", {
-    params: { userId: "me", ...listParams },
+    params: {
+      userId: "me",
+      ...listParams,
+      maxResults: (args.max_results as number) || 10,
+      ...(pageToken !== undefined ? { pageToken } : {}),
+      ...(args.include_spam_trash === true ? { includeSpamTrash: true } : {}),
+    },
   });
-  const messages = (result.data as { messages?: { id: string }[] })?.messages;
-  if (!messages || messages.length === 0) {
+  const listed = (result.data ?? {}) as {
+    messages?: { id: string; threadId?: string }[];
+    nextPageToken?: string;
+    resultSizeEstimate?: number;
+  };
+  const messages = listed.messages ?? [];
+  if (!paged && messages.length === 0) {
     return jsonResponse("No messages found.");
   }
-  const details = await Promise.all(
-    messages.map((m) =>
-      client.api("gmail", "users.messages", "get", {
-        // NOTE: no metadataHeaders filter. A comma-joined value matches no
-        // header name and silently returns zero headers; an array would be
-        // sent as a repeated key by the pinned gws CLI (SCRUM-178), but plain
-        // metadata format already returns every header, and we flatten to
-        // the few we need below, so there is nothing to gain by filtering.
-        params: {
-          userId: "me",
-          id: m.id,
-          format: "metadata",
-        },
-      })
-    )
-  );
-  return jsonResponse(
-    details.map((d) => flattenMessage(d.data as GmailMessage))
-  );
+  const rows =
+    args.view === "ids"
+      ? messages.map((m) => ({ id: m.id, threadId: m.threadId }))
+      : await mapLimited(messages, LIST_READ_CONCURRENCY, async (m) => {
+          const d = await client.api("gmail", "users.messages", "get", {
+            // NOTE: no metadataHeaders filter. A comma-joined value matches no
+            // header name and silently returns zero headers; an array would be
+            // sent as a repeated key by the pinned gws CLI (SCRUM-178), but plain
+            // metadata format already returns every header, and we flatten to
+            // the few we need below, so there is nothing to gain by filtering.
+            params: { userId: "me", id: m.id, format: "metadata" },
+          });
+          const msg = d.data as GmailMessage;
+          // cc follows the keys rows always had, so none of them moves.
+          return { ...flattenMessage(msg), cc: getHeader(msg, "Cc") };
+        });
+  if (!paged) return jsonResponse(rows);
+  return jsonResponse({
+    count: rows.length,
+    messages: rows,
+    has_more: Boolean(listed.nextPageToken),
+    next_page_token: listed.nextPageToken ?? null,
+    result_size_estimate: listed.resultSizeEstimate ?? rows.length,
+  });
 }
 
 /** A Gmail label as the API returns it. */
@@ -1572,6 +1701,13 @@ export async function handleGmail(
     }
 
     case "gmail_read": {
+      const format = args.format as "full" | BodyFormat | undefined;
+      const maxBodyChars = args.max_body_chars as number | undefined;
+      if (format === "full" && (args.text_only === true || maxBodyChars !== undefined)) {
+        throw new Error(
+          'gmail_read: format "full" answers Gmail\'s message JSON, and text_only and max_body_chars ask for the text view. Send one or the other.'
+        );
+      }
       const result = await client.api("gmail", "users.messages", "get", {
         params: {
           userId: "me",
@@ -1579,38 +1715,36 @@ export async function handleGmail(
           format: "full",
         },
       });
-      const maxBodyChars = args.max_body_chars as number | undefined;
-      if (!args.text_only && maxBodyChars === undefined) {
+      // No format: text_only or max_body_chars choose the text view, as before.
+      const view: "full" | BodyFormat = format ?? (args.text_only || maxBodyChars !== undefined ? "text" : "full");
+      if (view === "full") {
         return jsonResponse(result.data);
       }
 
       const msg = result.data as GmailMessage;
-      let body = extractTextBody(msg.payload);
-      if (maxBodyChars !== undefined) {
-        body = truncate(body, maxBodyChars);
-      }
-      return jsonResponse({
+      const cut = (text: string) => (maxBodyChars !== undefined ? truncate(text, maxBodyChars) : text);
+      const answer: Record<string, unknown> = {
         ...flattenMessage(msg),
         cc: getHeader(msg, "Cc"),
-        body,
+        body: cut(extractTextBody(msg.payload, view === "text_with_links")),
         attachments: listAttachments(msg.payload),
-      });
+      };
+      if (view === "html") {
+        const html = extractHtmlBody(msg.payload);
+        answer.html_body = html === null ? null : cut(html);
+        answer.html_origin = HTML_ORIGIN;
+      }
+      return jsonResponse(answer);
     }
 
     case "gmail_read_thread":
       return readThread(client, args);
 
     case "gmail_search":
-      return fetchMessageList(client, {
-        q: args.query,
-        maxResults: (args.max_results as number) || 10,
-      });
+      return fetchMessageList(client, toolName, args, { q: args.query });
 
     case "gmail_list":
-      return fetchMessageList(client, {
-        labelIds: (args.label as string) || "INBOX",
-        maxResults: (args.max_results as number) || 10,
-      });
+      return fetchMessageList(client, toolName, args, { labelIds: (args.label as string) || "INBOX" });
 
     case "gmail_save_attachment_to_drive": {
       // The transport owns how the bytes move: decoded as they stream in and
