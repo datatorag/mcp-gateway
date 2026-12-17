@@ -197,6 +197,15 @@ type ThreadMessage = {
   snippet?: string;
 };
 
+/** Each fixture message's Date header, derived from its id. */
+const dateOf = (id: string) => `Mon, 14 Dec 2026 10:00:00 +0000 (${id})`;
+
+/** The threading note's closing sentence, on every send into a thread. */
+const RECIPIENTS_DECIDE = /recipients' mail decides how it is grouped for them, and this tool cannot see it/;
+
+/** replied_to for a fixture message: its Gmail id, From, and Date. */
+const repliedTo = (m: { id: string; from?: string }) => ({ message_id: m.id, from: m.from, date: dateOf(m.id) });
+
 function thread(messages: ThreadMessage[]) {
   return {
     data: {
@@ -216,6 +225,7 @@ function thread(messages: ThreadMessage[]) {
             { name: "Subject", value: m.subject },
             ...(m.messageId ? [{ name: "Message-ID", value: m.messageId }] : []),
             ...(m.references ? [{ name: "References", value: m.references }] : []),
+            { name: "Date", value: dateOf(m.id) },
           ],
         },
       })),
@@ -246,11 +256,11 @@ describe("gmail_send with thread_id", () => {
     expect(calls[1]).toMatchObject({
       resource: "users.threads",
       method: "get",
-      params: { userId: "me", id: "t7", format: "metadata", metadataHeaders: ["From", "To", "Cc", "Subject", "Message-ID", "References"] },
+      params: { userId: "me", id: "t7", format: "metadata", metadataHeaders: ["From", "To", "Cc", "Subject", "Message-ID", "References", "Date"] },
     });
   });
 
-  it("joins the thread on its newest message, and says it threads for recipients", async () => {
+  it("joins the thread on its newest message, names it in replied_to, and answers false: the recipients' mail decides", async () => {
     const { client, calls } = fakeClient([NO_SIG, T, SENT]);
     const result = payload(await handleGmail(client, "gmail_send", { to: "dana@example.test", subject: "re: plans", body: "More.", thread_id: "t7" }));
     expect(calls[1]).toMatchObject({ resource: "users.threads", method: "get", params: { userId: "me", id: "t7", format: "metadata" } });
@@ -260,16 +270,19 @@ describe("gmail_send with thread_id", () => {
     expect(headerOf(mime, "In-Reply-To")).toBe("In-Reply-To: <b@example.test>");
     expect(headerOf(mime, "References")).toBe("References: <a@example.test> <b@example.test>");
     expect(headerOf(mime, "To")).toBe("To: dana@example.test");
-    expect(result).toMatchObject({ id: "s1", thread_id: "t7", threaded_for_recipients: true });
-    expect(result.threading_note).toBeUndefined();
+    expect(result).toMatchObject({ id: "s1", thread_id: "t7", threaded_for_recipients: false });
+    expect(result.threading_note).toMatch(RECIPIENTS_DECIDE);
+    expect(result.replied_to).toEqual(repliedTo({ id: "b", from: "Dana <dana@example.test>" }));
   });
 
-  it("a different subject is still sent into the thread, and the answer says recipients will not see it threaded", async () => {
+  it("a different subject is still sent into the thread, and the note names the subject as well", async () => {
     const { client, calls } = fakeClient([NO_SIG, T, SENT]);
     const result = payload(await handleGmail(client, "gmail_send", { to: "dana@example.test", subject: "Another topic", body: "x", thread_id: "t7" }));
     expect((last(calls).jsonBody as { threadId?: string }).threadId).toBe("t7");
     expect(result).toMatchObject({ thread_id: "t7", threaded_for_recipients: false });
     expect(result.threading_note).toMatch(/subject/);
+    expect(result.threading_note).toMatch(RECIPIENTS_DECIDE);
+    expect(result.replied_to).toEqual(repliedTo({ id: "b", from: "Dana <dana@example.test>" }));
   });
 
   it("an empty thread_id is no thread: the old request, the old answer", async () => {
@@ -278,6 +291,8 @@ describe("gmail_send with thread_id", () => {
     expect(calls).toHaveLength(2);
     expect(Object.keys(last(calls).jsonBody as object)).toEqual(["raw"]);
     expect(result.thread_id).toBeUndefined();
+    expect(result.replied_to).toBeUndefined();
+    expect(result.threaded_for_recipients).toBeUndefined();
   });
 
   it("a thread_id that is not a Gmail ID is refused before any call", async () => {
@@ -315,15 +330,17 @@ describe("gmail_send with thread_id: the message it threads on", () => {
     expect((send.jsonBody as { threadId?: string }).threadId).toBe("t7");
     expect(headerOf(mime, "In-Reply-To")).toBe("In-Reply-To: <r@example.test>");
     expect(headerOf(mime, "References")).toBe("References: <o@example.test> <r@example.test>");
-    expect(result).toMatchObject({ thread_id: "t7", threaded_for_recipients: true });
-    expect(result.threading_note).toBeUndefined();
+    expect(result).toMatchObject({ thread_id: "t7", threaded_for_recipients: false });
+    expect(result.threading_note).toMatch(RECIPIENTS_DECIDE);
+    expect(result.replied_to).toEqual(repliedTo(ANSWER));
   });
 
   it("joins the original when it is the only message that is not a forward, matching addresses without case", async () => {
     const { result, mime } = await sendIntoThread(thread([ORIGINAL, FORWARD]), { to: "Reader <reader@EXAMPLE.test>", subject: "Plans" });
     expect(headerOf(mime, "In-Reply-To")).toBe("In-Reply-To: <o@example.test>");
     expect(headerOf(mime, "References")).toBe("References: <o@example.test>");
-    expect(result).toMatchObject({ threaded_for_recipients: true });
+    expect(result).toMatchObject({ threaded_for_recipients: false });
+    expect(result.replied_to).toEqual(repliedTo(ORIGINAL));
   });
 
   it("reads Fw: in any case, and a body that opens with Gmail's forwarded marker, as a forward", async () => {
@@ -331,7 +348,8 @@ describe("gmail_send with thread_id: the message it threads on", () => {
     const marked = { ...FORWARD, id: "g", at: "4000", subject: "Plans", messageId: "<g@example.test>", snippet: "---------- Forwarded message --------- From: Me" };
     const { mime, result } = await sendIntoThread(thread([ORIGINAL, ANSWER, fw, marked]), { to: "reader@example.test", subject: "Re: Plans" });
     expect(headerOf(mime, "In-Reply-To")).toBe("In-Reply-To: <r@example.test>");
-    expect(result).toMatchObject({ threaded_for_recipients: true });
+    expect(result).toMatchObject({ threaded_for_recipients: false });
+    expect(result.replied_to).toEqual(repliedTo(ANSWER));
   });
 
   it("a named recipient who was never on the thread: still sent into it, threaded_for_recipients false, and the note names them", async () => {
@@ -344,12 +362,16 @@ describe("gmail_send with thread_id: the message it threads on", () => {
     expect(result).toMatchObject({ thread_id: "t7", threaded_for_recipients: false });
     expect(result.threading_note).toMatch(/newcomer@example\.test/);
     expect(result.threading_note).toMatch(/never/);
+    expect(result.threading_note).toMatch(RECIPIENTS_DECIDE);
+    // In-Reply-To still names the newest candidate, so replied_to does too.
+    expect(result.replied_to).toEqual(repliedTo(ANSWER));
   });
 
   it("a bcc recipient counts as a named recipient", async () => {
     const { result } = await sendIntoThread(thread([ORIGINAL, ANSWER]), { to: "reader@example.test", bcc: "hidden@example.test", subject: "Re: Plans" });
     expect(result).toMatchObject({ threaded_for_recipients: false });
     expect(result.threading_note).toMatch(/hidden@example\.test/);
+    expect(result.replied_to).toEqual(repliedTo(ANSWER));
   });
 
   it("a thread holding only forwards: sent into it with no In-Reply-To, threaded_for_recipients false", async () => {
@@ -363,6 +385,8 @@ describe("gmail_send with thread_id: the message it threads on", () => {
     expect(headerOf(mime, "References")).toBeUndefined();
     expect(result).toMatchObject({ threaded_for_recipients: false });
     expect(result.threading_note).toMatch(/forward/);
+    expect(result.threading_note).toMatch(RECIPIENTS_DECIDE);
+    expect(result).not.toHaveProperty("replied_to");
   });
 
   describe("several recipients", () => {
@@ -373,7 +397,8 @@ describe("gmail_send with thread_id: the message it threads on", () => {
       const { result, mime } = await sendIntoThread(thread([TO_BOTH, DANA_ONLY]), { to: "dana@example.test", cc: "eli@example.test", subject: "Re: Plans" });
       expect(headerOf(mime, "In-Reply-To")).toBe("In-Reply-To: <a@example.test>");
       expect(headerOf(mime, "References")).toBe("References: <a@example.test>");
-      expect(result).toMatchObject({ threaded_for_recipients: true });
+      expect(result).toMatchObject({ threaded_for_recipients: false });
+      expect(result.replied_to).toEqual(repliedTo(TO_BOTH));
     });
 
     it("when each was on the thread but no one message reached them all: false, and the note says so", async () => {
@@ -382,6 +407,7 @@ describe("gmail_send with thread_id: the message it threads on", () => {
       const { result } = await sendIntoThread(thread([toDana, DANA_ONLY, toEli]), { to: "dana@example.test, eli@example.test", subject: "Re: Plans" });
       expect(result).toMatchObject({ threaded_for_recipients: false });
       expect(result.threading_note).toMatch(/no one message/i);
+      expect(result.replied_to).toEqual(repliedTo(toEli));
     });
   });
 
@@ -407,8 +433,9 @@ describe("gmail_send with thread_id: the message it threads on", () => {
       expect((send.jsonBody as { threadId?: string }).threadId).toBe("t7");
       expect(headerOf(mime, "In-Reply-To")).toBe("In-Reply-To: <p2@example.test>");
       expect(headerOf(mime, "References")).toBe("References: <p1@example.test> <p2@example.test>");
-      expect(result).toMatchObject({ thread_id: "t7", threaded_for_recipients: true });
-      expect(result.threading_note).toBeUndefined();
+      expect(result).toMatchObject({ thread_id: "t7", threaded_for_recipients: false });
+      expect(result.threading_note).toMatch(RECIPIENTS_DECIDE);
+      expect(result.replied_to).toEqual(repliedTo({ id: "p2", from: READER }));
     });
 
     it("a thread where every message that is not a forward was addressed by its sender to themselves: false, with no In-Reply-To, and the note says why", async () => {
@@ -424,6 +451,7 @@ describe("gmail_send with thread_id: the message it threads on", () => {
       expect(result).toMatchObject({ thread_id: "t7", threaded_for_recipients: false });
       expect(result.threading_note).toMatch(/to themselves/);
       expect(result.threading_note).toMatch(/twice/);
+      expect(result).not.toHaveProperty("replied_to");
     });
   });
 
@@ -431,12 +459,14 @@ describe("gmail_send with thread_id: the message it threads on", () => {
     const { result } = await sendIntoThread(thread([{ ...ANSWER, messageId: undefined }, FORWARD]), { to: "reader@example.test", subject: "Re: Plans" });
     expect(result).toMatchObject({ threaded_for_recipients: false });
     expect(result.threading_note).toMatch(/Message-ID/);
+    expect(result).not.toHaveProperty("replied_to");
   });
 
   it("the subject differs from the chosen message's: false, compared with that message and not the forward", async () => {
     const { result } = await sendIntoThread(thread([ORIGINAL, ANSWER, FORWARD]), { to: "reader@example.test", subject: "Another topic" });
     expect(result).toMatchObject({ threaded_for_recipients: false });
     expect(result.threading_note).toMatch(/subject/);
+    expect(result.replied_to).toEqual(repliedTo(ANSWER));
   });
 });
 
@@ -641,5 +671,29 @@ describe("the schemas", () => {
   it("the plugin's own check passes a reply draft and a merge, which carry no to or subject", () => {
     expect(() => validateArgs(tool("gmail_create_draft"), { reply_to_message_id: "m1", body: "x" })).not.toThrow();
     expect(() => validateArgs(tool("gmail_update_draft"), { draft_id: "r-1", merge: true })).not.toThrow();
+  });
+});
+
+describe("gmail_send's thread_id words: what the tool controls, and what it does not report", () => {
+  const tool = gmailTools.find((t) => t.name === "gmail_send")!;
+  const threadId = String((tool.inputSchema.properties.thread_id as { description: string }).description);
+
+  it("the description and thread_id say the message goes into the sender's thread, replies to a message the recipients received, and that how their mail filed it is not reported", () => {
+    for (const text of [tool.description, threadId]) {
+      expect(text).toMatch(/goes into that thread for the sender/);
+      expect(text).toMatch(/replies to a message the recipients received, which normally groups it for them too/);
+      expect(text).toMatch(/does not report how their mail filed it/);
+      expect(text).toMatch(/threaded_for_recipients is false on every send/);
+      expect(text).toMatch(/replied_to/);
+    }
+  });
+
+  it("no sentence reads as a promise or describes threaded_for_recipients as ever true", () => {
+    for (const text of [tool.description, threadId]) {
+      expect(text).not.toMatch(/threaded_for_recipients true/);
+      expect(text).not.toMatch(/not a promise/);
+      expect(text).not.toMatch(/normally groups it there/);
+      expect(text).not.toMatch(/where their mail normally groups/);
+    }
   });
 });
