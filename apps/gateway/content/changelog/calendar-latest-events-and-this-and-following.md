@@ -16,8 +16,10 @@ partial list that looks complete. It takes no `page_token`, since the whole rang
 **This and following.** `calendar_delete_event` takes `this_and_following: true` with one
 occurrence's ID. That occurrence and every later one are deleted, and the earlier ones stay, the way
 "This and following events" works in Google Calendar: the series' repeat rule is ended just before
-the chosen occurrence. It is refused, with nothing changed, for a series ID, an event that does not
-repeat, the series' first occurrence, and a series whose rule cannot be ended safely. `send_updates`
+the chosen occurrence. It only ever shortens a series. It is refused, with nothing changed, for a series
+ID, an event that does not repeat, a canceled occurrence, a series that already ends before it,
+an occurrence with no other before it, a series whose rule cannot be ended safely, and a series
+someone changed in the meantime. `send_updates`
 decides who is emailed, as on any delete.
 
 Every existing argument works as before. See the [Calendar docs](/docs/calendar).

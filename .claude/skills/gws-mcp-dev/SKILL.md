@@ -477,8 +477,10 @@ gateway deploy carries it. What goes with it:
   the whole window in ascending pages up to a stated cap and refuses past
   it rather than answer part of it; `calendar_delete_event`'s
   `this_and_following` rewrites the series' one RRULE
-  (`src/tools/calendar-series.ts`) and refuses any rule it cannot end
-  safely. Both are opt-in, so the old call is unchanged and pinned.
+  (`src/tools/calendar-series.ts`), only ever to shorten it, asks Google
+  (`events.instances`) what remains before the cut, sends `If-Match` on the
+  etag it read (`ifMatch`, the transport's one caller header), and refuses
+  anything else. Both are opt-in, so the old call is unchanged and pinned.
 - **Bytes do not travel through a tool response.** `gmail_get_attachment`
   returns a text attachment as text, up to a stated size, and for anything
   else a description with the size and the save-to-Drive route. A new tool

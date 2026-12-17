@@ -47,6 +47,10 @@ export interface ApiOptions {
   jsonBody?: unknown;
   pageAll?: boolean;
   dryRun?: boolean;
+  /** An entity tag sent as If-Match, so a write is refused with a 412 when
+   * the resource changed since it was read (SCRUM-531 PR 2). The only header
+   * a caller can add. */
+  ifMatch?: string;
 }
 
 export interface ApiResult {
@@ -314,7 +318,10 @@ export async function directApi(
   const once = async (limit: number, extraQuery?: Array<[string, string]>) => {
     const res = await sendOk(token, request, label, {
       body: hasBody ? JSON.stringify(options?.jsonBody) : undefined,
-      headers: hasBody ? { "Content-Type": "application/json" } : undefined,
+      headers:
+        hasBody || options?.ifMatch
+          ? { ...(hasBody ? { "Content-Type": "application/json" } : {}), ...(options?.ifMatch ? { "If-Match": options.ifMatch } : {}) }
+          : undefined,
       timeout: options?.pageAll ? PAGE_ALL_TIMEOUT_MS : DEFAULT_TIMEOUT_MS,
       extraQuery,
     });

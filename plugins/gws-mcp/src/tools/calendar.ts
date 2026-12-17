@@ -460,7 +460,7 @@ export const calendarTools: ToolDef[] = [
         this_and_following: {
           type: "boolean",
           description:
-            "true deletes this occurrence and every later one of its series (default: false). Takes one occurrence's ID. Refused for a series ID, an event that does not repeat, the occurrence the series starts with, and a series whose rule cannot be ended safely (several RRULE lines, or an RDATE on or after the occurrence); each refusal changes nothing.",
+            "true deletes this occurrence and every later one of its series (default: false). Takes one occurrence's ID. Refused for a series ID, an event that does not repeat, an occurrence that is not confirmed, a series that already ends before the occurrence, an occurrence with no confirmed one before it, a series whose rule cannot be ended safely (several RRULE lines, or an RDATE on or after the occurrence), and a series changed since it was read; each refusal changes nothing.",
         },
         ...calendarIdParam,
         ...sendUpdatesParam("cancellation"),

@@ -82,11 +82,20 @@ Fields Google keeps only when sent a certain way are always sent that way: attac
   replaces the one RRULE's COUNT or UNTIL with an UNTIL one second before the occurrence's original
   start (the day before, as a date, for an all-day series), keeps every other rule part and line,
   and patches the series with the tool's `send_updates`
-  (`plugins/gws-mcp/src/tools/calendar-series.ts`). Refused before the patch: a series id, an
-  event that does not repeat, the series' first occurrence (it would leave a series with none),
-  several RRULE lines or none, and an RDATE on or after the occurrence or one it cannot read,
-  because an RDATE adds an occurrence the UNTIL does not end. Without the flag the delete is the
-  one call it always was.
+  (`plugins/gws-mcp/src/tools/calendar-series.ts`). **The rewrite may only ever shorten**: an
+  UNTIL later than where the rule ends now would bring occurrences back for every guest, with mail.
+  Refused before the patch: anything but a confirmed occurrence (a cancelled occurrence's id is
+  answered 200 with status "cancelled"; an id past the end, or on a day the rule does not hit, is a
+  404); a series id; an event that does not repeat; a series that already ends before the cut (an
+  UNTIL at or before the new one, or a COUNT used up before it, counted by one bounded
+  `events.instances` read with deleted occurrences plus the EXDATEs); a cut with no confirmed
+  occurrence before it (one `events.instances` read, `timeMax` the cut, one result, so a DTSTART the
+  rule does not hit and deleted earlier occurrences both read right); a series start, UNTIL, RDATE,
+  or EXDATE it cannot read; several RRULE lines or none; and an RDATE on or after the occurrence.
+  The patch carries `If-Match` with the etag the series was read with (the transport's one
+  caller header, `ifMatch`), so a change made meanwhile is a 412, answered in words, and the series
+  is left as it was. Measured live: exceptions before the cut (a renamed, a cancelled, and a moved
+  occurrence) are kept as they were. Without the flag the delete is the one call it always was.
 - **This and following on update stays two calls** (ruled): the series' RRULE given an UNTIL, then
   a new repeating event from the occurrence on, as the `recurrence` description says. A full split
   makes a second event for every guest and needs a rollback when its second half fails.
