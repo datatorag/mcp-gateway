@@ -1,6 +1,6 @@
 # Google read tools: return the content they leave out (step 2)
 
-Status: Docs built (the first of three changes). Slides and workbooks are the next two.
+Status: Docs and Slides built (the first two of three changes). Workbooks are the next.
 
 Step 1 (`2026-12-14-gws-visible-omissions.md`) made every Google read say what it left out.
 Step 2 returns it. This note holds the rules; the code holds the detail.
@@ -47,7 +47,7 @@ Step 2 returns it. This note holds the rules; the code holds the detail.
 - **`complete` is true only when nothing was left out**, and coverage keeps counting what is left
   out when the caller asked for part (a range, a tab) or the budget stopped the read.
 
-## Docs (this change)
+## Docs (the first change)
 
 The reader is `plugins/gws-mcp/src/readers/document.ts`, called by `docs_get` in text mode and
 by `drive_read_file` on a Doc or a Word file. It extends the walk of the structured document; it
@@ -76,10 +76,56 @@ tab, and has no character positions for `start_index` to share.
 `drive_read_file` takes `tab` and `start_index` for a Doc or Word file, so the `next` it gives is
 a call it can make; for any other type of file they are refused.
 
+## Slides (the second change)
+
+The reader is `plugins/gws-mcp/src/readers/deck.ts`, called by `slides_get` and by
+`drive_read_file` on a Slides or PowerPoint file. It reads `presentations.get` with no fields
+mask, as before, so the notes page comes with it; the layouts and masters in the raw answer
+(hundreds of thousands of characters on a new deck) are trimmed, never passed on. It does not
+use the deck's txt export, which flattens a table to one cell per line.
+
+- **A slide.** The keys it had, exactly as before and first: `objectId`, `placeholder_map`, and
+  `elements`, the placeholder and text shapes and nothing else, so a caller sending insertText
+  to each element's id never reaches a table. Then the new keys: `n` (1-based), `notes` (the
+  speaker notes shape's text, `""` when none), `images` (pictures on the slide, inside groups
+  too), `tables` (each `{objectId, position, table: [[cell text]]}`, rows in order, an empty cell
+  as `""`), and `groups` (each `{objectId, position, group: [children]}`, the children written as
+  elements are, so text inside groups comes back). `position` is the item's place among the
+  slide's page elements, counting from 1. `slides_create` builds its answer from the same outline
+  function.
+- **How much.** A read returns its whole range (the deck by default) up to the 900 KB cap; the
+  answer budget does not apply, because a slide read always returned the whole deck.
+  `start_slide` and `end_slide` (1-based, inclusive) read a range.
+- **Old content first.** Under the cap, as many slides as fit go in their old form (origin/main's
+  slide exactly, with no new key, measured compact as the tool writes it; origin/main wrote
+  `drive_read_file` compact and `slides_get` pretty, so any deck it returned whole fits), then the new content of each, slide by slide in order, while the answer still fits.
+  A deck whose old answer fitted therefore returns every old element in its first answer. That
+  holds for a call made the old way (no `start_slide` or `end_slide`); a ranged call, as `next`
+  makes, returns whole slides in full while they fit. The cap holds exactly what the size check sees,
+  as the document reader does: the data as the tool writes it (the caller passes its answer's
+  shape), without the coverage block, which is attached outside the cap as it always was. At a
+  stop only the slides in the data change; `next` and the other stop keys live in coverage. So a
+  deck that came back whole before still does. `next` is `{"start_slide": N}` (with the caller's
+  `end_slide`) at the first slide not returned in full. Old content first wins over no repeats: a
+  slide named in `slides.outline_only` came with its old keys only, and the calls that continue
+  from `next` return it again in full; ranged pages never repeat a slide. `truncated` is true only
+  when old content of a slide is left out. A slide whose full form passes the cap on its own
+  comes in old form, named in `full_form_too_large: {"start_slide": N}`, and `next` moves past
+  it, so no `next` equals the arguments of the call it answers.
+- **Coverage.** `skipped` keeps its keys and their meaning, what was found and not returned:
+  tables, groups, and notes now count 0 for a slide returned in full; `images` and `charts` still
+  count top-level elements, a group counted once with what is inside it, and so does the new
+  `videos`. What is left out inside a group that is returned is counted under
+  `images_in_groups`, `charts_in_groups`, and `videos_in_groups`, so one answer never mixes
+  meanings. A deck with a video used to say `complete: true` while
+  leaving it out; it now says false, a fix to what the read said. `slides` (`{total, start_slide, end_slide}`) appears
+  when the read is a range or stopped early, and `complete` is false when it leaves slides out.
+
+`drive_read_file` takes `start_slide` and `end_slide` for a Slides or PowerPoint file, so the
+`next` it gives is a call it can make; for any other type of file they are refused.
+
 ## Next
 
-- **Slides** (`readers/deck.ts`): tables, group text, notes, a slide number, and images per
-  slide by default; paging by slide.
 - **Workbooks** (`readers/workbook.ts`, Sheets and Excel): every column and row that holds data,
   every tab listed, another tab by name, paging by rows within the budget, and where each tab's
   data ends.

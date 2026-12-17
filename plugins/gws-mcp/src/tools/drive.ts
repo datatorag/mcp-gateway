@@ -9,7 +9,7 @@ import { convertCopy, copyDriveFile, deleteDriveFile } from "./drive-ops.js";
 import { GOOGLE_DOC, GOOGLE_SHEET, GOOGLE_SLIDES, googleTypeFor } from "./office-files.js";
 import { DocumentArgumentError, readDocument, type AnswerShape } from "../readers/document.js";
 import { readSheetValues } from "./sheets.js";
-import { readPresentation } from "./slides.js";
+import { DeckArgumentError, checkDeckArgs, readDeck, type DeckShape } from "../readers/deck.js";
 
 export const driveTools: ToolDef[] = [
   {
@@ -66,7 +66,11 @@ export const driveTools: ToolDef[] = [
       "A read that stops at the size limit or at that budget ends at a paragraph or a whole table row, and coverage.next holds the tab and start_index of the call that continues it. " +
       "A read from start_index runs to the end of the tab, so a ranged answer with no coverage.next reached the end. " +
       "A Sheet or Excel file returns the cell values of the leftmost visible tab in A1:Z1000; other tabs, and columns and rows past that range, are not returned. " +
-      "A Slides or PowerPoint file returns each slide's text; tables, groups, images, charts, and speaker notes are not returned. " +
+      "A Slides or PowerPoint file returns the slides slides_get returns, from the same reader: each slide's objectId, placeholder_map, and elements as before (elements holds no table or group), " +
+      "then n, its speaker notes, its number of pictures, and its tables and groups, each with its position among the slide's page elements; " +
+      "start_slide and end_slide read a range of slides, and a deck past the size limit stops after a whole slide with coverage.next holding the start_slide of the call that continues it; " +
+      "a slide named in coverage.slides.outline_only came with objectId, placeholder_map, and elements and nothing else, and the calls that continue from coverage.next return it again in full; " +
+      "a slide whose full form alone passes the size limit comes with those three keys, named in coverage.full_form_too_large. " +
       "The answer carries a coverage block that says what this read left out: the tabs not returned (hidden ones marked), the tab's grid size against the range read, counts of what was skipped, " +
       "whether the answer was cut at the size limit, and complete, which is true when nothing was left out. " +
       "A PDF, markdown or other text type it does not read, a saved email, an image, or an Office file whose conversion failed is answered as an error that names the type; " +
@@ -87,6 +91,16 @@ export const driveTools: ToolDef[] = [
           type: "number",
           description:
             'For a Google Doc or Word file: the character position in the tab to read from, as docs_get mode "index" reports it and as coverage.next gives it. Refused for any other type of file.',
+        },
+        start_slide: {
+          type: "integer",
+          description:
+            "For a Google Slides or PowerPoint file: the number of the slide the read starts at, counting from 1, as coverage.next gives it. Refused for any other type of file.",
+        },
+        end_slide: {
+          type: "integer",
+          description:
+            "For a Google Slides or PowerPoint file: the number of the last slide to read, inclusive. Without it the read goes to the end of the deck. Refused for any other type of file.",
         },
       },
       required: ["file_id"],
@@ -374,6 +388,10 @@ export async function handleDrive(
         // The answer this read becomes, so the document reader holds the
         // size cap against it exactly.
         shape: (text) => ({ fileId, name, mimeType, content: text }),
+        startSlide: args.start_slide,
+        endSlide: args.end_slide,
+        // The same for a deck: the answer its slides become.
+        deckShape: (_meta, slides) => ({ fileId, name, mimeType, content: slides }),
       };
       const { content, coverage } = await readFileContent(client, fileId, name, mimeType, doc);
       // GWS step 2: compact JSON, for every type of file this tool reads.
@@ -585,11 +603,14 @@ async function readSheetWithCoverage(client: GwsClient, spreadsheetId: string) {
   return { content: values.values, coverage };
 }
 
-/** What drive_read_file passes to the document reader. */
+/** What drive_read_file passes to the document and deck readers. */
 interface DocOptions {
   tab?: string;
   start?: number;
   shape?: AnswerShape;
+  startSlide?: unknown;
+  endSlide?: unknown;
+  deckShape?: DeckShape;
 }
 
 async function readFileContent(
@@ -605,6 +626,15 @@ async function readFileContent(
       `drive_read_file: tab and start_index apply to a Google Doc or Word file; ${JSON.stringify(name)} is ${mimeType}.`
     );
   }
+  const forDeck = doc.startSlide !== undefined || doc.endSlide !== undefined;
+  if (forDeck && mimeType !== GOOGLE_SLIDES && googleTypeFor(mimeType) !== GOOGLE_SLIDES) {
+    throw new Error(
+      `drive_read_file: start_slide and end_slide apply to a Google Slides or PowerPoint file; ${JSON.stringify(name)} is ${mimeType}.`
+    );
+  }
+  // A range that is not one is refused before a PowerPoint file is copied.
+  const deckArgs = { tool: "drive_read_file", start: doc.startSlide, end: doc.endSlide };
+  if (forDeck) checkDeckArgs(deckArgs);
   // Native Google formats: the same extraction the dedicated tools use,
   // called at the data level rather than through their MCP response
   // envelopes.
@@ -621,8 +651,8 @@ async function readFileContent(
     return readSheetWithCoverage(client, fileId);
   }
   if (mimeType === GOOGLE_SLIDES) {
-    const { outline, skipped } = await readPresentation(client, fileId);
-    return { content: outline.slides, coverage: { skipped } };
+    const read = await readDeck(client, fileId, deckArgs, doc.deckShape ?? ((_meta, slides) => ({ content: slides })));
+    return { content: read.slides, coverage: read.coverage };
   }
 
   // Office formats → copy-convert to native, read, delete copy
@@ -635,13 +665,14 @@ async function readFileContent(
     } catch (err: unknown) {
       // A failure of the path to Google, or a response over the size limit,
       // is not the conversion's and keeps its own kind and words.
-      // A refused argument (a tab the document does not have) is the
-      // caller's, not the conversion's.
+      // A refused argument (a tab the document does not have, a slide past
+      // the deck's end) is the caller's, not the conversion's.
       if (
         err instanceof TransientGwsError ||
         err instanceof GwsUnreachableError ||
         err instanceof ResponseTooLargeError ||
-        err instanceof DocumentArgumentError
+        err instanceof DocumentArgumentError ||
+        err instanceof DeckArgumentError
       ) {
         throw err;
       }

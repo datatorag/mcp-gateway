@@ -104,6 +104,8 @@ import { dc1DocsCoverage } from "./dc1-docs-coverage";
 import { dc2DocsTabs } from "./dc2-docs-tabs";
 import { dc3DocsSections } from "./dc3-docs-sections";
 import { dc4DocsBudget } from "./dc4-docs-budget";
+import { s1SlidesContent } from "./s1-slides-content";
+import { s2SlidesRange } from "./s2-slides-range";
 import { dr5DriveShareRecent } from "./dr5-drive-share-recent";
 import { dr6DriveCrossAccount } from "./dr6-drive-cross-account";
 import { ca1CalendarGet } from "./ca1-calendar-get";
@@ -332,6 +334,8 @@ export const CASES: TestCase[] = [
   dc2DocsTabs,
   dc3DocsSections,
   dc4DocsBudget,
+  s1SlidesContent,
+  s2SlidesRange,
   dr5DriveShareRecent,
   dr6DriveCrossAccount,
   ca1CalendarGet,

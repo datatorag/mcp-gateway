@@ -1,0 +1,111 @@
+{
+  "presentationId": "deck-text-only",
+  "title": "Quarterly plan été",
+  "pageSize": { "width": { "magnitude": 9144000, "unit": "EMU" }, "height": { "magnitude": 5143500, "unit": "EMU" } },
+  "slides": [
+    {
+      "objectId": "p1",
+      "pageType": "SLIDE",
+      "pageElements": [
+        {
+          "objectId": "p1_title",
+          "size": { "width": { "magnitude": 3000000, "unit": "EMU" }, "height": { "magnitude": 300000, "unit": "EMU" } },
+          "transform": { "scaleX": 1, "scaleY": 1, "translateX": 311700, "translateY": 744575, "unit": "EMU" },
+          "shape": {
+            "shapeType": "TEXT_BOX",
+            "placeholder": { "type": "CENTERED_TITLE", "parentObjectId": "l1_title" },
+            "text": {
+              "textElements": [
+                { "endIndex": 13, "paragraphMarker": { "style": { "direction": "LEFT_TO_RIGHT" } } },
+                { "endIndex": 13, "textRun": { "content": "Plan for 2027\n", "style": { "bold": true } } }
+              ]
+            }
+          }
+        },
+        {
+          "objectId": "p1_subtitle",
+          "shape": {
+            "shapeType": "TEXT_BOX",
+            "placeholder": { "type": "SUBTITLE", "parentObjectId": "l1_sub" }
+          }
+        },
+        {
+          "objectId": "p1_box",
+          "shape": {
+            "shapeType": "TEXT_BOX",
+            "text": {
+              "textElements": [
+                { "paragraphMarker": {} },
+                { "textRun": { "content": "First line, " } },
+                { "textRun": { "content": "\"quoted\"\n" } },
+                { "paragraphMarker": {} },
+                { "textRun": { "content": "Second line → café\n" } }
+              ]
+            }
+          }
+        },
+        {
+          "objectId": "p1_rect",
+          "shape": { "shapeType": "RECTANGLE", "shapeProperties": { "outline": {} } }
+        }
+      ],
+      "slideProperties": {
+        "layoutObjectId": "l1",
+        "masterObjectId": "m1",
+        "notesPage": {
+          "objectId": "p1_notes",
+          "pageType": "NOTES",
+          "notesProperties": { "speakerNotesObjectId": "p1_speaker" },
+          "pageElements": [
+            { "objectId": "p1_speaker", "shape": { "shapeType": "TEXT_BOX", "placeholder": { "type": "BODY", "index": 1 } } }
+          ]
+        }
+      }
+    },
+    {
+      "objectId": "p2",
+      "pageType": "SLIDE",
+      "pageElements": [
+        {
+          "objectId": "p2_title",
+          "shape": {
+            "shapeType": "TEXT_BOX",
+            "placeholder": { "type": "TITLE" },
+            "text": { "textElements": [{ "paragraphMarker": {} }, { "textRun": { "content": "Budget\n" } }] }
+          }
+        },
+        {
+          "objectId": "p2_body",
+          "shape": {
+            "shapeType": "TEXT_BOX",
+            "placeholder": { "type": "BODY", "index": 1 },
+            "text": {
+              "textElements": [
+                { "paragraphMarker": { "bullet": { "listId": "l" } } },
+                { "textRun": { "content": "Hiring\n" } },
+                { "paragraphMarker": { "bullet": { "listId": "l" } } },
+                { "textRun": { "content": "Tools\n" } }
+              ]
+            }
+          }
+        }
+      ],
+      "slideProperties": { "layoutObjectId": "l2", "masterObjectId": "m1" }
+    }
+  ],
+  "layouts": [
+    {
+      "objectId": "l1",
+      "pageType": "LAYOUT",
+      "pageElements": [
+        { "objectId": "l1_title", "shape": { "shapeType": "TEXT_BOX", "placeholder": { "type": "CENTERED_TITLE" } } }
+      ],
+      "layoutProperties": { "name": "TITLE", "displayName": "Title slide", "masterObjectId": "m1" }
+    }
+  ],
+  "masters": [
+    { "objectId": "m1", "pageType": "MASTER", "pageElements": [], "masterProperties": { "displayName": "Simple Light" } }
+  ],
+  "locale": "en",
+  "revisionId": "rev-1"
+}
