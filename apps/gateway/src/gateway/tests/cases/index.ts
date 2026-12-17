@@ -90,6 +90,9 @@ import { gm18GmailSendIntoThread } from "./gm18-gmail-send-into-thread";
 import { gm19GmailReplyDraft } from "./gm19-gmail-reply-draft";
 import { gm20GmailMergeDraft } from "./gm20-gmail-merge-draft";
 import { gm23GmailBcc } from "./gm23-gmail-bcc";
+import { gm21GmailThreadSpam } from "./gm21-gmail-thread-spam";
+import { gm22GmailLabelColor } from "./gm22-gmail-label-color";
+import { gm24GmailGetDraft } from "./gm24-gmail-get-draft";
 import { nf1DriveNotFound } from "./nf1-drive-not-found";
 import { nf2DocsNotFound } from "./nf2-docs-not-found";
 import { nf3SheetsNotFound } from "./nf3-sheets-not-found";
@@ -327,6 +330,9 @@ export const CASES: TestCase[] = [
   gm19GmailReplyDraft,
   gm20GmailMergeDraft,
   gm23GmailBcc,
+  gm21GmailThreadSpam,
+  gm22GmailLabelColor,
+  gm24GmailGetDraft,
   nf1DriveNotFound,
   nf2DocsNotFound,
   nf3SheetsNotFound,

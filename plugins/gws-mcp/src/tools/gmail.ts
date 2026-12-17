@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { GwsClient } from "../gws-client.js";
 import { deleteResponse, jsonResponse, stripHtml, stripHtmlKeepingLinks, truncate } from "./response.js";
 import { mapLimited } from "./map-limited.js";
+import { LABEL_COLORS, labelColor } from "./label-colors.js";
 import { ArgumentRefusal, missingArgumentsText } from "./argument-refusal.js";
 import {
   appendToHtml,
@@ -211,6 +212,20 @@ const DRAFT_SIGNATURE_NOTE =
  * already; this tool adds one only to a draft that does not. */
 const SEND_DRAFT_SIGNATURE_NOTE =
   " The account's Gmail signature is added only if the draft is not already signed: a draft written by gmail_create_draft or gmail_update_draft carries it already and is sent unchanged, reporting already_present. Pass signature: false to send a draft without adding one. The response's signature field reports what happened.";
+
+/** The label tools' color pair and what the descriptions say about it. */
+const LABEL_COLOR_NOTE = `Each is one of Gmail's fixed palette of ${LABEL_COLORS.length} hex colors, such as #4a86e8 or #ffffff, and Gmail takes no other value: one outside the palette, or one of the pair without the other, is refused before any request, with the palette listed.`;
+
+const labelColorFields = {
+  background_color: {
+    type: "string",
+    description: "The label's background color, a hex value from Gmail's label palette such as #4a86e8. Given with text_color.",
+  },
+  text_color: {
+    type: "string",
+    description: "The color of the label's text, a hex value from Gmail's label palette such as #ffffff. Given with background_color.",
+  },
+};
 
 export const gmailTools: ToolDef[] = [
   {
@@ -554,6 +569,28 @@ export const gmailTools: ToolDef[] = [
     annotations: MUTATE("Delete email draft"),
   },
   {
+    name: "gmail_get_draft",
+    description:
+      'Reads one Gmail draft by its draft ID, the ID gmail_create_draft answers and gmail_list_drafts lists. Answers the draft ID, the ID of the message it holds and that message\'s thread ID, the draft\'s to, cc, bcc, and subject (null when the draft has none), its body, and each attached file with its part ID, filename, type, and size. format chooses the body\'s view. text, the default, is the decoded text body: the text/plain part, or the text/html part turned into text. text_with_links is the HTML part turned into text keeping each web or mail link\'s target after its text, as "text (url)"; a draft with no HTML part answers its plain text. html is the text body plus html_body, the decoded HTML part as written, and html_origin, a note saying so. metadata answers Gmail\'s snippet in place of the body. The HTML part is cut at 512 KB, with a stated marker, before it is used. A draft that has been sent or deleted no longer exists and answers as not found. gmail_update_draft, gmail_send_draft, and gmail_delete_draft take the same draft ID.',
+    inputSchema: {
+      type: "object",
+      properties: {
+        draft_id: {
+          type: "string",
+          description: "The Gmail draft ID to read, as gmail_create_draft answers it (id) and gmail_list_drafts lists it (draft_id).",
+        },
+        format: {
+          type: "string",
+          enum: ["text", "text_with_links", "html", "metadata"],
+          description:
+            'text (the default): the decoded text body. text_with_links: the HTML part turned into text keeping each link\'s target as "text (url)". html: the text body plus html_body, the decoded HTML part, and html_origin. metadata: Gmail\'s snippet in place of the body.',
+        },
+      },
+      required: ["draft_id"],
+    },
+    annotations: READ("Read an email draft"),
+  },
+  {
     name: "gmail_mark_read",
     description:
       "Mark one or more Gmail messages as read by removing the UNREAD label. With add_labels or remove_labels given, it applies exactly those and nothing else, so add_labels alone does not mark anything read and add_labels [\"UNREAD\"] marks unread. Pass message_id for a single message (returns the modified message) or message_ids for a batch (up to 1000, single API call via users.messages.batchModify).",
@@ -617,13 +654,26 @@ export const gmailTools: ToolDef[] = [
   {
     name: "gmail_create_label",
     description:
-      "Create a Gmail label, or find it if it already exists. Nested labels use '/' in the name (e.g. 'Alerts/Invoices'). Returns the label including its ID, which can be used with gmail_label_message; when a label with that name already exists the existing label is returned as found (existed: true), so it is safe to call once per run without listing labels first.",
+      "Creates a Gmail label, or finds it when a label with that name already exists. Nested labels use '/' in the name (as 'Alerts/Invoices'). Returns the label including its ID, which gmail_label_message takes. A label that already exists is returned as found, with existed: true, so a call made once per run needs no listing of labels beforehand. background_color and text_color set the label's color, as a pair. " +
+      LABEL_COLOR_NOTE +
+      " label_list_visibility and message_list_visibility set where it shows in Gmail. When any of the four is given, the answer carries settings_applied: true for a label this call created, and settings_applied: false for a label that already existed, which is returned unchanged with none of them applied.",
     inputSchema: {
       type: "object",
       properties: {
         name: {
           type: "string",
           description: "The label name to create",
+        },
+        ...labelColorFields,
+        label_list_visibility: {
+          type: "string",
+          enum: ["labelShow", "labelShowIfUnread", "labelHide"],
+          description: "Whether the label shows in Gmail's label list: labelShow, labelShowIfUnread, or labelHide. Gmail's default is labelShow.",
+        },
+        message_list_visibility: {
+          type: "string",
+          enum: ["show", "hide"],
+          description: "Whether the label shows on messages in Gmail's message list: show or hide. Gmail's default is show.",
         },
       },
       required: ["name"],
@@ -643,7 +693,9 @@ export const gmailTools: ToolDef[] = [
   {
     name: "gmail_update_label",
     description:
-      "Rename an existing Gmail label, or change its visibility. Takes the label ID (from gmail_list_labels), not the label name. Renaming a label keeps it on every message already labelled with it.",
+      "Renames an existing Gmail label, or changes its visibility or its color. Takes the label ID (from gmail_list_labels), not the label name. Renaming a label keeps it on every message already labelled with it. background_color and text_color change the label's color, as a pair. " +
+      LABEL_COLOR_NOTE +
+      " Gmail colors user labels only, and refuses a color on a system label such as INBOX.",
     inputSchema: {
       type: "object",
       properties: {
@@ -665,13 +717,14 @@ export const gmailTools: ToolDef[] = [
           description:
             "Whether the label shows on messages in the message list: show or hide",
         },
+        ...labelColorFields,
       },
       required: ["label_id"],
     },
     // Non-destructive by the same rule as sheets_rename_tab: it changes a
     // label, not data. Messages keep the label; only its name or visibility
     // moves.
-    annotations: CREATE("Rename an email label or change its visibility"),
+    annotations: CREATE("Rename an email label or change its visibility or color"),
   },
   {
     name: "gmail_delete_label",
@@ -2003,6 +2056,41 @@ async function mergeDraft(client: GwsClient, args: Record<string, unknown>, supp
   return draftResponse(data, state, resolved?.report, { merged: true, kept });
 }
 
+/** gmail_get_draft: one draft, read in full once, answered as the text view
+ * of gmail_read answers a message, with the draft's own ids first and Bcc,
+ * which a draft keeps. A header the draft lacks is null, so every answer has
+ * the same keys. */
+async function getDraft(client: GwsClient, args: Record<string, unknown>) {
+  const tool = "gmail_get_draft";
+  if (typeof args.draft_id !== "string" || !GMAIL_ID.test(args.draft_id)) {
+    throw new Error(`${tool}: draft_id must be a Gmail draft ID of letters, digits, _ and -, as gmail_list_drafts lists it.`);
+  }
+  const format = (args.format ?? "text") as BodyFormat | "metadata";
+  const result = await client.api("gmail", "users.drafts", "get", {
+    params: { userId: "me", id: args.draft_id, format: "full" },
+  });
+  const draft = (result.data ?? {}) as { id?: string; message?: GmailMessage };
+  const msg = draft.message ?? {};
+  const header = (name: string) => getHeader(msg, name) ?? null;
+  const answer: Record<string, unknown> = {
+    draft_id: draft.id ?? args.draft_id,
+    message_id: msg.id,
+    thread_id: msg.threadId,
+    to: header("To"),
+    cc: header("Cc"),
+    bcc: header("Bcc"),
+    subject: header("Subject"),
+  };
+  if (format === "metadata") answer.snippet = msg.snippet ?? "";
+  else answer.body = extractTextBody(msg.payload, format === "text_with_links");
+  answer.attachments = listAttachments(msg.payload);
+  if (format === "html") {
+    answer.html_body = extractHtmlBody(msg.payload);
+    answer.html_origin = HTML_ORIGIN;
+  }
+  return jsonResponse(answer);
+}
+
 export async function handleGmail(
   client: GwsClient,
   toolName: string,
@@ -2271,6 +2359,9 @@ export async function handleGmail(
     case "gmail_send_draft":
       return sendDraft(client, args);
 
+    case "gmail_get_draft":
+      return getDraft(client, args);
+
     case "gmail_delete_draft": {
       await client.api("gmail", "users.drafts", "delete", {
         params: { userId: "me", id: args.draft_id },
@@ -2343,21 +2434,34 @@ export async function handleGmail(
     }
 
     case "gmail_create_label": {
+      // Checked before any request: a color off Gmail's palette is refused
+      // here, with the palette, rather than by Gmail after the call.
+      const color = labelColor(toolName, args);
+      const settings: Record<string, unknown> = {};
+      if (args.label_list_visibility !== undefined) settings.labelListVisibility = args.label_list_visibility;
+      if (args.message_list_visibility !== undefined) settings.messageListVisibility = args.message_list_visibility;
+      if (color) settings.color = color;
+      // Only a call that asked for settings is told whether they took, so an
+      // old call's answer is what it was.
+      const applied = (value: boolean) => (Object.keys(settings).length > 0 ? { settings_applied: value } : {});
       let result;
       try {
         result = await client.api("gmail", "users.labels", "create", {
           params: { userId: "me" },
-          jsonBody: { name: args.name },
+          jsonBody: { name: args.name, ...settings },
         });
       } catch (err) {
         // SCRUM-247: a name that is already taken is not a failure, it is
         // the label. Answer with the existing one, marked as found, so a
         // caller can create once per run and never has to list every label
         // first to learn whether one exists. Any other refusal stays an error.
+        // An existing label is returned as it is: a color or visibility
+        // asked for here is not applied to it (HQ's ruling), and the answer
+        // says so.
         if (!isLabelExistsError(err)) throw err;
         const existing = await findLabelByName(client, args.name as string);
         if (!existing) throw err;
-        return jsonResponse({ ...existing, existed: true });
+        return jsonResponse({ ...existing, existed: true, ...applied(false) });
       }
       // The label is created, but this call can come back with an empty
       // body, which used to be returned verbatim: the tool promised "the
@@ -2365,7 +2469,7 @@ export async function handleGmail(
       // the documented create -> filter chain with no way to recover the id
       // short of listing labels by hand. When the id is missing, look it up.
       const created = result.data as { id?: string } | undefined;
-      if (created?.id) return jsonResponse(created);
+      if (created?.id) return jsonResponse({ ...created, ...applied(true) });
       const label = await findLabelByName(client, args.name as string);
       if (!label) {
         throw new Error(
@@ -2373,7 +2477,7 @@ export async function handleGmail(
             `Use gmail_list_labels to find its ID.`
         );
       }
-      return jsonResponse(label);
+      return jsonResponse({ ...label, ...applied(true) });
     }
 
     case "gmail_list_labels": {
@@ -2386,6 +2490,7 @@ export async function handleGmail(
     }
 
     case "gmail_update_label": {
+      const color = labelColor(toolName, args);
       const body: Record<string, unknown> = {};
       if (args.name !== undefined) body.name = args.name;
       if (args.label_list_visibility !== undefined) {
@@ -2394,6 +2499,8 @@ export async function handleGmail(
       if (args.message_list_visibility !== undefined) {
         body.messageListVisibility = args.message_list_visibility;
       }
+      if (color) body.color = color;
+      // The old words, kept for the old call that names nothing to change.
       if (Object.keys(body).length === 0) {
         throw new Error(
           "Provide at least one of name, label_list_visibility or message_list_visibility"

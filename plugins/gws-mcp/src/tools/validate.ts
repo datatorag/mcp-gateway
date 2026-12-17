@@ -22,6 +22,15 @@ import type { ToolDef } from "./annotations.js";
  * the API beyond the schema stays in the handler.
  */
 
+/** Per tool, an argument that stopped being required because another may
+ * stand in its place, mapped to that stand-in (Gmail parity: the spam tools'
+ * message_id, now that thread_id may take its place). Kept here, out of the
+ * schema, because a schema is served to every client as it is. */
+const STOOD_IN_FOR: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  gmail_mark_spam: { message_id: "thread_id" },
+  gmail_unmark_spam: { message_id: "thread_id" },
+};
+
 /** JSON-schema `type` names we check. Anything else is accepted unchecked
  * rather than guessed at — a wrong rejection here blocks a legitimate call. */
 type CheckedType = "string" | "number" | "boolean" | "array" | "object";
@@ -125,6 +134,13 @@ export function validateArgs(tool: ToolDef, args: Record<string, unknown>): Appl
   const missing = (tool.inputSchema.required ?? []).filter(
     (key) => args[key] === undefined || args[key] === null
   );
+  // An argument that left the required list because another may stand in
+  // its place is still missing when it is sent as null and its stand-in is
+  // not given: the old call, answered in the old words. Left out entirely it
+  // is the handler's to refuse, in the gateway's old words.
+  for (const [key, standIn] of Object.entries(STOOD_IN_FOR[tool.name] ?? {})) {
+    if (args[key] === null && (args[standIn] === undefined || args[standIn] === null)) missing.push(key);
+  }
   if (missing.length > 0) {
     throw new Error(
       `${tool.name}: missing required ${missing.length === 1 ? "parameter" : "parameters"} ` +
