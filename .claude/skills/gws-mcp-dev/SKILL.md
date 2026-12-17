@@ -332,20 +332,26 @@ gateway deploy carries it. What goes with it:
   and full modes do not use the reader.
   A deck, and a PowerPoint file through its converted copy, is read by
   `readDeck` (`src/readers/deck.ts`), which `slides_get` and
-  `drive_read_file` both call with their answer's `shape`, so the cap is
-  held the document reader's way: the tool's real answer without its
-  coverage block, no fixed reserve. A slide keeps its old keys first
+  `drive_read_file` both call with their answer's `shape`; the cap holds
+  exactly what `capText` sees, the data as the tool writes it without the
+  coverage block (attached outside the cap, as always), no reserve, so a
+  deck that came back whole before still does. A slide keeps its old keys first
   (`objectId`, `placeholder_map`, `elements` led by the text shapes as
   before; `slides_create` uses the same `outlineSlide`), then tables
   (`{objectId, table}`) and groups (`{objectId, group}`) appended to
   `elements`, then `n`, `notes`, and `images`. `start_slide` / `end_slide`
   read a range (coverage `slides`). It is whole up to the 900 KB cap, never
-  held to the budget, and under the cap the OLD content goes first: every
-  slide's old form that fits, then each slide's new content in order, so a
-  deck whose old answer fitted keeps every old element in its first answer;
-  `next` is `{start_slide}`, and a slide named in `slides.outline_only`
-  came without its new content and is returned again in full by the next
-  call (HQ ruled old content first over no repeats). `skipped` keeps its
+  held to the budget. A call made the old way (no range) puts the OLD content
+  first: every slide's old form that fits, then each slide's new content in
+  order, so a deck whose old answer fitted keeps every old element in its
+  first answer; `next` is `{start_slide}`, and a slide named in
+  `slides.outline_only` came without its new content and is returned again
+  in full by the calls that continue from `next` (HQ ruled old content first
+  over no repeats). A ranged call returns whole full slides, so ranged pages
+  never repeat. `truncated` means old content was left out, nothing else. A
+  slide whose full form passes the cap alone comes in old form under
+  `full_form_too_large: {start_slide}` and `next` moves past it: no `next`
+  equals the call's own arguments. `skipped` keeps its
   keys and meaning (found and not returned), with `videos` added. A test
   pins the old answer for a text-only deck, captured from origin/main's
   code: with only the keys in its `ADDED_KEYS` list removed, today's

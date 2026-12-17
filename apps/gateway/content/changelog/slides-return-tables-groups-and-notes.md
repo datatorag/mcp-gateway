@@ -26,7 +26,9 @@ are included. A read without them returns the whole deck, as before.
 the whole deck up to the size limit of about 900,000 characters. Past it, every slide's text comes
 first, then the rest of each slide in order while it fits, and the answer stops after a whole
 slide with `coverage.next`, the `start_slide` of the next call. A slide that came with its text
-only is named in `coverage.slides.outline_only`, and the next call returns it again in full.
+only is named in `coverage.slides.outline_only`, and the calls that continue from `coverage.next`
+return it again in full. A slide too large to return in full even on its own comes with its text,
+named in `coverage.full_form_too_large`, and the read moves on past it.
 Nothing is cut without saying so.
 
 **Two fixes to what a read said before.** A deck over the size limit used to come back cut

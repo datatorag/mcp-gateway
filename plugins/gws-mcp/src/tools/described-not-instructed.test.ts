@@ -134,7 +134,7 @@ describe("the reads say what they leave out (GWS step 1, item 5)", () => {
 
   it("slides_get names what a slide returns, the range, and how a long deck continues (GWS step 2)", () => {
     const text = described("slides_get");
-    for (const word of ["table", "group", "speaker notes", "n, its number", "images, the number of pictures", "videos", "start_slide", "end_slide", "coverage.next", "after a whole slide", "outline_only", "returns it again in full"]) {
+    for (const word of ["table", "group", "speaker notes", "n, its number", "images, the number of pictures", "videos", "start_slide", "end_slide", "coverage.next", "after a whole slide", "outline_only", "return it again in full", "full_form_too_large"]) {
       expect(text).toContain(word);
     }
     const props = allTools.find((t) => t.name === "slides_get")!.inputSchema.properties;
@@ -143,7 +143,7 @@ describe("the reads say what they leave out (GWS step 1, item 5)", () => {
 
   it("drive_read_file says a deck reads as slides_get does, and takes start_slide and end_slide (GWS step 2)", () => {
     const text = described("drive_read_file");
-    for (const word of ["the slides slides_get returns, from the same reader", "speaker notes", "start_slide and end_slide", "outline_only", "returns it again in full"]) {
+    for (const word of ["the slides slides_get returns, from the same reader", "speaker notes", "start_slide and end_slide", "outline_only", "return it again in full", "full_form_too_large"]) {
       expect(text).toContain(word);
     }
   });

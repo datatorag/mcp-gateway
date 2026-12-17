@@ -88,13 +88,19 @@ use the deck's txt export, which flattens a table to one cell per line.
   `start_slide` and `end_slide` (1-based, inclusive) read a range.
 - **Old content first.** Under the cap, as many slides as fit go in their old form (the old keys
   and `n`), then the new content of each, slide by slide in order, while the answer still fits.
-  A deck whose old answer fitted therefore returns every old element in its first answer. The cap
-  is held as the document reader holds it: against the tool's real answer without its coverage
-  block (the caller passes its answer's shape), with no fixed reserve. A stop says `truncated`,
-  and `next` is `{"start_slide": N}` (with the caller's `end_slide`) at the first slide not
-  returned in full. Old content first wins over no repeats: a slide named in
-  `slides.outline_only` came with its old keys only, and the call `next` names returns it again
-  in full. Paging past the cap with whole slides never repeats a slide.
+  A deck whose old answer fitted therefore returns every old element in its first answer. That
+  holds for a call made the old way (no `start_slide` or `end_slide`); a ranged call, as `next`
+  makes, returns whole slides in full while they fit. The cap holds exactly what the size check sees,
+  as the document reader does: the data as the tool writes it (the caller passes its answer's
+  shape), without the coverage block, which is attached outside the cap as it always was. At a
+  stop only the slides in the data change; `next` and the other stop keys live in coverage. So a
+  deck that came back whole before still does. `next` is `{"start_slide": N}` (with the caller's
+  `end_slide`) at the first slide not returned in full. Old content first wins over no repeats: a
+  slide named in `slides.outline_only` came with its old keys only, and the calls that continue
+  from `next` return it again in full; ranged pages never repeat a slide. `truncated` is true only
+  when old content of a slide is left out. A slide whose full form passes the cap on its own
+  comes in old form, named in `full_form_too_large: {"start_slide": N}`, and `next` moves past
+  it, so no `next` equals the arguments of the call it answers.
 - **Coverage.** `skipped` keeps its keys and their meaning, what was found and not returned:
   tables, groups, and notes now count 0 for a slide returned in full; pictures, charts, and
   (new) videos are counted at any depth. A deck with a video used to say `complete: true` while

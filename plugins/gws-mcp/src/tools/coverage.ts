@@ -74,6 +74,10 @@ export interface CoverageParts {
    * so every paragraph the read returned before step 2 is still returned;
    * `next` returns the rest from there. */
   paragraphs_only_from?: number;
+  /** Where a read returned a unit in its old form because its full form
+   * passes the size cap on its own (a deck: {start_slide}); next moves past
+   * it, and the read is not complete. */
+  full_form_too_large?: Record<string, number>;
 }
 
 export interface Coverage extends CoverageParts {
@@ -109,7 +113,7 @@ export function buildCoverage(parts: CoverageParts, truncated: boolean): Coverag
   const tabsLeft = parts.tabs ? parts.tabs.total > parts.tabs.returned : false;
   const gridLeft = parts.grid ? gridBeyondRead(parts.grid) : false;
   const complete =
-    !skippedAny && !tabsLeft && !gridLeft && !parts.rangePartial && !parts.unavailable && !parts.next && !truncated;
+    !skippedAny && !tabsLeft && !gridLeft && !parts.rangePartial && !parts.unavailable && !parts.next && !parts.full_form_too_large && !truncated;
   return {
     complete,
     ...(parts.tabs ? { tabs: parts.tabs } : {}),
@@ -120,6 +124,7 @@ export function buildCoverage(parts: CoverageParts, truncated: boolean): Coverag
     ...(parts.unavailable ? { unavailable: parts.unavailable } : {}),
     ...(parts.next ? { next: parts.next } : {}),
     ...(parts.paragraphs_only_from !== undefined ? { paragraphs_only_from: parts.paragraphs_only_from } : {}),
+    ...(parts.full_form_too_large ? { full_form_too_large: parts.full_form_too_large } : {}),
     truncated,
   };
 }

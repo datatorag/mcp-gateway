@@ -471,6 +471,10 @@ const oldElements = (deck: { slides: any[] }) =>
 const returnedElements = (out: Record<string, any>) =>
   out.slides.flatMap((s: any) => s.elements.filter((e: any) => "text" in e).map((e: any) => ({ objectId: e.objectId, text: e.text })));
 
+/** The part of an answer the size cap sees: the data, without its coverage
+ * block, which coveredResponse attaches outside the cap. */
+const dataLength = (text: string) => JSON.stringify({ ...JSON.parse(text), coverage: undefined }).length;
+
 describe("a deck past the 900 KB cap", () => {
   it("whose old answer fitted: the first answer carries every old element whole, then as much new content as fits, with next", async () => {
     // 45 slides, each a title of about 19,000 characters and a table of
@@ -494,10 +498,8 @@ describe("a deck past the 900 KB cap", () => {
     expect(res.content).toHaveLength(1);
     const text = res.content[0].text;
     const out = JSON.parse(text);
-    // The cap holds the answer without its coverage block, as it always has
-    // (and as the document reader holds it).
-    const capped = JSON.stringify({ ...out, coverage: undefined }).length;
-    expect(capped).toBeLessThanOrEqual(MAX_RESPONSE_SIZE);
+    // The data, the part the cap sees, is held to it.
+    expect(dataLength(text)).toBeLessThanOrEqual(MAX_RESPONSE_SIZE);
 
     // Old content first: every slide, every old element, whole.
     expect(out.slides.map((s: any) => s.n)).toEqual(Array.from({ length: 45 }, (_, i) => i + 1));
@@ -519,13 +521,15 @@ describe("a deck past the 900 KB cap", () => {
       slides: { total: 45, start_slide: 1, end_slide: 45, outline_only: { start_slide: k + 1, end_slide: 45 } },
       skipped: { tables: 45 - k, groups: 0, images: 0, charts: 0, notes: 45 - k, videos: 0 },
       next: { start_slide: k + 1 },
-      truncated: true,
+      // Every slide's old content came back; only new content waits for
+      // the next call, so the answer is not truncated.
+      truncated: false,
     });
 
     // No reserve larger than the real envelope: the next slide's new
     // content would not have fitted.
     const nextExtra = JSON.stringify({ objectId: "table_x", table: [["c".repeat(600), "d".repeat(600)]] }).length;
-    expect(capped + nextExtra).toBeGreaterThan(MAX_RESPONSE_SIZE);
+    expect(dataLength(text) + nextExtra).toBeGreaterThan(MAX_RESPONSE_SIZE);
 
     // The call next names returns those slides in full.
     const more = body(await call("slides_get", { presentation_id: "deck-1", ...out.coverage.next }));
@@ -545,8 +549,8 @@ describe("a deck past the 900 KB cap", () => {
     for (let page = 0; page < 10; page++) {
       const res = await call("slides_get", { presentation_id: "deck-1", ...args });
       expect(res.content).toHaveLength(1);
+      expect(dataLength(res.content[0].text)).toBeLessThanOrEqual(MAX_RESPONSE_SIZE);
       const out = JSON.parse(res.content[0].text);
-      expect(JSON.stringify({ ...out, coverage: undefined }).length).toBeLessThanOrEqual(MAX_RESPONSE_SIZE);
       for (const s of out.slides) {
         expect(s.notes).toBe(`n${s.n}`);
         seen.push(s.n);
@@ -561,6 +565,109 @@ describe("a deck past the 900 KB cap", () => {
       args = out.coverage.next;
     }
     expect(seen).toEqual(Array.from({ length: 40 }, (_, i) => i + 1));
+  });
+
+  it("a deck whose old answer's data was within 100 characters of the cap comes back whole, as it did before", async () => {
+    // Two slides, one a single long text box: little indentation, so the
+    // compact answer with its new keys lands close to the old pretty one.
+    const make = (pad: number) =>
+      deckOf([
+        slide("slide_1", [textBox("t_1", "one\n", "TITLE")]),
+        slide("slide_2", [textBox("t_2", `${"x".repeat(800_000 + pad)}\n`, "BODY")]),
+      ]);
+    const deck = make(MAX_RESPONSE_SIZE - 30 - oldAnswerLength(make(0)));
+    const old = oldAnswerLength(deck);
+    expect(old).toBeLessThanOrEqual(MAX_RESPONSE_SIZE);
+    expect(old).toBeGreaterThan(MAX_RESPONSE_SIZE - 100);
+
+    serveDeck(deck);
+    const res = await call("slides_get", { presentation_id: "deck-1" });
+    expect(res.content).toHaveLength(1);
+    expect(dataLength(res.content[0].text)).toBeLessThanOrEqual(MAX_RESPONSE_SIZE);
+    const out = JSON.parse(res.content[0].text);
+    expect(out.slides.map((s: any) => [s.n, "notes" in s])).toEqual([
+      [1, true],
+      [2, true],
+    ]);
+    expect(returnedElements(out)).toEqual(oldElements(deck));
+    expect(out.coverage).toEqual({
+      complete: true,
+      skipped: { tables: 0, groups: 0, images: 0, charts: 0, notes: 0, videos: 0 },
+      truncated: false,
+    });
+  });
+
+  it("the answer's data is never over 900,000, on either side of the cap, read the old way or by range", async () => {
+    const make = (pad: number) =>
+      deckOf(Array.from({ length: 15 }, (_, i) => slide(`slide_${i + 1}`, [textBox(`body_${i + 1}`, `${"x".repeat(59_000 + (i === 14 ? pad : 0))}\n`, "BODY")])));
+    // Measure the full answer's data at no pad, then pad the last slide so it
+    // lands 40 characters under the cap, and 40 over.
+    serveDeck(make(0));
+    const unpadded = dataLength((await call("slides_get", { presentation_id: "deck-1" })).content[0].text);
+    vi.restoreAllMocks();
+
+    for (const over of [-40, 40]) {
+      const deck = make(MAX_RESPONSE_SIZE + over - unpadded);
+      serveDeck(deck);
+      for (const args of [{}, { start_slide: 1 }]) {
+        const res = await call("slides_get", { presentation_id: "deck-1", ...args });
+        expect(res.content).toHaveLength(1);
+        const size = dataLength(res.content[0].text);
+        expect(size, `${over} ${JSON.stringify(args)}`).toBeLessThanOrEqual(MAX_RESPONSE_SIZE);
+        const out = JSON.parse(res.content[0].text);
+        if (over < 0) {
+          // Under the cap: whole, nothing held back.
+          expect(out.slides).toHaveLength(15);
+          expect(out.coverage.next).toBeUndefined();
+        } else {
+          expect(out.coverage.next).toBeDefined();
+          // The old way, every slide's old content still came back.
+          if (!("start_slide" in args)) {
+            expect(returnedElements(out)).toEqual(oldElements(deck));
+            expect(out.coverage.truncated).toBe(false);
+          }
+        }
+      }
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("a slide whose full form passes the cap alone comes in old form, named, and following next ends without repeating a call", async () => {
+    const huge = table("huge_table", [["z".repeat(475_000), "z".repeat(475_000)]]);
+    const deck = deckOf([
+      slide("slide_1", [textBox("t_1", "one\n", "TITLE")], "n1"),
+      slide("slide_2", [textBox("t_2", "two\n", "TITLE"), huge], "n2"),
+      slide("slide_3", [textBox("t_3", "three\n", "TITLE")], "n3"),
+    ]);
+    serveDeck(deck);
+    const calls: string[] = [];
+    const answers: Array<Record<string, any>> = [];
+    let args: Record<string, unknown> = {};
+    for (let page = 0; page < 6; page++) {
+      const key = JSON.stringify(args);
+      expect(calls, `next repeated ${key}`).not.toContain(key);
+      calls.push(key);
+      const res = await call("slides_get", { presentation_id: "deck-1", ...args });
+      expect(res.content).toHaveLength(1);
+      expect(dataLength(res.content[0].text)).toBeLessThanOrEqual(MAX_RESPONSE_SIZE);
+      const out = JSON.parse(res.content[0].text);
+      answers.push(out);
+      if (!out.coverage.next) break;
+      expect(out.coverage.next).not.toEqual(args);
+      args = out.coverage.next;
+    }
+    const last = answers.at(-1)!;
+    expect(last.coverage.next).toBeUndefined();
+    // Slide 2 came in old form, said why, and is not complete.
+    const named = answers.find((a) => a.coverage.full_form_too_large);
+    expect(named?.coverage.full_form_too_large).toEqual({ start_slide: 2 });
+    expect(named?.coverage.complete).toBe(false);
+    const two = named!.slides.find((s: any) => s.n === 2);
+    expect(two.elements).toEqual([{ objectId: "t_2", placeholderType: "TITLE", text: "two\n" }]);
+    // Every other slide came back in full somewhere.
+    const fullSeen = answers.flatMap((a) => a.slides.filter((s: any) => "notes" in s).map((s: any) => s.n));
+    expect(fullSeen).toContain(1);
+    expect(fullSeen).toContain(3);
   });
 
   it("a stop inside a range keeps the range's end in next", async () => {

@@ -58,7 +58,9 @@ included. A read without them returns the whole deck, up to the size limit of ab
 characters. A deck past the limit returns every slide's text first, then the rest of each slide
 in order while it fits, and stops after a whole slide; `coverage.next` holds the `start_slide`
 of the call that continues it. A slide that came with its text only is named in
-`coverage.slides.outline_only`, and that next call returns it again in full.
+`coverage.slides.outline_only`, and the calls that continue from `coverage.next` return it again
+in full. A slide too large to return in full even on its own comes with its text, named in
+`coverage.full_form_too_large`. `truncated` is true only when a slide's text was left out.
 
 The `coverage` field says what the read left out: linked Sheets charts, videos, and pictures are
 counted in `skipped`, `slides` names the slides read when they are not the whole deck, and

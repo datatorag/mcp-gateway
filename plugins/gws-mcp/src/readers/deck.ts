@@ -27,17 +27,26 @@ import { MAX_RESPONSE_SIZE } from "../tools/response.js";
  *
  * HOW MUCH. A read returns its whole range (the deck by default) up to the
  * 900KB answer cap; the 100,000-character answer budget does not apply,
- * because a slide read always returned the whole deck. Under the cap the old
- * content goes first: as many slides as fit in their old form (the old keys
- * and `n`), then, slide by slide in order, the new content of each, while the
- * answer still fits. So a deck whose old answer fitted still returns every
- * old element in its first answer. The cap is held as the document reader
- * holds it: against the tool's real answer without its coverage block (the
- * caller passes its answer's shape), so no reserve is held. A stop says
- * `truncated`, and coverage.next is {start_slide} (with the
- * caller's end_slide) at the first slide not returned in full. Old content
- * first wins over no repeats: a slide in coverage.slides.outline_only came
- * with its old keys only and is returned again, in full, by that call. */
+ * because a slide read always returned the whole deck. The cap holds exactly
+ * what capText sees: the data as the tool writes it (the caller passes its
+ * answer's shape), without the coverage block, which is attached outside the
+ * cap as it always was; no reserve. So a deck that came back whole before
+ * still does.
+ *
+ * A call made the old way (no start_slide or end_slide) puts old content
+ * first: as many slides as fit in their old form (the old keys and `n`),
+ * then, slide by slide in order, the new content of each while the answer
+ * fits. So a deck whose old answer fitted still returns every old element in
+ * its first answer. Slides that came in old form only are named in
+ * coverage.slides.outline_only, and next (at the first of them) returns them
+ * again in full: old content first wins over no repeats. A ranged call, as
+ * next makes, returns whole slides in full while they fit, so pages joined by
+ * next never repeat a slide.
+ *
+ * `truncated` is true only when old content of a slide in the range is left
+ * out. A slide whose full form passes the cap on its own comes in old form,
+ * named in coverage.full_form_too_large, and next moves past it, so no next
+ * equals the arguments of the call it answers. */
 
 interface TextContent {
   textElements?: Array<{ textRun?: { content?: string } }>;
@@ -232,17 +241,40 @@ export async function readDeck(client: GwsClient, presentationId: unknown, args:
   const forms = all.slice(first - 1, last).map((s, i) => slideForms(s, first + i));
   const ranged = start !== undefined || end !== undefined;
 
-  /** Coverage for an answer holding `m` slides, the first `k` in full. */
-  const partsFor = (m: number, k: number): CoverageParts => {
-    const skipped: SkippedCounts = Object.fromEntries(KINDS.map((kind) => [kind, 0]));
-    forms.slice(0, m).forEach((f, i) => {
-      const left = i < k ? f.fullLeft : f.outlineLeft;
-      for (const kind of KINDS) skipped[kind] += left[kind];
-    });
-    const endSlide = first + m - 1;
-    const stopped = k < forms.length;
+  const count = forms.length;
+  const oldWay = !ranged;
+
+  // Running sums, so a plan's size and counts cost no walk over the slides.
+  const sums = (pick: (f: SlideForms) => number) => {
+    const out = [0];
+    for (const f of forms) out.push(out[out.length - 1] + pick(f));
+    return out;
+  };
+  const outlineChars = sums((f) => f.outline.length);
+  const fullChars = sums((f) => f.full.length);
+  const outlineLeft = Object.fromEntries(KINDS.map((kind) => [kind, sums((f) => f.outlineLeft[kind])]));
+  const fullLeft = Object.fromEntries(KINDS.map((kind) => [kind, sums((f) => f.fullLeft[kind])]));
+
+  /* A plan: the answer holds slides 0..m-1, those before k in full, the rest
+   * in their old form. `lead` says slide 0's full form passes the cap on its
+   * own, so it is in old form in every plan and named in coverage. */
+  const isFull = (i: number, k: number, lead: boolean) => i < k && !(lead && i === 0);
+  /** A sum over the plan's slides of the full or old form's value. */
+  const planSum = (m: number, k: number, lead: boolean, full: number[], old: number[]) => {
+    const kk = Math.min(k, m);
+    let total = full[kk] + (old[m] - old[kk]);
+    if (lead && kk > 0) total += old[1] - full[1];
+    return total;
+  };
+
+  const partsFor = (m: number, k: number, lead: boolean): CoverageParts => {
+    const skipped: SkippedCounts = Object.fromEntries(
+      KINDS.map((kind) => [kind, planSum(m, k, lead, fullLeft[kind], outlineLeft[kind])])
+    );
     const parts: CoverageParts = { skipped };
-    if (ranged || stopped) {
+    const endSlide = first + m - 1;
+    const next = k < count ? { start_slide: first + k, ...(end !== undefined ? { end_slide: end } : {}) } : undefined;
+    if (ranged || next || lead) {
       parts.slides = {
         total,
         start_slide: first,
@@ -251,35 +283,46 @@ export async function readDeck(client: GwsClient, presentationId: unknown, args:
       };
       parts.rangePartial = first > 1 || endSlide < total;
     }
-    if (stopped) {
-      parts.cut = true;
-      parts.next = { start_slide: first + k, ...(end !== undefined ? { end_slide: end } : {}) };
-    }
+    if (lead) parts.full_form_too_large = { start_slide: first };
+    if (next) parts.next = next;
+    // Truncated only when old content of a slide in the range is not in the
+    // answer; new content held for the next call is carried by next and
+    // outline_only, not by truncated.
+    if (m < count) parts.cut = true;
     return parts;
   };
 
-  // The cap is held against the answer without its coverage block, as the
-  // document reader holds it and as the old answer was checked: the
-  // envelope is the real one (the answer with no slides), and each slide
-  // adds its own JSON and a comma.
+  /* The cap holds exactly what capText sees: the data as the tool writes it
+   * (its own shape), without the coverage block, which coveredResponse
+   * attaches outside the cap, as it always has. At a stop the only part of
+   * the data that changes is the slides themselves (which, and in which
+   * form); next, outline_only, and full_form_too_large live in coverage. So
+   * the size is the shape's envelope, the slides, and their commas. */
   const envelope = JSON.stringify(shape(meta, [])).length;
-  const comma = (count: number) => (count > 0 ? 1 : 0);
+  const sizeOf = (m: number, k: number, lead: boolean) =>
+    envelope + planSum(m, k, lead, fullChars, outlineChars) + Math.max(0, m - 1);
+  const fits = (m: number, k: number, lead: boolean) => sizeOf(m, k, lead) <= MAX_RESPONSE_SIZE;
 
-  // Old content first: as many slides in their outline form as fit (the
-  // first always goes, so every call moves the read on), then the new
-  // content of each in order while the answer still fits.
-  let m = Math.min(1, forms.length);
-  let size = envelope + (m ? forms[0].outline.length : 0);
-  while (m < forms.length && size + comma(m) + forms[m].outline.length <= MAX_RESPONSE_SIZE) {
-    size += comma(m) + forms[m].outline.length;
-    m++;
-  }
-  let k = 0;
-  while (k < m && size - forms[k].outline.length + forms[k].full.length <= MAX_RESPONSE_SIZE) {
-    size += forms[k].full.length - forms[k].outline.length;
-    k++;
+  // Slide 0 is the one slide every call returns. When its full form passes
+  // the cap alone, it comes in old form, so that next moves past it and no
+  // call answers with its own arguments.
+  const lead = count > 0 && !fits(1, 1, false);
+  let m = Math.min(1, count);
+  let k: number;
+  if (oldWay) {
+    // A call made the old way: old content first. As many slides in old form
+    // as fit, then the new content of each, in order, while the answer fits.
+    const from = lead ? 1 : 0;
+    while (m < count && fits(m + 1, from, lead)) m++;
+    k = from;
+    while (k < m && fits(m, k + 1, lead)) k++;
+  } else {
+    // A range (start_slide or end_slide, as next gives them): whole slides in
+    // full while they fit, so pages joined by next never repeat a slide.
+    while (m < count && fits(m + 1, m + 1, lead)) m++;
+    k = m;
   }
 
-  const slides = forms.slice(0, m).map((f, i) => JSON.parse(i < k ? f.full : f.outline) as unknown);
-  return { data: shape(meta, slides), slides, coverage: partsFor(m, k) };
+  const slides = forms.slice(0, m).map((f, i) => JSON.parse(isFull(i, k, lead) ? f.full : f.outline) as unknown);
+  return { data: shape(meta, slides), slides, coverage: partsFor(m, k, lead) };
 }
