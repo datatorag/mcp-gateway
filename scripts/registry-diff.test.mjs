@@ -506,3 +506,45 @@ test("a change too large for one file splits into parts the file check accepts, 
   assert.deepEqual(covered, names);
   assert.throws(() => chunkDiff(diffTools(file(tool("a")), file(tool("a"), tool("b"))), 1), /adds or removes none/);
 });
+
+test("--only keeps the named changed rows and drops every other row, and the count guard still holds", async () => {
+  const { onlyDiff } = await import("./registry-diff.mjs");
+  const { checkRegistryFile } = await import("./registry-file-check.mjs");
+  const from = file(tool("a"), tool("b"), tool("c"), tool("gone"));
+  const to = file(tool("a", { description: "New a." }), tool("b", { description: "New b." }), tool("c"), tool("new"));
+  const whole = diffTools(from, to);
+  const only = onlyDiff(whole, ["a"]);
+  assert.deepEqual(only.changed.map((c) => c.name), ["a"]);
+  assert.deepEqual([only.added, only.removed], [[], []]);
+  // An UPDATE keeps the count, so both files expect the count the plugin has now.
+  assert.equal(only.toCount, whole.fromCount);
+  const { forward, rollback } = changeFiles("some-plugin", A, B, only);
+  for (const text of [forward, rollback]) {
+    assert.equal(text.match(/UPDATE tools/g).length, 1);
+    assert.doesNotMatch(text, /INSERT|DELETE/);
+    assert.doesNotMatch(text, /t\.name = 'b'/);
+    assert.match(text, /rows for some-plugin: expected 4/);
+    assert.match(text, /t\.name IN \('a'\)/);
+    assert.doesNotThrow(() => checkRegistryFile(text));
+  }
+  assert.ok(forward.includes("description = 'New a.'"));
+  // The header says the file was limited, and to what, in both files.
+  for (const text of [forward, rollback]) assert.match(text, /^-- Limited by --only to: a\.$/m);
+  const both = changeFiles("some-plugin", A, B, onlyDiff(whole, ["b", "a"]));
+  assert.deepEqual(onlyDiff(whole, ["b", "a"]).changed.map((c) => c.name), ["a", "b"]);
+  assert.match(both.forward, /^-- Limited by --only to: a, b\.$/m);
+  // A file made without --only carries no such line.
+  assert.doesNotMatch(changeFiles("some-plugin", A, B, whole).forward, /Limited by --only/);
+});
+
+test("--only refuses a name that is not a changed row, by name", async () => {
+  const { onlyDiff } = await import("./registry-diff.mjs");
+  const whole = diffTools(file(tool("a"), tool("c"), tool("gone")), file(tool("a", { description: "New a." }), tool("c"), tool("new")));
+  assert.throws(() => onlyDiff(whole, ["nope"]), /--only: nope is not a changed row/);
+  assert.throws(() => onlyDiff(whole, ["a", "c"]), /--only: c is not a changed row/);
+  assert.throws(() => onlyDiff(whole, ["new"]), /--only: new is not a changed row/);
+  assert.throws(() => onlyDiff(whole, ["gone"]), /--only: gone is not a changed row/);
+  assert.throws(() => onlyDiff(whole, []), /--only takes/);
+  const fresh = diffTools(null, file(tool("a")));
+  assert.throws(() => onlyDiff(fresh, ["a"]), /new plugin/);
+});
