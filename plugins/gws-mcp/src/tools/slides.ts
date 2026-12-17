@@ -2,22 +2,39 @@ import type { GwsClient } from "../gws-client.js";
 import { CREATE, MUTATE, READ, ToolDef } from "./annotations.js";
 import { jsonResponse } from "./response.js";
 import { deleteDriveFileResponse } from "./drive-ops.js";
-import { coveredResponse, type SkippedCounts } from "./coverage.js";
+import { coveredResponse } from "./coverage.js";
+import { outlineSlide, readDeck, type Slide } from "../readers/deck.js";
 
 export const slidesTools: ToolDef[] = [
   {
     name: "slides_get",
     description:
       "Reads a Google Slides presentation. Returns its ID and title and, per slide, the slide's objectId, a placeholder_map from placeholder type (TITLE, BODY, SUBTITLE) to objectId, " +
-      "and each placeholder or text shape with its objectId, placeholder type, and text, without layout or styling. These are the objectIds slides_batch_update takes. " +
-      "A slide's tables, groups of elements, images, linked Sheets charts, and speaker notes are not returned; a coverage block counts each of them (notes as the number of slides whose notes hold text), " +
-      "says whether the answer was cut at the size limit, and has complete, which is true when nothing was left out.",
+      "and elements: each placeholder or text shape with its objectId, placeholder type, and text, without layout or styling. These are the objectIds slides_batch_update takes; elements holds no table or group. " +
+      "Each slide also has n, its number in the deck counting from 1; notes, the text of its speaker notes (\"\" when there are none); images, the number of pictures on it; " +
+      "tables, each with its objectId, its position among the slide's page elements counting from 1, and table, its rows of cell text in order with an empty cell as \"\"; " +
+      "and groups, each with its objectId, position, and group, the elements inside it written as elements are. " +
+      "The pictures themselves, linked Sheets charts, and videos are not returned. start_slide and end_slide read a range of slides. " +
+      "A deck past the size limit returns every slide's objectId, placeholder_map, and elements, then the rest of each slide in order while it fits, and stops after a whole slide; coverage.next holds the start_slide of the call that continues it. " +
+      "A slide named in coverage.slides.outline_only came with objectId, placeholder_map, and elements and nothing else, and the calls that continue from coverage.next return it again in full. " +
+      "A slide whose full form alone passes the size limit comes with those three keys, named in coverage.full_form_too_large. " +
+      "A coverage block counts what was left out (tables, groups, top-level images, charts, and videos, a group counted once with what is inside it; the same kinds inside a returned group as images_in_groups, charts_in_groups, and videos_in_groups; " +
+      "and notes, as the number of slides whose notes hold text), names the slides read when they are not the whole deck, says in truncated whether the answer stopped short of a slide's placeholder and text elements, " +
+      "and has complete, which is true when nothing was left out.",
     inputSchema: {
       type: "object",
       properties: {
         presentation_id: {
           type: "string",
           description: "The Google Slides presentation ID (from the URL)",
+        },
+        start_slide: {
+          type: "integer",
+          description: "The number of the slide the read starts at, counting from 1, as n reports it and as coverage.next gives it. Without it the read starts at slide 1.",
+        },
+        end_slide: {
+          type: "integer",
+          description: "The number of the last slide to read, inclusive. Without it, or past the last slide, the read goes to the end of the deck.",
         },
       },
       required: ["presentation_id"],
@@ -80,112 +97,14 @@ export const slidesTools: ToolDef[] = [
   },
 ];
 
-interface SlideElement {
-  objectId?: string;
-  shape?: {
-    placeholder?: { type?: string };
-    text?: {
-      textElements?: Array<{
-        textRun?: { content?: string };
-      }>;
-    };
-  };
-  table?: unknown;
-  elementGroup?: unknown;
-  image?: unknown;
-  sheetsChart?: unknown;
-}
-
-interface SlideData {
-  objectId?: string;
-  pageElements?: SlideElement[];
-  slideProperties?: {
-    notesPage?: {
-      notesProperties?: { speakerNotesObjectId?: string };
-      pageElements?: SlideElement[];
-    };
-  };
-}
-
-/** Whether a slide's speaker notes hold any text. The notes page comes with
- * presentations.get (no fields mask is sent); the text is looked at to
- * answer this and is not returned. */
-function hasNotes(slide: SlideData): boolean {
-  const page = slide.slideProperties?.notesPage;
-  const id = page?.notesProperties?.speakerNotesObjectId;
-  if (!id) return false;
-  const shape = (page?.pageElements ?? []).find((el) => el.objectId === id)?.shape;
-  return (shape?.text?.textElements ?? []).some((te) => (te.textRun?.content ?? "").trim() !== "");
-}
-
-/** What the outline leaves out, counted from the same response (GWS step 1,
- * item 2): tables, groups (counted once each, with what is inside them),
- * images, linked Sheets charts, and slides whose speaker notes hold text. */
-export function presentationSkipped(data: Record<string, unknown>): SkippedCounts {
-  const counts = { tables: 0, groups: 0, images: 0, charts: 0, notes: 0 };
-  for (const slide of (data.slides as SlideData[]) || []) {
-    for (const el of slide.pageElements ?? []) {
-      if (el.table) counts.tables++;
-      if (el.elementGroup) counts.groups++;
-      if (el.image) counts.images++;
-      if (el.sheetsChart) counts.charts++;
-    }
-    if (hasNotes(slide)) counts.notes++;
-  }
-  return counts;
-}
-
+/** The outline slides_create answers with: the same slide outline a read
+ * starts from (readers/deck.ts), so the objectIds cannot drift. */
 function trimPresentation(data: Record<string, unknown>) {
-  const slides = (data.slides as SlideData[]) || [];
   return {
     presentationId: data.presentationId,
     title: data.title,
-    slides: slides.map((slide) => {
-      const elements = (slide.pageElements || [])
-        .filter((el) => el.shape?.placeholder || el.shape?.text?.textElements?.length)
-        .map((el) => {
-          const textElements = el.shape?.text?.textElements || [];
-          const text = textElements
-            .map((te) => te.textRun?.content || "")
-            .join("");
-          const result: { objectId?: string; placeholderType?: string; text?: string } = {
-            objectId: el.objectId,
-          };
-          if (el.shape?.placeholder?.type) {
-            result.placeholderType = el.shape.placeholder.type;
-          }
-          if (text) result.text = text;
-          return result;
-        });
-
-      const placeholderMap: Record<string, string> = {};
-      for (const el of elements) {
-        if (el.placeholderType && el.objectId) {
-          placeholderMap[el.placeholderType] = el.objectId;
-        }
-      }
-
-      return {
-        objectId: slide.objectId,
-        placeholder_map: placeholderMap,
-        elements,
-      };
-    }),
+    slides: ((data.slides as Slide[]) || []).map(outlineSlide),
   };
-}
-
-/** Trimmed outline of a presentation and what it left out, for callers that
- * want data rather than an MCP response envelope (slides_get itself,
- * drive_read_file). */
-export async function readPresentation(
-  client: GwsClient,
-  presentationId: unknown
-) {
-  const result = await client.api("slides", "presentations", "get", {
-    params: { presentationId },
-  });
-  const data = result.data as Record<string, unknown>;
-  return { outline: trimPresentation(data), skipped: presentationSkipped(data) };
 }
 
 export async function handleSlides(
@@ -195,8 +114,14 @@ export async function handleSlides(
 ) {
   switch (toolName) {
     case "slides_get": {
-      const { outline, skipped } = await readPresentation(client, args.presentation_id);
-      return coveredResponse(outline, { skipped });
+      // GWS step 2: the deck reader, in compact JSON.
+      const read = await readDeck(
+        client,
+        args.presentation_id,
+        { tool: toolName, start: args.start_slide, end: args.end_slide },
+        (meta, slides) => ({ presentationId: meta.presentationId, title: meta.title, slides })
+      );
+      return coveredResponse(read.data, read.coverage, "compact");
     }
 
     case "slides_create": {
