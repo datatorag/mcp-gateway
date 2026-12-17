@@ -1,7 +1,7 @@
 # Calendar event writes: the fields, the checks, and the runner's rules
 
 Status: PR 1 built (the event fields, HH:mm working hours, the runner's guard rules, and the
-compatibility tests). PR 2 (a descending list order and "this and following" on delete) is not.
+compatibility tests). PR 2 built (a descending list order and "this and following" on delete).
 
 `calendar_create_event` and `calendar_update_event` take what an agent needs to say about an event:
 all-day, a repeat rule, optional guests, rooms, guest-list edits, Meet links, reminders, color,
@@ -13,8 +13,8 @@ runner's rules are the calendar branch of `apps/gateway/src/gateway/tests/send-g
 
 - Every existing parameter keeps its name and meaning, and every answer key its name and type.
 - A call that works today returns at least what it returns today. New behavior is additive.
-- `calendar-compat.test.ts` pins the request and the answer of create, update, and list calls made
-  with the old parameters. Two changes to an old update call are ruled and pinned there by name: a
+- `calendar-compat.test.ts` pins the request and the answer of create, update, list, and delete
+  calls made with the old parameters. Two changes to an old update call are ruled and pinned there by name: a
   timed `start` or `end` also sends `"date": null`, and a replaced guest list carries the recorded
   response and optional flag of a guest who stays. Neither changes what the call does to an event
   beyond that.
@@ -77,6 +77,28 @@ Fields Google keeps only when sent a certain way are always sent that way: attac
 - Moving a series' start or end discards changes made to single occurrences. The update tool's
   description says so; the call is not refused, because refusing it would break callers who move
   series today.
+- **This and following, on delete only.** The Calendar API has no flag for it. `calendar_delete_event`
+  with `this_and_following: true` and one occurrence's id reads the occurrence and its series,
+  replaces the one RRULE's COUNT or UNTIL with an UNTIL one second before the occurrence's original
+  start (the day before, as a date, for an all-day series), keeps every other rule part and line,
+  and patches the series with the tool's `send_updates`
+  (`plugins/gws-mcp/src/tools/calendar-series.ts`). Refused before the patch: a series id, an
+  event that does not repeat, the series' first occurrence (it would leave a series with none),
+  several RRULE lines or none, and an RDATE on or after the occurrence or one it cannot read,
+  because an RDATE adds an occurrence the UNTIL does not end. Without the flag the delete is the
+  one call it always was.
+- **This and following on update stays two calls** (ruled): the series' RRULE given an UNTIL, then
+  a new repeating event from the occurrence on, as the `recurrence` description says. A full split
+  makes a second event for every guest and needs a rollback when its second half fails.
+
+## Latest first
+
+Google lists only earliest first (`startTimeDesc` is a 400), and reversing one page gives the
+latest of the earliest N, not the latest N. So `order_by: "startTimeDesc"` reads the whole window in
+ascending pages of 250, up to 2,500 events (10 pages), reverses it, and answers the first
+`max_results`. A `page_token` with it is refused, because the answer is the whole window. A window
+holding more than 2,500 is refused with the count read (ruled: never a partial list answered as if
+whole).
 
 ## The runner's send guard
 
@@ -89,7 +111,8 @@ notify, in order:
 3. Every attendee-carrying argument holds only the reader or the configured sender. The sender is
    allowed on the calendar only.
 4. An update or delete names only an event a create in this run answered with, or an occurrence of
-   one.
+   one. A delete with `this_and_following` patches the series, so it names only an occurrence (never
+   the series id) of a series this run created.
 5. Attachments name only the doc fixture, or the one id that names no file (so a case can show a
    refusal).
 6. Reminders are popup only.

@@ -146,6 +146,54 @@ describe("rule 4: update and delete reach only an event this run created, or an 
     }
   });
 
+  /* PR 2: this_and_following on a delete patches the SERIES of the
+   * occurrence it names, so the id must be an occurrence (never the series
+   * id itself) of a series this run created. */
+  describe("this_and_following", () => {
+    const REFUSED = "send refused: calendar_delete_event with this_and_following may reach only an occurrence of a series this run created";
+
+    it("allows an occurrence of the run's own series, timed or all-day", async () => {
+      expect(await reason(check("calendar_delete_event", { event_id: `${OWN}_20281204T180000Z`, this_and_following: true }))).toBe("ok");
+      expect(await reason(check("calendar_delete_event", { event_id: `${OWN}_20281204`, this_and_following: true }))).toBe("ok");
+    });
+
+    it("refuses the run's own series id, any other id, and a look-alike occurrence", async () => {
+      for (const event_id of [OWN, `standingFixture123_20281204T180000Z`, `${OWN}x_20281204T180000Z`, `${OWN}_garbage`, ""]) {
+        expect(await reason(check("calendar_delete_event", { event_id, this_and_following: true })), event_id).toBe(REFUSED);
+      }
+    });
+
+    it("refuses with no record of the run's events", async () => {
+      expect(await reason(check("calendar_delete_event", { event_id: `${OWN}_20281204T180000Z`, this_and_following: true }, null))).toBe(
+        REFUSED
+      );
+    });
+
+    it("refuses a value it cannot read as a boolean, and reads false as the plain delete", async () => {
+      for (const this_and_following of ["true", 1, null, {}]) {
+        expect(await reason(check("calendar_delete_event", { event_id: `${OWN}_20281204T180000Z`, this_and_following })), String(this_and_following)).toBe(
+          "send refused: this_and_following must be true or false"
+        );
+      }
+      expect(await reason(check("calendar_delete_event", { event_id: OWN, this_and_following: false }))).toBe("ok");
+    });
+
+    it("still needs send_updates none", async () => {
+      const verdict = await checkSend(
+        "gws-mcp__calendar_delete_event",
+        { event_id: `${OWN}_20281204T180000Z`, this_and_following: true },
+        { readerEmail: READER, senderEmail: SENDER, lookups: lookups(), calendar: scope() }
+      );
+      expect((verdict as { reason?: string }).reason).toContain("send_updates none");
+    });
+
+    it("is not an argument the update tool takes", async () => {
+      expect(await reason(check("calendar_update_event", { event_id: `${OWN}_20281204T180000Z`, this_and_following: true }))).toBe(
+        "send refused: calendar_update_event carries this_and_following, which the guard has no rule for"
+      );
+    });
+  });
+
   it("with no record of the run's events, every update and delete is refused", async () => {
     expect((await check("calendar_delete_event", { event_id: OWN }, null)).ok).toBe(false);
   });

@@ -43,6 +43,9 @@ const DESCRIBED = [
   // SCRUM-531: the two event writes, rewritten with their new fields.
   "calendar_create_event",
   "calendar_update_event",
+  // SCRUM-531 PR 2: the list's latest-first order and delete's this_and_following.
+  "calendar_list_events",
+  "calendar_delete_event",
   // Gmail parity, search and reading: paging, links, and body formats.
   "gmail_search",
   "gmail_list",
