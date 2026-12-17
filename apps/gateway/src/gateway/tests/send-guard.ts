@@ -237,6 +237,96 @@ const CALENDAR_NOTIFYING_TOOLS = new Set([
 ]);
 
 /**
+ * Every argument each calendar notifying tool takes, by name (SCRUM-531).
+ * An argument outside its tool's list is refused: the rule that stops the
+ * next attendee-shaped field from slipping past the attendee check the way
+ * a string-versus-array mismatch once did. `account` is the one the runner
+ * injects. A test holds these lists equal to what the plugin serves.
+ */
+const EVENT_FIELDS = [
+  "summary",
+  "start",
+  "end",
+  "time_zone",
+  "recurrence",
+  "attendees",
+  "description",
+  "location",
+  "add_meet",
+  "meet_url",
+  "reminders",
+  "use_default_reminders",
+  "color_id",
+  "visibility",
+  "availability",
+  "guests_can_modify",
+  "guests_can_invite_others",
+  "guests_can_see_other_guests",
+  "calendar_id",
+  "send_updates",
+  "account",
+] as const;
+
+export const CALENDAR_ARGUMENTS: Record<string, readonly string[]> = {
+  calendar_create_event: [...EVENT_FIELDS, "optional_attendees", "rooms", "attachments"],
+  calendar_update_event: [
+    ...EVENT_FIELDS,
+    "event_id",
+    "add_attendees",
+    "add_optional_attendees",
+    "add_rooms",
+    "remove_attendees",
+    "add_attachments",
+    "remove_attachments",
+  ],
+  calendar_delete_event: ["event_id", "calendar_id", "send_updates", "account"],
+  calendar_respond_to_event: ["event_id", "response", "comment", "calendar_id", "send_updates", "account"],
+};
+
+/** Every argument that names a guest or a room. Each is read, and each may
+ * hold only the reader or the configured sender. */
+const CALENDAR_ATTENDEE_FIELDS = [
+  "attendees",
+  "optional_attendees",
+  "rooms",
+  "add_attendees",
+  "add_optional_attendees",
+  "add_rooms",
+  "remove_attendees",
+] as const;
+
+/** Ids of the events this run created, as each create answered with them. */
+export type CalendarCreated = Set<string>;
+
+export function newCalendarCreated(): CalendarCreated {
+  return new Set();
+}
+
+/** What a calendar write may reach (SCRUM-531): the run's own events, and
+ * the `doc` fixture as an attachment. Absent refuses every update and
+ * delete. */
+export type CalendarScope = { created: CalendarCreated; doc: string | null };
+
+/** A Calendar event id: base32hex characters, as Google issues them. */
+const EVENT_ID = /^[a-v0-9]{5,1024}$/;
+
+/**
+ * Record the id a calendar create answered with, so later updates and
+ * deletes in the run may reach that event and its occurrences. Never throws:
+ * a create the guard cannot read is an event the run cannot touch again,
+ * which leaves residue and is reported as such.
+ */
+export function recordCalendarCreated(created: CalendarCreated, tool: string, text: string): void {
+  if (toolSuffix(tool) !== "calendar_create_event") return;
+  try {
+    const id = (JSON.parse(text) as { id?: unknown })?.id;
+    if (typeof id === "string" && EVENT_ID.test(id)) created.add(id);
+  } catch {
+    // Not an event; nothing to record.
+  }
+}
+
+/**
  * Attendee addresses, lowercased, or null if the field cannot be read.
  *
  * The tool's own shape is a comma-separated STRING, so that is the case that
@@ -272,6 +362,125 @@ function attendeeAddresses(value: unknown): string[] | null {
     return null;
   }
   return null;
+}
+
+/** A list argument as the plugin will read it: an array, or a string that is
+ * a JSON array (the plugin unwraps that envelope). Null otherwise. */
+function listArgument(value: unknown): unknown[] | null {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== "string") return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The Drive file id a reference names, read the way the plugin reads it:
+ * a bare id, or a drive.google.com or docs.google.com link. Null otherwise. */
+function driveReferenceId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const raw = value.trim();
+  if (/^[A-Za-z0-9_-]{10,}$/.test(raw)) return raw;
+  try {
+    const url = new URL(raw);
+    if (url.hostname !== "drive.google.com" && url.hostname !== "docs.google.com") return null;
+    return url.pathname.match(/\/d\/([A-Za-z0-9_-]{10,})/)?.[1] ?? url.searchParams.get("id");
+  } catch {
+    return null;
+  }
+}
+
+/** The one attachment beside the doc fixture a run may name: a Drive id
+ * that does not exist (NF1 to NF4 prove it is missing on every run), so CA10
+ * can show a file the account cannot read is refused before any event is
+ * made. Naming it cannot attach anything. */
+export const MISSING_DRIVE_FILE = "1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/** An occurrence of a repeating event: the series id, an underscore, and the
+ * occurrence's original start (a date, or a UTC time). */
+const OCCURRENCE_SUFFIX = /^_\d{8}(T\d{6}Z)?$/;
+
+/**
+ * The calendar notifying tools (SCRUM-303, widened by SCRUM-531). An
+ * invitation, an update, a cancellation and an answer are all sends, and all
+ * four tools default to notifying everyone, so:
+ *
+ *  3. send_updates none is required, checked first: it is what covers every
+ *     path a tool has, Meet, attachments, reminders, recurrence and one
+ *     occurrence included, because each sends through a call that takes it;
+ *  2. an argument this guard has no rule for is refused;
+ *  1. every attendee-carrying argument holds only the reader or the
+ *     configured sender (the sender is the runner's own account, the
+ *     organizer of every event a case makes, and is allowed on the calendar
+ *     only);
+ *  4. update and delete reach only an event this run created, known by the
+ *     id its create answered with, or an occurrence of one;
+ *  5. attachments name only the doc fixture (or MISSING_DRIVE_FILE, which
+ *     names nothing);
+ *  6. no email reminder, which would mail the runner's account if an event
+ *     ever survived to its start.
+ */
+function checkCalendar(
+  name: string,
+  args: Record<string, unknown>,
+  reader: string,
+  sender: string | null,
+  scope: CalendarScope | undefined
+): SendCheck {
+  if (args.send_updates !== "none") {
+    return { ok: false, reason: "send refused: a calendar tool that notifies must pass send_updates none" };
+  }
+
+  const known = new Set(CALENDAR_ARGUMENTS[name] ?? []);
+  for (const key of Object.keys(args)) {
+    if (!known.has(key)) return { ok: false, reason: `send refused: ${name} carries ${key}, which the guard has no rule for` };
+  }
+
+  const permitted = new Set([reader, ...(sender ? [sender] : [])]);
+  for (const field of CALENDAR_ATTENDEE_FIELDS) {
+    const addresses = attendeeAddresses(args[field]);
+    if (addresses === null) return { ok: false, reason: `send refused: ${field} could not be parsed` };
+    if (addresses.some((address) => !permitted.has(address))) {
+      return { ok: false, reason: `send refused: ${field} holds an address that is not the reader or sender mailbox` };
+    }
+  }
+
+  if (name === "calendar_update_event" || name === "calendar_delete_event") {
+    const id = typeof args.event_id === "string" ? args.event_id : "";
+    const own = scope?.created ?? new Set<string>();
+    const series = id.includes("_") ? id.slice(0, id.indexOf("_")) : id;
+    const ownEvent = own.has(id) || (own.has(series) && OCCURRENCE_SUFFIX.test(id.slice(series.length)));
+    if (!ownEvent) {
+      return { ok: false, reason: `send refused: ${name} may reach only an event this run created, or an occurrence of one` };
+    }
+  }
+
+  for (const field of ["attachments", "add_attachments"] as const) {
+    if (args[field] === undefined) continue;
+    const list = listArgument(args[field]);
+    const doc = scope?.doc ?? null;
+    const allowed = (ref: unknown) => {
+      const id = driveReferenceId(ref);
+      return id === doc || id === MISSING_DRIVE_FILE;
+    };
+    if (!list || doc === null || !list.every(allowed)) {
+      return { ok: false, reason: `send refused: ${field} may name only the doc fixture` };
+    }
+  }
+
+  if (args.reminders !== undefined) {
+    const list = listArgument(args.reminders);
+    if (!list) return { ok: false, reason: "send refused: reminders could not be read" };
+    // Popup only: anything else, email or a spelling the plugin might read
+    // as one, is refused.
+    if (list.some((r) => (r as { method?: unknown } | null)?.method !== "popup")) {
+      return { ok: false, reason: "send refused: an email reminder would mail the runner's account" };
+    }
+  }
+
+  return { ok: true };
 }
 
 function subjectOk(subject: unknown): boolean {
@@ -348,6 +557,9 @@ export async function checkSend(
     /** What a Slack write may reach (SCRUM-454). Absent refuses every Slack
      * write; Slack reads pass either way. */
     slack?: SlackScope;
+    /** What a calendar update, delete or attachment may reach (SCRUM-531).
+     * Absent refuses every update and delete. */
+    calendar?: CalendarScope;
   }
 ): Promise<SendCheck> {
   const name = toolSuffix(tool);
@@ -602,24 +814,7 @@ export async function checkSend(
      * and returned ok. A guard that only its own tests can trigger is worse
      * than none, because it is believed.
      */
-    const attendees = attendeeAddresses(args.attendees);
-    if (attendees === null) {
-      return { ok: false, reason: "send refused: the attendee list could not be parsed" };
-    }
-    for (const address of attendees) {
-      if (address !== reader) {
-        return { ok: false, reason: "send refused: an attendee is not the reader mailbox" };
-      }
-    }
-    // Belt and braces, and the braces are load-bearing: a cancellation has no
-    // attendee argument at all, so suppression is its ONLY protection.
-    if (args.send_updates !== "none") {
-      return {
-        ok: false,
-        reason: "send refused: a calendar tool that notifies must pass send_updates none",
-      };
-    }
-    return { ok: true };
+    return checkCalendar(name, args, reader, sender, opts.calendar);
   }
 
   /* FORWARD CARRIES NO SUBJECT OF ITS OWN. It derives one from the message

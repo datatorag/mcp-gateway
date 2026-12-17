@@ -126,6 +126,7 @@ export const NAMED_TOOL_FOR: Record<string, NamedTool> = {
       updatedMin: true,
       showDeleted: true,
       orderBy: true,
+      timeZone: true,
       singleEvents: isTrue,
     },
     required: ["timeMin", "timeMax", "singleEvents", "maxResults"],

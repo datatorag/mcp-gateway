@@ -367,10 +367,13 @@ describe("calendar invitations, updates and cancellations are sends", () => {
   });
 
   it("guards a cancellation, which has no attendee argument to check at all", async () => {
-    expect(
-      await check("gws-mcp__calendar_delete_event", { event_id: "e1", send_updates: "none" })
-    ).toEqual({ ok: true });
-    expect(await check("gws-mcp__calendar_delete_event", { event_id: "e1" })).toMatchObject({ ok: false });
+    // SCRUM-531: a delete also names an event this run created, so the run's
+    // record of its events is passed (send-guard.calendar.test.ts, rule 4).
+    const calendar = { created: new Set(["e1e1e1"]), doc: null };
+    const del = (args: Record<string, unknown>) =>
+      checkSend("gws-mcp__calendar_delete_event", args, { readerEmail: READER, lookups: lookups(), calendar });
+    expect(await del({ event_id: "e1e1e1", send_updates: "none" })).toEqual({ ok: true });
+    expect(await del({ event_id: "e1e1e1" })).toMatchObject({ ok: false });
   });
 });
 

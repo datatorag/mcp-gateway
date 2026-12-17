@@ -40,6 +40,9 @@ const DESCRIBED = [
   "docs_get",
   "slides_get",
   "drive_search",
+  // SCRUM-531: the two event writes, rewritten with their new fields.
+  "calendar_create_event",
+  "calendar_update_event",
 ];
 
 /** Words that address the reader's behaviour instead of the tool's. */
