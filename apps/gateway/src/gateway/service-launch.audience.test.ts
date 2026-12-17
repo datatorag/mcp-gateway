@@ -137,3 +137,22 @@ describe("posthog", () => {
     expect(await serviceOfferedTo(withPostHog, "posthog", "admin-1")).toBe(false);
   });
 });
+
+describe("offeredServiceIdsFor with a timing sink (F520)", () => {
+  it("records launch_ms always and admin_ms when the role was read", async () => {
+    isAdmin.mockResolvedValue(false);
+    const t: { launchMs?: number; adminMs?: number } = {};
+    await offeredServiceIdsFor(db, "user-1", t);
+    expect(typeof t.launchMs).toBe("number");
+    expect(typeof t.adminMs).toBe("number");
+  });
+
+  it("leaves admin_ms absent, not 0, when no gated service launched and the role was never read", async () => {
+    const unlaunched = { select: () => ({ from: () => ({ where: async () => [{ slug: "notion-mcp" }] }) }) } as unknown as Database;
+    const t: { launchMs?: number; adminMs?: number } = {};
+    await offeredServiceIdsFor(unlaunched, "user-1", t);
+    expect(typeof t.launchMs).toBe("number");
+    expect(t).not.toHaveProperty("adminMs");
+    expect(isAdmin).not.toHaveBeenCalled();
+  });
+});

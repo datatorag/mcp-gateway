@@ -4,6 +4,7 @@ import { getPosthog } from "../lib/posthog-server";
 import { resolveUserEmail, identityProps } from "./user-email";
 import type { AuthFailureContext } from "./auth-failure-context";
 import type { McpSessionAction } from "./mcp-session";
+import type { TimingProps } from "./mcp-timings";
 
 /**
  * Connection-path analytics for the /mcp endpoint: the funnel between
@@ -153,6 +154,9 @@ export async function trackMcpRequestReceived(
     /** Answered without a bearer as discovery (SCRUM-481); its own event is
      * `mcp_discovery`. */
     openDiscovery?: boolean;
+    /** Per-phase timings, the pool and `stale_session` (F520), from
+     * `requestTimingProps`. Numbers and one boolean only. */
+    timing?: TimingProps;
   }
 ): Promise<void> {
   return captureMcpEvent(
@@ -165,6 +169,7 @@ export async function trackMcpRequestReceived(
       client_name: opts.clientName ?? null,
       client_version: opts.clientVersion ?? null,
       open_discovery: opts.openDiscovery ?? false,
+      ...(opts.timing ?? {}),
     },
     { authenticated: opts.authenticated }
   );
@@ -227,6 +232,8 @@ export async function trackMcpSessionInitialized(
     clientVersion?: string;
     elicitationForm?: boolean;
     elicitationUrl?: boolean;
+    /** Per-phase timings and the pool for the initialize (F520). */
+    timing?: TimingProps;
   }
 ): Promise<void> {
   return captureMcpEvent(db, userId, EVENTS.MCP_SESSION_INITIALIZED, {
@@ -240,6 +247,7 @@ export async function trackMcpSessionInitialized(
     // written, so a filter on the property keeps finding every session.
     auth_kind: "oauth",
     transport: "streamable_http",
+    ...(opts.timing ?? {}),
   });
 }
 
@@ -275,6 +283,8 @@ export type ToolsListed = {
   clientName?: string | null;
   clientVersion?: string | null;
   protocolVersion?: string | null;
+  /** Per-phase timings and the pool for the listing (F520). */
+  timing?: TimingProps;
 };
 
 export async function trackMcpToolsListed(
@@ -289,5 +299,6 @@ export async function trackMcpToolsListed(
     client_name: listed.clientName ?? null,
     client_version: listed.clientVersion ?? null,
     protocol_version: listed.protocolVersion ?? null,
+    ...(listed.timing ?? {}),
   });
 }

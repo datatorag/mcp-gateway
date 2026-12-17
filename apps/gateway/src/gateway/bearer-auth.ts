@@ -6,6 +6,7 @@ import { hashToken } from "@datatorag-mcp/auth";
 import { isTokenLive } from "@/lib/token-liveness";
 import { WEB_SESSION_CLIENT_ID } from "@/lib/web-session";
 import { classifyAuthFailure, type AuthFailureReason } from "./mcp-analytics";
+import { safePoolStats, timed, type McpRequestTiming, type PoolStats } from "./mcp-timings";
 
 /**
  * The bearer on /mcp is an OAuth access token and nothing else (SCRUM-451).
@@ -67,12 +68,19 @@ export type McpAuthState =
  * parsed exactly as before, at the default limit, so it can still say which
  * client it was when it is refused. The handler reads the outcome from
  * `res.locals.mcpAuth` and does not validate again.
+ *
+ * It is also where a request's timing starts (F520): `res.locals.mcpTiming`
+ * holds the entry time, the pool as read at entry (empty when the read
+ * throws) and, when a bearer was looked up, how long that took.
  */
 export function mcpBearerGate(
   validate: (rawToken: string) => Promise<BearerAuth>,
-  parsers: { authed: RequestHandler; unauthed: RequestHandler }
+  parsers: { authed: RequestHandler; unauthed: RequestHandler },
+  opts: { poolStats?: () => PoolStats } = {}
 ): RequestHandler {
   return async (req, res, next) => {
+    const timing: McpRequestTiming = { start: performance.now(), pool: safePoolStats(opts.poolStats) };
+    res.locals.mcpTiming = timing;
     const header = req.headers.authorization;
     let state: McpAuthState;
     if (!header?.startsWith("Bearer ")) {
@@ -81,7 +89,12 @@ export function mcpBearerGate(
       try {
         state = {
           header: "present",
-          auth: await validate(header.slice(7)),
+          auth: await timed(
+            () => validate(header.slice(7)),
+            (ms) => {
+              timing.bearerMs = ms;
+            }
+          ),
           emptyToken: header.slice(7).trim() === "",
         };
       } catch (err) {
