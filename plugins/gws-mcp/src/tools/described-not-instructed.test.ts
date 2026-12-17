@@ -113,11 +113,20 @@ describe("the reads say what they leave out (GWS step 1, item 5)", () => {
     }
   });
 
-  it("docs_get names what text mode leaves out", () => {
+  it("docs_get names what text mode returns, the tab it reads, and how a long read continues (GWS step 2)", () => {
     const text = described("docs_get");
-    for (const word of ["top tab", "tables", "link targets", "headers", "footers", "footnotes", "other tabs"]) {
+    for (const word of ["top tab", "| a | b |", "text (url)", "headers, footers, and footnotes", "table of contents is not returned", '"all"', "coverage.next", "100,000"]) {
       expect(text).toContain(word);
     }
+  });
+
+  it("drive_read_file says a Doc reads as docs_get does, and takes tab and start_index (GWS step 2)", () => {
+    const text = described("drive_read_file");
+    for (const word of ["same reader", "| a | b |", "text (url)", "coverage.next"]) {
+      expect(text).toContain(word);
+    }
+    const props = allTools.find((t) => t.name === "drive_read_file")!.inputSchema.properties;
+    expect(Object.keys(props)).toEqual(["file_id", "tab", "start_index"]);
   });
 
   it("slides_get names what the outline leaves out", () => {

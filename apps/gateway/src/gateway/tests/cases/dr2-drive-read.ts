@@ -7,11 +7,12 @@ import { resultJson } from "../result-json";
  *
  * WHAT THESE TWO TOOLS SHARE, checked in the plugin rather than assumed,
  * because five earlier versions of this case assumed otherwise:
- * `drive_read_file` routes a `GOOGLE_DOC` mime type to `readDocText`, which
- * it imports from the docs module; `docs_get` with `mode: "text"` reaches
- * `textOf(docRuns(data))` on the same `documents.get` response. The two
+ * `drive_read_file` routes a `GOOGLE_DOC` mime type to `readDocument`, the
+ * document reader in `readers/document.ts`; `docs_get` with `mode: "text"`
+ * calls the same reader on the same `documents.get` response. The two
  * strings are therefore EQUAL BY CONSTRUCTION, and equality is what this
- * case asserts.
+ * case asserts. (Each measures the size cap against its own answer, so the
+ * two could part only for a doc at that cap.)
  *
  * WHAT THAT CAN AND CANNOT CATCH, stated because the previous versions of
  * this file got it exactly backwards:

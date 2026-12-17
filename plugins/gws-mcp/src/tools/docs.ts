@@ -2,19 +2,26 @@ import type { GwsClient } from "../gws-client.js";
 import { CREATE, MUTATE, READ, ToolDef } from "./annotations.js";
 import { jsonResponse } from "./response.js";
 import { deleteDriveFileResponse } from "./drive-ops.js";
-import { coveredResponse, unavailable, type CoverageParts, type SkippedCounts } from "./coverage.js";
+import { coveredResponse } from "./coverage.js";
+import { readDocument, type AnswerShape } from "../readers/document.js";
 
 export const docsTools: ToolDef[] = [
   {
     name: "docs_get",
     description:
-      'Reads a Google Doc in one of three modes. "text" (the default) returns the plain text of the top tab\'s paragraphs. ' +
-      "Its tables, tables of contents, link targets (the link text is returned), headers, footers, footnotes, and other tabs are not returned; " +
-      "a coverage block counts each of them, names the other tabs, says whether the answer was cut at the size limit, and has complete, which is true when nothing was left out. " +
-      '"index" returns the same paragraphs as runs with startIndex and endIndex, the positions docs_batch_update takes. ' +
-      '"full" returns the API\'s whole response for the top tab, styles included. Index and full modes carry no coverage block. ' +
-      'start_index and end_index read part of a long document, in the character positions mode "index" reports; ' +
-      "a ranged answer also reports totalEndIndex, clipped, and nextStartIndex when more content follows. Without a range the whole top tab is read.",
+      'Reads a Google Doc in one of three modes. "text" (the default) returns the text of one tab, the top tab unless tab names another: ' +
+      "its paragraphs, each table in place as rows written | a | b | with empty cells kept, each link's target beside its text as text (url), " +
+      "an inline image as [image:id], a footnote reference as [^n], and after the body its headers, footers, and footnotes, each under a line such as === Header ===. " +
+      "A table of contents is not returned. tab takes a tab's title or id; \"all\" returns every tab as tabs, a list of title, id, and text. " +
+      "A coverage block counts what was left out (other tabs by name, tables, tables of contents, links, headers, footers, footnotes, and the part of the tab outside a range), " +
+      "says whether the answer was cut at the size limit, and has complete, which is true when nothing was left out. " +
+      "One tab is returned whole up to the size limit of about 900,000 characters; tab \"all\" returns up to 100,000 characters. " +
+      "A read that stops there ends at a paragraph or a whole table row, and coverage.next holds the arguments of the call that continues it (tab, and start_index within that tab). " +
+      '"index" returns the top tab\'s paragraphs as runs with startIndex and endIndex, the positions docs_batch_update takes. ' +
+      '"full" returns the API\'s whole response for the top tab, styles included. Index and full modes carry no coverage block and take no tab. ' +
+      'start_index and end_index read part of a tab, in the character positions mode "index" reports; ' +
+      "a ranged answer also reports totalEndIndex, clipped, and nextStartIndex when more content follows; when coverage.next is absent from a ranged answer, nextStartIndex is the start_index of the part that follows. " +
+      "A part whose fuller text is over the size limit by itself is returned as its plain text and named in coverage.full_form_too_large by start_index and end_index.",
     inputSchema: {
       type: "object",
       properties: {
@@ -37,6 +44,12 @@ export const docsTools: ToolDef[] = [
           type: "number",
           description:
             "Return content up to this character index (exclusive), same index space as start_index. Omit to read to the end.",
+        },
+        tab: {
+          type: "string",
+          description:
+            'Text mode only. The tab to read, by its title or its tab id (such as t.0); \"all\" reads every tab, returned as tabs. Without it the top tab is read. ' +
+            "start_index and end_index are positions within the tab read, so they are refused with \"all\". Tabs nested under another tab are found by their own title or id.",
         },
       },
       required: ["document_id"],
@@ -188,14 +201,6 @@ function docResult(
   return result;
 }
 
-function textOf(runs: DocRun[]): string {
-  return runs.map((r) => r.text ?? `[image:${r.inlineObjectId}]`).join("");
-}
-
-function runsToText(data: Record<string, unknown>): string {
-  return textOf(docRuns(data));
-}
-
 /** Clip runs to [start, end), keeping reported indices ABSOLUTE document
  * positions — the same ones mode "index" reports unclipped and the same ones
  * docs_batch_update consumes. A partially overlapped text run is trimmed and
@@ -234,112 +239,6 @@ function sliceMeta(runs: DocRun[], end: number | undefined) {
   };
 }
 
-function extractText(
-  data: Record<string, unknown>,
-  start?: number,
-  end?: number
-): Record<string, unknown> {
-  const runs = docRuns(data);
-  if (start === undefined && end === undefined) {
-    return docResult(data, { text: textOf(runs) });
-  }
-  const { to, fields } = sliceMeta(runs, end);
-  return docResult(data, {
-    text: textOf(clipRuns(runs, start ?? 0, to)),
-    ...fields,
-  });
-}
-
-/** What text mode leaves out of the body it walks, counted from the same
- * response (GWS step 1, item 2): tables and tables of contents, which the
- * walk skips; link targets (`textStyle.link`; the link's text is returned),
- * a run of adjacent runs with one link counted once; and the headers,
- * footers, and footnotes, which are never read. With a range, only the body
- * elements and links in it are counted. */
-export function docSkipped(data: Record<string, unknown>, start?: number, end?: number): SkippedCounts {
-  const ranged = start !== undefined || end !== undefined;
-  const inRange = (s?: number, e?: number) => !ranged || ((e ?? 0) > (start ?? 0) && (s ?? 0) < (end ?? Infinity));
-  const body = data.body as { content?: DocElement[] } | undefined;
-  let tables = 0;
-  let toc = 0;
-  let links = 0;
-  for (const el of body?.content ?? []) {
-    if (el.table && inRange(el.startIndex, el.endIndex)) tables++;
-    if (el.tableOfContents && inRange(el.startIndex, el.endIndex)) toc++;
-    let previous: string | undefined;
-    for (const run of el.paragraph?.elements ?? []) {
-      const link = run.textRun?.textStyle?.link;
-      const key = link ? JSON.stringify(link) : undefined;
-      if (key && key !== previous && inRange(run.startIndex, run.endIndex)) links++;
-      previous = key;
-    }
-  }
-  const count = (map: unknown) => (map && typeof map === "object" ? Object.keys(map).length : 0);
-  return {
-    tables,
-    table_of_contents: toc,
-    links,
-    headers: count(data.headers),
-    footers: count(data.footers),
-    footnotes: count(data.footnotes),
-  };
-}
-
-const TAB_PROPS = "tabProperties(tabId,title)";
-/** The tab tree and nothing else: a mask naming `tabs` makes documents.get
- * answer with tabs (includeTabsContent is sent as well, to say so), and
- * naming only `tabProperties` and `childTabs` leaves out every tab's
- * `documentTab`, so no tab body is fetched. Docs nests tabs three deep;
- * the mask reaches four. */
-export const DOC_TABS_FIELDS =
-  `tabs(${TAB_PROPS},childTabs(${TAB_PROPS},childTabs(${TAB_PROPS},childTabs(${TAB_PROPS}))))`;
-
-interface DocTab {
-  tabProperties?: { title?: string };
-  childTabs?: DocTab[];
-}
-
-/** Every tab's title, a parent before its children. */
-function tabTitles(tabs: DocTab[] | undefined): string[] {
-  return (tabs ?? []).flatMap((t) => [t.tabProperties?.title ?? "", ...tabTitles(t.childTabs)]);
-}
-
-/** The document's tabs against the first, which documents.get returns when
- * includeTabsContent is not set. One extra call, for tab properties only. A
- * failure of that call does not fail the read; the block says the tabs were
- * not counted. */
-async function docTabs(client: GwsClient, documentId: unknown): Promise<CoverageParts> {
-  try {
-    const result = await client.api("docs", "documents", "get", {
-      params: { documentId, includeTabsContent: true, fields: DOC_TABS_FIELDS },
-    });
-    const titles = tabTitles((result.data as { tabs?: DocTab[] } | undefined)?.tabs);
-    return { tabs: { total: titles.length, returned: Math.min(1, titles.length), not_returned: titles.slice(1) } };
-  } catch (err) {
-    return { unavailable: unavailable("tab list", err) };
-  }
-}
-
-/** The document read in text mode and what that read left out. The read and
- * the tab call go out together. */
-async function readDocWithCoverage(client: GwsClient, documentId: unknown) {
-  const [result, tabs] = await Promise.all([
-    client.api("docs", "documents", "get", { params: { documentId } }),
-    docTabs(client, documentId),
-  ]);
-  return { data: result.data as Record<string, unknown>, tabs };
-}
-
-/** Plain text of a document and its coverage parts, for callers that want
- * data rather than an MCP response envelope (drive_read_file). */
-export async function readDocText(
-  client: GwsClient,
-  documentId: unknown
-): Promise<{ text: string; coverage: CoverageParts }> {
-  const { data, tabs } = await readDocWithCoverage(client, documentId);
-  return { text: runsToText(data), coverage: { ...tabs, skipped: docSkipped(data) } };
-}
-
 function indexedContent(runs: DocRun[]) {
   return runs.map(({ startIndex, endIndex, text, inlineObjectId }) =>
     text !== undefined
@@ -364,6 +263,16 @@ function extractIndexed(
   });
 }
 
+/** docs_get's text-mode answer for one tab, in the key order it has always
+ * had. The reader measures the size cap against this same shape. */
+const docsGetAnswer: AnswerShape = (text, p) => ({
+  documentId: p.documentId,
+  title: p.title,
+  text,
+  ...(p.slice ?? {}),
+  ...(p.inlineObjects !== undefined ? { inlineObjects: p.inlineObjects } : {}),
+});
+
 export async function handleDocs(
   client: GwsClient,
   toolName: string,
@@ -386,9 +295,23 @@ export async function handleDocs(
         );
       }
       if (mode === "text") {
-        // GWS step 1, item 2: text mode says what it left out.
-        const { data, tabs } = await readDocWithCoverage(client, args.document_id);
-        return coveredResponse(extractText(data, start, end), { ...tabs, skipped: docSkipped(data, start, end) });
+        // GWS step 2: the document reader, shared with drive_read_file,
+        // answered as compact JSON.
+        const read = await readDocument(client, args.document_id, {
+          tool: "docs_get",
+          tab: args.tab as string | undefined,
+          start,
+          end,
+          inlineObjects: true,
+          shape: docsGetAnswer,
+        });
+        const data = read.tabs
+          ? { documentId: read.documentId, title: read.title, tabs: read.tabs }
+          : docsGetAnswer(read.text ?? "", read);
+        return coveredResponse(data, read.coverage, "compact");
+      }
+      if (args.tab !== undefined) {
+        throw new Error(`docs_get: tab reads a tab in mode "text"; modes "index" and "full" read the top tab.`);
       }
       const result = await client.api("docs", "documents", "get", {
         params: { documentId: args.document_id },
