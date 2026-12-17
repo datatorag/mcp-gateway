@@ -31,6 +31,10 @@ runner's rules are the calendar branch of `apps/gateway/src/gateway/tests/send-g
 - **`attendees` on update keeps replacing the list.** `add_attendees`, `add_optional_attendees`,
   `add_rooms`, and `remove_attendees` read the list and patch it back changed only where asked, the
   way `calendar_respond_to_event` does. `attendees` with any of them in one call is refused.
+- **A list Google did not send whole is never patched back.** The read asks for
+  `attendeesOmitted`; when it is true (an account that is not the organizer can be shown only part
+  of the list), an add or remove is refused before any write and names the organizer's account. An
+  event with no attendees and `attendeesOmitted` false is an empty list.
 - **`send_updates` governs every path**, with the default it always had, `"all"`, for adds and
   removes too. Every write goes through `events.insert` or `events.patch` with it.
 

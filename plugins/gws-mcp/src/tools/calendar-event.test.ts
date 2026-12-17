@@ -305,7 +305,12 @@ describe("guests: optional guests, rooms, and the add and remove arguments (SCRU
     };
     const { calls, result } = await update({ event_id: "abc123", add_attendees: "c@example.com" }, [{ data: read }, { data: { id: "abc123" } }]);
     expect(calls).toEqual([
-      { service: "calendar", resource: "events", method: "get", params: { calendarId: "primary", eventId: "abc123", fields: "attendees" } },
+      {
+        service: "calendar",
+        resource: "events",
+        method: "get",
+        params: { calendarId: "primary", eventId: "abc123", fields: "attendees,attendeesOmitted,organizer" },
+      },
       {
         service: "calendar",
         resource: "events",
@@ -384,6 +389,45 @@ describe("guests: optional guests, rooms, and the add and remove arguments (SCRU
     });
     expect(error?.message).toBe("calendar_update_event: a@example.com is both added and removed. Nothing was sent.");
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("a guest list Google did not send whole is never patched back (SCRUM-531)", () => {
+  const PARTIAL =
+    "calendar_update_event: this event's guest list is not fully visible to this account, so guests cannot be added or removed without risking the others; the organizer's account (owner@example.com) can do it. Nothing was sent.";
+
+  it.each(["add_attendees", "add_optional_attendees", "add_rooms", "remove_attendees"])(
+    "%s on a list with attendeesOmitted is refused before any write",
+    async (field) => {
+      const read = { attendeesOmitted: true, organizer: { email: "owner@example.com" }, attendees: [{ email: "me@example.com", self: true }] };
+      const { error, calls } = await refused("calendar_update_event", { event_id: "e", [field]: "me@example.com" }, [{ data: read }]);
+      expect(error?.message).toBe(PARTIAL);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ method: "get", params: { fields: "attendees,attendeesOmitted,organizer" } });
+    }
+  );
+
+  it("with no organizer address in the read, the refusal still names the organizer's account", async () => {
+    const { error } = await refused("calendar_update_event", { event_id: "e", add_attendees: "a@example.com" }, [
+      { data: { attendeesOmitted: true } },
+    ]);
+    expect(error?.message).toBe(
+      "calendar_update_event: this event's guest list is not fully visible to this account, so guests cannot be added or removed without risking the others; the organizer's account can do it. Nothing was sent."
+    );
+  });
+
+  it("a full list (attendeesOmitted false) is patched back as before", async () => {
+    const read = { attendeesOmitted: false, organizer: { email: "owner@example.com" }, attendees: [{ email: "a@example.com", responseStatus: "accepted" }] };
+    const { calls } = await update({ event_id: "e", add_attendees: "b@example.com", send_updates: "none" }, [{ data: read }, { data: {} }]);
+    expect(calls[1]).toMatchObject({
+      method: "patch",
+      jsonBody: { attendees: [{ email: "a@example.com", responseStatus: "accepted" }, { email: "b@example.com" }] },
+    });
+  });
+
+  it("no attendees field and no attendeesOmitted is an empty list", async () => {
+    const { calls } = await update({ event_id: "e", add_attendees: "b@example.com", send_updates: "none" }, [{ data: { attendeesOmitted: false } }, { data: {} }]);
+    expect((calls[1].jsonBody as { attendees: unknown }).attendees).toEqual([{ email: "b@example.com" }]);
   });
 });
 

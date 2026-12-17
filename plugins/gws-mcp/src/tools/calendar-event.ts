@@ -346,6 +346,9 @@ export async function updateEvent(client: GwsClient, calendarId: string, args: A
   // One read for everything a change has to know about the stored event.
   const fields = [
     ...(editsGuests || replacesGuests ? ["attendees"] : []),
+    // A guest-list edit patches the list back, so it has to know the list
+    // it read is whole: Google omits guests a non-organizer may not see.
+    ...(editsGuests ? ["attendeesOmitted", "organizer"] : []),
     ...(editsAttachments ? ["attachments"] : []),
     ...(lines ? ["recurringEventId", "start"] : []),
     ...(args.add_meet ? ["hangoutLink", "conferenceData"] : []),
@@ -355,12 +358,22 @@ export async function updateEvent(client: GwsClient, calendarId: string, args: A
     fields.length > 0 ? ((await client.api("calendar", "events", "get", { params: { calendarId, eventId, fields: fields.join(",") } })).data ?? {}) : {}
   ) as {
     attendees?: Attendee[];
+    attendeesOmitted?: boolean;
+    organizer?: { email?: string };
     attachments?: Attachment[];
     recurringEventId?: string;
     start?: { date?: string; dateTime?: string; timeZone?: string };
     hangoutLink?: string;
     conferenceData?: unknown;
   };
+
+  if (editsGuests && stored.attendeesOmitted === true) {
+    const owner = stored.organizer?.email ? ` (${stored.organizer.email})` : "";
+    refuse(
+      tool,
+      `this event's guest list is not fully visible to this account, so guests cannot be added or removed without risking the others; the organizer's account${owner} can do it.`
+    );
+  }
 
   if (lines) {
     if (stored.recurringEventId) {
