@@ -682,19 +682,21 @@ export async function checkSend(
    *
    * THIS GUARD CHECKED THE WRONG HEADER AND IT WAS A REAL HOLE. It resolved
    * the recipient as `replyTo ?? from`, reasoning that a reply goes where
-   * Reply-To points. The tool does not agree: it composes `To:` from the
-   * original's `From` alone and never reads Reply-To. So a message with
-   * `From: <a stranger>`, `Reply-To: <our configured sender>` and a
-   * `[smoke]` subject passed the guard and would have been replied to at
-   * the stranger's address. The reader mailbox receives outside mail, so
-   * both headers are things somebody else can set. The old test pinned only
-   * the harmless direction and recorded the false reasoning as if it were a
-   * fact.
+   * Reply-To points. The tool did not agree then: it composed `To:` from
+   * the original's `From` alone. So a message with `From: <a stranger>`,
+   * `Reply-To: <our configured sender>` and a `[smoke]` subject passed the
+   * guard and would have been replied to at the stranger's address. The
+   * reader mailbox receives outside mail, so both headers are things
+   * somebody else can set. The old test pinned only the harmless direction
+   * and recorded the false reasoning as if it were a fact.
    *
-   * BOTH headers are now required to be permitted: `From`, because that is
-   * where the reply is actually addressed, and `Reply-To` when present,
-   * because a tool that started honouring it must not silently widen this.
-   * If the tool changes, this refuses rather than permits. */
+   * BOTH headers are now required to be permitted: `From`, and `Reply-To`
+   * when present. That held when the tool changed: since SCRUM-368 it
+   * addresses the way Gmail's Reply does (Reply-To when the original has
+   * one, otherwise From; the original's To when the account sent it), and a
+   * reply that follows either header still reaches a permitted mailbox. The
+   * original's To and Cc are held below. If the tool changes again, this
+   * refuses rather than permits. */
   const original = await opts.lookups.readMessage(String(args.message_id ?? ""));
   if (!original) return { ok: false, reason: "send refused: the message being replied to could not be read" };
   const replyPermitted = permittedFor(name, reader, sender);
@@ -727,6 +729,41 @@ export async function checkSend(
   if ((original.replyTo ?? "").trim() !== "") {
     const replyToOk = headerOk(original.replyTo, "Reply-To");
     if (!replyToOk.ok) return replyToOk;
+  }
+  /* THE ORIGINAL'S To AND Cc, held to the same rule as From.
+   *
+   * To, on every reply: when the account replying sent the original (Gmail
+   * labels it SENT), the tool replies to the original's To instead of its
+   * From, with or without reply_all (`replyRecipients`, selfSent). This guard
+   * reads headers, not labels, so it cannot tell a sent message from a
+   * received one, and From is already held to a fixture mailbox above; so
+   * the To is held on every reply. That refuses a received message whose To
+   * names an outside address, which the tool would not have mailed: stricter,
+   * never looser.
+   *
+   * Cc, under reply all: reply all also mails the original's other To
+   * recipients and its Cc, less the account's own addresses. Not subtracting
+   * the acting account is stricter too: it is a fixture mailbox whenever the
+   * call is one a case may make. Anything but an absent or false `reply_all`
+   * is checked as a reply all, so a value the tool might read differently
+   * cannot skip this. */
+  const replyAll = args.reply_all !== undefined && args.reply_all !== false;
+  const headers = replyAll ? ([["To", original.to], ["Cc", original.cc]] as const) : ([["To", original.to]] as const);
+  const when = replyAll ? "under reply_all, " : "";
+  for (const [which, raw] of headers) {
+    let parsed;
+    try {
+      parsed = parseAddressList(raw);
+    } catch (err) {
+      const why = err instanceof AddressParseError ? err.message : String(err);
+      return { ok: false, reason: `send refused: ${when}the original's ${which} could not be parsed (${why})` };
+    }
+    if (parsed.some(({ address }) => !replyPermitted.has(address))) {
+      return {
+        ok: false,
+        reason: `send refused: ${when}the original's ${which} holds an address that is not the reader or sender mailbox`,
+      };
+    }
   }
   if (!subjectOk(original.subject)) {
     return { ok: false, reason: `send refused: the original's subject does not carry ${SUBJECT_PREFIX}` };
