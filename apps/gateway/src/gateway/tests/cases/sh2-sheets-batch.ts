@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * SH2 (Sheets scenario): a batch applies EVERY request, and says so in
@@ -52,11 +53,11 @@ export const sh2SheetsBatch: TestCase = {
       .filter((id): id is number => typeof id === "number");
     if (ids.length > 0) {
       ctx.defer("remove the tabs the batch created", async () => {
-        await ctx.call(
+        cleanupOk(ctx, "gws-mcp__sheets_batch_update", await ctx.call(
           "gws-mcp__sheets_batch_update",
           { spreadsheet_id, requests: ids.map((sheetId) => ({ deleteSheet: { sheetId } })) },
           { as: "sender" }
-        );
+        ));
       });
     }
 

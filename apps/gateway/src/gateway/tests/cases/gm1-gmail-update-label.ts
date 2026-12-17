@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, firstArray, resultJson } from "../result-json";
+import { cleanupAll, cleanupOk } from "../cleanup";
 
 /**
  * GM1 (Gmail scenario): a renamed label answers to its new name and stops
@@ -39,11 +40,11 @@ export const gm1GmailUpdateLabel: TestCase = {
      * names is present also survives the rename this case exists to test. */
     ctx.defer("remove the label under whichever name it ends up with", async () => {
       const rows = await listing();
-      for (const row of rows) {
+      await cleanupAll(rows, async (row) => {
         if (row.id && (row.name === before || row.name === after)) {
-          await ctx.call("gws-mcp__gmail_delete_label", { label_id: row.id }, { as: "sender" });
+          cleanupOk(ctx, "gws-mcp__gmail_delete_label", await ctx.call("gws-mcp__gmail_delete_label", { label_id: row.id }, { as: "sender" }));
         }
-      }
+      });
     });
 
     const created = await ctx.call("gws-mcp__gmail_create_label", { name: before }, { as: "sender" });

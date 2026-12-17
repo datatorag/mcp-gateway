@@ -2,6 +2,7 @@ import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
 import { notionList, sameNotionId } from "../notion-shape";
 import { createdId, notionLabel } from "../notion-artifacts";
+import { cleanupOk } from "../cleanup";
 
 type Comment = { id?: string; discussion_id?: string; text?: string };
 
@@ -40,8 +41,7 @@ export const nt11NotionCommentLifecycle: TestCase = {
     let deleted = false;
     ctx.defer("delete the comment", async () => {
       if (deleted) return;
-      const gone = await ctx.call("notion-mcp__notion_delete_comment", { comment_id }, { as: "notion" });
-      if (gone.isError) ctx.evidence("RESIDUE: the comment could not be deleted; it is labelled with the run stamp");
+      cleanupOk(ctx, "notion-mcp__notion_delete_comment", await ctx.call("notion-mcp__notion_delete_comment", { comment_id }, { as: "notion" }), "it is labelled with the run stamp");
     });
 
     /** This comment as the page lists it, through every page of the list. */

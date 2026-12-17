@@ -50,9 +50,7 @@ export const d13ForwardCarries: TestCase = {
       { everyMs: 5_000, forMs: 120_000 }
     );
     ctx.defer("trash the forward", async () => {
-      if (!(await ctx.trashOwnMessage(forwarded, { as: "reader" }))) {
-        ctx.evidence("RESIDUE: a forwarded message could not be trashed");
-      }
+      await ctx.trashOwnMessage(forwarded, { as: "reader" });
     });
 
     /* THE DECODED BODY. This read the raw Gmail resource, where the body

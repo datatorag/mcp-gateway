@@ -8,6 +8,7 @@ import {
   sameMarkdown,
   type NotionPage,
 } from "../notion-artifacts";
+import { cleanupOk } from "../cleanup";
 
 /**
  * NT9 (Notion scenario): a page is created under the fixture page with
@@ -50,8 +51,7 @@ export const nt9NotionPageContent: TestCase = {
     let trashed = false;
     ctx.defer("trash the page", async () => {
       if (trashed) return;
-      const gone = await ctx.call("notion-mcp__notion_update_page", { page_id, in_trash: true }, { as: "notion" });
-      if (gone.isError) ctx.evidence("RESIDUE: the page could not be trashed; it is labelled with the run stamp");
+      cleanupOk(ctx, "notion-mcp__notion_update_page", await ctx.call("notion-mcp__notion_update_page", { page_id, in_trash: true }, { as: "notion" }), "it is labelled with the run stamp");
     });
 
     const read = async () =>

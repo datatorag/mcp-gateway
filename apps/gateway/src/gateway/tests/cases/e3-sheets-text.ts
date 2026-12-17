@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * E3 (smoke row E3): a value that LOOKS like a formula is stored as
@@ -44,7 +45,7 @@ export const e3SheetsText: TestCase = {
     const written = body.updates?.updatedRange ?? body.updatedRange;
     if (written) {
       ctx.defer("clear the appended row", async () => {
-        await ctx.call("gws-mcp__sheets_clear", { spreadsheet_id, range: written }, { as: "sender" });
+        cleanupOk(ctx, "gws-mcp__sheets_clear", await ctx.call("gws-mcp__sheets_clear", { spreadsheet_id, range: written }, { as: "sender" }));
       });
     }
 

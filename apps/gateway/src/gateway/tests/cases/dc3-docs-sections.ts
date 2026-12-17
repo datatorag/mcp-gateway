@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson, resultText } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Read = { text?: unknown; coverage?: { complete?: boolean; skipped?: Record<string, number> } };
 type Reply = {
@@ -40,8 +41,7 @@ export const dc3DocsSections: TestCase = {
     const documentId = resultJson<{ documentId?: string }>("docs_create", created).documentId;
     if (!documentId) throw new Error("docs_create returned no document id, so nothing can be cleaned up");
     ctx.defer("delete the sections doc", async () => {
-      const res = await ctx.call("gws-mcp__docs_delete", { document_id: documentId }, { as: "sender" });
-      if (res.isError) ctx.evidence("RESIDUE: the sections doc could not be deleted");
+      cleanupOk(ctx, "gws-mcp__docs_delete", await ctx.call("gws-mcp__docs_delete", { document_id: documentId }, { as: "sender" }));
     });
 
     const made = await ctx.call(

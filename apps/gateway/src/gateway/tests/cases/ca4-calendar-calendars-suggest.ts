@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Calendars = {
   count?: number;
@@ -108,7 +109,7 @@ export const ca4CalendarCalendarsSuggest: TestCase = {
     const event_id = created.id;
     if (!event_id) throw new Error("calendar_create_event returned no id, so nothing occupies the slot");
     ctx.defer("delete the created event", async () => {
-      await ctx.call("gws-mcp__calendar_delete_event", { event_id, send_updates: "none" }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__calendar_delete_event", await ctx.call("gws-mcp__calendar_delete_event", { event_id, send_updates: "none" }, { as: "sender" }));
     });
 
     // POLLED: free/busy is derived and can lag a write.

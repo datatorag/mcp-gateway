@@ -1,6 +1,7 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
 import { coverageWorkbook, XLSX_MIME } from "../office-file";
+import { cleanupOk } from "../cleanup";
 
 type Upload = { file?: { id?: string | null } };
 type Coverage = {
@@ -44,8 +45,7 @@ export const dr8XlsxCoverage: TestCase = {
     const file_id = receipt.file?.id;
     if (typeof file_id !== "string") throw new Error("drive_upload_file answered no file id for the coverage workbook");
     ctx.defer("trash the coverage workbook", async () => {
-      const res = await ctx.call("gws-mcp__drive_trash_file", { file_id }, { as: "sender" });
-      if (res.isError) ctx.evidence("RESIDUE: the coverage workbook could not be trashed");
+      cleanupOk(ctx, "gws-mcp__drive_trash_file", await ctx.call("gws-mcp__drive_trash_file", { file_id }, { as: "sender" }));
     });
 
     const read = resultJson<{ coverage?: Coverage }>(

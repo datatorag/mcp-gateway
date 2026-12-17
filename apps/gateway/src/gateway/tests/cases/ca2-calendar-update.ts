@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * CA2 (Calendar scenario): an update changes the stored event.
@@ -57,11 +58,11 @@ export const ca2CalendarUpdate: TestCase = {
     // cleans up. The id is in hand here, unlike DR1's folder, so the
     // closure cannot see undefined.
     ctx.defer("delete the created event", async () => {
-      await ctx.call(
+      cleanupOk(ctx, "gws-mcp__calendar_delete_event", await ctx.call(
         "gws-mcp__calendar_delete_event",
         { event_id, send_updates: "none" },
         { as: "sender" }
-      );
+      ));
     });
 
     expectOk("calendar_update_event", await ctx.call(

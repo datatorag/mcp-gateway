@@ -2,6 +2,7 @@ import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
 import { contentFile } from "../content-file";
 import { putThroughLink, uploadPath, uploadThroughLink } from "../upload-link";
+import { cleanupOk } from "../cleanup";
 
 /**
  * FD14 (Drive scenario, SCRUM-437): an uploaded file goes to one call. Used
@@ -32,8 +33,7 @@ export const fd14UploadSecondUse: TestCase = {
     const file_id = used.file?.id;
     if (typeof file_id === "string") {
       ctx.defer("trash the uploaded file", async () => {
-        const res = await ctx.call("gws-mcp__drive_trash_file", { file_id }, { as: "sender" });
-        if (res.isError) ctx.evidence("RESIDUE: the uploaded file could not be trashed");
+        cleanupOk(ctx, "gws-mcp__drive_trash_file", await ctx.call("gws-mcp__drive_trash_file", { file_id }, { as: "sender" }));
       });
     } else throw new Error("the first use answered no file id");
 

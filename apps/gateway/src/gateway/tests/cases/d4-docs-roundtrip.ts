@@ -1,6 +1,7 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson, resultText } from "../result-json";
 import { driveFileState } from "../drive-state";
+import { cleanupOk } from "../cleanup";
 
 /**
  * D4 (smoke row D4): a doc is created, written, read back and
@@ -43,7 +44,7 @@ export const d4DocsRoundTrip: TestCase = {
     let deleted = false;
     ctx.defer("delete the created doc", async () => {
       if (deleted) return;
-      await ctx.call("gws-mcp__docs_delete", { document_id: documentId }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__docs_delete", await ctx.call("gws-mcp__docs_delete", { document_id: documentId }, { as: "sender" }));
     });
 
     expectOk("docs_write", await ctx.call("gws-mcp__docs_write", { document_id: documentId, text: marker }, { as: "sender" }));

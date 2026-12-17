@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson } from "../result-json";
+import { cleanupAll, cleanupOk } from "../cleanup";
 
 type Tab = { title?: string; sheetId?: number };
 
@@ -42,11 +43,11 @@ export const sh7SheetsCopyTab: TestCase = {
      * tab whose title carries this step's source name, which is the source
      * itself and whatever Google named the copy after it. */
     ctx.defer("remove the source tab and its copy", async () => {
-      for (const tab of await tabs()) {
+      await cleanupAll(await tabs(), async (tab) => {
         if (tab.title && tab.title.includes(source)) {
-          await ctx.call("gws-mcp__sheets_delete_tab", { spreadsheet_id, title: tab.title }, { as: "sender" }).catch(() => {});
+          cleanupOk(ctx, "gws-mcp__sheets_delete_tab", await ctx.call("gws-mcp__sheets_delete_tab", { spreadsheet_id, title: tab.title }, { as: "sender" }));
         }
-      }
+      });
     });
 
     expectOk("sheets_add_tab", await ctx.call("gws-mcp__sheets_add_tab", { spreadsheet_id, title: source }, { as: "sender" }));

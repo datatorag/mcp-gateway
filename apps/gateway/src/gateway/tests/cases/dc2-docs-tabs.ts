@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson, resultText } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Tabs = { total?: number; returned?: number; not_returned?: string[] };
 type Read = { text?: unknown; tabs?: Array<{ title?: string; id?: string; text?: string }>; coverage?: { tabs?: Tabs } };
@@ -31,8 +32,7 @@ export const dc2DocsTabs: TestCase = {
     const documentId = resultJson<{ documentId?: string }>("docs_create", created).documentId;
     if (!documentId) throw new Error("docs_create returned no document id, so nothing can be cleaned up");
     ctx.defer("delete the tabs doc", async () => {
-      const res = await ctx.call("gws-mcp__docs_delete", { document_id: documentId }, { as: "sender" });
-      if (res.isError) ctx.evidence("RESIDUE: the tabs doc could not be deleted");
+      cleanupOk(ctx, "gws-mcp__docs_delete", await ctx.call("gws-mcp__docs_delete", { document_id: documentId }, { as: "sender" }));
     });
 
     const added = await ctx.call(

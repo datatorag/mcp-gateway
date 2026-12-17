@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * JR3 (Jira scenario): an update changes the stored issue.
@@ -49,8 +50,7 @@ export const jr3JiraUpdate: TestCase = {
       /* A CLEANUP THAT FAILED MUST SAY SO. `ctx.call` resolves on a tool
        * error, so an unchecked delete here would leave a live issue on the
        * tenant while the run reported `cleanup: clean`. */
-      const gone = await ctx.call("atlassian-mcp__jira_delete_issue", { issue_key }, { as: "atlassian" });
-      if (gone.isError) ctx.evidence("RESIDUE: the created issue could not be deleted and is still on the board");
+      cleanupOk(ctx, "atlassian-mcp__jira_delete_issue", await ctx.call("atlassian-mcp__jira_delete_issue", { issue_key }, { as: "atlassian" }));
     });
 
     const updated = await ctx.call(

@@ -60,8 +60,7 @@ export const fd11SendWithTwoReferences: TestCase = {
     if (typeof sent.id === "string") {
       const sentId = sent.id;
       ctx.defer("trash the sent copy", async () => {
-        const gone = await ctx.trashOwnMessage(sentId, { as: "sender" });
-        if (!gone) ctx.evidence("RESIDUE: the sent copy could not be trashed");
+        await ctx.trashOwnMessage(sentId, { as: "sender" });
       });
     }
 
@@ -78,8 +77,7 @@ export const fd11SendWithTwoReferences: TestCase = {
       { everyMs: 5_000, forMs: 120_000 }
     );
     ctx.defer("trash the received message", async () => {
-      const gone = await ctx.trashOwnMessage(received, { as: "reader" });
-      if (!gone) ctx.evidence("RESIDUE: a received message could not be trashed");
+      await ctx.trashOwnMessage(received, { as: "reader" });
     });
 
     const read = resultJson<{ attachments?: Attachment[] }>(

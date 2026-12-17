@@ -129,6 +129,9 @@ export type ToolResult = {
   structuredContent?: unknown;
 };
 
+/** What `trashOwnMessage` found to do. A failure throws instead. */
+export type TrashOutcome = "trashed" | "already_gone" | "already_in_trash";
+
 export interface CaseContext {
   runId: string;
   /** Unique per run and case. Everything a case creates carries it, so the
@@ -164,12 +167,13 @@ export interface CaseContext {
    * carry this case's own stamp and the smoke prefix, so it cannot reach
    * mail this run did not create even if a case hands it the wrong id.
    *
-   * Returns true when the message is gone, false when it could not be
-   * trashed — a case records the id as residue rather than failing, because
-   * an uncleaned message is a fact to report, not a reason to call the
-   * feature broken.
+   * THROWS when the message could not be trashed, with Gmail's words. Called
+   * from a `defer`, that marks the run's cleanup leaked and leaves the case's
+   * own result alone, because an uncleaned message is a fact to report, not
+   * a reason to call the feature broken. A message already gone, or already
+   * in Trash, is a success that says which; the runner notes it.
    */
-  trashOwnMessage(messageId: string, opts?: { as?: AccountRole }): Promise<boolean>;
+  trashOwnMessage(messageId: string, opts?: { as?: AccountRole }): Promise<TrashOutcome>;
   /** What a case named in `needs` shared. */
   from(caseId: string): Record<string, unknown>;
   share(values: Record<string, unknown>): void;

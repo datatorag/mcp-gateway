@@ -11,6 +11,7 @@ import {
   type NotionDatabase,
   type NotionPage,
 } from "../notion-artifacts";
+import { cleanupOk } from "../cleanup";
 
 /**
  * NT12 (Notion scenario): a database is created, its data source gains a
@@ -54,8 +55,7 @@ export const nt12NotionDatabase: TestCase = {
     let trashed = false;
     ctx.defer("trash the page holding the database", async () => {
       if (trashed) return;
-      const gone = await ctx.call("notion-mcp__notion_update_page", { page_id: holderId, in_trash: true }, { as: "notion" });
-      if (gone.isError) ctx.evidence("RESIDUE: the page holding the database could not be trashed; it is labelled with the run stamp");
+      cleanupOk(ctx, "notion-mcp__notion_update_page", await ctx.call("notion-mcp__notion_update_page", { page_id: holderId, in_trash: true }, { as: "notion" }), "it is labelled with the run stamp");
     });
 
     const title = notionLabel(ctx, "NT12 database");

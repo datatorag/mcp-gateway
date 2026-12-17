@@ -1,6 +1,7 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
 import { saveThroughLink } from "../drive-reference";
+import { cleanupOk } from "../cleanup";
 
 type Attachment = { partId?: string; size?: number };
 type Upload = { file?: { id?: string | null }; sent?: { bytes?: number; sha256?: string }; checksum_match?: boolean | null };
@@ -48,8 +49,7 @@ export const fd3DownloadDriveFile: TestCase = {
     const file_id = placed.file?.id;
     if (typeof file_id !== "string") throw new Error("placing the fixture file answered no file id");
     ctx.defer("trash the placed file", async () => {
-      const res = await ctx.call("gws-mcp__drive_trash_file", { file_id }, { as: "sender" });
-      if (res.isError) ctx.evidence("RESIDUE: the placed file could not be trashed");
+      cleanupOk(ctx, "gws-mcp__drive_trash_file", await ctx.call("gws-mcp__drive_trash_file", { file_id }, { as: "sender" }));
     });
     if (placed.checksum_match !== true) throw new Error("Drive's checksum of the placed file does not match what was sent, so it is no fixture");
     const there = resultJson<{ id?: string; trashed?: boolean }>(

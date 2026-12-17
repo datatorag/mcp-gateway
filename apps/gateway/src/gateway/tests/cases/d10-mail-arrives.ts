@@ -59,14 +59,12 @@ export const d10MailArrives: TestCase = {
     // prefix. Sharing it is what makes a cross-case ride findable.
     ctx.share({ receivedId: received, sentId, token, subject, runStamp: ctx.runId.slice(0, 8) });
     ctx.defer("trash the received message", async () => {
-      const gone = await ctx.trashOwnMessage(received, { as: "reader" });
-      if (!gone) ctx.evidence(`RESIDUE: a received message could not be trashed`);
+      await ctx.trashOwnMessage(received, { as: "reader" });
     });
     ctx.defer("trash the sent copy", async () => {
       // One mailbox: the sent copy IS the received message, trashed above.
       if (!sentId || sentId === received) return;
-      const gone = await ctx.trashOwnMessage(sentId, { as: "sender" });
-      if (!gone) ctx.evidence(`RESIDUE: the sent copy could not be trashed`);
+      await ctx.trashOwnMessage(sentId, { as: "sender" });
     });
 
     if (received === sentId && ctx.address("sender") !== ctx.address("reader")) {

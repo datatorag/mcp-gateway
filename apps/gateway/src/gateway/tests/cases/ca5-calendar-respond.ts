@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type RawEvent = { id?: string; attendees?: { email?: string; self?: boolean; responseStatus?: string; comment?: string }[] };
 
@@ -41,7 +42,7 @@ export const ca5CalendarRespond: TestCase = {
     const event_id = created.id;
     if (!event_id) throw new Error("calendar_create_event returned no id, so there is no invitation to answer");
     ctx.defer("delete the invitation", async () => {
-      await ctx.call("gws-mcp__calendar_delete_event", { event_id, send_updates: "none" }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__calendar_delete_event", await ctx.call("gws-mcp__calendar_delete_event", { event_id, send_updates: "none" }, { as: "sender" }));
     });
 
     const get = { service: "calendar", resource: "events", method: "get", params: { calendarId: "primary", eventId: event_id } };

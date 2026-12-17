@@ -1,6 +1,7 @@
 import type { TestCase } from "../types";
 import { resultJson, resultText } from "../result-json";
 import { officeFile, XLSX_MIME } from "../office-file";
+import { cleanupOk } from "../cleanup";
 
 /**
  * DR7 (Drive scenario, SCRUM-455): an Excel file stored in Drive is refused
@@ -83,8 +84,7 @@ export const dr7OfficeConvert: TestCase = {
     if (typeof copyId !== "string") throw new Error("drive_copy_file with convert answered no file id");
     // Deleted, not trashed: a trash per run would leave one Sheet in Trash each time.
     ctx.defer("delete the converted copy", async () => {
-      const res = await ctx.call("gws-mcp__sheets_delete", { spreadsheet_id: copyId }, { as: "sender" });
-      if (res.isError) ctx.evidence("RESIDUE: the converted copy could not be deleted");
+      cleanupOk(ctx, "gws-mcp__sheets_delete", await ctx.call("gws-mcp__sheets_delete", { spreadsheet_id: copyId }, { as: "sender" }));
     });
     ctx.evidence(`the copy's type: ${copy.mimeType}`);
     if (copy.mimeType !== "application/vnd.google-apps.spreadsheet") {

@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type FreeBusy = {
   calendars?: Record<
@@ -142,11 +143,11 @@ export const ca3CalendarFreebusy: TestCase = {
     const event_id = created.id;
     if (!event_id) throw new Error("calendar_create_event returned no id, so nothing occupies the window");
     ctx.defer("delete the created event", async () => {
-      await ctx.call(
+      cleanupOk(ctx, "gws-mcp__calendar_delete_event", await ctx.call(
         "gws-mcp__calendar_delete_event",
         { event_id, send_updates: "none" },
         { as: "sender" }
-      );
+      ));
     });
 
     // POLLED: freebusy is derived and does not always reflect a write the

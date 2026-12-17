@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
 import { contentFile } from "../content-file";
+import { cleanupOk } from "../cleanup";
 
 type Report = { name?: string; mode?: string; source?: string; size?: number; sha256?: string };
 type Draft = { id?: string; message?: { id?: string }; attachments?: Report[] };
@@ -47,7 +48,7 @@ export const fd10ContentOnADraft: TestCase = {
     const draftId = draft.id;
     if (!draftId) throw new Error("gmail_create_draft returned no id, so the draft cannot be deleted");
     ctx.defer("delete the draft", async () => {
-      await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: draftId }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__gmail_delete_draft", await ctx.call("gws-mcp__gmail_delete_draft", { draft_id: draftId }, { as: "sender" }));
     });
 
     const report = draft.attachments ?? [];

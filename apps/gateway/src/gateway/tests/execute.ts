@@ -7,7 +7,7 @@ import { createMcpServer } from "../mcp-server";
 import { FILE_CONSUMING_TOOLS } from "../file-crossing";
 import { DOWNLOAD_TOOL, UPLOAD_TOOL } from "../file-download";
 import { NAMESPACE_SEPARATOR, PLUGINS_DIR, PLUGINS_FROM_IMAGE } from "../plugin-manager";
-import { resultText } from "./result-json";
+import { clip, resultText } from "./result-json";
 import type { ConnectionPool } from "../pool";
 import { checkContract, type ContractSubject } from "./contract";
 import { toolNameShapes } from "./evidence";
@@ -31,7 +31,7 @@ import {
   type NotionCreated,
   type SlackPosted,
 } from "./send-guard";
-import type { AccountRole, FixtureKey, TestCase, ToolResult } from "./types";
+import type { AccountRole, FixtureKey, TestCase, ToolResult, TrashOutcome } from "./types";
 import { finishRun, recordResult, startRun } from "./store";
 import { missingCheckouts, pluginShasFor } from "./plugin-sha";
 import { mcpServers, serviceConnections } from "@datatorag-mcp/db";
@@ -1108,7 +1108,7 @@ export function makeContextParts(opts: {
       nonAdminView: () =>
         opts.db ? nonAdminView(opts.db, fixtures.user("nonAdmin") ?? undefined) : needs("nonAdminView"),
     },
-    async trashOwnMessage(messageId: string, callOpts?: { as?: AccountRole }) {
+    async trashOwnMessage(messageId: string, callOpts?: { as?: AccountRole }): Promise<TrashOutcome> {
       const role = callOpts?.as ?? "sender";
       /* AN UNMAPPED ROLE REFUSES rather than falling through to whatever
        * account happens to be default. `ctx.address` already works this
@@ -1127,12 +1127,17 @@ export function makeContextParts(opts: {
        * live mail behind while reporting success. The run prefix is still
        * bounded to mail THIS RUN sent. */
       const read = await dispatch("gws-mcp__gmail_read", { message_id: messageId }, role);
+      // ALREADY GONE: Gmail's own miss, for this id and no other. Nothing is
+      // written, so the stamp check below has nothing to guard.
+      if (read.isError && gmailHasNoMessage(read, messageId)) return "already_gone";
       const subject = parseHeaders(read)?.subject ?? "";
       if (!subject.includes(runStamp) || !subject.includes(SUBJECT_PREFIX)) {
         throw new Error(
           `trashOwnMessage refused: that message's subject does not carry this run's stamp and ${SUBJECT_PREFIX}`
         );
       }
+
+      if (labelIdsOf(read).includes("TRASH")) return "already_in_trash";
 
       // The capability, for this one call. The guard refuses a trash for
       // any id not in here, so this is what authorises it rather than a
@@ -1153,17 +1158,23 @@ export function makeContextParts(opts: {
       } finally {
         trashable.delete(messageId);
       }
-      if (trashed.isError) return false;
+      if (trashed.isError && gmailHasNoMessage(trashed, messageId)) return "already_gone";
+      if (trashed.isError) {
+        throw new Error(`trashOwnMessage: Gmail refused the trash: ${clip(resultText(trashed).trim())}`);
+      }
 
       // VERIFIED BY ABSENCE, never by the trash call's own answer. The
-      // whole batch exists because a success response is not evidence.
+      // whole batch exists because a success response is not evidence. A
+      // search that failed proves nothing either way, so it is residue too.
       const found = await dispatch(
         "gws-mcp__gmail_search",
         { query: `subject:"${runStamp}"`, max_results: 25 },
         role
       );
       const text = resultText(found);
-      return !text.includes(messageId);
+      if (found.isError) throw new Error(`trashOwnMessage: could not search to confirm the trash: ${clip(text.trim())}`);
+      if (text.includes(messageId)) throw new Error("trashOwnMessage: the message is still found after Gmail answered the trash");
+      return "trashed";
     },
     address(role: AccountRole) {
       const value = fixtures.account(role);
@@ -1234,6 +1245,25 @@ export function threadSubjects(result: ToolResult): string[] | null {
     );
   } catch {
     return null;
+  }
+}
+
+/** Gmail's answer for a message id it has no message by (the plugin's
+ * `not-found.ts` "gmail users.messages" row), for exactly this id. */
+function gmailHasNoMessage(result: ToolResult, messageId: string): boolean {
+  const words = resultText(result).trim();
+  const opening = `Gmail has no message with the id ${messageId} `;
+  return words.startsWith(opening) && /\(Google: 404 /.test(words);
+}
+
+/** The label ids of a `gmail_read` answer in Gmail's own message JSON. */
+function labelIdsOf(result: ToolResult): string[] {
+  if (result.isError) return [];
+  try {
+    const ids = (JSON.parse(resultText(result)) as { labelIds?: unknown }).labelIds;
+    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return [];
   }
 }
 

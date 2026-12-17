@@ -2,6 +2,7 @@ import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
 import { rawProperty, sameNotionId } from "../notion-shape";
 import { assertTrashed, createdId, notionLabel, onlyDataSource, type NotionDatabase, type NotionPage } from "../notion-artifacts";
+import { cleanupOk } from "../cleanup";
 
 /**
  * NT13 (Notion scenario): a row's property values are changed as plain
@@ -37,8 +38,7 @@ export const nt13NotionRowProperties: TestCase = {
     let holderTrashed = false;
     ctx.defer("trash the page holding the database", async () => {
       if (holderTrashed) return;
-      const gone = await ctx.call("notion-mcp__notion_update_page", { page_id: holderId, in_trash: true }, { as: "notion" });
-      if (gone.isError) ctx.evidence("RESIDUE: the page holding the database could not be trashed; it is labelled with the run stamp");
+      cleanupOk(ctx, "notion-mcp__notion_update_page", await ctx.call("notion-mcp__notion_update_page", { page_id: holderId, in_trash: true }, { as: "notion" }), "it is labelled with the run stamp");
     });
 
     const db = resultJson<NotionDatabase>(

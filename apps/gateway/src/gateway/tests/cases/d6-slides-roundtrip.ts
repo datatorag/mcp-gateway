@@ -1,6 +1,7 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson, resultText } from "../result-json";
 import { driveFileState } from "../drive-state";
+import { cleanupOk } from "../cleanup";
 
 /**
  * D6 (smoke row D6): a deck is created, edited, read back and
@@ -42,7 +43,7 @@ export const d6SlidesRoundTrip: TestCase = {
     let deleted = false;
     ctx.defer("delete the created deck", async () => {
       if (deleted) return;
-      await ctx.call("gws-mcp__slides_delete", { presentation_id: presentationId }, { as: "sender" });
+      cleanupOk(ctx, "gws-mcp__slides_delete", await ctx.call("gws-mcp__slides_delete", { presentation_id: presentationId }, { as: "sender" }));
     });
 
     // The title placeholder the create call already reported, rather than a

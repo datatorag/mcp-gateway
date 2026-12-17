@@ -1,6 +1,7 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
 import { assertParent, assertTrashed, createdId, notionLabel, type NotionPage } from "../notion-artifacts";
+import { cleanupOk } from "../cleanup";
 
 /**
  * NT10 (Notion scenario): two pages are created under the fixture page, one
@@ -39,8 +40,7 @@ export const nt10NotionMove: TestCase = {
       pages.push(own);
       ctx.defer(`trash the ${what}`, async () => {
         if (own.trashed) return;
-        const gone = await ctx.call("notion-mcp__notion_update_page", { page_id: own.id, in_trash: true }, { as: "notion" });
-        if (gone.isError) ctx.evidence(`RESIDUE: the ${what} could not be trashed; it is labelled with the run stamp`);
+        cleanupOk(ctx, "notion-mcp__notion_update_page", await ctx.call("notion-mcp__notion_update_page", { page_id: own.id, in_trash: true }, { as: "notion" }), "it is labelled with the run stamp");
       });
     }
     const [moved, destination] = pages;

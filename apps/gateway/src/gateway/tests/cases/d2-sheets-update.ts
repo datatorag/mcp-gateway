@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { expectOk, resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 /**
  * D2 (smoke row D2): an updated cell reads back changed, and is put
@@ -36,11 +37,11 @@ export const d2SheetsUpdate: TestCase = {
       { as: "sender" }
     ));
     ctx.defer("restore the cell's original value", async () => {
-      await ctx.call(
+      cleanupOk(ctx, "gws-mcp__sheets_update", await ctx.call(
         "gws-mcp__sheets_update",
         { spreadsheet_id, range: cell, values: [[original]] },
         { as: "sender" }
-      );
+      ));
     });
 
     const after = await ctx.call("gws-mcp__sheets_read", { spreadsheet_id, range: cell }, { as: "sender" });

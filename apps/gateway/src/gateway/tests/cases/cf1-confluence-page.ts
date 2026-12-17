@@ -1,5 +1,6 @@
 import type { TestCase } from "../types";
 import { resultJson } from "../result-json";
+import { cleanupOk } from "../cleanup";
 
 type Page = { id?: string; title?: string; version?: number | null; body?: string | null };
 
@@ -80,8 +81,7 @@ export const cf1ConfluencePage: TestCase = {
     let deleted = false;
     ctx.defer("delete the created page", async () => {
       if (deleted) return;
-      const gone = await ctx.call("atlassian-mcp__confluence_delete_page", { page_id }, { as: "atlassian" });
-      if (gone.isError) ctx.evidence("RESIDUE: the created page could not be deleted and is still in the space");
+      cleanupOk(ctx, "atlassian-mcp__confluence_delete_page", await ctx.call("atlassian-mcp__confluence_delete_page", { page_id }, { as: "atlassian" }));
     });
 
     const read = async () =>
