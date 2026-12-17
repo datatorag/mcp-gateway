@@ -163,7 +163,8 @@ the registry pair like its first tools (Ship tail), never by hand.
    pageAll, dryRun })`. Return via the
    shared helpers in `response.ts`: `jsonResponse(data, style?)` (truncates
    at 900KB, MCP caps near 1MB; `"compact"` writes no indentation, opted into
-   per answer, today by `docs_get` text mode and `drive_read_file`),
+   per answer, today by `docs_get` text mode, `slides_get`, and
+   `drive_read_file`),
    `textResponse(text)`, `deleteResponse(name)`,
    `deleteDriveFile(client, fileId)` (Sheets/Docs/Slides deletes are Drive
    deletes underneath — route through this instead of duplicating the call).
@@ -326,7 +327,7 @@ gateway deploy carries it. What goes with it:
   `grid` (the tab's grid size against the A1 range read, not where data
   ends) and `skipped` (counts per kind, zeros included) where they apply.
   The reader counts (`readDocument` in `src/readers/document.ts`,
-  `presentationSkipped` in `slides.ts`, `sheetCoverage` in `drive.ts`); the
+  `readDeck` in `src/readers/deck.ts`, `sheetCoverage` in `drive.ts`); the
   builder alone decides `complete`, and `truncated` comes from `capText` in
   `response.ts`, the same 900 KB cap `jsonResponse` uses (a cut answer
   carries the block in a second content part), or from a reader that
@@ -366,8 +367,39 @@ gateway deploy carries it. What goes with it:
   the link's end, so pages never repeat. On a ranged read `skipped` counts
   only inside the range, as before; outside goes in `range.outside`. Index
   and full modes do not use the reader.
-  Slides and workbooks get their readers (`readers/deck.ts`,
-  `readers/workbook.ts`) in the next two changes.
+  A deck, and a PowerPoint file through its converted copy, is read by
+  `readDeck` (`src/readers/deck.ts`), which `slides_get` and
+  `drive_read_file` both call with their answer's `shape`; the cap holds
+  exactly what `capText` sees, the data as the tool writes it without the
+  coverage block (attached outside the cap, as always), no reserve, so a
+  deck that came back whole before still does. A slide keeps its old keys first and
+  exactly (`objectId`, `placeholder_map`, `elements` holding only the text
+  shapes, never a table or group, so an insertText walk over elements still
+  works; `slides_create` uses the same `outlineSlide`), then `n`, `notes`,
+  `images`, `tables` (`{objectId, position, table}`), and `groups`
+  (`{objectId, position, group}`). The old form is origin/main's slide with
+  no new key, so any deck origin/main returned whole (`drive_read_file` was
+  compact there, `slides_get` pretty) keeps every slide's old content in
+  its first answer. `start_slide` / `end_slide`
+  read a range (coverage `slides`). It is whole up to the 900 KB cap, never
+  held to the budget. A call made the old way (no range) puts the OLD content
+  first: every slide's old form that fits, then each slide's new content in
+  order, so a deck whose old answer fitted keeps every old element in its
+  first answer; `next` is `{start_slide}`, and a slide named in
+  `slides.outline_only` came without its new content and is returned again
+  in full by the calls that continue from `next` (HQ ruled old content first
+  over no repeats). A ranged call returns whole full slides, so ranged pages
+  never repeat. `truncated` means old content was left out, nothing else. A
+  slide whose full form passes the cap alone comes in old form under
+  `full_form_too_large: {start_slide}` and `next` moves past it: no `next`
+  equals the call's own arguments. `skipped` keeps its
+  keys and meaning (found and not returned; images, charts, and the new
+  videos count top-level elements, a group once), and what is left out
+  inside a returned group goes under `*_in_groups`. Tests
+  pin the old answer for a text-only deck and for one with tables and
+  groups (elements byte for byte), captured from origin/main's code: with only the keys in its `ADDED_KEYS` list removed, today's
+  answer equals it byte for byte, and no other key may appear. The
+  workbook reader (`readers/workbook.ts`) is the next change.
 - **An Office file is not a Google file** (SCRUM-455). Which Office types
   convert to which Google type is one function, `googleTypeFor` in
   `src/tools/office-files.ts`. `drive-ops.ts` holds the two Drive steps

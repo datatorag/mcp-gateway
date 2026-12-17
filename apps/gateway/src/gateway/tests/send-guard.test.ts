@@ -1010,9 +1010,10 @@ describe("the scrape tools in a test run", () => {
   });
 });
 
-/* The coverage cases (DR8 to DR11, DC1 to DC4) write only files they make: an
- * upload by content reference into the fixture folder, a trash of that upload,
- * and a doc they create, edit with batch updates and delete. DC2 to DC4 add a
+/* The coverage cases (DR8 to DR11, DC1 to DC4, S1 and S2) write only files
+ * they make: an upload by content reference into the fixture folder, a trash
+ * of that upload, a doc they create, edit with batch updates and delete, and
+ * a deck they create, build with batch updates and delete. DC2 to DC4 add a
  * tab, a header, a footer, and a footnote to their own doc and write into
  * them; a doc's contents are outside this guard (see its header), and none of
  * those requests reaches a person. None sends,
@@ -1030,6 +1031,20 @@ describe("the coverage cases' writes", () => {
     ["gws-mcp__docs_batch_update", { document_id: "doc-id", requests: [{ createHeader: { type: "DEFAULT" } }, { createFooter: { type: "DEFAULT" } }, { createFootnote: { location: { index: 14 } } }] }],
     ["gws-mcp__docs_batch_update", { document_id: "doc-id", requests: [{ insertText: { location: { segmentId: "kix.h", index: 0 }, text: "x" } }] }],
     ["gws-mcp__docs_delete", { document_id: "doc-id" }],
+    // S1 and S2: a deck they create, built with batch updates, the notes
+    // shape's id read through gws_run, and deleted.
+    ["gws-mcp__slides_create", { title: "[smoke] deck content stamp" }],
+    ["gws-mcp__slides_batch_update", { presentation_id: "deck-id", requests: [
+      { createSlide: { objectId: "s2_slide_two", insertionIndex: 1, slideLayoutReference: { predefinedLayout: "BLANK" } } },
+      { createTable: { objectId: "s1_table", elementProperties: { pageObjectId: "p" }, rows: 2, columns: 3 } },
+      { insertText: { objectId: "s1_table", cellLocation: { rowIndex: 0, columnIndex: 0 }, text: "Tier", insertionIndex: 0 } },
+      { createShape: { objectId: "s1_left", shapeType: "TEXT_BOX", elementProperties: { pageObjectId: "p" } } },
+      { insertText: { objectId: "s1_left", text: "s1-grouped-left", insertionIndex: 0 } },
+      { groupObjects: { groupObjectId: "s1_group", childrenObjectIds: ["s1_left", "s1_right"] } },
+    ] }],
+    ["gws-mcp__slides_batch_update", { presentation_id: "deck-id", requests: [{ insertText: { objectId: "p_speaker", text: "S1 speaker notes stamp", insertionIndex: 0 } }] }],
+    ["gws-mcp__gws_run", { service: "slides", resource: "presentations.pages", method: "get", params: { presentationId: "deck-id", pageObjectId: "p", fields: "slideProperties.notesPage.notesProperties.speakerNotesObjectId" } }],
+    ["gws-mcp__slides_delete", { presentation_id: "deck-id" }],
   ])("%s passes", async (tool, args) => {
     expect(await check(tool, args)).toEqual({ ok: true });
   });
