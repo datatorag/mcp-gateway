@@ -96,10 +96,10 @@ DataToRAG is an MCP server whose Gmail tools let an agent work in your inbox: se
 
 | Tool | Description |
 |------|-------------|
-| `gmail_search` | Search emails using Gmail query syntax (e.g., `from:boss subject:Q2 has:attachment`). Results include flattened from/to/subject/date plus snippet and labels |
-| `gmail_list` | List recent messages from your inbox with flattened from/to/subject/date fields |
-| `gmail_read` | Read a full email by message ID. `text_only` returns a compact view (flattened headers, decoded text body, attachment metadata with each attachment's part id); `max_body_chars` truncates long bodies |
-| `gmail_read_thread` | Read a whole conversation by its thread ID (the `threadId` in a search, list or read result): every message from oldest to newest in one call, drafts and messages in Trash included and marked. `depth: "full"` (the default) gives each message's headers, text body and attachments with their part ids; `depth: "headers"` gives headers and snippet only, for a quick look at a long thread. Bodies are held to 200,000 characters together; past that, the oldest messages' bodies are left out and listed under `left_out` by message ID, to read with `gmail_read` |
+| `gmail_search` | Search emails using Gmail query syntax (e.g., `from:boss subject:Q2 has:attachment`). Results include flattened from/to/cc/subject/date, the snippet, and labels. `paged: true` or a `page_token` answers a page at a time, `view: "ids"` answers ids alone, and `include_spam_trash: true` includes Spam and Trash. See [Searching a page at a time](#searching-a-page-at-a-time) |
+| `gmail_list` | List recent messages from your inbox, or one label, with flattened from/to/cc/subject/date fields. Takes the same `paged`, `page_token`, `view`, and `include_spam_trash` as `gmail_search` |
+| `gmail_read` | Read a full email by message ID. `text_only` returns a compact view (flattened headers, decoded text body, attachment metadata with each attachment's part id); `max_body_chars` truncates long bodies. `format` picks the view: `full`, `text`, `text_with_links` (the text with each link's address kept), or `html` (the text plus the email's HTML). See [Reading an email's HTML and links](#reading-an-emails-html-and-links) |
+| `gmail_read_thread` | Read a whole conversation by its thread ID (the `threadId` in a search, list or read result): every message from oldest to newest in one call, drafts and messages in Trash included and marked. `depth: "full"` (the default) gives each message's headers, text body and attachments with their part ids; `depth: "headers"` gives headers and snippet only, for a quick look at a long thread. Bodies are held to 200,000 characters together; past that, the oldest messages' bodies are left out and listed under `left_out` by message ID, to read with `gmail_read`. `body_format` takes `text`, `text_with_links`, or `html`, as `gmail_read`'s `format` does. |
 | `gmail_send` | Send a new email, with Drive files in `attachments`. Your Gmail signature is added; `signature: false` sends without it |
 | `gmail_reply` | Reply to an existing thread, addressed the way Gmail's Reply button does it; `reply_all: true` includes everyone on the original. Takes Drive files in `attachments`. Your Gmail signature goes under your note, above the quoted message |
 | `gmail_forward` | Forward a message to another recipient, signed the same way as a reply. Carries the original's attachments unless `include_original_attachments: false`; `attachments` adds Drive files |
@@ -123,6 +123,42 @@ DataToRAG is an MCP server whose Gmail tools let an agent work in your inbox: se
 | `gmail_untrash_thread` | Take every message of a conversation out of Trash |
 | `gmail_mark_spam` | Report one message as spam: it moves to the Spam folder and leaves the inbox |
 | `gmail_unmark_spam` | Take one message out of Spam and back to the inbox |
+
+## Searching a page at a time
+
+`gmail_search` and `gmail_list` answer a list of at most `max_results` messages (10 unless you pass more), or the sentence `"No messages found."` when nothing matches. That list says nothing about whether more messages matched.
+
+Pass `paged: true` and the answer is one object, whatever matched:
+
+```json
+{ "count": 2, "messages": [ ... ], "has_more": true,
+  "next_page_token": "18186386278957050548", "result_size_estimate": 201 }
+```
+
+- `has_more` says whether another page exists, and `next_page_token` reads it: pass it back as `page_token` with the same query. On the last page it is `null`.
+- `result_size_estimate` is Gmail's own estimate of how many messages match in all.
+- With nothing matched the answer is `{"count": 0, "messages": [], "has_more": false, "next_page_token": null, "result_size_estimate": 0}`.
+
+`view: "ids"` answers each message's `id` and `threadId` without reading the message, which makes a long list fast. Otherwise each message is read for its headers, ten at a time.
+
+**Spam and Trash.** Gmail leaves Spam and Trash out of a search unless the query names them (`in:spam`, `in:trash`, `in:anywhere`). `include_spam_trash: true` includes them for any query. Results are not filtered: a message in Spam or Trash carries the `SPAM` or `TRASH` label, and its sender, subject, and snippet are the sender's own words.
+
+**Search syntax.** Dates are `after:2026/12/01` and `before:2026/12/16`, or relative, as `newer_than:2d`. A phrase or an id with hyphens goes in double quotes. `label:` takes a label's name with spaces written as dashes, as `label:client-work`, and `category:` takes `primary`, `social`, `promotions`, `updates`, or `forums`.
+
+## Reading an email's HTML and links
+
+`gmail_read` takes `format`, and `gmail_read_thread` takes `body_format`, for the body you get back:
+
+| View | What the body is |
+|------|------------------|
+| `text` | The plain-text version, or the HTML version turned into text. The same as `text_only: true` |
+| `text_with_links` | The HTML version turned into text, with each link's address after its text, as `the plan (https://example.com/plan)`. It reads the HTML version even when the message also has a plain-text one; a message with no HTML version returns its plain text |
+| `html` | The `text` body, plus `html_body`: the email's HTML exactly as its sender wrote it |
+| `full` | `gmail_read` only, and its default: Gmail's own message JSON |
+
+The HTML in `html_body` is the sender's, and the answer says so in `html_origin`. HTML over 512 KB is cut, with a note saying how much, and `max_body_chars` cuts `html_body` as it cuts the text. In a thread, `html_body` counts toward the 200,000 characters.
+
+Calling `gmail_read` with only `text_only`, or with no format, returns exactly what it always did.
 
 ## Attaching files to a Gmail message
 

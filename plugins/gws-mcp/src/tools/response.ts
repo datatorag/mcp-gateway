@@ -176,8 +176,71 @@ function stripTags(html: string): string {
   return out.join("");
 }
 
+/** The link targets the text-with-links view keeps: web and mail links. A
+ * script, an in-page anchor, or a part of the message (`cid:`) is not a
+ * place a reader can go. */
+const KEPT_TARGET = /^(https?:|mailto:)/i;
+/** An `a` start tag, and the `href` in it, read from one tag's text (the part
+ * between `<` and `>`). Each runs over that one tag, once. */
+const ANCHOR_START = /^a\s/i;
+const HREF = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
+
+/** `stripTags`, with each link's target written after the link's text as
+ * "text (url)": once when the text is the target itself, alone when the link
+ * has no text (an image link). The same forward walk over the same tags, so
+ * it stays linear: a tag is read once, and a link's text is joined once, at
+ * its close. */
+function stripTagsKeepingLinks(html: string): string {
+  const out: string[] = [];
+  let at = 0;
+  let cursor = 0;
+  let link: { target: string; from: number } | undefined;
+
+  while (at < html.length) {
+    const open = html.indexOf("<", at);
+    if (open === -1) break;
+    const close = html.indexOf(">", open);
+    if (close === -1) break;
+    if (close === open + 1) {
+      at = open + 1;
+      continue;
+    }
+    out.push(html.slice(cursor, open));
+    const tag = html.slice(open + 1, close);
+    if (ANCHOR_START.test(tag)) {
+      const m = HREF.exec(tag);
+      const target = (m?.[1] ?? m?.[2] ?? m?.[3] ?? "").trim();
+      out.push(" ");
+      link = KEPT_TARGET.test(target) ? { target, from: out.length } : undefined;
+    } else if (link && /^\/a\s*$/i.test(tag)) {
+      const text = out.slice(link.from).join("").replace(/\s+/g, " ").trim();
+      const kept = text === "" ? link.target : text === link.target ? "" : ` (${link.target})`;
+      out.push(kept, " ");
+      link = undefined;
+    } else {
+      out.push(" ");
+    }
+    cursor = close + 1;
+    at = close + 1;
+  }
+
+  out.push(html.slice(cursor));
+  return out.join("");
+}
+
 export function stripHtml(html: string): string {
-  return stripTags(removeBlocks(html))
+  return decodeAndCollapse(stripTags(removeBlocks(html)));
+}
+
+/** The text `stripHtml` gives, with each web or mail link's target kept after
+ * its text as "text (url)". `stripHtml` itself is unchanged by it. */
+export function stripHtmlKeepingLinks(html: string): string {
+  return decodeAndCollapse(stripTagsKeepingLinks(removeBlocks(html)));
+}
+
+/** Entities decoded and spacing collapsed, after the tags are gone. */
+function decodeAndCollapse(text: string): string {
+  return text
     .replace(/&nbsp;/g, " ")
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")

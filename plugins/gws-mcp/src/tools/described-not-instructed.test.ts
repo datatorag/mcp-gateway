@@ -40,6 +40,10 @@ const DESCRIBED = [
   "docs_get",
   "slides_get",
   "drive_search",
+  // Gmail parity, search and reading: paging, links, and body formats.
+  "gmail_search",
+  "gmail_list",
+  "gmail_read",
 ];
 
 /** Words that address the reader's behaviour instead of the tool's. */
