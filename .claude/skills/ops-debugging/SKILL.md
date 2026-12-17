@@ -59,7 +59,11 @@ change. What to do instead depends on what changed:
   committed under `registry/` with its rollback, and run by the `registry`
   workflow after the `production` environment's approval, as a role that can
   change only registry rows. `registry/README.md` has the commands. Until the
-  role and its secret exist, a person runs the file as before.
+  role and its secret exist, a person runs the file as before. To change
+  one tool's row and leave the rest of a diff alone (a stopgap that
+  switches a tool back to an earlier build's row), pass
+  `--only <tool>[,<tool>]`: the files hold only those UPDATEs, and a name
+  that is not a changed row is refused.
 - **A new plugin** (SCRUM-366): the same generated pair, whose forward file
   also inserts the plugin's `mcp_servers` row (status `active`, port chosen
   by the statement) before its tools, and whose rollback deletes it last.

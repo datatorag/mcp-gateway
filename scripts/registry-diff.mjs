@@ -3,7 +3,12 @@
 // (SCRUM-390).
 //
 //   pnpm registry:diff <slug> --from <sha> --to <sha> [--out <dir>] [--new-plugin]
+//                      [--chunk <k>] [--only <tool>[,<tool>]]
 //   node scripts/registry-diff.mjs --self-test
+//
+// --only limits both files to the named tools, each of which must be a row
+// that changed between the two commits (onlyDiff below); added and removed
+// rows are dropped, so the files hold UPDATEs only.
 //
 // <sha> is a full gateway commit on main. --from is the gateway that is
 // running. The two tool files (what each image's plugin SERVED when CI built
@@ -344,6 +349,34 @@ export function chunkDiff(diff, k) {
   return { ...diff, changed: changed.slice((k - 1) * CHUNK_ROWS, k * CHUNK_ROWS), part: k, parts };
 }
 
+/**
+ * The diff limited to the named changed rows (--only). Every other row, and
+ * every added or removed row, is dropped. A name that is not a changed row is
+ * refused by name, so a typo never writes a file that changes nothing or the
+ * wrong thing. What is kept is UPDATEs only, which leave the plugin's row
+ * count where it was, so the file's count guard expects the count the plugin
+ * has now, both ways.
+ */
+export function onlyDiff(diff, names) {
+  if (!Array.isArray(names) || names.length === 0 || names.some((n) => typeof n !== "string" || n === "")) {
+    throw new Error("--only takes one or more tool names, separated by commas");
+  }
+  if (diff.newPlugin) throw new Error("--only cannot limit a new plugin's diff; its server row needs every tool");
+  const changedNames = new Set(diff.changed.map((c) => c.name));
+  for (const n of names) {
+    if (!changedNames.has(n)) throw new Error(`--only: ${n} is not a changed row between the two commits`);
+  }
+  const wanted = new Set(names);
+  return {
+    ...diff,
+    changed: diff.changed.filter((c) => wanted.has(c.name)),
+    added: [],
+    removed: [],
+    toCount: diff.fromCount,
+    only: [...wanted].sort(),
+  };
+}
+
 /** forward.sql and rollback.sql for a diff, or null when nothing changes.
  * `server` is the serverRow of a new plugin, and is given exactly when the
  * diff is a new plugin's. */
@@ -360,6 +393,7 @@ export function changeFiles(slug, fromSha, toSha, diff, server = null, { forced 
   const names = [...changed.map((c) => c.name), ...added.map((t) => t.name), ...removed.map((t) => t.name)].sort();
   const summary = [
     ...(diff.part ? [`Part ${diff.part} of ${diff.parts}: rows split in name order, at most ${CHUNK_ROWS} to a part; each part stands alone.`] : []),
+    ...(diff.only ? [`Limited by --only to: ${diff.only.join(", ")}.`] : []),
     `${changed.length} row(s) change, ${added.length} added, ${removed.length} removed.`,
     `Rows for ${slug}: ${fromCount} before, ${toCount} after.`,
     ...changed.map((c) => `  changes ${c.name}: ${c.fields.join(", ")}`),
@@ -667,13 +701,15 @@ function main(argv) {
   const [from, to, out] = [opt("--from"), opt("--to"), opt("--out") ?? "."];
   const forced = argv.includes("--new-plugin");
   const chunk = opt("--chunk");
+  const only = argv.includes("--only") ? (opt("--only") ?? "").split(",").map((n) => n.trim()) : undefined;
   if (!slug || !SLUG.test(slug) || !from || !to) {
-    console.error("usage: registry-diff.mjs <slug> --from <sha> --to <sha> [--out <dir>] [--new-plugin] [--chunk <k>]");
+    console.error("usage: registry-diff.mjs <slug> --from <sha> --to <sha> [--out <dir>] [--new-plugin] [--chunk <k>] [--only <tool>[,<tool>]]");
     process.exit(2);
   }
   if (forced) commitHere(from); // only a header line under --new-plugin, but a real commit
   const base = baseToolFile({ forced, slug, from, to, pluginDirAt, fetchBase: fetchBaseToolFile });
-  const whole = diffTools(base, fetchToolFile(slug, to));
+  const all = diffTools(base, fetchToolFile(slug, to));
+  const whole = only === undefined ? all : onlyDiff(all, only);
   const diff = chunk === undefined ? whole : chunkDiff(whole, Number(chunk));
   if (diff === null) {
     console.log(`${slug}: there is no part ${chunk}; the change has ${Math.ceil(whole.changed.length / CHUNK_ROWS)}. No file written.`);
