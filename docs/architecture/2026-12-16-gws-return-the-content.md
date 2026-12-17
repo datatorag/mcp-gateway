@@ -30,6 +30,14 @@ Step 2 returns it. This note holds the rules; the code holds the detail.
   `nextStartIndex` or `next` equal the one-page text.
 - **Counts keep their meaning.** An existing coverage key counts what it counted before; a new
   count goes under a new key.
+- **`truncated` keeps its meaning.** It is true only when an answer stops short of content the
+  read returned before. An answer that carries all of that and leaves only added content out
+  says so with `complete`, `paragraphs_only_from`, and `next`.
+- **`next` always moves.** It never equals the arguments of the call it answers. A part whose
+  fuller form is over the cap on its own comes back in its old form and is named in
+  `full_form_too_large` (`{start_index, end_index}` for a document, `{start_slide}` for a deck).
+- **The envelope is the answer's own.** The cap is measured against the fields the answer really
+  carries, including a ranged read's `nextStartIndex` and `clipped` when it stops early.
 - **Compact JSON.** These answers are written with no indentation: the same keys and types, and
   no different to a caller that parses them. It is opted into per answer (`toJson`,
   `jsonResponse(data, "compact")`, `coveredResponse(..., "compact")`), so a tool that does not ask

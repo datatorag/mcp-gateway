@@ -64,6 +64,7 @@ export const driveTools: ToolDef[] = [
       "each link's target beside its text as text (url), and its headers, footers, and footnotes after the body under lines such as === Header ===; a table of contents is not returned. " +
       "tab \"all\" returns every tab as a list of title, id, and text in content, up to 100,000 characters. " +
       "A read that stops at the size limit or at that budget ends at a paragraph or a whole table row, and coverage.next holds the tab and start_index of the call that continues it. " +
+      "A read from start_index runs to the end of the tab, so a ranged answer with no coverage.next reached the end. " +
       "A Sheet or Excel file returns the cell values of the leftmost visible tab in A1:Z1000; other tabs, and columns and rows past that range, are not returned. " +
       "A Slides or PowerPoint file returns the slides slides_get returns, from the same reader: each slide's elements with its tables and groups, its speaker notes, n, and its number of pictures; " +
       "start_slide and end_slide read a range of slides, and a deck past the size limit stops after a whole slide with coverage.next holding the start_slide of the call that continues it; " +

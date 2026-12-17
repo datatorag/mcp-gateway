@@ -74,10 +74,10 @@ export interface CoverageParts {
    * so every paragraph the read returned before step 2 is still returned;
    * `next` returns the rest from there. */
   paragraphs_only_from?: number;
-  /** Where a read returned a unit in its old form because its full form
-   * passes the size cap on its own (a deck: {start_slide}); next moves past
-   * it, and the read is not complete. */
-  full_form_too_large?: Record<string, number>;
+  /** A part whose fuller form is over the size cap on its own, returned in
+   * its old form; no call returns it whole, so `next` moves past it. A
+   * document names its positions, a deck its slide. */
+  full_form_too_large?: { start_index: number; end_index: number } | { start_slide: number };
 }
 
 export interface Coverage extends CoverageParts {
@@ -113,7 +113,14 @@ export function buildCoverage(parts: CoverageParts, truncated: boolean): Coverag
   const tabsLeft = parts.tabs ? parts.tabs.total > parts.tabs.returned : false;
   const gridLeft = parts.grid ? gridBeyondRead(parts.grid) : false;
   const complete =
-    !skippedAny && !tabsLeft && !gridLeft && !parts.rangePartial && !parts.unavailable && !parts.next && !parts.full_form_too_large && !truncated;
+    !skippedAny &&
+    !tabsLeft &&
+    !gridLeft &&
+    !parts.rangePartial &&
+    !parts.unavailable &&
+    !parts.next &&
+    !parts.full_form_too_large &&
+    !truncated;
   return {
     complete,
     ...(parts.tabs ? { tabs: parts.tabs } : {}),
