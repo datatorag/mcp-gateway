@@ -3,7 +3,7 @@ import { CREATE, MUTATE, READ, ToolDef } from "./annotations.js";
 import { jsonResponse } from "./response.js";
 import { deleteDriveFileResponse } from "./drive-ops.js";
 import { coveredResponse } from "./coverage.js";
-import { readDocument } from "../readers/document.js";
+import { readDocument, type AnswerShape } from "../readers/document.js";
 
 export const docsTools: ToolDef[] = [
   {
@@ -262,6 +262,16 @@ function extractIndexed(
   });
 }
 
+/** docs_get's text-mode answer for one tab, in the key order it has always
+ * had. The reader measures the size cap against this same shape. */
+const docsGetAnswer: AnswerShape = (text, p) => ({
+  documentId: p.documentId,
+  title: p.title,
+  text,
+  ...(p.slice ?? {}),
+  ...(p.inlineObjects !== undefined ? { inlineObjects: p.inlineObjects } : {}),
+});
+
 export async function handleDocs(
   client: GwsClient,
   toolName: string,
@@ -292,14 +302,11 @@ export async function handleDocs(
           start,
           end,
           inlineObjects: true,
+          shape: docsGetAnswer,
         });
-        const data: Record<string, unknown> = {
-          documentId: read.documentId,
-          title: read.title,
-          ...(read.tabs ? { tabs: read.tabs } : { text: read.text }),
-          ...(read.slice ?? {}),
-          ...(read.inlineObjects !== undefined ? { inlineObjects: read.inlineObjects } : {}),
-        };
+        const data = read.tabs
+          ? { documentId: read.documentId, title: read.title, tabs: read.tabs }
+          : docsGetAnswer(read.text ?? "", read);
         return coveredResponse(data, read.coverage, "compact");
       }
       if (args.tab !== undefined) {

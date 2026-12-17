@@ -73,7 +73,18 @@ characters, or one tab at the size limit), it stops at a paragraph or a whole
 table row, never inside a row. `coverage.complete` is false and
 `coverage.next` holds the exact arguments for the next call, for example
 `{"tab": "t.0", "start_index": 48211}`. Pass them to `docs_get` and the next
-part starts where the last one stopped.
+part starts where the last one stopped. A table row, and a link's address,
+comes in exactly one part, so the parts joined repeat nothing.
+
+A document whose paragraphs fit under the size limit returns every paragraph
+in its first answer, as it always has. If the tables and link addresses
+do not all fit beside them, the answer carries the paragraphs in full, as much
+of the rest as fits, `coverage.paragraphs_only_from` (where only paragraph text
+follows), and `coverage.next` to read the rest from there.
+
+A read of part of a tab (`start_index`, `end_index`) counts what it left out
+inside the range in `coverage.skipped`, and what lies outside the range in
+`coverage.range.outside`.
 
 ## Scopes the Google Docs tools need
 

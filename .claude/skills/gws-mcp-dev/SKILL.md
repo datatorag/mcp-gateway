@@ -321,7 +321,14 @@ gateway deploy carries it. What goes with it:
   `tab: "all"` is held to `ANSWER_BUDGET` (100,000 characters, in
   `response.ts`), stopping at a tab, paragraph, or row. A default read is
   never cut by the budget, because a call that works today returns at
-  least what it returned. Index and full modes do not use the reader.
+  least what it returned. The cap is measured against the answer's real
+  envelope (the caller passes its answer `shape`), and when the fuller text
+  does not fit but the old paragraph text does, every paragraph still comes
+  in the first answer (`paragraphs_only_from`, then `next`). A table row
+  belongs to the page where it starts and a link target to the page holding
+  the link's end, so pages never repeat. On a ranged read `skipped` counts
+  only inside the range, as before; outside goes in `range.outside`. Index
+  and full modes do not use the reader.
   Slides and workbooks get their readers (`readers/deck.ts`,
   `readers/workbook.ts`) in the next two changes.
 - **An Office file is not a Google file** (SCRUM-455). Which Office types

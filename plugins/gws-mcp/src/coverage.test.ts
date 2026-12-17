@@ -292,19 +292,17 @@ describe("docs_get text and drive_read_file on a Doc report what the walk skippe
     });
   });
 
-  it("a range counts what lies outside it too (GWS step 2), and the sections come only with the end of the body", async () => {
+  it("a range counts only what lies in it; headers and footnotes are never read", async () => {
     google(({ url }) => docsAnswer(url, docWithEverything, twoTabs) ?? json({}));
     const out = body(await call("docs_get", { document_id: "doc-1", start_index: 1, end_index: 16 }));
-    const cov = out.coverage as Record<string, unknown>;
-    expect(cov.skipped).toEqual({
-      tables: 1,
+    expect((out.coverage as Record<string, unknown>).skipped).toEqual({
+      tables: 0,
       table_of_contents: 0,
-      links: 1,
+      links: 0,
       headers: 1,
       footers: 0,
       footnotes: 1,
     });
-    expect(cov.range).toEqual({ start_index: 1, end_index: 16, total_end_index: 81 });
   });
 
   it("index and full modes are unchanged: one call, no coverage", async () => {

@@ -21,6 +21,15 @@ Step 2 returns it. This note holds the rules; the code holds the detail.
   and opt-in. A read that returned the whole of something before keeps returning all of it, up to
   the 900 KB answer cap; there it stops at a boundary with `next` and says `truncated`. The
   900 KB cut of a whole answer stays the last resort, reported as before.
+- **What fit before still comes back in the first answer.** The cap is measured against the real
+  envelope of the answer (everything but the content), never a larger reserve. When the fuller
+  content does not fit but what the read returned before does, the first answer carries all of
+  the old content, as much added content as fits, and `next` for the rest.
+- **Pages repeat nothing.** Each piece of content belongs to one page: a table row to the page
+  where it starts, a link's target to the page that holds the link's end. Pages joined by
+  `nextStartIndex` or `next` equal the one-page text.
+- **Counts keep their meaning.** An existing coverage key counts what it counted before; a new
+  count goes under a new key.
 - **Compact JSON.** These answers are written with no indentation: the same keys and types, and
   no different to a caller that parses them. It is opted into per answer (`toJson`,
   `jsonResponse(data, "compact")`, `coveredResponse(..., "compact")`), so a tool that does not ask
@@ -49,7 +58,11 @@ tab, and has no character positions for `start_index` to share.
   the 900 KB cap. `tab: "all"` is held to the answer budget.
 - **Coverage.** `next` is `{"tab": "<id>", "start_index": N}`; the headers, footers, and footnotes
   come with the read that reaches the end of the body. A ranged read reports `range` and is not
-  complete when it leaves part of the body out.
+  complete when it leaves part of the body out; `skipped` counts what was left out inside the
+  range, as before, and `range.outside` what lies outside it. A one-tab read at the cap that keeps
+  every paragraph reports `paragraphs_only_from`, where only paragraph text follows, and `next`
+  from there; when even the first unit's fuller text does not fit, `next` also carries the
+  `end_index` of that one unit, so a continuation never asks for the same thing twice.
 - **Unchanged.** Modes `index` and `full`, which do not take `tab`.
 
 `drive_read_file` takes `tab` and `start_index` for a Doc or Word file, so the `next` it gives is

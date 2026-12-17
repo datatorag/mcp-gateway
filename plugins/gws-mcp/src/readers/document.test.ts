@@ -499,8 +499,10 @@ describe("a tab past the 900 KB cap stops at a paragraph, says so, and says how 
     docs(legacy, oneTab({ content }));
     const res = await call("docs_get", { document_id: "d" });
     expect(res.content).toHaveLength(1);
-    expect(res.content[0].text.length).toBeLessThanOrEqual(900_000);
     const out = body(res);
+    // The cap holds the answer without its coverage block, as it always has.
+    const { coverage: _block, ...answer } = out;
+    expect(JSON.stringify(answer).length).toBeLessThanOrEqual(900_000);
     const cov = out.coverage as { complete: boolean; truncated: boolean; next?: Record<string, unknown> };
     expect(cov).toMatchObject({ complete: false, truncated: true });
     expect(String(out.text).endsWith("\n")).toBe(true);
@@ -512,17 +514,188 @@ describe("a tab past the 900 KB cap stops at a paragraph, says so, and says how 
 });
 
 describe("a range read says it is part of the tab", () => {
-  it("counts what lies outside the range and is not complete", async () => {
+  it("skipped keeps its old meaning (inside the range); what lies outside is counted under range.outside", async () => {
     docs(legacyDoc, ONE_TAB);
     const out = body(await call("docs_get", { document_id: "doc-1", start_index: 16, end_index: 50 }));
     expect(out.text).toBe("See the pricing page (https://example.com/pricing)[^1] for details\n");
     expect(out.coverage).toEqual({
       complete: false,
       tabs: { total: 1, returned: 1, not_returned: [] },
-      range: { start_index: 16, end_index: 50, total_end_index: 71 },
-      skipped: { tables: 1, table_of_contents: 0, links: 0, headers: 1, footers: 1, footnotes: 1 },
+      range: { start_index: 16, end_index: 50, total_end_index: 71, outside: { tables: 1, table_of_contents: 0, links: 0 } },
+      skipped: { tables: 0, table_of_contents: 0, links: 0, headers: 1, footers: 1, footnotes: 1 },
       truncated: false,
     });
+  });
+
+  it("summing skipped over pages that cover the tab counts each thing once", async () => {
+    docs(legacyDoc, ONE_TAB);
+    const pages = [
+      { start_index: 1, end_index: 30 },
+      { start_index: 30, end_index: 55 },
+      { start_index: 55 },
+    ];
+    const sum: Record<string, number> = {};
+    for (const p of pages) {
+      const cov = body(await call("docs_get", { document_id: "doc-1", ...p })).coverage as { skipped: Record<string, number> };
+      for (const k of ["tables", "table_of_contents", "links"]) sum[k] = (sum[k] ?? 0) + cov.skipped[k];
+    }
+    // The table and the link are each returned in exactly one page, so
+    // nothing is left out across the three.
+    expect(sum).toEqual({ tables: 0, table_of_contents: 0, links: 0 });
+  });
+});
+
+/* ---------- paging never returns a row or a link target twice ---------- */
+
+describe("pages joined by nextStartIndex repeat nothing and drop nothing", () => {
+  const pagesOf = async (cuts: number[]) => {
+    let text = "";
+    let at = 1;
+    for (const end of [...cuts, undefined]) {
+      const out = body(await call("docs_get", { document_id: "doc-1", start_index: at, ...(end ? { end_index: end } : {}) }));
+      text += String(out.text);
+      if (end) expect(out.nextStartIndex).toBe(end);
+      at = end ?? at;
+    }
+    return text;
+  };
+
+  it("a split inside a table row returns the row once, in the page where it starts", async () => {
+    docs(legacyDoc, ONE_TAB);
+    // Row 1 is [51, 61) and row 2 [61, 70): cut inside each.
+    const joined = await pagesOf([55, 65]);
+    expect(joined).toBe(FIRST_TAB_TEXT);
+    expect(joined.split("| Budget | budget-42000 |").length).toBe(2);
+  });
+
+  it("a split inside a link returns its target once, in the page holding the link's end", async () => {
+    docs(legacyDoc, ONE_TAB);
+    // The link's words are [24, 36): cut inside them.
+    const joined = await pagesOf([30]);
+    expect(joined).toBe(FIRST_TAB_TEXT);
+    expect(joined.split("(https://example.com/pricing)").length).toBe(2);
+  });
+});
+
+/* ---------- a call that fit before still returns every paragraph ---------- */
+
+const MAX = 900_000;
+/** The old answer's envelope: origin/main wrote docs_get as indented JSON, and
+ * its text read fit when that JSON was at most 900,000 characters. */
+const oldEnvelope = (doc: { documentId: string; title: string }) =>
+  JSON.stringify({ documentId: doc.documentId, title: doc.title, text: "" }, null, 2).length - 2;
+/** drive_read_file's old envelope, larger: its keys are fileId, name,
+ * mimeType, and content, and the content is the text. */
+const oldDriveEnvelope = (file: { fileId: string; name: string }) =>
+  JSON.stringify({ fileId: file.fileId, name: file.name, mimeType: GOOGLE_DOC, content: "" }, null, 2).length - 2;
+const jsonLength = (text: string) => JSON.stringify(text).length;
+
+/** Paragraphs of 9,999 characters and a newline, numbered, then one sized so
+ * the old indented answer is exactly 900,000 characters. */
+function paragraphsToCap(envelope: number, startAt = 1) {
+  const content: unknown[] = [];
+  const texts: string[] = [];
+  let at = startAt;
+  let room = MAX - envelope - 2;
+  for (let n = 0; room > 0; n++) {
+    const size = Math.min(10_001, room) - 1;
+    const t = `p${n} `.padEnd(size - 1, "w") + "\n";
+    content.push(para(at, t));
+    texts.push(t);
+    at += t.length;
+    room -= jsonLength(t) - 2;
+  }
+  return { body: { content }, text: texts.join("") };
+}
+
+describe("a read that fit the old cap returns every paragraph in its first answer", () => {
+  it("a paragraph-only doc whose old answer was exactly 900,000 characters comes back whole and complete", async () => {
+    const doc = { documentId: "d", title: "t" };
+    const { body: b, text } = paragraphsToCap(oldEnvelope(doc));
+    expect(oldEnvelope(doc) + jsonLength(text)).toBe(MAX);
+    expect(text.length).toBeGreaterThan(897_000);
+    docs({ ...doc, body: b }, oneTab(b));
+    const res = await call("docs_get", { document_id: "d" });
+    expect(res.content).toHaveLength(1);
+    const out = body(res);
+    expect(out.text).toBe(text);
+    expect(out.coverage).toMatchObject({ complete: true, truncated: false });
+  });
+
+  it("the same through drive_read_file, sized to its own old envelope", async () => {
+    const file = { fileId: "d", name: "t" };
+    const { body: b, text } = paragraphsToCap(oldDriveEnvelope(file));
+    expect(oldDriveEnvelope(file) + jsonLength(text)).toBe(MAX);
+    docs({ documentId: "d", title: "t", body: b }, oneTab(b), { name: "t", mimeType: GOOGLE_DOC });
+    const res = await call("drive_read_file", { file_id: "d" });
+    expect(res.content).toHaveLength(1);
+    const out = body(res);
+    expect(out.content).toBe(text);
+    expect(out.coverage).toMatchObject({ complete: true, truncated: false });
+  });
+
+  it("when the first paragraph's link target alone does not fit beside the old text, next reads that paragraph and never the same thing twice", async () => {
+    const doc = { documentId: "d", title: "t" };
+    const url = `https://example.com/${"u".repeat(5_000)}`;
+    const first = "Linked words here\n";
+    // The rest of the paragraphs start after the first and fill the old cap.
+    const { body: rest, text: restText } = paragraphsToCap(oldEnvelope(doc) + jsonLength(first) - 2, 1 + first.length);
+    const content = [para(1, { textRun: { content: "Linked words", textStyle: { link: { url } } }, len: 12 }, " here\n"), ...rest.content];
+    docs({ ...doc, body: { content } }, oneTab({ content }));
+    const out = body(await call("docs_get", { document_id: "d" }));
+    // Every paragraph, as the old read returned it.
+    expect(out.text).toBe(first + restText);
+    const cov = out.coverage as { next?: Record<string, unknown>; paragraphs_only_from?: number };
+    expect(cov.paragraphs_only_from).toBe(1);
+    expect(cov.next).toEqual({ tab: "t.0", start_index: 1, end_index: 1 + first.length });
+    const again = body(await call("docs_get", { document_id: "d", ...cov.next }));
+    expect(again.text).toBe(`Linked words (${url}) here\n`);
+  });
+
+  it("800,000 characters of paragraphs and 150,000 of table rows: every paragraph, as much table as fits, and next", async () => {
+    const content: unknown[] = [];
+    const paras: string[] = [];
+    let at = 1;
+    const addParas = (from: number, count: number) => {
+      for (let n = from; n < from + count; n++) {
+        const t = `para ${n} `.padEnd(9_999, "v") + "\n";
+        content.push(para(at, t));
+        paras.push(t);
+        at += t.length;
+      }
+    };
+    addParas(0, 40);
+    const rows = [];
+    const tableStart = at;
+    at += 1;
+    for (let r = 0; r < 150; r++) {
+      rows.push({ startIndex: at, endIndex: at + 1_000, tableCells: [cell(`row ${r} `.padEnd(493, "r")), cell("".padEnd(493, "c"))] });
+      at += 1_000;
+    }
+    content.push({ startIndex: tableStart, endIndex: at, table: { rows: 150, columns: 2, tableRows: rows } });
+    addParas(40, 40);
+    const doc = { documentId: "d", title: "t", body: { content } };
+    // The old answer: the paragraphs alone, and they fit.
+    expect(oldEnvelope(doc) + jsonLength(paras.join(""))).toBeLessThan(MAX);
+    docs(doc, oneTab(doc.body));
+
+    const res = await call("docs_get", { document_id: "d" });
+    expect(res.content).toHaveLength(1);
+    const out = body(res);
+    const text = String(out.text);
+    // Take the table rows out and what is left is the old text, exactly.
+    const withoutRows = text.split("\n").filter((l) => !l.startsWith("| ")).join("\n");
+    expect(withoutRows).toBe(paras.join(""));
+    expect(text).toContain("| row 0 ");
+    const cov = out.coverage as { complete: boolean; truncated: boolean; next?: { start_index: number }; paragraphs_only_from?: number; skipped: Record<string, number> };
+    expect(cov).toMatchObject({ complete: false, truncated: true });
+    expect(cov.skipped.tables).toBe(1);
+    expect(cov.next?.start_index).toBeGreaterThan(rows[0].startIndex);
+    expect(cov.paragraphs_only_from).toBe(cov.next?.start_index);
+    // The next call returns the rows left out, from the row where this stopped.
+    const rest = body(await call("docs_get", { document_id: "d", ...cov.next }));
+    const stoppedRow = rows.findIndex((r) => r.startIndex === cov.next?.start_index);
+    expect(String(rest.text).startsWith(`| row ${stoppedRow} `)).toBe(true);
   });
 });
 
@@ -580,15 +753,47 @@ describe("a docs_get call made the old way keeps the old answer shape", () => {
     expect(out).toMatchObject({ text: "Budget heading\n", totalEndIndex: 71, clipped: true, nextStartIndex: 16 });
   });
 
-  it("every paragraph character the old text returned is still there, in order", async () => {
-    docs(legacyDoc, tabbedDoc);
-    const text = String(body(await call("docs_get", { document_id: "doc-1" })).text);
-    const old = "Budget heading\nSee the pricing page for details\n\n";
-    let at = 0;
-    for (const ch of old) {
-      at = text.indexOf(ch, at);
-      expect(at, `old character ${JSON.stringify(ch)} is missing`).toBeGreaterThanOrEqual(0);
-      at += 1;
-    }
+  /* A paragraph-only doc (no tables, links, chips, footnotes, headers, or
+   * footers): text EQUALS what origin/main returns. The two literals were
+   * taken by running origin/main's docs.ts (transpiled as it was) on this
+   * fixture, not written by hand. */
+  const plainDoc = {
+    documentId: "doc-plain",
+    title: "Plain",
+    body: {
+      content: [
+        { endIndex: 1, sectionBreak: { sectionStyle: {} } },
+        { startIndex: 1, endIndex: 16, paragraph: { elements: [{ startIndex: 1, endIndex: 16, textRun: { content: "Quarterly plan\n", textStyle: {} } }] } },
+        {
+          startIndex: 16,
+          endIndex: 52,
+          paragraph: {
+            elements: [
+              { startIndex: 16, endIndex: 27, textRun: { content: "Bold start ", textStyle: { bold: true } } },
+              { startIndex: 27, endIndex: 28, inlineObjectElement: { inlineObjectId: "kix.img1", textStyle: {} } },
+              { startIndex: 28, endIndex: 52, textRun: { content: " then caf\u00e9\u000bnext line.\n", textStyle: {} } },
+            ],
+          },
+        },
+        { startIndex: 52, endIndex: 53, paragraph: { elements: [{ startIndex: 52, endIndex: 53, textRun: { content: "\n", textStyle: {} } }] } },
+        { startIndex: 53, endIndex: 71, paragraph: { elements: [{ startIndex: 53, endIndex: 71, textRun: { content: "Closing paragraph\n", textStyle: {} } }] } },
+      ],
+    },
+  };
+  const plainTabs = { tabs: [{ tabProperties: { tabId: "t.0", title: "Tab 1" }, documentTab: { body: plainDoc.body } }] };
+
+  it("byte for byte: a default read of a paragraph-only doc equals origin/main's text", async () => {
+    docs(plainDoc, plainTabs);
+    const out = body(await call("docs_get", { document_id: "doc-plain" }));
+    expect(out.text).toBe("Quarterly plan\nBold start [image:kix.img1] then caf\u00e9\u000bnext line.\n\nClosing paragraph\n");
+    expect(Object.keys(out)).toEqual(["documentId", "title", "text", "coverage"]);
+  });
+
+  it("byte for byte: a ranged read of a paragraph-only doc equals origin/main's text and slice fields", async () => {
+    docs(plainDoc, plainTabs);
+    const out = body(await call("docs_get", { document_id: "doc-plain", start_index: 20, end_index: 60 }));
+    expect(out.text).toBe(" start [image:kix.img1] then caf\u00e9\u000bnext line.\n\nClosing");
+    expect(out).toMatchObject({ totalEndIndex: 71, clipped: true, nextStartIndex: 60 });
+    expect(Object.keys(out)).toEqual(["documentId", "title", "text", "totalEndIndex", "clipped", "nextStartIndex", "coverage"]);
   });
 });

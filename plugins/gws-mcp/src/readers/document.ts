@@ -96,7 +96,21 @@ export interface DocumentReadArgs {
   /** docs_get returns the tab's inlineObjects beside its text, as it always
    * has; drive_read_file never did. */
   inlineObjects?: boolean;
+  /** The answer a one-tab read becomes, built from its text: the reader
+   * measures the real envelope from it (everything in the answer but the
+   * text), so the size cap is held exactly and never with a reserve larger
+   * than the envelope. The caller builds its answer with the same function. */
+  shape: AnswerShape;
 }
+
+/** What an answer is built from, besides the text. */
+export interface AnswerParts {
+  documentId: unknown;
+  title: unknown;
+  slice?: { totalEndIndex: number; clipped: boolean; nextStartIndex?: number };
+  inlineObjects?: unknown;
+}
+export type AnswerShape = (text: string, parts: AnswerParts) => Record<string, unknown>;
 
 export interface DocumentRead {
   documentId: unknown;
@@ -176,52 +190,99 @@ function trimmedEnd(text: string): number {
 
 const overlaps = (s: number, e: number, from: number, to: number) => e > from && s < to;
 
-/** A paragraph's text with each link's target after its text, adjacent runs
- * with one target counted as one link. With a range, elements outside it are
- * dropped and a text run that crosses its edge is trimmed, as before. */
-function renderParagraph(elements: ParagraphElement[], from = -Infinity, to = Infinity): { text: string; links: number } {
-  let out = "";
+/** The link groups of a paragraph, the way renderParagraph renders them:
+ * adjacent elements with one target are one link. Each group's `end` is the
+ * end index of its last element; `target` is undefined for text that is not
+ * a link. Indexed by the element each piece came from. */
+function linkGroups(elements: ParagraphElement[]): { of: Array<number | undefined>; groups: Array<{ end: number; target?: string }> } {
+  const of: Array<number | undefined> = [];
+  const groups: Array<{ end: number; target?: string }> = [];
   let open: string | undefined;
+  for (const el of elements) {
+    const p = piece(el);
+    if (!p) {
+      of.push(undefined);
+      continue;
+    }
+    if (groups.length === 0 || p.target !== open) {
+      groups.push({ end: el.endIndex ?? 0, target: p.target });
+      open = p.target;
+    } else {
+      groups[groups.length - 1].end = el.endIndex ?? 0;
+    }
+    of.push(groups.length - 1);
+  }
+  return { of, groups };
+}
+
+/** A paragraph's text with each link's target after its text. With a range,
+ * elements outside it are dropped and a text run that crosses its edge is
+ * trimmed, as before; a link's target goes only in the page that holds the
+ * link's end, where it sits in the whole text, so pages joined repeat it
+ * nowhere. `links` counts the targets written. */
+function renderParagraph(elements: ParagraphElement[], from = -Infinity, to = Infinity): { text: string; links: number } {
+  const ranged = from !== -Infinity || to !== Infinity;
+  const { of, groups } = linkGroups(elements);
+  let out = "";
   let links = 0;
+  let current: number | undefined;
   const close = () => {
-    if (open !== undefined) {
+    const g = current === undefined ? undefined : groups[current];
+    if (g?.target !== undefined && g.end <= to) {
       const at = trimmedEnd(out);
-      out = `${out.slice(0, at)} (${open})${out.slice(at)}`;
+      out = `${out.slice(0, at)} (${g.target})${out.slice(at)}`;
       links++;
     }
-    open = undefined;
+    current = undefined;
   };
-  for (const el of elements) {
+  elements.forEach((el, i) => {
     const s = el.startIndex ?? 0;
     const e = el.endIndex ?? 0;
-    if ((from !== -Infinity || to !== Infinity) && !overlaps(s, e, from, to)) continue;
-    const p = piece(el);
-    if (!p) continue;
-    let text = p.text;
+    if (ranged && !overlaps(s, e, from, to)) return;
+    const g = of[i];
+    if (g === undefined) return;
+    let text = piece(el)!.text;
     if (el.textRun?.content && (from > s || to < e)) {
       text = text.slice(Math.max(from, s) - s, Math.min(to, e) - s);
     }
-    if (p.target !== open) {
+    if (g !== current) {
       close();
-      open = p.target;
+      current = g;
     }
     out += text;
-  }
+  });
   close();
   return { text: out, links };
 }
 
-/** Link groups in a paragraph, counted the way renderParagraph renders them. */
-function countLinks(elements: ParagraphElement[]): number {
-  let n = 0;
-  let open: string | undefined;
+/** A paragraph's text as the read before step 2 returned it: text runs and
+ * inline images only, trimmed to a range the same way. */
+function renderPlain(elements: ParagraphElement[], from = -Infinity, to = Infinity): string {
+  const ranged = from !== -Infinity || to !== Infinity;
+  let out = "";
   for (const el of elements) {
-    const p = piece(el);
-    if (!p) continue;
-    if (p.target !== open && p.target !== undefined) n++;
-    open = p.target;
+    const s = el.startIndex ?? 0;
+    const e = el.endIndex ?? 0;
+    if (ranged && !overlaps(s, e, from, to)) continue;
+    if (el.textRun?.content) {
+      out += from > s || to < e ? el.textRun.content.slice(Math.max(from, s) - s, Math.min(to, e) - s) : el.textRun.content;
+    } else if (el.inlineObjectElement?.inlineObjectId) {
+      out += `[image:${el.inlineObjectElement.inlineObjectId}]`;
+    }
   }
-  return n;
+  return out;
+}
+
+/** Link groups in a paragraph whose end lies in (from, to], and outside it. */
+function countLinks(elements: ParagraphElement[], from = -Infinity, to = Infinity): { inside: number; outside: number } {
+  let inside = 0;
+  let outside = 0;
+  for (const g of linkGroups(elements).groups) {
+    if (g.target === undefined) continue;
+    if (g.end > from && g.end <= to) inside++;
+    else outside++;
+  }
+  return { inside, outside };
 }
 
 /** A cell's text on one line: its paragraphs joined by `<br>`, a pipe escaped
@@ -259,7 +320,7 @@ function rowText(row: TableRow): { text: string; links: number } {
 function cellLinks(content: StructuralElement[] | undefined): number {
   let n = 0;
   for (const el of content ?? []) {
-    if (el.paragraph) n += countLinks(el.paragraph.elements ?? []);
+    if (el.paragraph) n += countLinks(el.paragraph.elements ?? []).inside;
     else if (el.table) for (const row of el.table.tableRows ?? []) for (const c of row.tableCells ?? []) n += cellLinks(c.content);
   }
   return n;
@@ -322,11 +383,13 @@ function sections(tab: TabContent, footnoteNumbers: Map<string, string>): { text
 
 /** One piece of the body that is returned whole or not at all: a paragraph
  * (trimmed at a range's edges) or a table row. `start` is where a read that
- * continues before it begins. */
+ * continues before it begins. A paragraph also carries `plain`, its text as
+ * the read before step 2 returned it. */
 interface Unit {
   start: number;
   text: string;
   links: number;
+  plain?: string;
   table?: number;
 }
 
@@ -335,11 +398,15 @@ interface TabWalk {
   /** The body's extent, and where its content starts. */
   bodyStart: number;
   totalEndIndex: number;
-  /** Rows per table, to tell a table returned whole from one cut. */
-  tableRows: number[];
-  tablesOutside: number;
+  /** Per table, its rows in the range read, to tell one returned whole from
+   * one cut. */
+  tableRowsInRange: number[];
+  /** Tables of contents and links inside the range read (or the whole tab
+   * when no range was given). */
   toc: number;
-  linksTotal: number;
+  linksInside: number;
+  /** What lies outside the range read; zero without a range. */
+  outside: { tables: number; table_of_contents: number; links: number };
   sections: { text: string; counts: SkippedCounts };
   /** Whether the range reaches the body's end, so the sections belong to it. */
   reachesEnd: boolean;
@@ -352,17 +419,20 @@ function elementRange(el: StructuralElement): [number, number] {
   return [s, e];
 }
 
+/** The tab's body as units, with what lies inside and outside the range.
+ * A table row belongs to the page where it starts (`from <= start < to`), so
+ * pages split inside a row return it once. */
 function walkTab(tab: TabContent, start?: number, end?: number): TabWalk {
   const content = tab.body?.content ?? [];
   const from = start ?? -Infinity;
   const to = end ?? Infinity;
   const ranged = start !== undefined || end !== undefined;
   const units: Unit[] = [];
-  const tableRows: number[] = [];
+  const tableRowsInRange: number[] = [];
   const footnoteNumbers = new Map<string, string>();
-  let tablesOutside = 0;
+  const outside = { tables: 0, table_of_contents: 0, links: 0 };
   let toc = 0;
-  let linksTotal = 0;
+  let linksInside = 0;
   let bodyStart = Infinity;
   let totalEndIndex = 0;
 
@@ -378,33 +448,33 @@ function walkTab(tab: TabContent, start?: number, end?: number): TabWalk {
         const ref = pe.footnoteReference;
         if (ref?.footnoteId && ref.footnoteNumber) footnoteNumbers.set(ref.footnoteId, ref.footnoteNumber);
       }
-      if (!ranged) {
-        const r = renderParagraph(elements);
-        linksTotal += r.links;
-        units.push({ start: s, text: r.text, links: r.links });
-        continue;
-      }
-      linksTotal += countLinks(elements);
-      if (!overlaps(s, e, from, to)) continue;
+      const links = countLinks(elements, from, to);
+      linksInside += links.inside;
+      outside.links += links.outside;
+      if (ranged && !overlaps(s, e, from, to)) continue;
       const r = renderParagraph(elements, from, to);
-      units.push({ start: Math.max(s, from), text: r.text, links: r.links });
+      units.push({ start: ranged ? Math.max(s, from) : s, text: r.text, links: r.links, plain: renderPlain(elements, from, to) });
     } else if (el.table) {
       const rows = el.table.tableRows ?? [];
-      const id = tableRows.length;
-      tableRows.push(rows.length);
-      for (const row of rows) for (const c of row.tableCells ?? []) linksTotal += cellLinks(c.content);
-      let any = false;
+      const id = tableRowsInRange.length;
+      let inRange = 0;
       for (const row of rows) {
         const rs = row.startIndex ?? s;
-        const re = row.endIndex ?? e;
-        if (ranged && !overlaps(rs, re, from, to)) continue;
-        any = true;
+        const rowLinks = (row.tableCells ?? []).reduce((n, c) => n + cellLinks(c.content), 0);
+        if (ranged && !(rs >= from && rs < to)) {
+          outside.links += rowLinks;
+          continue;
+        }
+        inRange++;
+        linksInside += rowLinks;
         const r = rowText(row);
         units.push({ start: rs, text: r.text, links: r.links, table: id });
       }
-      if (!any) tablesOutside++;
+      tableRowsInRange.push(inRange);
+      if (inRange < rows.length) outside.tables++;
     } else if (el.tableOfContents) {
-      toc++;
+      if (!ranged || overlaps(s, e, from, to)) toc++;
+      else outside.table_of_contents++;
     }
   }
   if (bodyStart === Infinity) bodyStart = totalEndIndex;
@@ -412,10 +482,10 @@ function walkTab(tab: TabContent, start?: number, end?: number): TabWalk {
     units,
     bodyStart,
     totalEndIndex,
-    tableRows,
-    tablesOutside,
+    tableRowsInRange,
     toc,
-    linksTotal,
+    linksInside,
+    outside,
     sections: sections(tab, footnoteNumbers),
     reachesEnd: end === undefined || end >= totalEndIndex,
   };
@@ -434,68 +504,118 @@ interface TabRead {
   text: string;
   /** Where the read stopped, when the budget stopped it. */
   stoppedAt?: number;
+  /** Where the answer goes on with paragraph text only, the old form, when
+   * the fuller text did not fit but the old text did. */
+  plainFrom?: number;
+  /** When that happened at the first unit, where the next unit starts: the
+   * next call reads that one unit, so it is never asked for the same thing
+   * twice. */
+  plainUnitEnd?: number;
   skipped: SkippedCounts;
 }
 
+/** What a tab read left out, inside what was asked for. */
+function skippedOf(walk: TabWalk, linksReturned: number, rowsReturned: number[], sectionsReturned: boolean): SkippedCounts {
+  const s = walk.sections.counts;
+  return {
+    tables: rowsReturned.filter((n, i) => n < walk.tableRowsInRange[i]).length,
+    table_of_contents: walk.toc,
+    links: walk.linksInside - linksReturned,
+    headers: sectionsReturned ? 0 : s.headers,
+    footers: sectionsReturned ? 0 : s.footers,
+    footnotes: sectionsReturned ? 0 : s.footnotes,
+  };
+}
+
 /** The tab's units in order until the budget runs out, then the sections
- * when the read reaches the body's end. */
-function takeTab(walk: TabWalk, budget: Budget): TabRead {
+ * when the read reaches the body's end.
+ *
+ * With `keepParagraphs` (a read of one tab, held to the size cap): when the
+ * fuller text does not fit but the paragraph text the old read returned
+ * does, every paragraph is still returned. The fuller text goes as far as it
+ * fits while leaving room for the rest of the paragraphs in their old form;
+ * from there (`plainFrom`) only paragraph text follows, tables, link targets,
+ * markers, and sections are left out and counted, and `stoppedAt` is that
+ * point, so the next call returns them from there. */
+function takeTab(walk: TabWalk, budget: Budget, keepParagraphs = false): TabRead {
   let text = "";
   let stoppedAt: number | undefined;
+  let plainFrom: number | undefined;
+  let plainUnitEnd: number | undefined;
   let linksReturned = 0;
-  const rowsReturned = walk.tableRows.map(() => 0);
+  const rowsReturned = walk.tableRowsInRange.map(() => 0);
+  const sectionsText = walk.reachesEnd ? walk.sections.text : "";
+
+  const richTotal = walk.units.reduce((n, u) => n + budget.cost(u.text), 0) + (sectionsText ? budget.cost(sectionsText) : 0);
+  let reserved = 0;
+  let protect = false;
+  if (keepParagraphs && richTotal > budget.left) {
+    const plainTotal = walk.units.reduce((n, u) => n + (u.plain === undefined ? 0 : budget.cost(u.plain)), 0);
+    if (plainTotal <= budget.left) {
+      protect = true;
+      reserved = plainTotal;
+    }
+  }
+
   const fits = (t: string) => {
     const c = budget.cost(t);
-    if (budget.used && c > budget.left) return false;
+    // Keeping paragraphs, the first unit has no pass: the old text fits, so
+    // the answer moves forward whatever is taken.
+    if ((budget.used || protect) && c + reserved > budget.left) return false;
     budget.left -= c;
     budget.used = true;
     return true;
   };
+
   for (const unit of walk.units) {
-    if (!fits(unit.text)) {
-      stoppedAt = unit.start;
-      break;
+    if (protect && unit.plain !== undefined) reserved -= budget.cost(unit.plain);
+    if (plainFrom !== undefined) {
+      if (unit.plain !== undefined) {
+        text += unit.plain;
+        budget.left -= budget.cost(unit.plain);
+      }
+      continue;
     }
-    text += unit.text;
-    linksReturned += unit.links;
-    if (unit.table !== undefined) rowsReturned[unit.table]++;
+    if (fits(unit.text)) {
+      text += unit.text;
+      linksReturned += unit.links;
+      if (unit.table !== undefined) rowsReturned[unit.table]++;
+      continue;
+    }
+    stoppedAt = unit.start;
+    if (!protect) break;
+    plainFrom = unit.start;
+    if (text === "") {
+      const i = walk.units.indexOf(unit);
+      plainUnitEnd = walk.units[i + 1]?.start ?? walk.totalEndIndex;
+    }
+    if (unit.plain !== undefined) {
+      text += unit.plain;
+      budget.left -= budget.cost(unit.plain);
+    }
   }
   let sectionsReturned = false;
-  if (stoppedAt === undefined && walk.reachesEnd && walk.sections.text) {
-    if (fits(walk.sections.text)) {
-      text += walk.sections.text;
+  if (stoppedAt === undefined && sectionsText) {
+    if (fits(sectionsText)) {
+      text += sectionsText;
       sectionsReturned = true;
     } else {
       stoppedAt = walk.totalEndIndex;
     }
   }
-  const cutTables = rowsReturned.filter((n, i) => n > 0 && n < walk.tableRows[i]).length;
-  const s = walk.sections.counts;
-  return {
-    text,
-    stoppedAt,
-    skipped: {
-      tables: walk.tablesOutside + cutTables,
-      table_of_contents: walk.toc,
-      links: walk.linksTotal - linksReturned,
-      headers: sectionsReturned ? 0 : s.headers,
-      footers: sectionsReturned ? 0 : s.footers,
-      footnotes: sectionsReturned ? 0 : s.footnotes,
-    },
-  };
+  return { text, stoppedAt, plainFrom, plainUnitEnd, skipped: skippedOf(walk, linksReturned, rowsReturned, sectionsReturned) };
 }
 
 const addSkipped = (a: SkippedCounts, b: SkippedCounts): SkippedCounts =>
   Object.fromEntries(Object.keys(b).map((k) => [k, (a[k] ?? 0) + b[k]]));
 
-/** Room the rest of a one-tab answer takes beside its text: the envelope's
- * keys and the coverage block, whose size is bounded. */
-const ENVELOPE_ROOM = 4_000;
-
 /** A budget held to the 900KB answer cap, measured in the characters the text
- * takes inside the JSON answer (a newline is two). */
-function capBudget(otherChars: number): Budget {
-  return { left: MAX_RESPONSE_SIZE - ENVELOPE_ROOM - otherChars, cost: (t) => JSON.stringify(t).length - 2, used: false };
+ * takes inside the JSON answer (a newline is two). `envelope` is the real
+ * rest of the answer, measured from the answer itself: the cap checks the
+ * answer without its coverage block, as it always has, so no more is held
+ * back than the old answer's envelope, which was larger (indented). */
+function capBudget(envelope: number): Budget {
+  return { left: MAX_RESPONSE_SIZE - envelope, cost: (t) => JSON.stringify(t).length - 2, used: false };
 }
 
 /* ---------- tabs ---------- */
@@ -554,33 +674,46 @@ async function tabTree(client: GwsClient, documentId: unknown): Promise<{ tabs: 
 
 /** One tab read whole up to the cap: its text, the slice fields of a ranged
  * read, and its coverage apart from `tabs`. */
-function readOneTab(tab: TabContent, args: DocumentReadArgs, tabId: string | undefined) {
+function readOneTab(tab: TabContent, args: DocumentReadArgs, tabId: string | undefined, meta: { documentId: unknown; title: unknown }) {
   const walk = walkTab(tab, args.start, args.end);
-  const other = args.inlineObjects && tab.inlineObjects !== undefined ? JSON.stringify(tab.inlineObjects).length : 0;
-  const read = takeTab(walk, capBudget(other));
   const ranged = args.start !== undefined || args.end !== undefined;
+  const sliceAt = (to: number): AnswerParts["slice"] => {
+    if (!ranged) return undefined;
+    const clipped = to < walk.totalEndIndex;
+    return { totalEndIndex: walk.totalEndIndex, clipped, ...(clipped ? { nextStartIndex: to } : {}) };
+  };
+  const fullTo = Math.min(args.end ?? walk.totalEndIndex, walk.totalEndIndex);
+  const inlineObjects = args.inlineObjects && tab.inlineObjects ? tab.inlineObjects : undefined;
+  const parts = (to: number): AnswerParts => ({
+    ...meta,
+    ...(ranged ? { slice: sliceAt(to) } : {}),
+    ...(inlineObjects !== undefined ? { inlineObjects } : {}),
+  });
+  // The envelope of the answer that returns everything asked for: the one
+  // the old read answered when it fit.
+  const envelope = JSON.stringify(args.shape("", parts(fullTo))).length - 2;
+  const read = takeTab(walk, capBudget(envelope), true);
+
   const coverage: CoverageParts = { skipped: read.skipped };
   if (ranged) {
     const startAt = args.start ?? walk.bodyStart;
-    const endAt = Math.min(args.end ?? walk.totalEndIndex, walk.totalEndIndex);
-    coverage.range = { start_index: startAt, end_index: endAt, total_end_index: walk.totalEndIndex };
-    coverage.rangePartial = startAt > walk.bodyStart || endAt < walk.totalEndIndex;
+    coverage.range = { start_index: startAt, end_index: fullTo, total_end_index: walk.totalEndIndex, outside: walk.outside };
+    coverage.rangePartial = startAt > walk.bodyStart || fullTo < walk.totalEndIndex;
   }
   if (read.stoppedAt !== undefined) {
     coverage.cut = true;
+    const endAt = read.plainUnitEnd !== undefined ? Math.min(read.plainUnitEnd, args.end ?? Infinity) : args.end;
     coverage.next = {
       ...(tabId ? { tab: tabId } : {}),
       start_index: read.stoppedAt,
-      ...(args.end !== undefined ? { end_index: args.end } : {}),
+      ...(endAt !== undefined ? { end_index: endAt } : {}),
     };
   }
-  let slice: DocumentRead["slice"];
-  if (ranged) {
-    const to = read.stoppedAt ?? Math.min(args.end ?? walk.totalEndIndex, walk.totalEndIndex);
-    const clipped = to < walk.totalEndIndex;
-    slice = { totalEndIndex: walk.totalEndIndex, clipped, ...(clipped ? { nextStartIndex: to } : {}) };
-  }
-  return { text: read.text, slice, coverage };
+  if (read.plainFrom !== undefined) coverage.paragraphs_only_from = read.plainFrom;
+  // The slice fields describe the paragraphs returned: with paragraphs kept
+  // past the stop, they reach as far as the old read did.
+  const to = read.plainFrom !== undefined ? fullTo : (read.stoppedAt ?? fullTo);
+  return { text: read.text, answer: parts(to), coverage };
 }
 
 /** Reads a document in text mode. Throws on an argument it cannot serve; a
@@ -595,13 +728,10 @@ export async function readDocument(client: GwsClient, documentId: unknown, args:
     ]);
     const data = (result.data ?? {}) as TabContent & { documentId?: unknown; title?: unknown };
     const tabs = "tabs" in tree ? tree.tabs : undefined;
-    const one = readOneTab(data, args, tabs?.[0] ? idOf(tabs[0]) : undefined);
+    const one = readOneTab(data, args, tabs?.[0] ? idOf(tabs[0]) : undefined, { documentId: data.documentId, title: data.title });
     return {
-      documentId: data.documentId,
-      title: data.title,
+      ...one.answer,
       text: one.text,
-      ...(one.slice ? { slice: one.slice } : {}),
-      ...(args.inlineObjects && data.inlineObjects ? { inlineObjects: data.inlineObjects } : {}),
       coverage: {
         ...(tabs ? { tabs: tabsCoverage(tabs, tabs.slice(0, 1)) } : { unavailable: unavailable("tab list", (tree as { failed: unknown }).failed) }),
         ...one.coverage,
@@ -616,13 +746,10 @@ export async function readDocument(client: GwsClient, documentId: unknown, args:
   if (args.tab !== "all") {
     const tab = findTab(args.tool, all, args.tab);
     const content = tab.documentTab ?? {};
-    const one = readOneTab(content, args, idOf(tab));
+    const one = readOneTab(content, args, idOf(tab), { documentId: data.documentId, title: data.title });
     return {
-      documentId: data.documentId,
-      title: data.title,
+      ...one.answer,
       text: one.text,
-      ...(one.slice ? { slice: one.slice } : {}),
-      ...(args.inlineObjects && content.inlineObjects ? { inlineObjects: content.inlineObjects } : {}),
       coverage: { tabs: tabsCoverage(all, [tab]), ...one.coverage },
     };
   }

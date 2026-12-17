@@ -28,6 +28,10 @@ export interface RangeCoverage {
   start_index: number;
   end_index: number;
   total_end_index: number;
+  /** What lies outside the range, by kind. `skipped` keeps counting only
+   * what was left out inside it, as it always has, so pages summed count
+   * each thing once. */
+  outside?: SkippedCounts;
 }
 
 /** What a read found and did not return, by kind, with zeros, for the kinds
@@ -52,6 +56,10 @@ export interface CoverageParts {
   /** The reader stopped at a boundary because the answer reached the size
    * cap: reported as `truncated`, as a cut answer always has been. */
   cut?: boolean;
+  /** Where a one-tab read at the size cap went on with paragraph text only,
+   * so every paragraph the read returned before step 2 is still returned;
+   * `next` returns the rest from there. */
+  paragraphs_only_from?: number;
 }
 
 export interface Coverage extends CoverageParts {
@@ -96,6 +104,7 @@ export function buildCoverage(parts: CoverageParts, truncated: boolean): Coverag
     ...(parts.skipped ? { skipped: parts.skipped } : {}),
     ...(parts.unavailable ? { unavailable: parts.unavailable } : {}),
     ...(parts.next ? { next: parts.next } : {}),
+    ...(parts.paragraphs_only_from !== undefined ? { paragraphs_only_from: parts.paragraphs_only_from } : {}),
     truncated,
   };
 }

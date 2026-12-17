@@ -7,7 +7,7 @@ import { coveredResponse, unavailable, type CoverageParts } from "./coverage.js"
 import { requireNonBlank } from "./validate.js";
 import { convertCopy, copyDriveFile, deleteDriveFile } from "./drive-ops.js";
 import { GOOGLE_DOC, GOOGLE_SHEET, GOOGLE_SLIDES, googleTypeFor } from "./office-files.js";
-import { DocumentArgumentError, readDocument } from "../readers/document.js";
+import { DocumentArgumentError, readDocument, type AnswerShape } from "../readers/document.js";
 import { readSheetValues } from "./sheets.js";
 import { readPresentation } from "./slides.js";
 
@@ -370,6 +370,9 @@ export async function handleDrive(
       const doc: DocOptions = {
         tab: args.tab as string | undefined,
         start: args.start_index as number | undefined,
+        // The answer this read becomes, so the document reader holds the
+        // size cap against it exactly.
+        shape: (text) => ({ fileId, name, mimeType, content: text }),
       };
       const { content, coverage } = await readFileContent(client, fileId, name, mimeType, doc);
       // GWS step 2: compact JSON, for every type of file this tool reads.
@@ -585,6 +588,7 @@ async function readSheetWithCoverage(client: GwsClient, spreadsheetId: string) {
 interface DocOptions {
   tab?: string;
   start?: number;
+  shape?: AnswerShape;
 }
 
 async function readFileContent(
@@ -604,7 +608,12 @@ async function readFileContent(
   // called at the data level rather than through their MCP response
   // envelopes.
   if (mimeType === GOOGLE_DOC) {
-    const read = await readDocument(client, fileId, { tool: "drive_read_file", tab: doc.tab, start: doc.start });
+    const read = await readDocument(client, fileId, {
+      tool: "drive_read_file",
+      tab: doc.tab,
+      start: doc.start,
+      shape: doc.shape ?? ((text) => ({ content: text })),
+    });
     return { content: read.tabs ?? read.text, coverage: read.coverage };
   }
   if (mimeType === GOOGLE_SHEET) {
