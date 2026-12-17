@@ -62,8 +62,8 @@ const threeTabs = {
     { properties: { title: "HiddenThird", hidden: true, gridProperties: { rowCount: 1000, columnCount: 26 } } },
   ],
 };
-/** values.batchGet echoes each whole tab it read, its values trimmed to
- * where the data ends (GWS step 2 reads every grid tab in one call). */
+/** values.get of a whole tab echoes the tab's grid, its values trimmed to
+ * where the data ends (GWS step 2 reads the one tab it returns). */
 const tabValues: Record<string, { range: string; values?: string[][] }> = {
   "'Wide'": { range: "Wide!A1:AD5", values: [["c01", "c02"], ["1", "2"]] },
   "'Second'": { range: "Second!A1:Z1000", values: [["s"]] },
@@ -76,11 +76,8 @@ const tabValues: Record<string, { range: string; values?: string[][] }> = {
 /** A spreadsheet answer for whichever of the two Sheets calls was sent. */
 function sheetAnswer(url: URL, meta: unknown): Response | undefined {
   if (url.hostname !== "sheets.googleapis.com") return undefined;
-  if (!url.pathname.endsWith("values:batchGet")) return json(meta);
-  return json({
-    spreadsheetId: "sheet",
-    valueRanges: url.searchParams.getAll("ranges").map((r) => ({ majorDimension: "ROWS", ...tabValues[r] })),
-  });
+  const tab = /\/values\/(.+)$/.exec(decodeURIComponent(url.pathname));
+  return tab ? json({ majorDimension: "ROWS", ...tabValues[tab[1]] }) : json(meta);
 }
 
 describe("drive_read_file on a Google Sheet reports tabs and grid", () => {
@@ -89,13 +86,13 @@ describe("drive_read_file on a Google Sheet reports tabs and grid", () => {
     const res = await call("drive_read_file", { file_id: "sheet-1" });
     expect(res.isError).toBeFalsy();
     const out = body(res);
-    // GWS step 2: the whole tab, read with every tab in one values.batchGet.
+    // GWS step 2: the whole tab, and only that tab's values are read.
     expect(out.content).toEqual([["c01", "c02"], ["1", "2"]]);
-    const meta = sent.find((s) => s.url.hostname === "sheets.googleapis.com" && !s.url.pathname.endsWith("values:batchGet"))!;
+    const meta = sent.find((s) => s.url.hostname === "sheets.googleapis.com" && !s.url.pathname.includes("/values/"))!;
     expect(decodeURIComponent(meta.url.pathname)).toBe("/v4/spreadsheets/sheet-1");
     expect(meta.url.searchParams.get("fields")).toBe(SHEET_FIELDS);
-    const batch = sent.find((s) => s.url.pathname.endsWith("values:batchGet"))!;
-    expect(batch.url.searchParams.getAll("ranges")).toEqual(["'Wide'", "'Second'", "'HiddenThird'"]);
+    const values = sent.filter((s) => s.url.pathname.includes("/values/")).map((s) => decodeURIComponent(s.url.pathname));
+    expect(values).toEqual(["/v4/spreadsheets/sheet-1/values/'Wide'"]);
     expect(out.coverage).toEqual(THREE_TABS_COVERAGE);
     // Beside the existing keys, which keep their names and order.
     expect(Object.keys(out)).toEqual(["fileId", "name", "mimeType", "content", "coverage"]);
@@ -115,7 +112,7 @@ describe("drive_read_file on a Google Sheet reports tabs and grid", () => {
     expect(res.isError).toBeFalsy();
     const out = body(res);
     expect(out.coverage).toEqual(THREE_TABS_COVERAGE);
-    const meta = sent.find((s) => s.url.hostname === "sheets.googleapis.com" && !s.url.pathname.endsWith("values:batchGet"))!;
+    const meta = sent.find((s) => s.url.hostname === "sheets.googleapis.com" && !s.url.pathname.includes("/values/"))!;
     expect(decodeURIComponent(meta.url.pathname)).toBe("/v4/spreadsheets/tmp-1");
   });
 
@@ -151,14 +148,15 @@ describe("drive_read_file on a Google Sheet reports tabs and grid", () => {
 });
 
 /* The three tabs: the first read whole, the other two named, and every tab
- * listed with its grid and where its data ends (GWS step 2). */
+ * listed with its grid, with where its data ends only for the tab read
+ * (GWS step 2). */
 const THREE_TABS_COVERAGE = {
   complete: false,
   tabs: { total: 3, returned: 1, not_returned: ["Second", "HiddenThird (hidden)"] },
   tab_list: [
     { title: "Wide", hidden: false, rows: 5, columns: 30, used: "Wide!A1:B2" },
-    { title: "Second", hidden: false, rows: 1000, columns: 26, used: "Second!A1:A1" },
-    { title: "HiddenThird", hidden: true, rows: 1000, columns: 26, used: null },
+    { title: "Second", hidden: false, rows: 1000, columns: 26 },
+    { title: "HiddenThird", hidden: true, rows: 1000, columns: 26 },
   ],
   grid: { columns: 30, rows: 5, returned: "Wide!A1:AD5" },
   truncated: false,

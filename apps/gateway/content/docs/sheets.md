@@ -58,7 +58,7 @@ DataToRAG is an MCP server whose Google Sheets tools let an agent read data from
 | Tool | Description |
 |------|-------------|
 | `sheets_read` | Read one range, or several ranges in one call (`ranges: [...]`), one block per range in request order, a range asked for twice included (e.g., `Sheet1!A1:D10`) |
-| `sheets_get_metadata` | Describe a spreadsheet without returning a cell: its title, locale and time zone, and each tab's title, `sheetId`, position, grid size, frozen rows and columns, and `used`, the range from A1 to its last row and column holding data (`null` for an empty tab). The title is what a range names a tab by; the `sheetId` is what `sheets_batch_update` addresses it by |
+| `sheets_get_metadata` | Describe a spreadsheet without reading a cell: its title, locale and time zone, and each tab's title, `sheetId`, position, grid size and frozen rows and columns. With `include_used: true`, each tab also has `used`, the range from A1 to its last row and column holding data (`null` for an empty tab), found by reading the tabs' values; no value is returned. The title is what a range names a tab by; the `sheetId` is what `sheets_batch_update` addresses it by |
 | `sheets_create` | Create a new spreadsheet |
 | `sheets_update` | Update specific cells in a sheet |
 | `sheets_append` | Append rows after the last row of a tab. Name the tab in `range`, such as `Log!A1`. Without `range` the call targets a tab named `Sheet1`, and fails on a spreadsheet that has no tab of that name |

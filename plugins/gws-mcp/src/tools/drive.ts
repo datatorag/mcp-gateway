@@ -70,7 +70,7 @@ export const driveTools: ToolDef[] = [
       "rows that came with columns A to Z only are named in coverage.rows.narrow, and coverage.next holds the tab and start_row of the call that returns them in full and goes on. " +
       "Called with tab, start_row, or max_rows, it returns whole rows from start_row (1 when absent) up to 100,000 characters or max_rows rows, and coverage.next holds the call that continues; " +
       "a row whose full form alone passes the size limit is named in coverage.full_form_too_large, and coverage.next moves past it. " +
-      "coverage.tab_list names every tab with whether it is hidden, its grid's rows and columns, and used, the range from A1 to its last row and column holding data. " +
+      "coverage.tab_list names every tab with whether it is hidden and its grid's rows and columns, and only for the tab read, used, the range from A1 to its last row and column holding data; no other tab's cells are read. " +
       "A Slides or PowerPoint file returns the slides slides_get returns, from the same reader: each slide's objectId, placeholder_map, and elements as before (elements holds no table or group), " +
       "then n, its speaker notes, its number of pictures, and its tables and groups, each with its position among the slide's page elements; " +
       "start_slide and end_slide read a range of slides, and a deck past the size limit stops after a whole slide with coverage.next holding the start_slide of the call that continues it; " +

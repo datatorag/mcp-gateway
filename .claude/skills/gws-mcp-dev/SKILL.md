@@ -408,14 +408,16 @@ gateway deploy carries it. What goes with it:
   answer equals it byte for byte, and no other key may appear.
   A workbook, and an Excel file through its converted copy, is read by
   `readWorkbook` (`src/readers/workbook.ts`), called by `drive_read_file`.
-  Two Google calls whatever the number of tabs: the tab properties, then
-  one `values.batchGet` with every grid tab quoted (`'Tab1'`; an unquoted
-  `Tab1` is a cell), split by grid size (`GRID_CELLS_PER_CALL`) under the
-  10 MB transport limit; a chart sheet is not asked for. The trimmed values
-  give each tab's `used` (A1 to its last row and column with data), which
-  `usedRanges` also hands `sheets_get_metadata` (a tab gains `used`; a
-  failed read adds `used_unavailable` and never fails the structure; an
-  answer past the cap with `used` goes without it). `content` stays rows,
+  Only the tab returned is read (HQ ruling): the tab properties, then
+  `values.get` of that one tab, quoted (`'Tab1'`; an unquoted `Tab1` is a
+  cell); no other tab's cells are asked for, so `tab_list` gives `used` (A1
+  to its last row and column with data) only for the tab read.
+  `sheets_get_metadata` called the old way makes exactly its one old request;
+  `include_used: true` opts in to `usedRanges`: one `values.batchGet` with
+  every grid tab quoted, split by grid size (`GRID_CELLS_PER_CALL`) and query
+  length (`RANGE_QUERY_PER_CALL`), a chart sheet not asked for; a tab gains
+  `used`, a failed call adds `used_unavailable` and never fails the
+  structure, and an answer past the cap with `used` goes without it. `content` stays rows,
   now every row and column with data, squared to the used width. Coverage
   keeps `tabs` and `grid` (`returned` is the range read, Google's echo of
   the whole tab) and adds `tab_list`, `rows` (with `narrow`) and `next`;

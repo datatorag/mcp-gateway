@@ -195,12 +195,12 @@ describe("drive_read_file on a workbook, called the old way", () => {
     expectNoOtherKeys(now, before, ADDED_DRIVE_KEYS);
     // The data is origin/main's byte for byte: every cell was inside A1:Z1000.
     expect(JSON.stringify(dataOf(now))).toBe(JSON.stringify(dataOf(before)));
-    // Every tab named, with its grid and where its data ends; the chart sheet
-    // has no grid and no used.
+    // Every tab named with its grid, and used only for the tab read; the
+    // chart sheet has no grid.
     expect(now.coverage.tab_list).toEqual([
       { title: "Summary", hidden: false, rows: 1000, columns: 26, used: "Summary!A1:D6" },
-      { title: "Q1 data", hidden: false, rows: 1000, columns: 26, used: "'Q1 data'!A1:B2" },
-      { title: "Hidden calc", hidden: true, rows: 100, columns: 5, used: "'Hidden calc'!A1:B1" },
+      { title: "Q1 data", hidden: false, rows: 1000, columns: 26 },
+      { title: "Hidden calc", hidden: true, rows: 100, columns: 5 },
       { title: "Chart1", hidden: false },
     ]);
     // The key check is not vacuous: a key inside an added one is caught.
@@ -215,17 +215,6 @@ describe("drive_read_file on a workbook, called the old way", () => {
     expect(JSON.stringify(withoutKeys(now, ADDED_DRIVE_KEYS))).toBe(MAIN.narrow_xlsx);
   });
 
-  it("two calls, whatever the number of tabs: the tab properties, then one values.batchGet with every grid tab's name quoted", async () => {
-    const { sent } = await read(NARROW);
-    const sheets = sent.filter((s) => s.url.hostname === "sheets.googleapis.com");
-    expect(sheets).toHaveLength(2);
-    expect(sheets[0].url.searchParams.get("fields")).toBe("sheets.properties(title,hidden,gridProperties)");
-    expect(decodeURIComponent(sheets[1].url.pathname)).toBe("/v4/spreadsheets/wb-narrow/values:batchGet");
-    // In tab order; the chart sheet, which has no cells, is not asked for.
-    expect(sheets[1].url.searchParams.getAll("ranges")).toEqual(["'Summary'", "'Q1 data'", "'Hidden calc'"]);
-    expect(sent.some((s) => s.url.pathname.includes("/values/"))).toBe(false);
-  });
-
   it("a tab named like a cell and a tab with a quote in its name are quoted, the quote doubled", async () => {
     const model: ModelSheet = {
       spreadsheetId: "wb-q",
@@ -235,11 +224,14 @@ describe("drive_read_file on a workbook, called the old way", () => {
         { title: "Bob's", sheetId: 2, rows: 1000, columns: 26, cells: [["two"]] },
       ],
     };
-    const { res, sent } = await read(model);
-    const batch = sent.find((s) => s.url.pathname.endsWith("values:batchGet"))!;
-    expect(batch.url.searchParams.getAll("ranges")).toEqual(["'Tab1'", "'Bob''s'"]);
-    expect(body(res).content).toEqual([["one"]]);
-    expect(body(res).coverage.tab_list.map((t: any) => t.used)).toEqual(["'Tab1'!A1:A1", "'Bob''s'!A1:A1"]);
+    const first = await read(model);
+    const values = (r: typeof first) => r.sent.filter((s) => s.url.pathname.includes("/values/")).map((s) => decodeURIComponent(s.url.pathname));
+    expect(values(first)).toEqual(["/v4/spreadsheets/wb-q/values/'Tab1'"]);
+    expect(body(first.res).content).toEqual([["one"]]);
+    expect(body(first.res).coverage.tab_list.map((t: any) => t.used)).toEqual(["'Tab1'!A1:A1", undefined]);
+    const second = await read(model, { tab: "Bob's" });
+    expect(values(second)).toEqual(["/v4/spreadsheets/wb-q/values/'Bob''s'"]);
+    expect(body(second.res).content).toEqual([["two"]]);
   });
 
   it("a tab 30 columns wide and 1,100 rows long comes back whole: origin/main's cells are its top-left block, and every other cell follows", async () => {
@@ -260,7 +252,7 @@ describe("drive_read_file on a workbook, called the old way", () => {
       tabs: { total: 2, returned: 1, not_returned: ["Tab1"] },
       tab_list: [
         { title: "Wide", hidden: false, rows: 1200, columns: 30, used: "Wide!A1:AD1100" },
-        { title: "Tab1", hidden: false, rows: 1000, columns: 26, used: "'Tab1'!A1:A1" },
+        { title: "Tab1", hidden: false, rows: 1000, columns: 26 },
       ],
       // The range read: the whole tab, as Google echoes it.
       grid: { columns: 30, rows: 1200, returned: "Wide!A1:AD1200" },
@@ -494,8 +486,9 @@ describe("when the fuller read cannot be made", () => {
   const refuse = (match: (req: Sent) => boolean) => (req: Sent) =>
     match(req) ? new Response(JSON.stringify({ error: { code: 400, message: "boom", status: "INVALID_ARGUMENT" } }), { status: 400 }) : undefined;
 
-  it("a failed values.batchGet on a call made the old way answers origin/main's answer exactly", async () => {
-    serveWorkbook(NARROW, GOOGLE_SHEET, refuse((r) => r.url.pathname.endsWith("values:batchGet")));
+  it("a failed read of the tab's values on a call made the old way answers origin/main's answer exactly", async () => {
+    // Only the whole-tab read fails; origin/main's A1:Z1000 read still works.
+    serveWorkbook(NARROW, GOOGLE_SHEET, refuse((r) => decodeURIComponent(r.url.pathname).endsWith("/values/'Summary'")));
     const res = await call("drive_read_file", { file_id: "wb-narrow" });
     expect(res.content[0].text).toBe(MAIN.narrow_drive);
   });
@@ -509,46 +502,20 @@ describe("when the fuller read cannot be made", () => {
   });
 
   it("a call with tab is the caller's new read: a failure is the answer", async () => {
-    serveWorkbook(NARROW, GOOGLE_SHEET, refuse((r) => r.url.pathname.endsWith("values:batchGet")));
+    serveWorkbook(NARROW, GOOGLE_SHEET, refuse((r) => r.url.pathname.includes("/values/")));
     const res = await call("drive_read_file", { file_id: "wb-narrow", tab: "Summary" });
     expect(res.isError).toBe(true);
   });
 
-  it("grids past 250,000 cells in all are read in several batchGets, and a failure of one that does not hold the tab read leaves only those tabs without used", async () => {
-    const big = (title: string, id: number) => ({ title, sheetId: id, rows: 10000, columns: 20, cells: [[title]] });
-    const model: ModelSheet = { spreadsheetId: "wb-split", title: "s", tabs: [big("One", 1), big("Two", 2), big("Three", 3)] };
-    const sent = serveWorkbook(model, GOOGLE_SHEET, refuse((r) => r.url.searchParams.getAll("ranges").includes("'Three'")));
-    const now = body(await call("drive_read_file", { file_id: "wb-split" }));
-    const batches = sent.filter((s) => s.url.pathname.endsWith("values:batchGet")).map((s) => s.url.searchParams.getAll("ranges"));
-    expect(batches).toEqual([["'One'"], ["'Two'"], ["'Three'"]]);
-    expect(now.content).toEqual([["One"]]);
-    expect(now.coverage.tab_list.map((t: any) => t.used)).toEqual(["One!A1:A1", "Two!A1:A1", undefined]);
-  });
-});
-
-describe("many tabs", () => {
-  it("names past 6,000 characters of query are split over several batchGets, every tab asked for once, in order", async () => {
-    const title = (i: number) => `Region ${String(i).padStart(3, "0")} ${"long name ".repeat(5)}`;
-    const model: ModelSheet = {
-      spreadsheetId: "wb-many",
-      title: "many",
-      tabs: Array.from({ length: 200 }, (_, i) => ({ title: title(i), sheetId: i, rows: 10, columns: 2, cells: [[`v${i}`]] })),
-    };
-    const { res, sent } = await read(model);
-    const batches = sent.filter((s) => s.url.pathname.endsWith("values:batchGet"));
-    expect(batches.length).toBeGreaterThan(1);
-    for (const b of batches) expect(b.url.search.length).toBeLessThanOrEqual(6_100);
-    expect(batches.flatMap((b) => b.url.searchParams.getAll("ranges"))).toEqual(model.tabs.map((t) => `'${t.title}'`));
-    expect(body(res).coverage.tab_list.every((t: any) => typeof t.used === "string")).toBe(true);
-  });
 });
 
 /* ---------- sheets_get_metadata ---------- */
 
-describe("sheets_get_metadata gains each tab's used range", () => {
+describe("sheets_get_metadata with include_used gains each tab's used range", () => {
+  const meta = (id: string, extra: Record<string, unknown> = {}) => call("sheets_get_metadata", { spreadsheet_id: id, include_used: true, ...extra });
   it("origin/main's answer plus only used, byte for byte, read with one values.batchGet", async () => {
     const sent = serveWorkbook(NARROW);
-    const res = await call("sheets_get_metadata", { spreadsheet_id: "wb-narrow" });
+    const res = await meta("wb-narrow");
     const now = body(res);
     const before = JSON.parse(MAIN.narrow_meta);
     // Pretty, as origin/main wrote it.
@@ -564,7 +531,7 @@ describe("sheets_get_metadata gains each tab's used range", () => {
 
   it("a tab with no data says used null", async () => {
     serveWorkbook({ spreadsheetId: "e", title: "e", tabs: [{ title: "Empty", sheetId: 0, rows: 1000, columns: 26, cells: [] }] });
-    const now = body(await call("sheets_get_metadata", { spreadsheet_id: "e" }));
+    const now = body(await meta("e"));
     expect(now.tabs[0].used).toBeNull();
   });
 
@@ -572,14 +539,14 @@ describe("sheets_get_metadata gains each tab's used range", () => {
     serveWorkbook(NARROW, GOOGLE_SHEET, (r) =>
       r.url.pathname.endsWith("values:batchGet") ? new Response(JSON.stringify({ error: { code: 400, message: "boom", status: "INVALID_ARGUMENT" } }), { status: 400 }) : undefined
     );
-    const now = body(await call("sheets_get_metadata", { spreadsheet_id: "wb-narrow" }));
+    const now = body(await meta("wb-narrow"));
     expect(JSON.stringify(withoutKeys(now, ["used_unavailable"]), null, 2)).toBe(MAIN.narrow_meta);
     expect(now.used_unavailable).toMatch(/^The used range of 3 of 3 tabs could not be read, so those tabs have no used: /);
   });
 
   it("the wide workbook: origin/main's answer plus used", async () => {
     serveWorkbook(WIDE);
-    const now = body(await call("sheets_get_metadata", { spreadsheet_id: "wb-wide" }));
+    const now = body(await meta("wb-wide"));
     expect(JSON.stringify(withoutKeys(now, ADDED_META_KEYS), null, 2)).toBe(MAIN.wide_meta);
     expect(now.tabs.map((t: any) => t.used)).toEqual(["Wide!A1:AD1100", "'Tab1'!A1:A1"]);
   });
@@ -588,16 +555,14 @@ describe("sheets_get_metadata gains each tab's used range", () => {
     // Many small tabs: origin/main's pretty answer near 900,000 characters.
     const tab = (i: number) => ({ title: `T${String(i).padStart(5, "0")}`, sheetId: i, rows: 10, columns: 2, cells: [["v"]] });
     const model = (count: number): ModelSheet => ({ spreadsheetId: "m", title: "m", tabs: Array.from({ length: count }, (_, i) => tab(i)) });
-    /** origin/main's answer: today's with the values read refused and its
-     * sentence removed, which the test above holds equal to origin/main's. */
+    /** origin/main's answer: today's called without include_used, which the
+     * test below holds equal to origin/main's, request and answer. */
     const mainMeta = async (count: number) => {
-      serveWorkbook(model(count), GOOGLE_SHEET, (r) => (r.url.pathname.endsWith("values:batchGet") ? new Response("{}", { status: 400 }) : undefined));
+      serveWorkbook(model(count));
       const text = (await call("sheets_get_metadata", { spreadsheet_id: "m" })).content[0].text;
       vi.restoreAllMocks();
       vi.spyOn(retryClock, "sleep").mockResolvedValue();
-      // An answer past the cap is cut, and so is no longer JSON.
-      if (text.length > MAX_RESPONSE_SIZE) return text;
-      return JSON.stringify(withoutKeys(JSON.parse(text), ["used_unavailable"]), null, 2);
+      return text;
     };
     // The most tabs whose old answer fits the cap.
     let [lo, hi] = [1000, 6000];
@@ -610,9 +575,92 @@ describe("sheets_get_metadata gains each tab's used range", () => {
     expect(old.length).toBeLessThanOrEqual(MAX_RESPONSE_SIZE);
     expect(old.length).toBeGreaterThan(MAX_RESPONSE_SIZE - 400);
     serveWorkbook(model(lo));
-    const res = await call("sheets_get_metadata", { spreadsheet_id: "m" });
+    const res = await meta("m");
     expect(res.content).toHaveLength(1);
     expect(res.content[0].text).toBe(old);
+  });
+
+  it("grids past 250,000 cells in all are read in several batchGets, and a failure of one leaves only its tabs without used", async () => {
+    const refuse = (r: Sent) =>
+      r.url.searchParams.getAll("ranges").includes("'Three'") ? new Response(JSON.stringify({ error: { code: 400, message: "boom", status: "INVALID_ARGUMENT" } }), { status: 400 }) : undefined;
+    const big = (title: string, id: number) => ({ title, sheetId: id, rows: 10000, columns: 20, cells: [[title]] });
+    const model: ModelSheet = { spreadsheetId: "wb-split", title: "s", tabs: [big("One", 1), big("Two", 2), big("Three", 3)] };
+    const sent = serveWorkbook(model, GOOGLE_SHEET, refuse);
+    const now = body(await meta("wb-split"));
+    const batches = sent.filter((s) => s.url.pathname.endsWith("values:batchGet")).map((s) => s.url.searchParams.getAll("ranges"));
+    expect(batches).toEqual([["'One'"], ["'Two'"], ["'Three'"]]);
+    expect(now.tabs.map((t: any) => t.used)).toEqual(["One!A1:A1", "Two!A1:A1", undefined]);
+    expect(now.used_unavailable).toMatch(/^The used range of 1 of 3 tabs could not be read/);
+  });
+
+  it("names past 6,000 characters of query are split over several batchGets, every tab asked for once, in order", async () => {
+    const title = (i: number) => `Region ${String(i).padStart(3, "0")} ${"long name ".repeat(5)}`;
+    const model: ModelSheet = {
+      spreadsheetId: "wb-many",
+      title: "many",
+      tabs: Array.from({ length: 200 }, (_, i) => ({ title: title(i), sheetId: i, rows: 10, columns: 2, cells: [[`v${i}`]] })),
+    };
+    const sent = serveWorkbook(model);
+    const now = body(await meta("wb-many"));
+    const batches = sent.filter((s) => s.url.pathname.endsWith("values:batchGet"));
+    expect(batches.length).toBeGreaterThan(1);
+    for (const b of batches) expect(b.url.search.length).toBeLessThanOrEqual(6_100);
+    expect(batches.flatMap((b) => b.url.searchParams.getAll("ranges"))).toEqual(model.tabs.map((t) => `'${t.title}'`));
+    expect(now.tabs.every((t: any) => typeof t.used === "string")).toBe(true);
+  });
+});
+
+/* ---------- only what is asked for is read (HQ, PR 301) ---------- */
+
+/** The Sheets requests a call made, as method, path, and query. */
+const sheetsRequests = (sent: Sent[]) =>
+  sent
+    .filter((s) => s.url.hostname === "sheets.googleapis.com")
+    .map((s) => `${s.method} ${decodeURIComponent(s.url.pathname)}${s.url.search ? ` ${decodeURIComponent(s.url.search)}` : ""}`);
+
+describe("a read reads only what it returns", () => {
+  it("sheets_get_metadata called the old way makes exactly origin/main's one request and answers origin/main's answer, byte for byte", async () => {
+    const sent = serveWorkbook(NARROW);
+    const res = await call("sheets_get_metadata", { spreadsheet_id: "wb-narrow" });
+    expect(res.content).toHaveLength(1);
+    expect(res.content[0].text).toBe(MAIN.narrow_meta);
+    expect(sheetsRequests(sent)).toEqual([
+      "GET /v4/spreadsheets/wb-narrow ?fields=spreadsheetId,spreadsheetUrl,properties(title,locale,timeZone),sheets.properties(sheetId,title,index,sheetType,hidden,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount))",
+    ]);
+    vi.restoreAllMocks();
+    serveWorkbook(WIDE);
+    expect((await call("sheets_get_metadata", { spreadsheet_id: "wb-wide" })).content[0].text).toBe(MAIN.wide_meta);
+  });
+
+  it("sheets_get_metadata with include_used reads the grid tabs' values in one values.batchGet and adds used", async () => {
+    const sent = serveWorkbook(NARROW);
+    const now = body(await call("sheets_get_metadata", { spreadsheet_id: "wb-narrow", include_used: true }));
+    expect(JSON.stringify(withoutKeys(now, ADDED_META_KEYS), null, 2)).toBe(MAIN.narrow_meta);
+    expect(now.tabs.map((t: any) => t.used)).toEqual(["Summary!A1:D6", "'Q1 data'!A1:B2", "'Hidden calc'!A1:B1", undefined]);
+    const batches = sent.filter((s) => s.url.pathname.endsWith("values:batchGet"));
+    expect(batches.map((b) => b.url.searchParams.getAll("ranges"))).toEqual([["'Summary'", "'Q1 data'", "'Hidden calc'"]]);
+  });
+
+  it.each([
+    ["a default read", {}, "Summary"],
+    ["a read of a named tab", { tab: "Hidden calc" }, "Hidden calc"],
+    ["a read from a row", { tab: "Q1 data", start_row: 2 }, "Q1 data"],
+  ])("drive_read_file, %s: the tab properties and the one tab's values, and no values request for any other tab", async (_label, args, title) => {
+    const { sent } = await read(NARROW, args);
+    expect(sheetsRequests(sent)).toEqual([
+      "GET /v4/spreadsheets/wb-narrow ?fields=sheets.properties(title,hidden,gridProperties)",
+      `GET /v4/spreadsheets/wb-narrow/values/'${title}'`,
+    ]);
+  });
+
+  it("drive_read_file's tab_list gives every tab its hidden flag and grid, and used only for the tab read", async () => {
+    const now = body((await read(NARROW, { tab: "Q1 data" })).res);
+    expect(now.coverage.tab_list).toEqual([
+      { title: "Summary", hidden: false, rows: 1000, columns: 26 },
+      { title: "Q1 data", hidden: false, rows: 1000, columns: 26, used: "'Q1 data'!A1:B2" },
+      { title: "Hidden calc", hidden: true, rows: 100, columns: 5 },
+      { title: "Chart1", hidden: false },
+    ]);
   });
 });
 

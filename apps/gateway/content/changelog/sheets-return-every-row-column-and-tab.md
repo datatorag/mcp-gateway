@@ -13,10 +13,14 @@ December 14 made it say what that left out. Now it returns the rest.
 values, and the cells it returned before are still there, in the same places. Columns past Z and
 rows past 1000 follow, up to 100,000 more characters in one answer.
 
-**Every tab is named, with where its data ends.** `coverage.tab_list` lists each tab with whether
-it is hidden, its grid size, and `used`, the range from A1 to the last row and column holding
-data, such as `Wide!A1:AD1100`. `sheets_get_metadata` gives each tab the same `used`. It reads the
-tabs' values to find it and still returns no cell.
+**Every tab is named, and the tab read says where its data ends.** `coverage.tab_list` lists each
+tab with whether it is hidden and its grid size, and gives the tab read `used`, the range from A1
+to its last row and column holding data, such as `Wide!A1:AD1100`. Only the tab returned is read,
+so a read costs no more for the other tabs a workbook holds.
+
+**`sheets_get_metadata` can say where each tab's data ends.** Called as before, it makes the same
+request and gives the same answer. With `include_used: true`, each tab also has `used`; that reads
+the tabs' values to find it, and still returns no cell.
 
 **Another tab, and a range of rows.** `tab` names a tab by its title, a hidden one included.
 `start_row` and `max_rows` read a range of rows.

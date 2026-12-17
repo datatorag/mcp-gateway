@@ -23,13 +23,18 @@ export const sheetsMetadataTools: ToolDef[] = [
   {
     name: "sheets_get_metadata",
     description:
-      "Describes the structure of a Google Sheets spreadsheet. Takes the spreadsheet ID. Returns the spreadsheet's title, locale, time zone and link, and one entry per tab in tab order: its title, its numeric sheetId, its position, its type, whether it is hidden, its grid size in rows and columns, how many rows and columns are frozen, and used, the range from A1 to the tab's last row and column holding data (null for a grid tab with no data, absent for a chart sheet). The title is what range arguments name a tab by; the sheetId is what sheets_batch_update requests address a tab by. used comes from reading the grid tabs' values in one values.batchGet (more for very large grids); a tab whose values could not be read has no used, and used_unavailable says why. An answer that would pass the size limit with used comes without it. Cell values, formulas and formatting are not part of the response at any spreadsheet size.",
+      "Describes the structure of a Google Sheets spreadsheet without reading any cell. Takes the spreadsheet ID. Returns the spreadsheet's title, locale, time zone and link, and one entry per tab in tab order: its title, its numeric sheetId, its position, its type, whether it is hidden, its grid size in rows and columns, and how many rows and columns are frozen. The title is what range arguments name a tab by; the sheetId is what sheets_batch_update requests address a tab by. With include_used true, each grid tab also has used, the range from A1 to its last row and column holding data (null for a tab with no data); that reads every grid tab's values in one values.batchGet (more for very large grids), a tab whose values could not be read has no used and used_unavailable says why, and an answer that would pass the size limit with used comes without it. Cell values, formulas and formatting are not part of the response at any spreadsheet size.",
     inputSchema: {
       type: "object",
       properties: {
         spreadsheet_id: {
           type: "string",
           description: "The spreadsheet ID (from the URL)",
+        },
+        include_used: {
+          type: "boolean",
+          description:
+            "When true, each grid tab also has used, the range from A1 to its last row and column holding data, found by reading the tabs' values (no value is returned). Defaults to false: structure only, with no cell read.",
         },
       },
       required: ["spreadsheet_id"],
@@ -119,10 +124,13 @@ export async function handleSheetsMetadata(client: GwsClient, toolName: string, 
         tabCount: tabs.length,
         tabs,
       };
-      // GWS step 2: each tab's used range, from one values.batchGet over the
-      // grid tabs (the workbook reader's). The values are read and dropped:
-      // no cell is in the answer. A failed read leaves those tabs without
-      // used and says why; it never fails the structure.
+      // Without include_used: structure only, origin/main's one request and
+      // its answer exactly. No cell is read.
+      if (args.include_used !== true) return jsonResponse(answer);
+      // GWS step 2, opt-in: each tab's used range, from one values.batchGet
+      // over the grid tabs (the workbook reader's). The values are read and
+      // dropped: no cell is in the answer. A failed read leaves those tabs
+      // without used and says why; it never fails the structure.
       const { used, failure } = await usedRanges(
         client,
         args.spreadsheet_id,

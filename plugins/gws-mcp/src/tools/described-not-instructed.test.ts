@@ -163,17 +163,16 @@ describe("the reads say what they leave out (GWS step 1, item 5)", () => {
 
   it("drive_read_file says what a workbook read returns, how it continues, and takes tab, start_row, and max_rows (GWS step 2)", () => {
     const text = described("drive_read_file");
-    for (const word of ["every row and column that holds data", "A1:Z1000 that it returned before", "100,000 characters", "coverage.rows.narrow", "tab and start_row", "max_rows", "coverage.tab_list", "used, the range from A1", "full_form_too_large"]) {
+    for (const word of ["every row and column that holds data", "A1:Z1000 that it returned before", "100,000 characters", "coverage.rows.narrow", "tab and start_row", "max_rows", "coverage.tab_list", "used, the range from A1", "only for the tab read", "full_form_too_large"]) {
       expect(text).toContain(word);
     }
   });
 
-  it("sheets_get_metadata names used, how it is read, and what a failed read says (GWS step 2)", () => {
+  it("sheets_get_metadata reads no cell unless include_used asks for used, and says how used is read and what a failed read says (GWS step 2)", () => {
     const text = described("sheets_get_metadata");
-    for (const word of ["used, the range from A1", "values.batchGet", "used_unavailable", "not part of the response at any spreadsheet size"]) {
+    for (const word of ["without reading any cell", "include_used", "used, the range from A1", "values.batchGet", "used_unavailable", "not part of the response at any spreadsheet size"]) {
       expect(text).toContain(word);
     }
-    expect(text).not.toContain("without reading any cell");
   });
 
   it("drive_search names the cap, the fields, and the account", () => {

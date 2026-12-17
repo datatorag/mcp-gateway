@@ -82,7 +82,7 @@ the conversation to be read.
 
 Every read says what it left out in a `coverage` field beside the content:
 
-- for a Sheet or Excel file, the tabs not read (hidden ones marked), every tab with its grid size and where its data ends, the tab's grid size against the range read, which rows the answer holds when it is not the whole tab, and `next` when the read stopped before the end;
+- for a Sheet or Excel file, the tabs not read (hidden ones marked), every tab with its grid size, where the read tab's data ends, the tab's grid size against the range read, which rows the answer holds when it is not the whole tab, and `next` when the read stopped before the end;
 - for a Doc or Word file, the tabs not read, and how many tables of contents (and, for a partial read, tables, links, headers, footers, and footnotes) were left out, with `next` when the read stopped before the end;
 - for a deck, how many pictures, charts, and videos were skipped, which slides were read when they are not the whole deck, and `next` when the read stopped before the end;
 - for every file, whether the answer was cut at the size limit, and `complete`, which is true only when nothing was left out.
@@ -92,9 +92,10 @@ Every read says what it left out in a `coverage` field beside the content:
 ### Reading a Sheet or Excel file
 
 `content` is the tab's rows of cell values, every row as wide as the widest, and every row and
-column that holds data. `coverage.tab_list` names every tab with whether it is hidden, its grid's
-rows and columns, and `used`, the range from A1 to its last row and column holding data, such as
-`Wide!A1:AD1100`. `tab` reads another tab by its title.
+column that holds data. Only that tab's cells are read. `coverage.tab_list` names every tab with
+whether it is hidden and its grid's rows and columns, and gives the tab read `used`, the range
+from A1 to its last row and column holding data, such as `Wide!A1:AD1100`. `tab` reads another
+tab by its title.
 
 A read without `tab`, `start_row`, or `max_rows` returns the cells in A1:Z1000 it returned before,
 then the rest of the tab up to 100,000 characters more. When the rest does not fit, rows that came

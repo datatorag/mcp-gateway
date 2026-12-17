@@ -7,25 +7,30 @@ import { readSheetValues } from "../tools/sheets.js";
 
 /* The workbook reader (GWS step 2): one reader for a Google Sheet, and for an
  * Excel file through its converted copy, called by drive_read_file. It
- * returns the rows and their coverage from the same pass. The used range it
- * finds is also what sheets_get_metadata reports (`usedRanges`).
+ * returns the rows and their coverage from the same pass.
  *
- * TWO GOOGLE CALLS, whatever the number of tabs: the tab properties
- * (spreadsheets.get with the mask origin/main already sent), then one
- * values.batchGet with every grid tab's name quoted ('Tab1', a quote inside a
- * name doubled), because an unquoted Tab1 is read as a cell. A chart sheet has
- * no cells and is not asked for. Tabs whose grids pass GRID_CELLS_PER_CALL in
- * all are split over several batchGets, so one answer stays under the
- * transport's 10 MB limit, and so are names past RANGE_QUERY_PER_CALL
- * characters of query, so no URL is too long. The values come back trimmed to where the data
- * ends, so each tab's used range (A1 to its last row and column holding
- * data) is known with no extra call.
+ * ONLY THE TAB RETURNED IS READ (HQ, PR 301): the tab properties
+ * (spreadsheets.get with the mask origin/main already sent), then values.get
+ * of that one tab, its name quoted ('Tab1', a quote inside a name doubled),
+ * because an unquoted Tab1 is read as a cell. No other tab's cells are asked
+ * for, so a read costs what the tab costs, whatever else the workbook holds.
+ * The values come back trimmed to where the data ends, so the tab's used
+ * range (A1 to its last row and column holding data) is known with no extra
+ * call.
+ *
+ * sheets_get_metadata reads used ranges for every grid tab only when asked
+ * (include_used), through `usedRanges`: one values.batchGet with every grid
+ * tab quoted, split when the grids pass GRID_CELLS_PER_CALL in all (to stay
+ * under the transport's 10 MB limit) or the names pass RANGE_QUERY_PER_CALL
+ * characters of query (so no URL is too long). A chart sheet has no cells and
+ * is not asked for.
  *
  * WHAT A READ RETURNS. `content` is rows of cell values, as it always was,
  * now with every row and column that holds data, squared up to the tab's used
  * width. Coverage keeps origin/main's keys and their meaning (`tabs`, `grid`,
  * whose `returned` is the range read, as Google echoes it) and adds
- * `tab_list` (every tab: title, hidden, grid rows and columns, used), `rows`
+ * `tab_list` (every tab: title, hidden, grid rows and columns, and used only
+ * for the tab read), `rows`
  * (the rows this answer holds, when it holds less than the tab or comes from
  * a range), and `next`.
  *
@@ -48,7 +53,7 @@ import { readSheetValues } from "../tools/sheets.js";
  * of the call it answers.
  *
  * WHEN THE FULLER READ FAILS on a call made the old way (the tab properties
- * or the values.batchGet holding the tab read), the answer is origin/main's:
+ * or the tab's values), the answer is origin/main's:
  * values.get of A1:Z1000 with its coverage. A call with the new arguments
  * gets the failure. */
 
@@ -303,14 +308,19 @@ export async function readWorkbook(client: GwsClient, spreadsheetId: unknown, ar
 
   const at = tab !== undefined ? findTab(args.tool, tabs, tab) : tabs.findIndex((t) => !t.hidden && hasGrid(t));
   if (at === -1) return oldRead(client, spreadsheetId, { sheets: tabs });
-  const reads = await readTabValues(client, spreadsheetId, tabs);
-  const target = reads[at];
-  if (!target || "failed" in target) {
+  const title = tabs[at].title ?? "";
+  // Only the tab returned is read: the other tabs' cells are never asked for.
+  let target: TabValues;
+  try {
+    const range = quoteTabForRange(title);
+    const result = await client.api("sheets", "spreadsheets.values", "get", { params: { spreadsheetId, range } });
+    const data = (result.data ?? {}) as { range?: unknown; values?: string[][] };
+    target = { echo: typeof data.range === "string" ? data.range : range, values: data.values ?? [] };
+  } catch (err) {
     if (oldWay) return oldRead(client, spreadsheetId, { sheets: tabs });
-    throw target?.failed ?? new Error("the tab's values were not read");
+    throw err;
   }
 
-  const title = tabs[at].title ?? "";
   const values = target.values.map((r) => r.map((v) => v ?? ""));
   const total = values.length;
   const width = widthOf(values);
@@ -320,15 +330,13 @@ export async function readWorkbook(client: GwsClient, spreadsheetId: unknown, ar
   const grid = tabs[at].gridProperties ?? {};
   const coverage: CoverageParts = {
     tabs: tabsCoverage(tabs, at),
-    tab_list: tabs.map((t, i): TabListEntry => {
-      const r = reads[i];
-      return {
-        title: t.title ?? "",
-        hidden: t.hidden === true,
-        ...(t.gridProperties ? { rows: t.gridProperties.rowCount ?? 0, columns: t.gridProperties.columnCount ?? 0 } : {}),
-        ...(r && "values" in r ? { used: usedOf(r) } : {}),
-      };
-    }),
+    tab_list: tabs.map((t, i): TabListEntry => ({
+      title: t.title ?? "",
+      hidden: t.hidden === true,
+      ...(t.gridProperties ? { rows: t.gridProperties.rowCount ?? 0, columns: t.gridProperties.columnCount ?? 0 } : {}),
+      // used only where it was read: the tab this answer returns.
+      ...(i === at ? { used: usedOf(target) } : {}),
+    })),
     grid: { columns: grid.columnCount ?? 0, rows: grid.rowCount ?? 0, returned: target.echo },
   };
   const envelope = JSON.stringify(shape([])).length - 2;
