@@ -130,16 +130,27 @@ The reader is `plugins/gws-mcp/src/readers/workbook.ts`, called by `drive_read_f
 Sheet or an Excel file. `sheets_get_metadata` reports its used ranges when asked.
 `sheets_read` is unchanged.
 
-- **Only the tab returned is read.** The tab properties (the mask the read already sent), then
-  `values.get` of that one tab, its name quoted (`'Tab1'`, a quote inside a name doubled), because
-  an unquoted `Tab1` is read as a cell. No other tab's cells are asked for: reading every tab would
+- **Only the tab returned is read.** No other tab's cells are asked for: reading every tab would
   turn a cheap call into one that reads hundreds of thousands of cells, slower for every caller
   and, on a large workbook, at risk of the timeout or the 10 MB limit where the old call
-  succeeded. The values come back trimmed to where the data ends, so the tab's used range is known
-  with no extra call.
+  succeeded. Tab names in a range are quoted (`'Tab1'`, a quote inside a name doubled), because an
+  unquoted `Tab1` is read as a cell. Values come back trimmed to where the data ends, so a used
+  range is known with no extra call.
+- **A call made the old way keeps the old call's requests and speed.** It sends the old call's two
+  requests first, in parallel as before: `values.get` of A1:Z1000 and the tab properties, so the
+  old answer is in hand at the old speed. A grid inside A1:Z1000 needs nothing more. Otherwise the
+  rest of the tab is a bounded extra: one `values.get` of A1 to the grid's last column and as many
+  rows as 26,000 cells plus the budget at three characters a cell allows, never the whole tab,
+  with its own 8 second timeout and no retry on a rate refusal. When it is slow or fails, it is
+  dropped: the answer is the old one, with `rest_unread` saying why and `next` (`{tab,
+  start_row: 1}`) for the rest. An A1:Z1000 block past the cap answers exactly as before (the
+  JSON cut at the cap, coverage in a second part), with `next` added to that coverage so the
+  columns past Z can still be reached.
 - **What a read returns.** `content` stays rows of cell values, now with every row and column of
   the tab that holds data, each row as wide as the widest. Coverage keeps `tabs` and `grid` with
-  their meaning (`grid.returned` is the range read, as Google echoes it, now the whole tab) and
+  their meaning (`grid.returned` is the range content holds, as Google's echo spells the tab: the
+  rectangle when every row came in full, else the old A1:Z1000 echo, still wholly present, with
+  the rows given past Z named in `also_returned`) and
   adds `tab_list` (every tab: title, hidden, grid rows and columns, and `used` only where it
   was read, the tab returned), `rows` (the rows the
   answer holds, with their A1 address, when it is not the whole tab), and `next`. The tab list is
@@ -154,14 +165,24 @@ Sheet or an Excel file. `sheets_get_metadata` reports its used ranges when asked
   narrow rows again in full; ranged pages never repeat a row.
 - **A range.** `tab` names a tab by its title (a hidden one included), `start_row` and `max_rows`
   read whole rows. Such a call is new and opt-in, so its whole content is held to the budget;
-  `next` carries `max_rows` on. `tab: "all"` is a Doc's and is refused for a workbook unless a tab
+  `next` carries `max_rows` on. It reads a bounded range too, never the whole tab: the grid's
+  columns, rows from `start_row`, as many as the budget could carry at three characters a cell
+  (or `max_rows`, whichever is fewer), then rows to see whether more follow (as many again, at
+  least 100, never more than the budget's rows, so a blank row inside the data does not end the
+  pages), with the same 8 second timeout. A read that fails or times out is the answer, in the
+  transport's own words: an opt-in call has no old answer to fall back to, and the error keeps its
+  kind, so a timeout stays a failure that is not counted against the caller. When no data was seen
+  past the page but the read stopped before the grid's end, `rows` has no `total` and the answer
+  is not complete. `tab: "all"` is a Doc's and is refused for a workbook unless a tab
   has that title.
-- **Stops.** `truncated` is true only when the old block itself passes the cap. A row whose full
+- **Stops.** `truncated` is true only when the old block itself passes the cap. A `start_row`
+  past the tab's grid is refused; one inside the grid but past the data answers no rows and no
+  `next`, so a `next` given before the end of the data was known still works. A row whose full
   form passes the cap on its own is named in `full_form_too_large: {start_row}`, and `next` moves
   past it.
-- **When the fuller read fails** on a call made the old way (the tab properties, or the tab's
-  values), the answer is the read as it was before: `values.get` of A1:Z1000 with its coverage. A
-  call with the new arguments gets the failure.
+- **When the old call's own requests fail**, the answer is what the old call gave: a failed
+  values read fails the call, and a failed tab properties call answers the values with the tab
+  list not counted. A call with the new arguments gets any failure.
 - **`sheets_get_metadata`.** Called the old way, it makes exactly the one request it made before
   and gives the same answer: no cell is read. `include_used: true` opts in: one `values.batchGet`
   with every grid tab quoted (a chart sheet is not asked for), split when the grids pass 250,000

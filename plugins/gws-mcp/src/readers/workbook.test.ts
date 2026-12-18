@@ -7,7 +7,8 @@ import { createMcpServer } from "../create-server.js";
 import { GwsClient } from "../gws-client.js";
 import { retryClock } from "../google-api/rate-limit-retry.js";
 import { ANSWER_BUDGET, MAX_RESPONSE_SIZE } from "../tools/response.js";
-import { NARROW, WIDE } from "./workbook.fixtures.test-helper.js";
+import { NARROW, OVER, WIDE } from "./workbook.fixtures.test-helper.js";
+import * as reader from "./workbook.js";
 import {
   columnLetters,
   filledTab,
@@ -70,6 +71,7 @@ const MAIN = JSON.parse(readFileSync(new URL("./workbook.main-answers.fixture.js
   narrow_read_ranges: string;
   wide_meta: string;
   wide_drive: { length: number; sha256: string };
+  over_drive: { parts: number; first: { length: number; sha256: string }; second: string };
 };
 
 /** origin/main's drive_read_file on a workbook, as an oracle: values.get of
@@ -121,6 +123,8 @@ const ADDED_DRIVE_KEYS = [
   "coverage.next",
   "coverage.next.tab",
   "coverage.next.start_row",
+  "coverage.also_returned",
+  "coverage.rest_unread",
 ] as const;
 /** The key sheets_get_metadata adds to each tab, and its sentence when the
  * values read fails. */
@@ -226,11 +230,12 @@ describe("drive_read_file on a workbook, called the old way", () => {
     };
     const first = await read(model);
     const values = (r: typeof first) => r.sent.filter((s) => s.url.pathname.includes("/values/")).map((s) => decodeURIComponent(s.url.pathname));
-    expect(values(first)).toEqual(["/v4/spreadsheets/wb-q/values/'Tab1'"]);
+    // A default read of a grid inside A1:Z1000 is origin/main's read alone.
+    expect(values(first)).toEqual(["/v4/spreadsheets/wb-q/values/A1:Z1000"]);
     expect(body(first.res).content).toEqual([["one"]]);
     expect(body(first.res).coverage.tab_list.map((t: any) => t.used)).toEqual(["'Tab1'!A1:A1", undefined]);
     const second = await read(model, { tab: "Bob's" });
-    expect(values(second)).toEqual(["/v4/spreadsheets/wb-q/values/'Bob''s'"]);
+    expect(values(second)).toEqual(["/v4/spreadsheets/wb-q/values/'Bob''s'!A1:Z1000"]);
     expect(body(second.res).content).toEqual([["two"]]);
   });
 
@@ -431,7 +436,9 @@ describe("drive_read_file reads another tab and a range of rows", () => {
       ["Pens", "3", "4", "7"],
       ["Paper", "10", "", "10"],
     ]);
-    expect(now.coverage.rows).toEqual({ total: 6, start_row: 2, end_row: 3, range: "Summary!A2:D3" });
+    // The read stopped short of the grid's end, so the rows holding data
+    // are not counted.
+    expect(now.coverage.rows).toEqual({ start_row: 2, end_row: 3, range: "Summary!A2:D3" });
     expect(now.coverage.next).toEqual({ tab: "Summary", start_row: 4, max_rows: 2 });
     expect(now.coverage.complete).toBe(false);
     const last = body((await read(NARROW, now.coverage.next)).res);
@@ -463,7 +470,7 @@ describe("drive_read_file reads another tab and a range of rows", () => {
     [{ tab: "all" }, /drive_read_file: tab "all" reads every tab of a Google Doc; a workbook is read one tab at a time/],
     [{ start_row: 0 }, /drive_read_file: start_row is a row number, 1 or more\./],
     [{ max_rows: 1.5 }, /drive_read_file: max_rows is a number of rows, 1 or more\./],
-    [{ start_row: 99 }, /drive_read_file: start_row is 99, and the data in the tab "Summary" ends at row 6\./],
+    [{ start_row: 1001 }, /drive_read_file: start_row is 1001, and the tab "Summary" has 1000 rows\./],
   ])("%j is refused, naming what to send", async (args, words) => {
     const { res } = await read(NARROW, args);
     expect(res.isError).toBe(true);
@@ -486,11 +493,17 @@ describe("when the fuller read cannot be made", () => {
   const refuse = (match: (req: Sent) => boolean) => (req: Sent) =>
     match(req) ? new Response(JSON.stringify({ error: { code: 400, message: "boom", status: "INVALID_ARGUMENT" } }), { status: 400 }) : undefined;
 
-  it("a failed read of the tab's values on a call made the old way answers origin/main's answer exactly", async () => {
-    // Only the whole-tab read fails; origin/main's A1:Z1000 read still works.
-    serveWorkbook(NARROW, GOOGLE_SHEET, refuse((r) => decodeURIComponent(r.url.pathname).endsWith("/values/'Summary'")));
+  it("a failure of origin/main's own values read fails the call, as it did on origin/main", async () => {
+    serveWorkbook(NARROW, GOOGLE_SHEET, refuse((r) => decodeURIComponent(r.url.pathname).endsWith("/values/A1:Z1000")));
     const res = await call("drive_read_file", { file_id: "wb-narrow" });
-    expect(res.content[0].text).toBe(MAIN.narrow_drive);
+    expect(res.isError).toBe(true);
+  });
+
+  it("a start_row inside the grid but past the data answers no rows and no next", async () => {
+    const now = body((await read(NARROW, { tab: "Summary", start_row: 7 })).res);
+    expect(now.content).toEqual([]);
+    expect(now.coverage.next).toBeUndefined();
+    expect(now.coverage.rows).toEqual({ total: 6, start_row: 7, end_row: 6 });
   });
 
   it("a failed tab-properties call on a call made the old way answers as origin/main did: the values, and the tab list not counted", async () => {
@@ -641,15 +654,22 @@ describe("a read reads only what it returns", () => {
     expect(batches.map((b) => b.url.searchParams.getAll("ranges"))).toEqual([["'Summary'", "'Q1 data'", "'Hidden calc'"]]);
   });
 
+  it("drive_read_file, a default read of a grid inside A1:Z1000: origin/main's two requests and nothing else", async () => {
+    const { sent } = await read(NARROW);
+    expect(sheetsRequests(sent)).toEqual([
+      "GET /v4/spreadsheets/wb-narrow/values/A1:Z1000",
+      "GET /v4/spreadsheets/wb-narrow ?fields=sheets.properties(title,hidden,gridProperties)",
+    ]);
+  });
+
   it.each([
-    ["a default read", {}, "Summary"],
-    ["a read of a named tab", { tab: "Hidden calc" }, "Hidden calc"],
-    ["a read from a row", { tab: "Q1 data", start_row: 2 }, "Q1 data"],
-  ])("drive_read_file, %s: the tab properties and the one tab's values, and no values request for any other tab", async (_label, args, title) => {
+    ["a read of a named tab", { tab: "Hidden calc" }, "'Hidden calc'!A1:E100"],
+    ["a read from a row", { tab: "Q1 data", start_row: 2 }, "'Q1 data'!A2:Z1000"],
+  ])("drive_read_file, %s: the tab properties and one bounded range of that tab, and no values request for any other tab", async (_label, args, range) => {
     const { sent } = await read(NARROW, args);
     expect(sheetsRequests(sent)).toEqual([
       "GET /v4/spreadsheets/wb-narrow ?fields=sheets.properties(title,hidden,gridProperties)",
-      `GET /v4/spreadsheets/wb-narrow/values/'${title}'`,
+      `GET /v4/spreadsheets/wb-narrow/values/${range}`,
     ]);
   });
 
@@ -661,6 +681,189 @@ describe("a read reads only what it returns", () => {
       { title: "Hidden calc", hidden: true, rows: 100, columns: 5 },
       { title: "Chart1", hidden: false },
     ]);
+  });
+});
+
+/* ---------- origin/main's requests and speed (HQ, PR 301, second read) ---------- */
+
+/** The tab HQ's reviewer named: 60 columns by 3,000 rows. */
+const DATA: ModelSheet = {
+  spreadsheetId: "wb-data",
+  title: "Data",
+  tabs: [filledTab("Data", 0, { rows: 3000, columns: 60 }, (r, c) => `${columnLetters(c + 1)}${r + 1}`)],
+};
+const refusal = (status: number) => new Response(JSON.stringify({ error: { code: status, message: "no", status: "X" } }), { status });
+/** The fuller read: a values request that is not origin/main's A1:Z1000. */
+const isFullerRead = (r: Sent) => r.url.pathname.includes("/values/") && !decodeURIComponent(r.url.pathname).endsWith("/values/A1:Z1000");
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+
+describe("a call made the old way keeps origin/main's requests and speed", () => {
+  it("sends origin/main's two requests first, together: the values of A1:Z1000 and the tab properties", async () => {
+    let inFlight = 0;
+    let most = 0;
+    const sent = serveWorkbook(WIDE, GOOGLE_SHEET, async (req) => {
+      if (req.url.hostname !== "sheets.googleapis.com") return undefined;
+      inFlight++;
+      most = Math.max(most, inFlight);
+      await new Promise((r) => setTimeout(r, 15));
+      inFlight--;
+      return undefined;
+    });
+    await call("drive_read_file", { file_id: "wb-wide" });
+    const requests = sheetsRequests(sent);
+    expect(requests.slice(0, 2)).toEqual([
+      "GET /v4/spreadsheets/wb-wide/values/A1:Z1000",
+      "GET /v4/spreadsheets/wb-wide ?fields=sheets.properties(title,hidden,gridProperties)",
+    ]);
+    expect(most).toBe(2);
+  });
+
+  it("reads the rest of the tab in one range bounded in rows and columns, sized to the budget, never the whole tab", async () => {
+    const { res, sent } = await read(DATA);
+    const rows = Math.floor(reader.FULLER_READ_CELLS / 60);
+    expect(sheetsRequests(sent)).toEqual([
+      "GET /v4/spreadsheets/wb-data/values/A1:Z1000",
+      "GET /v4/spreadsheets/wb-data ?fields=sheets.properties(title,hidden,gridProperties)",
+      `GET /v4/spreadsheets/wb-data/values/'Data'!A1:BH${rows}`,
+    ]);
+    const now = body(res);
+    const { narrow } = now.coverage.rows;
+    const k = narrow.start_row - 1;
+    expect(k).toBeGreaterThan(0);
+    // grid.returned keeps origin/main's meaning, what content holds: the
+    // answer is not one rectangle, so it is origin/main's A1:Z1000 echo,
+    // wholly present, and the rows given past Z are named apart.
+    expect(now.coverage.grid).toEqual({ columns: 60, rows: 3000, returned: "Data!A1:Z1000" });
+    expect(now.coverage.also_returned).toBe(`Data!A1:BH${k}`);
+    expect(now.content).toHaveLength(1000);
+    expect(now.content[k - 1]).toHaveLength(60);
+    expect(now.content[k]).toHaveLength(26);
+    expect(now.coverage.next).toEqual({ tab: "Data", start_row: k + 1 });
+    expect(now.coverage.complete).toBe(false);
+  });
+
+  it("a tab whose grid is within A1:Z1000 needs nothing past origin/main's two requests", async () => {
+    const { sent } = await read(NARROW);
+    expect(sheetsRequests(sent)).toHaveLength(2);
+  });
+
+  it("a fuller read slower than its own timeout is dropped: origin/main's answer, and coverage says why", async () => {
+    const before = reader.fullerRead.timeoutMs;
+    reader.fullerRead.timeoutMs = 50;
+    try {
+      serveWorkbook(WIDE, GOOGLE_SHEET, (req, signal) =>
+        isFullerRead(req) ? new Promise<Response>((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason))) : undefined
+      );
+      const started = Date.now();
+      const now = body(await call("drive_read_file", { file_id: "wb-wide" }));
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(sha(JSON.stringify(withoutKeys(now, ADDED_DRIVE_KEYS)))).toBe(MAIN.wide_drive.sha256);
+      expect(now.coverage.rest_unread).toMatch(/^The rest of the tab was not read: .*timed out/);
+      expect(now.coverage.next).toEqual({ tab: "Wide", start_row: 1 });
+      expect(now.coverage.tab_list[0]).toEqual({ title: "Wide", hidden: false, rows: 1200, columns: 30 });
+    } finally {
+      reader.fullerRead.timeoutMs = before;
+    }
+  });
+
+  it("a fuller read past the transport's 10 MB limit is dropped the same way", async () => {
+    serveWorkbook(WIDE, GOOGLE_SHEET, (req) => (isFullerRead(req) ? new Response("x".repeat(10 * 1024 * 1024 + 10)) : undefined));
+    const now = body(await call("drive_read_file", { file_id: "wb-wide" }));
+    expect(sha(JSON.stringify(withoutKeys(now, ADDED_DRIVE_KEYS)))).toBe(MAIN.wide_drive.sha256);
+    expect(now.coverage.rest_unread).toMatch(/^The rest of the tab was not read: .*larger than/);
+  });
+
+  it("a rate-limited fuller read is not retried", async () => {
+    const sent = serveWorkbook(WIDE, GOOGLE_SHEET, (req) => (isFullerRead(req) ? refusal(429) : undefined));
+    const now = body(await call("drive_read_file", { file_id: "wb-wide" }));
+    expect(sent.filter(isFullerRead)).toHaveLength(1);
+    expect(now.coverage.rest_unread).toMatch(/^The rest of the tab was not read: /);
+  });
+
+  it("an Excel file whose fuller read fails still has its temporary copy deleted", async () => {
+    const sent = serveWorkbook({ ...WIDE, spreadsheetId: "tmp-copy" }, XLSX, (req) => (isFullerRead(req) ? refusal(500) : undefined));
+    const now = body(await call("drive_read_file", { file_id: "wb-wide-xlsx" }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(now.coverage.rest_unread).toMatch(/^The rest of the tab was not read: /);
+    expect(sent.some((s) => s.method === "DELETE" && decodeURIComponent(s.url.pathname).endsWith("/files/tmp-copy"))).toBe(true);
+  });
+
+  it("an A1:Z1000 block past the cap answers origin/main's two parts, byte for byte, and next reaches the columns past Z", async () => {
+    const { res } = await read(OVER);
+    expect(res.content).toHaveLength(MAIN.over_drive.parts);
+    expect(res.content[0].text.length).toBe(MAIN.over_drive.first.length);
+    expect(sha(res.content[0].text)).toBe(MAIN.over_drive.first.sha256);
+    const second = JSON.parse(res.content[1].text);
+    expect(JSON.stringify(withoutKeys(second, ADDED_DRIVE_KEYS))).toBe(MAIN.over_drive.second);
+    expect(second.coverage.next).toEqual({ tab: "Over", start_row: 1 });
+    const page = body((await read(OVER, second.coverage.next)).res);
+    expect(page.content[0]).toHaveLength(30);
+    expect(page.content[0][29]).toBe("AD1".padEnd(40, "x"));
+  });
+});
+
+describe("a call with tab, start_row, or max_rows reads a bounded range too", () => {
+  it("a large-grid tab paged with start_row makes only bounded reads, and the pages joined are the rows", async () => {
+    const rows = Math.floor(Math.ceil(ANSWER_BUDGET / 3) / 60);
+    const pages: Array<Record<string, any>> = [];
+    const reads: string[] = [];
+    let args: Record<string, unknown> = { tab: "Data" };
+    for (let i = 0; i < 60; i++) {
+      const { res, sent } = await read(DATA, args);
+      reads.push(...sent.filter((s) => s.url.pathname.includes("/values/")).map((s) => decodeURIComponent(s.url.pathname).split("/values/")[1]));
+      const page = body(res);
+      pages.push(page);
+      expect(JSON.stringify(page.content).length).toBeLessThanOrEqual(ANSWER_BUDGET);
+      if (!page.coverage.next) break;
+      args = page.coverage.next;
+    }
+    expect(pages.length).toBeGreaterThan(5);
+    expect(pages.flatMap((p) => p.content)).toEqual(fullRows(DATA));
+    // One read a page, each bounded: columns A to the grid's last, rows from
+    // start_row, the budget's rows and as many again to see what follows,
+    // never past the grid.
+    expect(reads).toHaveLength(pages.length);
+    for (const [i, r] of reads.entries()) {
+      const m = /^'Data'!A(\d+):BH(\d+)$/.exec(r);
+      expect(m, r).not.toBeNull();
+      const [from, to] = [Number(m![1]), Number(m![2])];
+      expect(from).toBe(pages[i].coverage.rows.start_row);
+      expect(to).toBe(Math.min(3000, from + 2 * rows - 1));
+    }
+    expect(pages[pages.length - 1].coverage.rows.total).toBe(3000);
+  });
+
+  it("max_rows smaller than the budget bounds the read the same way", async () => {
+    const { sent, res } = await read(DATA, { tab: "Data", start_row: 11, max_rows: 5 });
+    expect(sent.filter((s) => s.url.pathname.includes("/values/")).map((s) => decodeURIComponent(s.url.pathname).split("/values/")[1])).toEqual(["'Data'!A11:BH115"]);
+    const now = body(res);
+    expect(now.content).toHaveLength(5);
+    expect(now.coverage.next).toEqual({ tab: "Data", start_row: 16, max_rows: 5 });
+    expect(now.coverage.grid.returned).toBe("Data!A11:BH15");
+  });
+
+  it("a blank row inside the data does not end the pages", async () => {
+    const now = body((await read(NARROW, { tab: "Summary", start_row: 3, max_rows: 1 })).res);
+    expect(now.content).toEqual([["Paper", "10", "", "10"]]);
+    expect(now.coverage.next).toEqual({ tab: "Summary", start_row: 4, max_rows: 1 });
+    const blank = body((await read(NARROW, now.coverage.next)).res);
+    expect(blank.content).toEqual([[]]);
+    expect(blank.coverage.next).toEqual({ tab: "Summary", start_row: 5, max_rows: 1 });
+  });
+
+  it("a bounded read that fails or times out is the answer: the failure in its own words", async () => {
+    const before = reader.fullerRead.timeoutMs;
+    reader.fullerRead.timeoutMs = 50;
+    try {
+      serveWorkbook(DATA, GOOGLE_SHEET, (req, signal) =>
+        req.url.pathname.includes("/values/") ? new Promise<Response>((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason))) : undefined
+      );
+      const res = await call("drive_read_file", { file_id: "wb-data", tab: "Data", start_row: 100 });
+      expect(res.isError).toBe(true);
+      expect(res.content[0].text).toMatch(/timed out/);
+    } finally {
+      reader.fullerRead.timeoutMs = before;
+    }
   });
 });
 

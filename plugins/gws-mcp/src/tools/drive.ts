@@ -66,9 +66,14 @@ export const driveTools: ToolDef[] = [
       "A read that stops at the size limit or at that budget ends at a paragraph or a whole table row, and coverage.next holds the tab and start_index of the call that continues it. " +
       "A read from start_index runs to the end of the tab, so a ranged answer with no coverage.next reached the end. " +
       "A Sheet or Excel file returns one tab as rows of cell values in content, the leftmost visible tab unless tab names another by its title (a hidden tab included), with every row and column that holds data, each row as wide as the widest. " +
-      "Called without tab, start_row, or max_rows, the read returns the cells in A1:Z1000 that it returned before, then the rest of the tab up to 100,000 characters more; " +
-      "rows that came with columns A to Z only are named in coverage.rows.narrow, and coverage.next holds the tab and start_row of the call that returns them in full and goes on. " +
+      "Called without tab, start_row, or max_rows, the read returns the cells in A1:Z1000 that it returned before, read as before, then the rest of the tab up to 100,000 characters more, read as one bounded range with a short timeout of its own; " +
+      "rows that came with columns A to Z only are named in coverage.rows.narrow, the rows given past Z in coverage.also_returned, and coverage.next holds the tab and start_row of the call that returns them in full and goes on. " +
+      "When the rest is slow or cannot be read, the answer is the one it gave before, with coverage.rest_unread saying why and coverage.next for the rest; " +
+      "when A1:Z1000 alone passes the size limit, the answer is cut there as before, and coverage.next returns the tab in parts. " +
+      "coverage.grid.returned is the range content holds, or A1:Z1000 when content holds that and more. " +
       "Called with tab, start_row, or max_rows, it returns whole rows from start_row (1 when absent) up to 100,000 characters or max_rows rows, and coverage.next holds the call that continues; " +
+      "it reads a bounded range of rows from start_row with a short timeout, not the whole tab, and a read that fails or times out is answered as an error that names the failure; " +
+      "when no data was seen past the answer but the read stopped before the end of the grid, coverage.rows has no total and complete is false; " +
       "a row whose full form alone passes the size limit is named in coverage.full_form_too_large, and coverage.next moves past it. " +
       "coverage.tab_list names every tab with whether it is hidden and its grid's rows and columns, and only for the tab read, used, the range from A1 to its last row and column holding data; no other tab's cells are read. " +
       "A Slides or PowerPoint file returns the slides slides_get returns, from the same reader: each slide's objectId, placeholder_map, and elements as before (elements holds no table or group), " +

@@ -408,30 +408,42 @@ gateway deploy carries it. What goes with it:
   answer equals it byte for byte, and no other key may appear.
   A workbook, and an Excel file through its converted copy, is read by
   `readWorkbook` (`src/readers/workbook.ts`), called by `drive_read_file`.
-  Only the tab returned is read (HQ ruling): the tab properties, then
-  `values.get` of that one tab, quoted (`'Tab1'`; an unquoted `Tab1` is a
-  cell); no other tab's cells are asked for, so `tab_list` gives `used` (A1
-  to its last row and column with data) only for the tab read.
+  No call reads another tab's cells (HQ ruling), so `tab_list` gives `used`
+  (A1 to its last row and column with data) only for the tab read, and only
+  when its whole grid was read. A call made the old way sends origin/main's
+  two requests first, in parallel and in its order (`values.get` of A1:Z1000
+  and the tab properties), so the old answer is always in hand at the old
+  speed. A grid inside A1:Z1000 needs nothing more. Otherwise the rest is one
+  bounded extra `values.get` (the grid's columns by as many rows as
+  `FULLER_READ_CELLS` allows, never the whole tab) with its own timeout
+  (`fullerRead.timeoutMs`, 8 s, through the transport's `timeoutMs` option)
+  and no rate retry (`noRateRetry`); slow or failed, it is dropped with
+  `rest_unread` and `next` `{tab, start_row: 1}`. An A1:Z1000 block past the
+  cap answers exactly as origin/main did (coveredResponse cuts it into two
+  parts) plus `next` in the coverage part. With the extra in hand, old rows
+  (as origin/main returned them) all stay, rows go in full in order while
+  the added characters fit `ANSWER_BUDGET`, rows of the old block that did
+  not fit stay in old form under `rows.narrow`, and `next` (`{tab,
+  start_row}`) returns them in full (old content first over no repeats, as
+  for decks). `grid.returned` keeps origin/main's meaning, the range content
+  holds: the rectangle when every row is full, else origin/main's A1:Z1000
+  echo with `also_returned` naming the rows given past Z. `tab`,
+  `start_row`, and `max_rows` read the named tab with one bounded
+  `values.get` of the quoted tab (`'Tab1'`; an unquoted `Tab1` is a cell):
+  the grid's columns, rows from `start_row`, the budget's rows
+  (`RANGED_READ_CELLS` over the columns) or `max_rows`, plus a look-ahead (as
+  many again, at least `LOOKAHEAD_ROWS`) to see what follows, the same
+  timeout, a failure thrown as is (no fallback on an opt-in call); whole rows
+  held to the budget, `next` carrying `max_rows`, ranged pages never
+  repeating, and no `rows.total` when the read stopped before the grid's end; a
+  `start_row` past the grid is refused, past the data answers no rows. A row
+  over the cap alone is `full_form_too_large: {start_row}`.
   `sheets_get_metadata` called the old way makes exactly its one old request;
   `include_used: true` opts in to `usedRanges`: one `values.batchGet` with
   every grid tab quoted, split by grid size (`GRID_CELLS_PER_CALL`) and query
   length (`RANGE_QUERY_PER_CALL`), a chart sheet not asked for; a tab gains
   `used`, a failed call adds `used_unavailable` and never fails the
-  structure, and an answer past the cap with `used` goes without it. `content` stays rows,
-  now every row and column with data, squared to the used width. Coverage
-  keeps `tabs` and `grid` (`returned` is the range read, Google's echo of
-  the whole tab) and adds `tab_list`, `rows` (with `narrow`) and `next`;
-  the tab list sits in coverage, outside the cap. A call made the old way
-  keeps origin/main's A1:Z1000 block (rebuilt from the full values exactly
-  as `values.get` trimmed it, `oldBlock`) whole in its first answer, then
-  full rows in order while the added characters fit `ANSWER_BUDGET`; rows
-  of the old block that did not fit stay in old form under `rows.narrow`,
-  and `next` (`{tab, start_row}`) returns them again in full (old content
-  first over no repeats, as for decks). `tab`, `start_row`, and `max_rows`
-  are opt-in: whole rows held to the budget, `next` carrying `max_rows`,
-  ranged pages never repeating. A row over the cap alone is
-  `full_form_too_large: {start_row}`. When the fuller read fails on a call
-  made the old way, the answer is origin/main's (`values.get` of A1:Z1000).
+  structure, and an answer past the cap with `used` goes without it.
   `sheets_read` is unchanged. Tests run against a stand-in for the Sheets
   API (`readers/workbook.sheets-api.test-helper.ts`) that answers the old
   and the new read from one model, so origin/main's answers

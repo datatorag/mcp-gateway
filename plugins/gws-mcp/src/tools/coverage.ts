@@ -65,7 +65,8 @@ export interface TabListEntry {
  * only, as before, because their other columns did not fit the answer
  * budget; next reads them again in full. */
 export interface RowsCoverage {
-  total: number;
+  /** Absent when the read did not reach the end of the tab's grid. */
+  total?: number;
   start_row: number;
   end_row: number;
   range?: string;
@@ -87,6 +88,13 @@ export interface CoverageParts {
   /** Every tab of a workbook, with its grid and used range. */
   tab_list?: TabListEntry[];
   rows?: RowsCoverage;
+  /** A range content also holds beside grid.returned, when content is not
+   * one rectangle: the rows given past column Z (GWS step 2). */
+  also_returned?: string;
+  /** Why the rest of a workbook tab was not read on a call made the old way:
+   * the bounded extra read was slow or failed, so the answer is the read as
+   * it was before (GWS step 2). */
+  rest_unread?: string;
   /** True when the range leaves out part of the body (judged by the reader,
    * which knows where the body starts). */
   rangePartial?: boolean;
@@ -148,12 +156,15 @@ export function buildCoverage(parts: CoverageParts, truncated: boolean): Coverag
     !parts.unavailable &&
     !parts.next &&
     !parts.full_form_too_large &&
+    !parts.rest_unread &&
     !truncated;
   return {
     complete,
     ...(parts.tabs ? { tabs: parts.tabs } : {}),
     ...(parts.tab_list ? { tab_list: parts.tab_list } : {}),
     ...(parts.grid ? { grid: parts.grid } : {}),
+    ...(parts.also_returned ? { also_returned: parts.also_returned } : {}),
+    ...(parts.rest_unread ? { rest_unread: parts.rest_unread } : {}),
     ...(parts.range ? { range: parts.range } : {}),
     ...(parts.slides ? { slides: parts.slides } : {}),
     ...(parts.rows ? { rows: parts.rows } : {}),

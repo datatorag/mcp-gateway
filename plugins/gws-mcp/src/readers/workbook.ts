@@ -9,53 +9,59 @@ import { readSheetValues } from "../tools/sheets.js";
  * Excel file through its converted copy, called by drive_read_file. It
  * returns the rows and their coverage from the same pass.
  *
- * ONLY THE TAB RETURNED IS READ (HQ, PR 301): the tab properties
- * (spreadsheets.get with the mask origin/main already sent), then values.get
- * of that one tab, its name quoted ('Tab1', a quote inside a name doubled),
- * because an unquoted Tab1 is read as a cell. No other tab's cells are asked
- * for, so a read costs what the tab costs, whatever else the workbook holds.
- * The values come back trimmed to where the data ends, so the tab's used
- * range (A1 to its last row and column holding data) is known with no extra
- * call.
+ * A CALL MADE THE OLD WAY (no tab, start_row, or max_rows) sends origin/main's
+ * two requests first, in parallel exactly as origin/main sent them: values.get
+ * of A1:Z1000 and the tab properties (HQ, PR 301). So origin/main's answer is
+ * in hand at origin/main's speed before anything else is asked. Then:
  *
- * sheets_get_metadata reads used ranges for every grid tab only when asked
- * (include_used), through `usedRanges`: one values.batchGet with every grid
- * tab quoted, split when the grids pass GRID_CELLS_PER_CALL in all (to stay
- * under the transport's 10 MB limit) or the names pass RANGE_QUERY_PER_CALL
- * characters of query (so no URL is too long). A chart sheet has no cells and
- * is not asked for.
+ *  - A block past the 900KB cap answers exactly as origin/main did: the JSON
+ *    cut at the cap, then coverage in a part of its own, which adds `next`
+ *    ({tab, start_row: 1}) so the columns past Z can still be reached.
+ *  - A tab whose grid lies within A1:Z1000 is already whole: nothing more is
+ *    read.
+ *  - Otherwise the rest of the tab is a bounded extra: ONE values.get of
+ *    A1 to the grid's last column and as many rows as FULLER_READ_CELLS
+ *    allows (the old block's 26,000 cells and as many more as the budget
+ *    could carry at three characters a cell), never the whole tab, with its
+ *    own timeout (fullerRead.timeoutMs) and no retry on a rate refusal. When
+ *    it is slow or fails, it is dropped: the answer is origin/main's, with
+ *    `rest_unread` saying why and `next` ({tab, start_row: 1}) for the rest.
  *
- * WHAT A READ RETURNS. `content` is rows of cell values, as it always was,
- * now with every row and column that holds data, squared up to the tab's used
- * width. Coverage keeps origin/main's keys and their meaning (`tabs`, `grid`,
- * whose `returned` is the range read, as Google echoes it) and adds
- * `tab_list` (every tab: title, hidden, grid rows and columns, and used only
- * for the tab read), `rows`
- * (the rows this answer holds, when it holds less than the tab or comes from
- * a range), and `next`.
+ * With the fuller read in hand, old content comes first: origin/main's rows,
+ * as origin/main returned them, are all in the answer; rows go in full, in
+ * order, while the added characters fit the answer budget (100,000) and the
+ * cap; a row of the old block that did not fit stays in its old form (A to Z
+ * only), named in coverage.rows.narrow, and next is {tab, start_row} at the
+ * first row not given in full. The call it makes returns those rows again in
+ * full: old content first wins over no repeats, as the deck reader rules.
  *
- * A CALL MADE THE OLD WAY (no tab, start_row, or max_rows) puts old content
- * first. origin/main returned the leftmost visible tab's A1:Z1000; that block,
- * as origin/main wrote it, is always in the first answer, up to the 900KB cap
- * as before. The rest of the tab is new content, held to the answer budget
- * (100,000 characters of the content): rows are given in full, in order,
- * while the added characters fit, and a row inside the old block that did not
- * fit comes in its old form (A to Z only), named in coverage.rows.narrow.
- * next is {tab, start_row} at the first row not given in full; the call it
- * makes returns those rows again in full, so old content first wins over no
- * repeats, as the deck reader rules. A call with tab, start_row, or max_rows
- * returns whole rows in full from start_row while the content stays within
- * the budget, so pages joined by next never repeat a row.
+ * `grid.returned` keeps origin/main's meaning, the range content holds, as
+ * Google's echo spells the tab. When content is one rectangle (every row in
+ * full), it is that rectangle (the whole read range when that came back
+ * whole). When it is not, it stays origin/main's A1:Z1000 echo, still wholly
+ * present, and `also_returned` names the rows given past Z.
  *
- * `truncated` is true only when old content is left out (the old block itself
- * past the cap). A row whose full form passes the cap on its own is named in
- * full_form_too_large and next moves past it, so no next equals the arguments
- * of the call it answers.
+ * A CALL WITH tab, start_row, OR max_rows reads only the tab named (or the
+ * leftmost visible one): the tab properties, then values.get of that tab, its
+ * name quoted ('Tab1', a quote inside a name doubled), because an unquoted
+ * Tab1 is read as a cell. It returns whole rows in full from start_row while
+ * the content stays within the budget, so pages joined by next never repeat
+ * a row; a failure is the answer.
  *
- * WHEN THE FULLER READ FAILS on a call made the old way (the tab properties
- * or the tab's values), the answer is origin/main's:
- * values.get of A1:Z1000 with its coverage. A call with the new arguments
- * gets the failure. */
+ * No call reads another tab's cells. sheets_get_metadata reads used ranges
+ * for every grid tab only when asked (include_used), through `usedRanges`:
+ * one values.batchGet with every grid tab quoted, split when the grids pass
+ * GRID_CELLS_PER_CALL in all (to stay under the transport's 10 MB limit) or
+ * the names pass RANGE_QUERY_PER_CALL characters of query (so no URL is too
+ * long). A chart sheet has no cells and is not asked for.
+ *
+ * Coverage keeps origin/main's keys and their meaning (`tabs`, `grid`) and
+ * adds `tab_list` (every tab: title, hidden, grid rows and columns, and used
+ * only for the tab read, when its whole grid was read), `rows`, `next`,
+ * `also_returned`, and `rest_unread`. `truncated` is true only when old
+ * content is left out. A row whose full form passes the cap on its own is
+ * named in full_form_too_large and next moves past it, so no next equals the
+ * arguments of the call it answers. */
 
 /** The block origin/main returned: the leftmost visible tab's A1:Z1000. */
 const OLD_RANGE = "A1:Z1000";
@@ -66,6 +72,21 @@ export const SHEET_TAB_FIELDS = "sheets.properties(title,hidden,gridProperties)"
 /** Grid cells per values.batchGet. 275,000 cells were measured in one call;
  * a dense grid of long values can pass the 10 MB transport limit near there. */
 export const GRID_CELLS_PER_CALL = 250_000;
+/** The cells the old-way fuller read may ask for: the old block's 26,000,
+ * and as many more as the answer budget could carry at three characters a
+ * cell (an empty cell and its comma). The range is the grid's columns by as
+ * many rows as that allows. */
+export const FULLER_READ_CELLS = OLD_COLUMNS * OLD_ROWS + Math.ceil(ANSWER_BUDGET / 3);
+/** The fuller read's own timeout, shorter than a read the answer needs: it
+ * is an extra, dropped when slow. An object, so a test can shorten it. */
+export const fullerRead = { timeoutMs: 8_000 };
+/** The cells a call with tab, start_row, or max_rows may give in one page:
+ * as many as the answer budget could carry at three characters a cell. The
+ * read asks for more rows past the page, to see what follows. */
+export const RANGED_READ_CELLS = Math.ceil(ANSWER_BUDGET / 3);
+/** The fewest rows read past a page to see whether more follow, so a few
+ * blank rows inside the data do not end the pages. */
+export const LOOKAHEAD_ROWS = 100;
 /** Characters of `ranges=` query per values.batchGet, so a workbook of many
  * long tab names never asks for a URL Google refuses as too long. */
 export const RANGE_QUERY_PER_CALL = 6_000;
@@ -197,9 +218,7 @@ export async function usedRanges(
  * origin/main reported them. The tab read is the one the values answer
  * names; a range with no tab name reads the first visible tab. */
 export function sheetCoverage(tabs: SheetTabProperties[], readRange: unknown): CoverageParts {
-  const named = tabOfRange(readRange);
-  let at = named === undefined ? -1 : tabs.findIndex((t) => t.title === named);
-  if (at === -1) at = Math.max(0, tabs.findIndex((t) => !t.hidden));
+  const at = tabReadIndex(tabs, readRange);
   const read = tabs[at];
   const grid = read?.gridProperties;
   return {
@@ -208,6 +227,14 @@ export function sheetCoverage(tabs: SheetTabProperties[], readRange: unknown): C
       ? { grid: { columns: grid.columnCount ?? 0, rows: grid.rowCount ?? 0, returned: typeof readRange === "string" && readRange ? readRange : OLD_RANGE } }
       : {}),
   };
+}
+
+/** The tab a values answer names, by index; the first visible tab when it
+ * names none, as a range with no tab name reads that tab. */
+function tabReadIndex(tabs: SheetTabProperties[], readRange: unknown): number {
+  const named = tabOfRange(readRange);
+  const at = named === undefined ? -1 : tabs.findIndex((t) => t.title === named);
+  return at !== -1 ? at : Math.max(0, tabs.findIndex((t) => !t.hidden));
 }
 
 function tabOfRange(range: unknown): string | undefined {
@@ -224,13 +251,120 @@ const tabsCoverage = (tabs: SheetTabProperties[], at: number) => ({
   not_returned: tabs.filter((_, i) => i !== at).map((t) => `${t.title ?? ""}${t.hidden ? " (hidden)" : ""}`),
 });
 
-/** origin/main's read: values.get of A1:Z1000, squared up, with the tab
- * properties when they were read. */
-async function oldRead(client: GwsClient, spreadsheetId: unknown, tabs: { sheets: SheetTabProperties[] } | { failed: unknown }) {
-  const values = await readSheetValues(client, spreadsheetId, OLD_RANGE);
-  const coverage: CoverageParts =
-    "sheets" in tabs ? sheetCoverage(tabs.sheets, values.range) : { unavailable: unavailable("tab list", tabs.failed) };
-  return { content: values.values as unknown[][], coverage };
+/** The tab properties, with the mask origin/main sent. */
+async function readTabProperties(client: GwsClient, spreadsheetId: unknown): Promise<SheetTabProperties[]> {
+  const result = await client.api("sheets", "spreadsheets", "get", { params: { spreadsheetId, fields: SHEET_TAB_FIELDS } });
+  return ((result.data as { sheets?: { properties?: SheetTabProperties }[] } | undefined)?.sheets ?? []).map((s) => s.properties ?? {});
+}
+
+/** Every tab with its hidden flag and grid, and `used` for the tab read
+ * when its whole grid was read (`used` undefined leaves it out). */
+function tabList(tabs: SheetTabProperties[], at: number, used: string | null | undefined): TabListEntry[] {
+  return tabs.map((t, i) => ({
+    title: t.title ?? "",
+    hidden: t.hidden === true,
+    ...(t.gridProperties ? { rows: t.gridProperties.rowCount ?? 0, columns: t.gridProperties.columnCount ?? 0 } : {}),
+    ...(i === at && used !== undefined ? { used } : {}),
+  }));
+}
+
+/** A call made the old way. See the header: origin/main's two requests in
+ * parallel, then at most one bounded extra read, dropped when slow. */
+async function readOldWay(client: GwsClient, spreadsheetId: unknown, fitsCap: (chars: number) => boolean): Promise<WorkbookRead> {
+  // origin/main's two requests, in its order, in parallel; a failed tab
+  // properties call does not fail the read, as on origin/main.
+  const [old, props] = await Promise.all([
+    readSheetValues(client, spreadsheetId, OLD_RANGE),
+    readTabProperties(client, spreadsheetId).then(
+      (sheets) => ({ sheets }),
+      (err: unknown) => ({ failed: err })
+    ),
+  ]);
+  const oldRows = old.values as string[][];
+  if (!("sheets" in props)) return { content: oldRows, coverage: { unavailable: unavailable("tab list", props.failed) } };
+
+  const tabs = props.sheets;
+  const coverage = sheetCoverage(tabs, old.range);
+  const at = tabReadIndex(tabs, old.range);
+  const grid = tabs[at]?.gridProperties;
+  if (!grid) return { content: oldRows, coverage };
+  const title = tabs[at].title ?? "";
+  const gridColumns = grid.columnCount ?? 0;
+  const gridRows = grid.rowCount ?? 0;
+  const echo = typeof old.range === "string" ? old.range : OLD_RANGE;
+  const within = gridColumns <= OLD_COLUMNS && gridRows <= OLD_ROWS;
+  const m0 = oldRows.length;
+  const O = sums(oldRows.map(rowChars));
+  const oldChars = arrayChars(O[m0], m0);
+
+  if (!fitsCap(oldChars)) {
+    // origin/main's answer exactly: coveredResponse cuts it at the cap and
+    // puts coverage in a part of its own. next reaches what the cut, and
+    // the columns past Z, left out.
+    coverage.tab_list = tabList(tabs, at, within ? usedOf({ echo, values: oldRows }) : undefined);
+    coverage.next = { tab: title, start_row: 1 };
+    return { content: oldRows, coverage };
+  }
+  if (within) {
+    // The grid lies inside A1:Z1000: origin/main's read was the whole tab.
+    coverage.tab_list = tabList(tabs, at, usedOf({ echo, values: oldRows }));
+    return { content: oldRows, coverage };
+  }
+
+  // The bounded extra: the grid's columns, as many rows as FULLER_READ_CELLS
+  // allows, its own short timeout, no retry on a rate refusal.
+  const lastRow = Math.min(gridRows, Math.max(1, Math.floor(FULLER_READ_CELLS / gridColumns)));
+  const range = `${quoteTabForRange(title)}!A1:${columnLetters(gridColumns)}${lastRow}`;
+  let win: TabValues;
+  try {
+    const result = await client.api("sheets", "spreadsheets.values", "get", {
+      params: { spreadsheetId, range },
+      timeoutMs: fullerRead.timeoutMs,
+      noRateRetry: true,
+    });
+    const data = (result.data ?? {}) as { range?: unknown; values?: string[][] };
+    win = { echo: typeof data.range === "string" ? data.range : range, values: data.values ?? [] };
+  } catch (err) {
+    coverage.tab_list = tabList(tabs, at, undefined);
+    coverage.rest_unread = `The rest of the tab was not read: ${errorMessage(err).slice(0, 300)}`;
+    coverage.next = { tab: title, start_row: 1 };
+    return { content: oldRows, coverage };
+  }
+
+  const wholeGrid = lastRow >= gridRows;
+  const values = win.values.map((r) => r.map((v) => v ?? ""));
+  const n = values.length;
+  const width = widthOf(values);
+  const F = sums(values.map((r) => rowChars(pad(r, width))));
+  coverage.tab_list = tabList(tabs, at, wholeGrid ? usedOf(win) : undefined);
+  // Rows 1..k in full, k+1..m0 as origin/main returned them.
+  const charsAt = (k: number) => arrayChars(F[k] + (O[m0] - O[Math.min(k, m0)]), Math.max(k, m0));
+  const ok = (k: number) => charsAt(k) - oldChars <= ANSWER_BUDGET && fitsCap(charsAt(k));
+  let k = 0;
+  while (k < n && ok(k + 1)) k++;
+  const content = [...values.slice(0, k).map((r) => pad(r, width)), ...oldRows.slice(k, m0)];
+  const prefix = tabPrefix(win.echo);
+  const lastColumn = columnLetters(gridColumns);
+  if (k >= m0 && k > 0) {
+    // One rectangle: every row in full. grid.returned is what it holds.
+    coverage.grid = { ...coverage.grid!, returned: k === n && wholeGrid ? win.echo : `${prefix}!A1:${lastColumn}${k}` };
+  } else if (k >= m0 && wholeGrid && n === 0) {
+    coverage.grid = { ...coverage.grid!, returned: win.echo };
+  } else if (k > 0) {
+    // Not one rectangle: grid.returned stays origin/main's A1:Z1000, wholly
+    // present, and the rows given past Z are named apart.
+    coverage.also_returned = `${prefix}!A1:${lastColumn}${k}`;
+  }
+  if (k < n || !wholeGrid) {
+    coverage.rows = {
+      ...(wholeGrid ? { total: n } : {}),
+      start_row: 1,
+      end_row: Math.max(k, m0),
+      ...(k < m0 ? { narrow: { start_row: k + 1, end_row: m0 } } : {}),
+    };
+    coverage.next = { tab: title, start_row: k + 1 };
+  }
+  return { content, coverage };
 }
 
 /* ---------- the reader ---------- */
@@ -276,132 +410,93 @@ const sums = (lengths: number[]) => {
 /** The characters a content array of `count` rows takes, rows summing to `rows`. */
 const arrayChars = (rows: number, count: number) => 2 + rows + Math.max(0, count - 1);
 
-/** origin/main's block, from the full values: A1:Z1000, each row's trailing
- * empty cells and the trailing empty rows left out as values.get leaves them,
- * then squared up as origin/main squared it. */
-function oldBlock(values: string[][]): string[][] {
-  const rows = values.slice(0, OLD_ROWS).map((r) => {
-    const row = r.slice(0, OLD_COLUMNS);
-    let end = row.length;
-    while (end > 0 && (row[end - 1] ?? "") === "") end--;
-    return row.slice(0, end).map((v) => v ?? "");
-  });
-  while (rows.length > 0 && rows[rows.length - 1].length === 0) rows.pop();
-  const width = widthOf(rows);
-  return rows.map((r) => pad(r, width));
-}
-
 /** Reads one tab of a workbook. Throws WorkbookArgumentError on a tab or a
  * row it cannot serve. */
 export async function readWorkbook(client: GwsClient, spreadsheetId: unknown, args: WorkbookReadArgs, shape: WorkbookShape): Promise<WorkbookRead> {
   const { tab, startRow, maxRows } = checkWorkbookArgs(args);
   const oldWay = tab === undefined && startRow === undefined && maxRows === undefined;
-
-  let tabs: SheetTabProperties[];
-  try {
-    const result = await client.api("sheets", "spreadsheets", "get", { params: { spreadsheetId, fields: SHEET_TAB_FIELDS } });
-    tabs = ((result.data as { sheets?: { properties?: SheetTabProperties }[] } | undefined)?.sheets ?? []).map((s) => s.properties ?? {});
-  } catch (err) {
-    if (oldWay) return oldRead(client, spreadsheetId, { failed: err });
-    throw err;
-  }
-
-  const at = tab !== undefined ? findTab(args.tool, tabs, tab) : tabs.findIndex((t) => !t.hidden && hasGrid(t));
-  if (at === -1) return oldRead(client, spreadsheetId, { sheets: tabs });
-  const title = tabs[at].title ?? "";
-  // Only the tab returned is read: the other tabs' cells are never asked for.
-  let target: TabValues;
-  try {
-    const range = quoteTabForRange(title);
-    const result = await client.api("sheets", "spreadsheets.values", "get", { params: { spreadsheetId, range } });
-    const data = (result.data ?? {}) as { range?: unknown; values?: string[][] };
-    target = { echo: typeof data.range === "string" ? data.range : range, values: data.values ?? [] };
-  } catch (err) {
-    if (oldWay) return oldRead(client, spreadsheetId, { sheets: tabs });
-    throw err;
-  }
-
-  const values = target.values.map((r) => r.map((v) => v ?? ""));
-  const total = values.length;
-  const width = widthOf(values);
-  const full = values.map((r) => pad(r, width));
-  const fullLen = full.map(rowChars);
-  const F = sums(fullLen);
-  const grid = tabs[at].gridProperties ?? {};
-  const coverage: CoverageParts = {
-    tabs: tabsCoverage(tabs, at),
-    tab_list: tabs.map((t, i): TabListEntry => ({
-      title: t.title ?? "",
-      hidden: t.hidden === true,
-      ...(t.gridProperties ? { rows: t.gridProperties.rowCount ?? 0, columns: t.gridProperties.columnCount ?? 0 } : {}),
-      // used only where it was read: the tab this answer returns.
-      ...(i === at ? { used: usedOf(target) } : {}),
-    })),
-    grid: { columns: grid.columnCount ?? 0, rows: grid.rowCount ?? 0, returned: target.echo },
-  };
   const envelope = JSON.stringify(shape([])).length - 2;
   const fitsCap = (chars: number) => envelope + chars <= MAX_RESPONSE_SIZE;
-  const blockOf = (from: number, to: number) => (to >= from && width > 0 ? `${tabPrefix(target.echo)}!A${from}:${columnLetters(width)}${to}` : undefined);
-  const rowsCoverage = (from: number, to: number, narrow?: { start_row: number; end_row: number }) => {
-    const range = blockOf(from, to);
-    return { total, start_row: from, end_row: to, ...(range ? { range } : {}), ...(narrow ? { narrow } : {}) };
+  if (oldWay) return readOldWay(client, spreadsheetId, fitsCap);
+
+  const tabs = await readTabProperties(client, spreadsheetId);
+  const at = tab !== undefined ? findTab(args.tool, tabs, tab) : tabs.findIndex((t) => !t.hidden && hasGrid(t));
+  if (at === -1) throw new WorkbookArgumentError(`${args.tool}: the spreadsheet has no visible tab with cells to read.`);
+  const title = tabs[at].title ?? "";
+  const grid = tabs[at].gridProperties ?? {};
+  const gridColumns = Math.max(grid.columnCount ?? 0, 1);
+  const gridRows = grid.rowCount ?? 0;
+  const s = startRow ?? 1;
+  // Past the grid is refused; past the data, inside the grid, is an empty
+  // answer, so a next given before the end of the data was known still works.
+  if (s > Math.max(gridRows, 1)) {
+    throw new WorkbookArgumentError(`${args.tool}: start_row is ${s}, and the tab ${JSON.stringify(title)} has ${gridRows} rows.`);
+  }
+
+  // Only this tab, and only a bounded range of it: the grid's columns, rows
+  // from start_row, as many as the budget could carry (RANGED_READ_CELLS at
+  // three characters a cell) or max_rows, whichever is fewer, then rows to
+  // see whether more follow (as many again, at least LOOKAHEAD_ROWS, never
+  // more than the budget's rows), so a blank row inside the data does not
+  // end the pages. Never the whole tab. Its own timeout; a failure is the
+  // answer, in the transport's words, since an opt-in call has no old
+  // answer to fall back to.
+  const budgetRows = Math.max(1, Math.floor(RANGED_READ_CELLS / gridColumns));
+  const pageRows = Math.min(maxRows ?? Infinity, budgetRows);
+  const lookahead = Math.min(budgetRows, Math.max(pageRows, LOOKAHEAD_ROWS));
+  const readTo = Math.max(s, Math.min(gridRows, s + pageRows + lookahead - 1));
+  const range = `${quoteTabForRange(title)}!A${s}:${columnLetters(gridColumns)}${readTo}`;
+  const result = await client.api("sheets", "spreadsheets.values", "get", { params: { spreadsheetId, range }, timeoutMs: fullerRead.timeoutMs });
+  const data = (result.data ?? {}) as { range?: unknown; values?: string[][] };
+  const read: TabValues = { echo: typeof data.range === "string" ? data.range : range, values: data.values ?? [] };
+  const values = read.values.map((r) => r.map((v) => v ?? ""));
+  const n = values.length;
+  const reachedEnd = readTo >= gridRows;
+  const prefix = tabPrefix(read.echo);
+  // Rows this page may hold: those with data, up to pageRows.
+  const span = Math.min(n, pageRows);
+  const width = widthOf(values.slice(0, span));
+  const full = values.slice(0, span).map((r) => pad(r, width));
+  const F = sums(full.map(rowChars));
+  const coverage: CoverageParts = {
+    tabs: tabsCoverage(tabs, at),
+    tab_list: tabList(tabs, at, s === 1 && reachedEnd ? usedOf(read) : undefined),
+    grid: { columns: grid.columnCount ?? 0, rows: gridRows, returned: read.echo },
+  };
+  const total = reachedEnd ? s - 1 + n : undefined;
+  const withMax = (row: number) => ({ tab: title, start_row: row, ...(maxRows !== undefined ? { max_rows: maxRows } : {}) });
+  const settle = (taken: number) => {
+    const to = s + taken - 1;
+    const block = taken > 0 && width > 0 ? `${prefix}!A${s}:${columnLetters(width)}${to}` : undefined;
+    coverage.rows = { ...(total !== undefined ? { total } : {}), start_row: s, end_row: to, ...(block ? { range: block } : {}) };
+    // What content holds: the whole range read when all of it came back,
+    // else the rows held, across the grid.
+    const whole = s === 1 && reachedEnd && taken === n;
+    coverage.grid = { ...coverage.grid!, returned: whole ? read.echo : `${prefix}!A${s}:${columnLetters(gridColumns)}${Math.max(to, s)}` };
   };
 
-  if (oldWay) {
-    const old = oldBlock(values);
-    const m0 = old.length;
-    const O = sums(old.map(rowChars));
-    const oldChars = arrayChars(O[m0], m0);
-    if (!fitsCap(oldChars)) {
-      // The old block itself passes the cap, as it did on origin/main: whole
-      // old rows while they fit, and truncated.
-      let m = 0;
-      while (m < m0 && fitsCap(arrayChars(O[m + 1], m + 1))) m++;
-      coverage.rows = rowsCoverage(1, m, m > 0 ? { start_row: 1, end_row: m } : undefined);
-      coverage.next = { tab: title, start_row: m + 1 };
-      coverage.cut = true;
-      return { content: old.slice(0, m), coverage };
-    }
-    // Rows 1..k in full, k+1..m0 in their old form.
-    const charsAt = (k: number) => arrayChars(F[k] + (O[m0] - O[Math.min(k, m0)]), Math.max(k, m0));
-    const ok = (k: number) => charsAt(k) - oldChars <= ANSWER_BUDGET && fitsCap(charsAt(k));
-    let k = 0;
-    while (k < total && ok(k + 1)) k++;
-    const content = [...full.slice(0, k), ...old.slice(k, m0)];
-    if (k < total) {
-      const end = Math.max(k, m0);
-      coverage.rows = rowsCoverage(1, end, k < m0 ? { start_row: k + 1, end_row: m0 } : undefined);
-      coverage.next = { tab: title, start_row: k + 1 };
-    }
-    return { content, coverage };
-  }
-
-  // A range: whole rows in full from start_row while the content stays
-  // within the budget (the first row always, when it fits the cap).
-  const s = startRow ?? 1;
-  if (s > Math.max(total, 1)) {
-    throw new WorkbookArgumentError(`${args.tool}: start_row is ${s}, and the data in the tab ${JSON.stringify(title)} ends at row ${total}.`);
-  }
-  const last = Math.min(total, s - 1 + (maxRows ?? Infinity));
-  const first = s - 1;
-  let end = first;
-  if (end < last && !fitsCap(arrayChars(fullLen[end], 1))) {
+  if (span > 0 && !fitsCap(arrayChars(F[1], 1))) {
     // This row alone passes the cap: named, and next moves past it.
     coverage.full_form_too_large = { start_row: s };
-    end = first;
-    const nextRow = s + 1;
-    coverage.rows = rowsCoverage(s, s - 1);
+    settle(0);
     coverage.rangePartial = true;
-    if (nextRow <= total) coverage.next = { tab: title, start_row: nextRow, ...(maxRows !== undefined ? { max_rows: maxRows } : {}) };
+    if (n > 1 || !reachedEnd) coverage.next = withMax(s + 1);
     return { content: [], coverage };
   }
-  while (end < last) {
-    const chars = arrayChars(F[end + 1] - F[first], end + 1 - first);
-    if (end > first && (chars > ANSWER_BUDGET || !fitsCap(chars))) break;
-    end++;
+  // Whole rows in full while the content stays within the budget and the
+  // cap (the first row always).
+  let taken = 0;
+  while (taken < span) {
+    const chars = arrayChars(F[taken + 1], taken + 1);
+    if (taken > 0 && (chars > ANSWER_BUDGET || !fitsCap(chars))) break;
+    taken++;
   }
-  coverage.rows = rowsCoverage(s, end);
-  coverage.rangePartial = s > 1 || end < total;
-  if (end < total) coverage.next = { tab: title, start_row: end + 1, ...(maxRows !== undefined ? { max_rows: maxRows } : {}) };
-  return { content: full.slice(first, end), coverage };
+  settle(taken);
+  // Rows follow when the budget stopped the page or data lies past it in
+  // what was read. When nothing past the page was seen but the read stopped
+  // before the grid's end, rows past readTo were not read: not complete.
+  const more = taken < span || n > taken;
+  if (more) coverage.next = withMax(s + taken);
+  coverage.rangePartial = s > 1 || more || !reachedEnd;
+  return { content: full.slice(0, taken), coverage };
 }

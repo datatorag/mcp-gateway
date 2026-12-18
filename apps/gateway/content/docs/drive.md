@@ -97,13 +97,23 @@ whether it is hidden and its grid's rows and columns, and gives the tab read `us
 from A1 to its last row and column holding data, such as `Wide!A1:AD1100`. `tab` reads another
 tab by its title.
 
-A read without `tab`, `start_row`, or `max_rows` returns the cells in A1:Z1000 it returned before,
-then the rest of the tab up to 100,000 characters more. When the rest does not fit, rows that came
-with columns A to Z only are named in `coverage.rows.narrow`, and `coverage.next` holds the `tab`
-and `start_row` of the call that returns them in full and goes on.
+A read without `tab`, `start_row`, or `max_rows` reads A1:Z1000 as it did before, and returns
+those cells, then the rest of the tab up to 100,000 characters more. The rest is read as one
+bounded range with a short timeout of its own. When the rest does not fit, rows that came with
+columns A to Z only are named in `coverage.rows.narrow`, the rows given past Z in
+`coverage.also_returned`, and `coverage.next` holds the `tab` and `start_row` of the call that
+returns them in full and goes on. When the rest is slow or cannot be read, the answer is the one
+it gave before, with `coverage.rest_unread` saying why and `coverage.next` for the rest. When
+A1:Z1000 alone passes the size limit, the answer is cut there as before, and `coverage.next`
+returns the tab in parts. `coverage.grid.returned` is the range `content` holds, or A1:Z1000 when
+`content` holds that and more.
 
 A read with `tab`, `start_row`, or `max_rows` returns whole rows from `start_row` (1 when absent),
-up to 100,000 characters or `max_rows` rows, and `coverage.next` holds the call that continues.
+up to 100,000 characters or `max_rows` rows, and `coverage.next` holds the call that continues. It
+reads a bounded range of rows from `start_row`, never the whole tab, with a short timeout; a read
+that fails or times out is answered as an error that names the failure. When no data was seen past
+the answer but the read stopped before the end of the grid, `coverage.rows` has no `total` and
+`complete` is false.
 Pages joined by `coverage.next` hold every row once. A row too large to return even on its own is
 named in `coverage.full_form_too_large`, and the read moves past it.
 

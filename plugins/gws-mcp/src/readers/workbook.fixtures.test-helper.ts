@@ -49,3 +49,15 @@ export const WIDE: ModelSheet = {
     { title: "Tab1", sheetId: 21, rows: 1000, columns: 26, cells: [["x"]] },
   ],
 };
+
+/** A first tab 30 columns wide whose A1:Z1000 block alone passes the 900 KB
+ * cap (each cell holds its address padded to 40 characters), so origin/main
+ * answered it cut, in two parts. */
+export const OVER: ModelSheet = {
+  spreadsheetId: "wb-over",
+  title: "Over",
+  tabs: [
+    filledTab("Over", 0, { rows: 1000, columns: 30 }, (r, c) => `${columnLetters(c + 1)}${r + 1}`.padEnd(40, "x")),
+    { title: "Other", sheetId: 31, rows: 1000, columns: 26, cells: [["o"]] },
+  ],
+};

@@ -154,14 +154,19 @@ export type Sent = { method: string; url: URL };
 /** Stubs fetch with the model behind the Sheets calls and Drive's metadata
  * naming the file. `mimeType` XLSX serves a converted copy (copy, then
  * delete), as drive_read_file reads an Excel file. `override` answers first
+ * (it may wait, and it sees the request's abort signal)
  * when it returns a response. */
-export function serveWorkbook(model: ModelSheet, mimeType = GOOGLE_SHEET, override?: (req: Sent) => Response | undefined) {
+export function serveWorkbook(
+  model: ModelSheet,
+  mimeType = GOOGLE_SHEET,
+  override?: (req: Sent, signal?: AbortSignal | null) => Response | undefined | Promise<Response | undefined>
+) {
   const sent: Sent[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const req = { method: (init?.method ?? "GET").toUpperCase(), url: new URL(String(input)) };
     sent.push(req);
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as { dataFilters?: Array<{ a1Range?: string }> }) : {};
-    const over = override?.(req);
+    const over = await override?.(req, init?.signal);
     if (over) return over;
     const { url, method } = req;
     const path = decodeURIComponent(url.pathname);

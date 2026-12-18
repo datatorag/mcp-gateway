@@ -144,10 +144,9 @@ describe("drive_read_file Office conversion", () => {
     const { client, calls } = fakeClient([
       { data: { name: "Budget.xlsx", mimeType: xlsx } },
       { data: { id: "tmp-1", mimeType: "application/vnd.google-apps.spreadsheet" } },
-      // GWS step 2: the tab properties of the copy, then the values of the
-      // one tab read (readers/workbook.test.ts holds the rest).
+      { data: { values: [["a", "b"]] } },
+      // GWS step 1, item 2: the tab properties of the copy, for coverage.
       { data: { sheets: [{ properties: { title: "Sheet1", gridProperties: { rowCount: 1000, columnCount: 26 } } }] } },
-      { data: { range: "Sheet1!A1:Z1000", values: [["a", "b"]] } },
       { data: {} },
     ]);
 
@@ -159,8 +158,8 @@ describe("drive_read_file Office conversion", () => {
     expect(calls.map((c) => `${c.resource}.${c.method}`)).toEqual([
       "files.get",
       "files.copy",
-      "spreadsheets.get",
       "spreadsheets.values.get",
+      "spreadsheets.get",
       "files.delete",
     ]);
     expect(calls[1]).toMatchObject({
@@ -173,8 +172,8 @@ describe("drive_read_file Office conversion", () => {
     });
     expect(Object.keys(calls[1].params as object).sort()).toEqual(["fileId", "supportsAllDrives"]);
     expect(Object.keys(calls[1].jsonBody as object).sort()).toEqual(["mimeType", "name"]);
-    expect(calls[2].params).toMatchObject({ spreadsheetId: "tmp-1", fields: "sheets.properties(title,hidden,gridProperties)" });
-    expect(calls[3].params).toEqual({ spreadsheetId: "tmp-1", range: "'Sheet1'" });
+    expect(calls[2].params).toMatchObject({ spreadsheetId: "tmp-1" });
+    expect(calls[3].params).toMatchObject({ spreadsheetId: "tmp-1", fields: "sheets.properties(title,hidden,gridProperties)" });
     expect(calls[4].params).toMatchObject({ fileId: "tmp-1" });
     expect(payload(result)).toMatchObject({
       fileId: "office-1",
