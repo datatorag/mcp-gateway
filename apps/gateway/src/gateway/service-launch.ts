@@ -2,6 +2,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { mcpServers } from "@datatorag-mcp/db";
 import { isAdmin } from "./admin";
+import { timed, type PhaseTimings } from "./mcp-timings";
 import {
   ALWAYS_OFFERED_SERVICE_IDS,
   CONNECTABLE_SERVICES,
@@ -74,14 +75,36 @@ export async function isServiceLaunched(
  * a known user reads this, and the connect routes read `serviceOfferedTo`, so
  * the listing and the route cannot disagree. Fails closed like the gate: a
  * role that cannot be read is not an admin.
+ *
+ * `timing` (the /mcp initialize only) receives how long the launch read
+ * took and, when the role was read, how long that took; the answer is the
+ * same with or without it.
  */
-export async function offeredServiceIdsFor(db: Database, userId: string): Promise<Set<string>> {
-  const launched = await launchedServiceIds(db);
+export async function offeredServiceIdsFor(
+  db: Database,
+  userId: string,
+  timing?: Pick<PhaseTimings, "launchMs" | "adminMs">
+): Promise<Set<string>> {
+  const launched = timing
+    ? await timed(
+        () => launchedServiceIds(db),
+        (ms) => {
+          timing.launchMs = ms;
+        }
+      )
+    : await launchedServiceIds(db);
   const gated = CONNECTABLE_SERVICES.filter((s) => s.audience === "admin" && launched.has(s.id));
   if (gated.length === 0) return launched;
   let admin = false;
   try {
-    admin = await isAdmin(db, userId);
+    admin = timing
+      ? await timed(
+          () => isAdmin(db, userId),
+          (ms) => {
+            timing.adminMs = ms;
+          }
+        )
+      : await isAdmin(db, userId);
   } catch {
     admin = false;
   }
