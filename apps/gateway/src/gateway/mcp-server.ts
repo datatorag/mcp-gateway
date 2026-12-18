@@ -61,6 +61,7 @@ import {
 } from "./connected-accounts";
 import { trackToolCall } from "./track";
 import { trackMcpToolsListed } from "./mcp-analytics";
+import { msSince, poolStats, timed, timingProps, type PhaseTimings } from "./mcp-timings";
 import { checkCallAllowance } from "./billing/enforce";
 import { GWS_RUN_REFUSAL, gwsRunHiddenFrom } from "./gws-run-access";
 import {
@@ -937,14 +938,25 @@ async function applySkillFor(
  * The three runner tools do (SCRUM-303), so every tools/list pays one role
  * read, which is why the handler issues it alongside the tool rows rather
  * than after them.
+ *
+ * `timing` (tools/list only) receives how long the role read took,
+ * and stays without `adminMs` when there was none.
  */
 export async function visibleBuiltins(
   db: Database,
   userId: string,
-  entries: typeof BUILT_IN_TOOLS = BUILT_IN_TOOLS
+  entries: typeof BUILT_IN_TOOLS = BUILT_IN_TOOLS,
+  timing?: Pick<PhaseTimings, "adminMs">
 ): Promise<typeof BUILT_IN_TOOLS> {
   if (!entries.some((t) => t.audience)) return entries;
-  const admin = await isAdmin(db, userId);
+  const admin = timing
+    ? await timed(
+        () => isAdmin(db, userId),
+        (ms) => {
+          timing.adminMs = ms;
+        }
+      )
+    : await isAdmin(db, userId);
   return entries.filter((t) => !t.audience || admin);
 }
 
@@ -1191,17 +1203,30 @@ export function createMcpServer(
   });
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
+    // Connect timings: timed from handler entry to the list handed back to the SDK,
+    // with the pool as found at entry. Measuring changes no answer.
+    const start = performance.now();
+    const pool = poolStats(db);
+    const phases: PhaseTimings = {};
     // Shared connected-service policy — see user-tools.ts. This handler only
     // shapes the rows for MCP: inject the `account` param on service-backed
     // tools and append the built-in tools.
     // Independent reads, issued together: the role read behind
     // `visibleBuiltins` would otherwise wait for the tool rows.
     const [rows, builtins] = await Promise.all([
-      listUserToolRows(db, userId),
-      visibleBuiltins(db, userId, builtinEntries),
+      // Two queries in parallel: the connected services and the tool rows.
+      timed(
+        () => listUserToolRows(db, userId),
+        (ms) => {
+          phases.toolsRowsMs = ms;
+        },
+        2
+      ),
+      visibleBuiltins(db, userId, builtinEntries, phases),
     ]);
 
     const toolList = listedTools(rows, builtins);
+    phases.totalMs = msSince(start);
 
     // A user who lists tools and then stops is a very different activation
     // signal from one whose client never connected. Counts and the asker's
@@ -1214,6 +1239,7 @@ export function createMcpServer(
       clientName: clientName(),
       clientVersion: server.getClientVersion()?.version ?? null,
       protocolVersion,
+      timing: { ...timingProps(phases), ...pool },
     });
 
     return { tools: toolList };
