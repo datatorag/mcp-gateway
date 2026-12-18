@@ -122,6 +122,8 @@ export const REGISTRY_CLASSIFICATION: ReadonlyArray<readonly [string, "read" | "
   // Returns an attachment's description and, for a text type, its text. It
   // saves nothing: gmail_save_attachment_to_drive is the one that writes.
   ["gws-mcp__gmail_get_attachment", "read"],
+  // Reads one draft by its id; changes nothing.
+  ["gws-mcp__gmail_get_draft", "read"],
   // No token here matches WRITE_VERBS — "label"/"message" aren't write verbs.
   // This lands on "write" via the fail-closed default, not a recognised verb.
   ["gws-mcp__gmail_label_message", "write"],

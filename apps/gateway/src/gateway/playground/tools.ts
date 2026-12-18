@@ -160,6 +160,7 @@ export const KNOWN_READ_TOOLS: ReadonlySet<string> = new Set<string>([
   "gws-mcp__drive_read_file",
   "gws-mcp__drive_search",
   "gws-mcp__gmail_get_attachment",
+  "gws-mcp__gmail_get_draft",
   "gws-mcp__gmail_list",
   "gws-mcp__gmail_list_drafts",
   "gws-mcp__gmail_list_filters",

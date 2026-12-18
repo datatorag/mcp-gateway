@@ -56,6 +56,12 @@ const DESCRIBED = [
   "gmail_forward",
   "gmail_create_draft",
   "gmail_update_draft",
+  // Gmail parity, the small items: reading a draft, drafts list content,
+  // spam on a thread (gmail_mark_spam and gmail_unmark_spam, above), and
+  // label color and visibility.
+  "gmail_get_draft",
+  "gmail_create_label",
+  "gmail_update_label",
 ];
 
 /** Words that address the reader's behaviour instead of the tool's. */
