@@ -74,7 +74,7 @@ export const driveTools: ToolDef[] = [
       "coverage.also_returned names the range content holds past it, and coverage.whole_tab is true when every cell of the tab is in content. " +
       "Called with tab, start_row, or max_rows, it returns whole rows from start_row (1 when absent) up to 100,000 characters or max_rows rows, and coverage.next holds the call that continues; " +
       "it reads a bounded range of rows from start_row with a short timeout, not the whole tab, and a read that fails or times out is answered as an error that names the failure; " +
-      "rows read past the answer and found blank are named in coverage.rows.blank, and coverage.next skips them to the next row not read, so following coverage.next to the end reaches every cell; " +
+      "rows read past the answer and found blank are named in coverage.rows.blank, and coverage.next skips them to the next row not read, so following coverage.next to the end reaches every cell, and such a page's coverage.data_end names sheets_get_metadata with include_used, which reports where the data ends; coverage.rows.total is the last row holding data when the read knows it; " +
       "a row whose full form alone passes the size limit is named in coverage.full_form_too_large, and coverage.next moves past it. " +
       "coverage.tab_list names every tab with whether it is hidden and its grid's rows and columns, and only for the tab read, used, the range from A1 to its last row and column holding data; no other tab's cells are read. " +
       "A Slides or PowerPoint file returns the slides slides_get returns, from the same reader: each slide's objectId, placeholder_map, and elements as before (elements holds no table or group), " +

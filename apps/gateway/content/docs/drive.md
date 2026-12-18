@@ -115,7 +115,10 @@ up to 100,000 characters or `max_rows` rows, and `coverage.next` holds the call 
 reads a bounded range of rows from `start_row`, never the whole tab, with a short timeout; a read
 that fails or times out is answered as an error that names the failure. Rows read past the answer
 and found blank are named in `coverage.rows.blank`, and `coverage.next` skips them to the first row
-not read, so following `coverage.next` to the end reaches every cell.
+not read, so following `coverage.next` to the end reaches every cell. Such a page's
+`coverage.data_end` says that `sheets_get_metadata` with `include_used` reports where each tab's
+data ends, for an agent that would rather jump than page through blank rows.
+`coverage.rows.total` is the last row holding data, 0 for an empty tab, when the read knows it.
 Pages joined by `coverage.next` hold every row once. A row too large to return even on its own is
 named in `coverage.full_form_too_large`, and the read moves past it.
 

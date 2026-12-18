@@ -84,6 +84,11 @@ export const fullerRead = { timeoutMs: 8_000 };
  * as many as the answer budget could carry at three characters a cell. The
  * read asks for more rows past the page, to see what follows. */
 export const RANGED_READ_CELLS = Math.ceil(ANSWER_BUDGET / 3);
+/** What a page that met blank rows says about where the data ends: the read
+ * cannot know it without reading the rest, and sheets_get_metadata with
+ * include_used reports it for every tab. */
+export const DATA_END_NOTE =
+  "Where this tab's data ends is not known from this read; sheets_get_metadata with include_used reports used, the range from A1 to each tab's last row and column holding data.";
 /** The fewest rows read past a page to see whether more follow, so a few
  * blank rows inside the data do not end the pages. */
 export const LOOKAHEAD_ROWS = 100;
@@ -183,7 +188,10 @@ export async function readTabValues(
     try {
       const result = await client.api("sheets", "spreadsheets.values", "batchGet", {
         params: { spreadsheetId, ranges },
-        ...(Number.isFinite(left) ? { timeoutMs: Math.min(left, 30_000) } : {}),
+        // Within the budget: each batch has what is left as its timeout and
+        // is not retried on a rate refusal, so the batches together never
+        // pass it.
+        ...(Number.isFinite(left) ? { timeoutMs: Math.min(left, 30_000), noRateRetry: true } : {}),
       });
       // The API answers in the order the ranges were asked for.
       const valueRanges = ((result.data as { valueRanges?: Array<{ range?: string; values?: string[][] }> } | undefined)?.valueRanges ?? []);
@@ -511,7 +519,11 @@ export async function readWorkbook(client: GwsClient, spreadsheetId: unknown, ar
     tab_list: tabList(tabs, at, s === 1 && reachedEnd ? usedOf(read) : undefined),
     grid: { columns: grid.columnCount ?? 0, rows: gridRows, returned: read.echo },
   };
-  const total = reachedEnd ? s - 1 + n : undefined;
+  // The last row holding data: known when the read reached the grid's end
+  // and either found data (the values are trimmed to it) or started at row
+  // 1 (an empty tab, 0). A read from past row 1 that found nothing does not
+  // know where the data before it ends, so it says nothing.
+  const total = reachedEnd && (n > 0 || s === 1) ? s - 1 + n : undefined;
   const withMax = (row: number) => ({ tab: title, start_row: row, ...(maxRows !== undefined ? { max_rows: maxRows } : {}) });
   const settle = (taken: number) => {
     const to = s + taken - 1;
@@ -551,6 +563,7 @@ export async function readWorkbook(client: GwsClient, spreadsheetId: unknown, ar
     coverage.next = withMax(s + taken);
   } else if (!reachedEnd) {
     if (s + taken <= readTo) coverage.rows = { ...coverage.rows!, blank: { start_row: s + taken, end_row: readTo } };
+    coverage.data_end = DATA_END_NOTE;
     coverage.next = withMax(readTo + 1);
   }
   coverage.rangePartial = s > 1 || coverage.next !== undefined;

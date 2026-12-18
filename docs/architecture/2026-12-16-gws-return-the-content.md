@@ -176,7 +176,11 @@ Sheet or an Excel file. `sheets_get_metadata` reports its used ranges when asked
   kind, so a timeout stays a failure that is not counted against the caller. An answer that is not
   complete always carries a `next` that moves forward: when nothing past the page holds data but the
   read stopped before the grid's end, the rows to the read's end are blank, named in `rows.blank`,
-  and `next` skips to the first row not read, so following `next` to the end reaches every cell. An
+  and `next` skips to the first row not read, so following `next` to the end reaches every cell.
+  That page's `data_end` names `sheets_get_metadata` with `include_used`, which reports where each
+  tab's data ends. `rows.total` is the last row holding data (0 for an empty tab), and is left out
+  when the read does not know it (it stopped before the grid's end, or started past row 1 and found
+  nothing). An
   opt-in call's worst case stays under the gateway's 60 seconds: the tab properties with an 8 second
   timeout and the usual rate retries (32 seconds), then one values read of 8 seconds that is not
   retried on a rate refusal (40 seconds in all). Any answer from the extra read on a call made the
@@ -196,8 +200,8 @@ Sheet or an Excel file. `sheets_get_metadata` reports its used ranges when asked
   cells in all or the names pass 6,000 characters of query, and each tab gains `used` (`null` for
   a grid tab with no data, absent for a chart sheet). The values are read and dropped; no cell is
   in the answer. A failed call leaves its tabs without `used` and adds `used_unavailable`; it
-  never fails the structure. The batches share an overall budget of 40 seconds, each with what is
-  left as its timeout; the tabs not read by then have no `used` and are named in `used_not_read`.
+  never fails the structure. The batches share a hard overall budget of 40 seconds, each with what
+  is left as its timeout and no retry on a rate refusal; the tabs not read by then have no `used` and are named in `used_not_read`.
   An answer that would pass the size cap with `used` goes as before.
 
 `drive_read_file` takes `tab`, `start_row`, and `max_rows` for a Sheet or Excel file, so the

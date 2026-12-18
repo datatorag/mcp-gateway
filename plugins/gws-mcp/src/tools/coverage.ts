@@ -65,7 +65,9 @@ export interface TabListEntry {
  * only, as before, because their other columns did not fit the answer
  * budget; next reads them again in full. */
 export interface RowsCoverage {
-  /** Absent when the read did not reach the end of the tab's grid. */
+  /** The last row holding data, 0 for an empty tab. Absent when the read
+   * does not know it: it stopped before the end of the tab's grid, or it
+   * started past row 1 and found no data. */
   total?: number;
   start_row: number;
   end_row: number;
@@ -101,6 +103,9 @@ export interface CoverageParts {
    * content (the extra read covered the whole grid). grid.returned and
    * complete keep the old meaning beside it (GWS step 2). */
   whole_tab?: boolean;
+  /** On a page that met blank rows, a sentence: where the tab's data ends
+   * is not known from the read, and the tool that reports it (GWS step 2). */
+  data_end?: string;
   /** True when the range leaves out part of the body (judged by the reader,
    * which knows where the body starts). */
   rangePartial?: boolean;
@@ -172,6 +177,7 @@ export function buildCoverage(parts: CoverageParts, truncated: boolean): Coverag
     ...(parts.also_returned ? { also_returned: parts.also_returned } : {}),
     ...(parts.rest_unread ? { rest_unread: parts.rest_unread } : {}),
     ...(parts.whole_tab ? { whole_tab: true } : {}),
+    ...(parts.data_end ? { data_end: parts.data_end } : {}),
     ...(parts.range ? { range: parts.range } : {}),
     ...(parts.slides ? { slides: parts.slides } : {}),
     ...(parts.rows ? { rows: parts.rows } : {}),

@@ -508,7 +508,9 @@ describe("when the fuller read cannot be made", () => {
     const now = body((await read(NARROW, { tab: "Summary", start_row: 7 })).res);
     expect(now.content).toEqual([]);
     expect(now.coverage.next).toBeUndefined();
-    expect(now.coverage.rows).toEqual({ total: 6, start_row: 7, end_row: 6 });
+    // A read from past row 1 that found nothing does not know where the data
+    // before it ends, so it names no total.
+    expect(now.coverage.rows).toEqual({ start_row: 7, end_row: 6 });
   });
 
   it("a failed tab-properties call on a call made the old way answers as origin/main did: the values, and the tab list not counted", async () => {
@@ -994,6 +996,67 @@ describe("time limits on the opt-in reads", () => {
       expect(Date.now() - started).toBeLessThan(1_000);
       expect(now.tabs.map((t: any) => t.used)).toEqual(["One!A1:A1", undefined, undefined]);
       expect(now.used_not_read).toEqual(["Two", "Three"]);
+    } finally {
+      reader.usedRead.budgetMs = before;
+    }
+  });
+});
+
+/* ---------- HQ's fourth read of PR 301 ---------- */
+
+/** Every page from a call with tab, following next to the end. */
+async function walkTab(model: ModelSheet, tab: string) {
+  const pages: Array<Record<string, any>> = [];
+  let args: Record<string, unknown> = { tab };
+  for (let i = 0; i < 400; i++) {
+    const page = body((await read(model, args)).res);
+    pages.push(page);
+    if (!page.coverage.next) return pages;
+    expect(page.coverage.next).not.toEqual(args);
+    args = page.coverage.next;
+  }
+  throw new Error("next never ended");
+}
+
+describe("rows.total is the last row holding data, or absent", () => {
+  it.each([
+    ["a wholly empty 26 by 384,615 grid", { rows: 384_615, columns: 26 }, [] as number[], 0],
+    ["an empty 10,000 by 1,000 grid", { rows: 1_000, columns: 10_000 }, [] as number[], 0],
+    ["data in rows 1 to 50, then a blank tail to row 20,000", { rows: 20_000, columns: 26 }, range(1, 50), 50],
+  ])("%s: no page names any other total", async (_label, grid, rows, last) => {
+    const model: ModelSheet = { spreadsheetId: "wb-tail", title: "t", tabs: [sparseTab("Tail", grid, rows, Math.min(grid.columns, 4))] };
+    const pages = await walkTab(model, "Tail");
+    for (const p of pages) if (p.coverage.rows.total !== undefined) expect(p.coverage.rows.total).toBe(last);
+    // A blank window says where to learn where the data ends.
+    expect(pages.some((p) => p.coverage.rows.blank)).toBe(true);
+    for (const p of pages.filter((p) => p.coverage.rows.blank)) expect(p.coverage.data_end).toMatch(/sheets_get_metadata with include_used/);
+  });
+
+  it("a one-read tab with no data says total 0", async () => {
+    const model: ModelSheet = { spreadsheetId: "wb-e", title: "e", tabs: [{ title: "E", sheetId: 0, rows: 100, columns: 5, cells: [] }] };
+    const now = body((await read(model, { tab: "E" })).res);
+    expect(now.coverage.rows.total).toBe(0);
+  });
+});
+
+describe("include_used's budget is hard", () => {
+  it("a batch refused for rate is sent once, and the reads together stay inside the budget", async () => {
+    const before = reader.usedRead.budgetMs;
+    reader.usedRead.budgetMs = 200;
+    try {
+      const big = (title: string, id: number) => ({ title, sheetId: id, rows: 10000, columns: 20, cells: [[title]] });
+      const model: ModelSheet = { spreadsheetId: "wb-429", title: "s", tabs: [big("One", 1), big("Two", 2)] };
+      const sent = serveWorkbook(model, GOOGLE_SHEET, async (req) => {
+        if (!req.url.pathname.endsWith("values:batchGet")) return undefined;
+        await new Promise((r) => setTimeout(r, 80));
+        return req.url.searchParams.getAll("ranges").includes("'One'") ? refusal(429) : undefined;
+      });
+      const started = Date.now();
+      const now = body(await call("sheets_get_metadata", { spreadsheet_id: "wb-429", include_used: true }));
+      expect(Date.now() - started).toBeLessThan(200 + 60);
+      expect(sent.filter((s) => s.url.searchParams.getAll("ranges").includes("'One'"))).toHaveLength(1);
+      expect(now.tabs.map((t: any) => t.used)).toEqual([undefined, "Two!A1:A1"]);
+      expect(now.used_unavailable).toMatch(/^The used range of 1 of 2 tabs could not be read/);
     } finally {
       reader.usedRead.budgetMs = before;
     }

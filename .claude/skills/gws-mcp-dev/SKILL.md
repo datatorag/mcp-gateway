@@ -448,7 +448,9 @@ gateway deploy carries it. What goes with it:
   held to the budget, `next` carrying `max_rows`, ranged pages never
   repeating, no `rows.total` when the read stopped before the grid's end, and
   blank rows past the page named in `rows.blank` with `next` skipping to the
-  first unread row, so an incomplete answer always has a `next`; the opt-in
+  first unread row, so an incomplete answer always has a `next`, with
+  `data_end` naming `sheets_get_metadata` `include_used`; `rows.total` is the
+  last row holding data (0 for an empty tab), absent when unknown; the opt-in
   reads time out at 8 s and the values read is not rate-retried (40 s worst
   case); a
   `start_row` past the grid is refused, past the data answers no rows. A row
@@ -458,7 +460,8 @@ gateway deploy carries it. What goes with it:
   every grid tab quoted, split by grid size (`GRID_CELLS_PER_CALL`) and query
   length (`RANGE_QUERY_PER_CALL`), a chart sheet not asked for; a tab gains
   `used`, a failed call adds `used_unavailable` and never fails the
-  structure, the batches share `usedRead.budgetMs` (40 s) and the tabs left
+  structure, the batches share `usedRead.budgetMs` (40 s, hard: each batch
+  gets what is left as its timeout and no rate retry) and the tabs left
   unread are named in `used_not_read`, and an answer past the cap with `used`
   goes without it.
   `sheets_read` is unchanged. Tests run against a stand-in for the Sheets

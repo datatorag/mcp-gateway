@@ -172,7 +172,7 @@ describe("the reads say what they leave out (GWS step 1, item 5)", () => {
 
   it("drive_read_file says what a workbook read returns, how it continues, and takes tab, start_row, and max_rows (GWS step 2)", () => {
     const text = described("drive_read_file");
-    for (const word of ["every row and column that holds data", "A1:Z1000 that it returned before", "100,000 characters", "coverage.rows.narrow", "tab and start_row", "max_rows", "coverage.tab_list", "used, the range from A1", "only for the tab read", "full_form_too_large", "one bounded range", "coverage.rest_unread", "coverage.also_returned", "cut there as before", "coverage.grid.returned and complete mean what they meant before", "coverage.whole_tab", "a bounded range of rows from start_row", "answered as an error that names the failure", "coverage.rows.blank", "following coverage.next to the end reaches every cell"]) {
+    for (const word of ["every row and column that holds data", "A1:Z1000 that it returned before", "100,000 characters", "coverage.rows.narrow", "tab and start_row", "max_rows", "coverage.tab_list", "used, the range from A1", "only for the tab read", "full_form_too_large", "one bounded range", "coverage.rest_unread", "coverage.also_returned", "cut there as before", "coverage.grid.returned and complete mean what they meant before", "coverage.whole_tab", "a bounded range of rows from start_row", "answered as an error that names the failure", "coverage.rows.blank", "following coverage.next to the end reaches every cell", "coverage.data_end", "coverage.rows.total is the last row holding data"]) {
       expect(text).toContain(word);
     }
   });
