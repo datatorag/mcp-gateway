@@ -52,6 +52,32 @@ describe("sheets_get_metadata", () => {
     });
   });
 
+  it("with include_used, reads the grid tabs' values in one values.batchGet and gives each grid tab used (GWS step 2)", async () => {
+    const { client, calls } = fakeClient([
+      {
+        data: {
+          sheets: [
+            { properties: { sheetId: 0, title: "Summary", index: 0, sheetType: "GRID", gridProperties: { rowCount: 1000, columnCount: 26 } } },
+            { properties: { sheetId: 7, title: "Raw data", index: 1, sheetType: "GRID", gridProperties: { rowCount: 50, columnCount: 4 } } },
+            { properties: { sheetId: 5, title: "Chart", index: 2, sheetType: "OBJECT" } },
+          ],
+        },
+      },
+      {
+        data: {
+          valueRanges: [
+            { range: "Summary!A1:Z1000", majorDimension: "ROWS", values: [["Name", "Total"], ["Pens", "7"]] },
+            { range: "'Raw data'!A1:D50", majorDimension: "ROWS" },
+          ],
+        },
+      },
+    ]);
+    const out = payload(await handleSheetsMetadata(client, "sheets_get_metadata", { spreadsheet_id: "s1", include_used: true }));
+    expect(out.tabs.map((t: { used?: unknown }) => t.used)).toEqual(["Summary!A1:B2", null, undefined]);
+    expect(calls[1]).toMatchObject({ resource: "spreadsheets.values", method: "batchGet", params: { spreadsheetId: "s1", ranges: ["'Summary'", "'Raw data'"] } });
+    expect(JSON.stringify(out)).not.toContain("Pens");
+  });
+
   it("keeps a sheetId of 0: it is an id like any other, not a missing value", async () => {
     const { client } = fakeClient([{ data: { sheets: [{ properties: { sheetId: 0, title: "A" } }] } }]);
     expect(payload(await handleSheetsMetadata(client, "sheets_get_metadata", { spreadsheet_id: "s1" })).tabs[0].sheetId).toBe(0);

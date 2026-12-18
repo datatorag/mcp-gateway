@@ -47,6 +47,36 @@ export interface SlidesCoverage {
   outline_only?: { start_slide: number; end_slide: number };
 }
 
+/** One tab of a workbook (GWS step 2): its title, whether it is hidden, its
+ * grid size (none for a chart sheet), and `used`, the range from A1 to its
+ * last row and column holding data, null when it holds none, absent when its
+ * values were not read. */
+export interface TabListEntry {
+  title: string;
+  hidden: boolean;
+  rows?: number;
+  columns?: number;
+  used?: string | null;
+}
+
+/** The rows of a workbook tab this answer holds (GWS step 2), 1-based and
+ * inclusive, against the rows holding data (`total`), with the A1 address of
+ * the block. `narrow` names the rows at the end that came with columns A to Z
+ * only, as before, because their other columns did not fit the answer
+ * budget; next reads them again in full. */
+export interface RowsCoverage {
+  /** The last row holding data, 0 for an empty tab. Absent when the read
+   * does not know it: it stopped before the end of the tab's grid, or it
+   * started past row 1 and found no data. */
+  total?: number;
+  start_row: number;
+  end_row: number;
+  range?: string;
+  narrow?: { start_row: number; end_row: number };
+  /** Rows read past the page and found blank: next skips them. */
+  blank?: { start_row: number; end_row: number };
+}
+
 /** What a read found and did not return, by kind, with zeros, for the kinds
  * that apply to the file. */
 export type SkippedCounts = Record<string, number>;
@@ -59,6 +89,23 @@ export interface CoverageParts {
   grid?: GridCoverage;
   range?: RangeCoverage;
   slides?: SlidesCoverage;
+  /** Every tab of a workbook, with its grid and used range. */
+  tab_list?: TabListEntry[];
+  rows?: RowsCoverage;
+  /** A range content also holds beside grid.returned, when content is not
+   * one rectangle: the rows given past column Z (GWS step 2). */
+  also_returned?: string;
+  /** Why the rest of a workbook tab was not read on a call made the old way:
+   * the bounded extra read was slow or failed, so the answer is the read as
+   * it was before (GWS step 2). */
+  rest_unread?: string;
+  /** On a call made the old way, true when every cell of the tab is in
+   * content (the extra read covered the whole grid). grid.returned and
+   * complete keep the old meaning beside it (GWS step 2). */
+  whole_tab?: boolean;
+  /** On a page that met blank rows, a sentence: where the tab's data ends
+   * is not known from the read, and the tool that reports it (GWS step 2). */
+  data_end?: string;
   /** True when the range leaves out part of the body (judged by the reader,
    * which knows where the body starts). */
   rangePartial?: boolean;
@@ -76,8 +123,8 @@ export interface CoverageParts {
   paragraphs_only_from?: number;
   /** A part whose fuller form is over the size cap on its own, returned in
    * its old form; no call returns it whole, so `next` moves past it. A
-   * document names its positions, a deck its slide. */
-  full_form_too_large?: { start_index: number; end_index: number } | { start_slide: number };
+   * document names its positions, a deck its slide, a workbook its row. */
+  full_form_too_large?: { start_index: number; end_index: number } | { start_slide: number } | { start_row: number };
 }
 
 export interface Coverage extends CoverageParts {
@@ -120,13 +167,20 @@ export function buildCoverage(parts: CoverageParts, truncated: boolean): Coverag
     !parts.unavailable &&
     !parts.next &&
     !parts.full_form_too_large &&
+    !parts.rest_unread &&
     !truncated;
   return {
     complete,
     ...(parts.tabs ? { tabs: parts.tabs } : {}),
+    ...(parts.tab_list ? { tab_list: parts.tab_list } : {}),
     ...(parts.grid ? { grid: parts.grid } : {}),
+    ...(parts.also_returned ? { also_returned: parts.also_returned } : {}),
+    ...(parts.rest_unread ? { rest_unread: parts.rest_unread } : {}),
+    ...(parts.whole_tab ? { whole_tab: true } : {}),
+    ...(parts.data_end ? { data_end: parts.data_end } : {}),
     ...(parts.range ? { range: parts.range } : {}),
     ...(parts.slides ? { slides: parts.slides } : {}),
+    ...(parts.rows ? { rows: parts.rows } : {}),
     ...(parts.skipped ? { skipped: parts.skipped } : {}),
     ...(parts.unavailable ? { unavailable: parts.unavailable } : {}),
     ...(parts.next ? { next: parts.next } : {}),

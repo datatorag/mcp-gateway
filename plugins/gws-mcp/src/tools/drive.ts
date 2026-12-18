@@ -3,13 +3,13 @@ import { GwsUnreachableError, ResponseTooLargeError } from "../google-api/errors
 import { ConnectorFaultError } from "../error-meta.js";
 import { CREATE, MUTATE, READ, ToolDef } from "./annotations.js";
 import { jsonResponse } from "./response.js";
-import { coveredResponse, unavailable, type CoverageParts } from "./coverage.js";
+import { coveredResponse, type CoverageParts } from "./coverage.js";
 import { requireNonBlank } from "./validate.js";
 import { convertCopy, copyDriveFile, deleteDriveFile } from "./drive-ops.js";
 import { GOOGLE_DOC, GOOGLE_SHEET, GOOGLE_SLIDES, googleTypeFor } from "./office-files.js";
 import { DocumentArgumentError, readDocument, type AnswerShape } from "../readers/document.js";
-import { readSheetValues } from "./sheets.js";
 import { DeckArgumentError, checkDeckArgs, readDeck, type DeckShape } from "../readers/deck.js";
+import { WorkbookArgumentError, checkWorkbookArgs, readWorkbook, type WorkbookShape } from "../readers/workbook.js";
 
 export const driveTools: ToolDef[] = [
   {
@@ -65,7 +65,18 @@ export const driveTools: ToolDef[] = [
       "tab \"all\" returns every tab as a list of title, id, and text in content, up to 100,000 characters. " +
       "A read that stops at the size limit or at that budget ends at a paragraph or a whole table row, and coverage.next holds the tab and start_index of the call that continues it. " +
       "A read from start_index runs to the end of the tab, so a ranged answer with no coverage.next reached the end. " +
-      "A Sheet or Excel file returns the cell values of the leftmost visible tab in A1:Z1000; other tabs, and columns and rows past that range, are not returned. " +
+      "A Sheet or Excel file returns one tab as rows of cell values in content, the leftmost visible tab unless tab names another by its title (a hidden tab included), with every row and column that holds data, each row as wide as the widest. " +
+      "Called without tab, start_row, or max_rows, the read returns the cells in A1:Z1000 that it returned before, read as before, then the rest of the tab up to 100,000 characters more, read as one bounded range with a short timeout of its own; " +
+      "rows that came with columns A to Z only are named in coverage.rows.narrow, the rows given past Z in coverage.also_returned, and coverage.next holds the tab and start_row of the call that returns them in full and goes on. " +
+      "When the rest is slow or cannot be read, the answer is the one it gave before, with coverage.rest_unread saying why and coverage.next for the rest; " +
+      "when A1:Z1000 alone passes the size limit, the answer is cut there as before, and coverage.next returns the tab in parts. " +
+      "On such a call coverage.grid.returned and complete mean what they meant before (grid.returned is the A1:Z1000 range the read returned before); " +
+      "coverage.also_returned names the range content holds past it, and coverage.whole_tab is true when every cell of the tab is in content. " +
+      "Called with tab, start_row, or max_rows, it returns whole rows from start_row (1 when absent) up to 100,000 characters or max_rows rows, and coverage.next holds the call that continues; " +
+      "it reads a bounded range of rows from start_row with a short timeout, not the whole tab, and a read that fails or times out is answered as an error that names the failure; " +
+      "rows read past the answer and found blank are named in coverage.rows.blank, and coverage.next skips them to the next row not read, so following coverage.next to the end reaches every cell, and such a page's coverage.data_end names sheets_get_metadata with include_used, which reports where the data ends; coverage.rows.total is the last row holding data when the read knows it; " +
+      "a row whose full form alone passes the size limit is named in coverage.full_form_too_large, and coverage.next moves past it. " +
+      "coverage.tab_list names every tab with whether it is hidden and its grid's rows and columns, and only for the tab read, used, the range from A1 to its last row and column holding data; no other tab's cells are read. " +
       "A Slides or PowerPoint file returns the slides slides_get returns, from the same reader: each slide's objectId, placeholder_map, and elements as before (elements holds no table or group), " +
       "then n, its speaker notes, its number of pictures, and its tables and groups, each with its position among the slide's page elements; " +
       "start_slide and end_slide read a range of slides, and a deck past the size limit stops after a whole slide with coverage.next holding the start_slide of the call that continues it; " +
@@ -85,7 +96,7 @@ export const driveTools: ToolDef[] = [
         tab: {
           type: "string",
           description:
-            'For a Google Doc or Word file: the tab to read, by its title or tab id; \"all\" reads every tab. Without it the top tab is read. Refused for any other type of file.',
+            'For a Google Doc or Word file: the tab to read, by its title or tab id; \"all\" reads every tab. Without it the top tab is read. For a Google Sheet or Excel file: the tab to read, by its title. Without it the leftmost visible tab is read. Refused for any other type of file.',
         },
         start_index: {
           type: "number",
@@ -101,6 +112,16 @@ export const driveTools: ToolDef[] = [
           type: "integer",
           description:
             "For a Google Slides or PowerPoint file: the number of the last slide to read, inclusive. Without it the read goes to the end of the deck. Refused for any other type of file.",
+        },
+        start_row: {
+          type: "integer",
+          description:
+            "For a Google Sheet or Excel file: the number of the row the read starts at, counting from 1, as coverage.next gives it. Refused for any other type of file.",
+        },
+        max_rows: {
+          type: "integer",
+          description:
+            "For a Google Sheet or Excel file: the most rows to return. Without it the read returns whole rows up to 100,000 characters. Refused for any other type of file.",
         },
       },
       required: ["file_id"],
@@ -392,6 +413,10 @@ export async function handleDrive(
         endSlide: args.end_slide,
         // The same for a deck: the answer its slides become.
         deckShape: (_meta, slides) => ({ fileId, name, mimeType, content: slides }),
+        startRow: args.start_row,
+        maxRows: args.max_rows,
+        // And for a workbook: the answer its rows become.
+        workbookShape: (rows) => ({ fileId, name, mimeType, content: rows }),
       };
       const { content, coverage } = await readFileContent(client, fileId, name, mimeType, doc);
       // GWS step 2: compact JSON, for every type of file this tool reads.
@@ -541,69 +566,7 @@ export async function handleDrive(
   }
 }
 
-/** What drive_read_file reads of a sheet: the first visible tab, to Z1000. */
-const SHEET_READ_RANGE = "A1:Z1000";
-/** The one extra call for a sheet's coverage: each tab's title, hidden flag,
- * and grid size, and nothing else. */
-const SHEET_TAB_FIELDS = "sheets.properties(title,hidden,gridProperties)";
-
-interface SheetTabProperties {
-  title?: string;
-  hidden?: boolean;
-  gridProperties?: { rowCount?: number; columnCount?: number };
-}
-
-/** The tab an A1 range names ("'My tab'!A1:Z9" is My tab), if it names one. */
-function tabOfRange(range: unknown): string | undefined {
-  if (typeof range !== "string") return undefined;
-  const bang = range.lastIndexOf("!");
-  if (bang === -1) return undefined;
-  const tab = range.slice(0, bang);
-  return /^'.*'$/.test(tab) ? tab.slice(1, -1).replace(/''/g, "'") : tab;
-}
-
-/** The sheet's tabs and the read tab's grid against what was read. The tab
- * read is the one the values answer names; a range with no tab name reads
- * the first visible tab, which stands in when the answer names none. */
-export function sheetCoverage(tabs: SheetTabProperties[], readRange: unknown): CoverageParts {
-  const named = tabOfRange(readRange);
-  let at = named === undefined ? -1 : tabs.findIndex((t) => t.title === named);
-  if (at === -1) at = Math.max(0, tabs.findIndex((t) => !t.hidden));
-  const read = tabs[at];
-  const others = tabs.filter((_, i) => i !== at).map((t) => `${t.title ?? ""}${t.hidden ? " (hidden)" : ""}`);
-  const grid = read?.gridProperties;
-  return {
-    tabs: { total: tabs.length, returned: read ? 1 : 0, not_returned: others },
-    ...(grid
-      ? {
-          grid: {
-            columns: grid.columnCount ?? 0,
-            rows: grid.rowCount ?? 0,
-            returned: typeof readRange === "string" && readRange ? readRange : SHEET_READ_RANGE,
-          },
-        }
-      : {}),
-  };
-}
-
-/** The sheet's values as drive_read_file has always read them, with the tab
- * properties call beside it. A failure of that call does not fail the read. */
-async function readSheetWithCoverage(client: GwsClient, spreadsheetId: string) {
-  const [values, tabs] = await Promise.all([
-    readSheetValues(client, spreadsheetId, SHEET_READ_RANGE),
-    client
-      .api("sheets", "spreadsheets", "get", { params: { spreadsheetId, fields: SHEET_TAB_FIELDS } })
-      .then(
-        (r) => ({ sheets: ((r.data as { sheets?: { properties?: SheetTabProperties }[] } | undefined)?.sheets ?? []).map((s) => s.properties ?? {}) }),
-        (err: unknown) => ({ failed: err })
-      ),
-  ]);
-  const coverage: CoverageParts =
-    "sheets" in tabs ? sheetCoverage(tabs.sheets, values.range) : { unavailable: unavailable("tab list", tabs.failed) };
-  return { content: values.values, coverage };
-}
-
-/** What drive_read_file passes to the document and deck readers. */
+/** What drive_read_file passes to the document, deck, and workbook readers. */
 interface DocOptions {
   tab?: string;
   start?: number;
@@ -611,6 +574,9 @@ interface DocOptions {
   startSlide?: unknown;
   endSlide?: unknown;
   deckShape?: DeckShape;
+  startRow?: unknown;
+  maxRows?: unknown;
+  workbookShape?: WorkbookShape;
 }
 
 async function readFileContent(
@@ -620,12 +586,20 @@ async function readFileContent(
   mimeType: string,
   doc: DocOptions = {}
 ): Promise<{ content: unknown; coverage: CoverageParts }> {
-  const forDoc = doc.tab !== undefined || doc.start !== undefined;
-  if (forDoc && mimeType !== GOOGLE_DOC && googleTypeFor(mimeType) !== GOOGLE_DOC) {
-    throw new Error(
-      `drive_read_file: tab and start_index apply to a Google Doc or Word file; ${JSON.stringify(name)} is ${mimeType}.`
-    );
+  const isType = (google: string) => mimeType === google || googleTypeFor(mimeType) === google;
+  const refuse = (what: string) => {
+    throw new Error(`drive_read_file: ${what}; ${JSON.stringify(name)} is ${mimeType}.`);
+  };
+  // tab names a Doc's tab or a workbook's; start_index is a Doc's position.
+  // The refusal keeps the words it had before GWS step 2 and adds the rest.
+  if ((doc.tab !== undefined && !isType(GOOGLE_DOC) && !isType(GOOGLE_SHEET)) || (doc.start !== undefined && !isType(GOOGLE_DOC))) {
+    refuse("tab and start_index apply to a Google Doc or Word file, and tab also to a Google Sheets or Excel file");
   }
+  const forWorkbook = doc.startRow !== undefined || doc.maxRows !== undefined;
+  if (forWorkbook && !isType(GOOGLE_SHEET)) refuse("start_row and max_rows apply to a Google Sheets or Excel file");
+  // A row or a tab that is not one is refused before an Excel file is copied.
+  const workbookArgs = { tool: "drive_read_file", tab: doc.tab, startRow: doc.startRow, maxRows: doc.maxRows };
+  if (isType(GOOGLE_SHEET)) checkWorkbookArgs(workbookArgs);
   const forDeck = doc.startSlide !== undefined || doc.endSlide !== undefined;
   if (forDeck && mimeType !== GOOGLE_SLIDES && googleTypeFor(mimeType) !== GOOGLE_SLIDES) {
     throw new Error(
@@ -648,7 +622,8 @@ async function readFileContent(
     return { content: read.tabs ?? read.text, coverage: read.coverage };
   }
   if (mimeType === GOOGLE_SHEET) {
-    return readSheetWithCoverage(client, fileId);
+    const read = await readWorkbook(client, fileId, workbookArgs, doc.workbookShape ?? ((rows) => ({ content: rows })));
+    return { content: read.content, coverage: read.coverage };
   }
   if (mimeType === GOOGLE_SLIDES) {
     const read = await readDeck(client, fileId, deckArgs, doc.deckShape ?? ((_meta, slides) => ({ content: slides })));
@@ -672,7 +647,8 @@ async function readFileContent(
         err instanceof GwsUnreachableError ||
         err instanceof ResponseTooLargeError ||
         err instanceof DocumentArgumentError ||
-        err instanceof DeckArgumentError
+        err instanceof DeckArgumentError ||
+        err instanceof WorkbookArgumentError
       ) {
         throw err;
       }

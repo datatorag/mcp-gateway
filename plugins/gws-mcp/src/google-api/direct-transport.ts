@@ -51,6 +51,13 @@ export interface ApiOptions {
    * the resource changed since it was read (SCRUM-531 PR 2). The only header
    * a caller can add. */
   ifMatch?: string;
+  /** This call's own timeout, in milliseconds, in place of the default: a
+   * read that is an optional extra gives up sooner than one the answer needs
+   * (the workbook reader's fuller read, GWS step 2). */
+  timeoutMs?: number;
+  /** When true, a read refused for rate is not sent again: the refusal is
+   * thrown at once, for a read the caller drops rather than waits for. */
+  noRateRetry?: boolean;
 }
 
 export interface ApiResult {
@@ -259,9 +266,9 @@ async function sendOk(
   token: string,
   request: BuiltRequest,
   label: string,
-  init: { body?: string; headers?: Record<string, string>; timeout: number; extraQuery?: Array<[string, string]> }
+  init: { body?: string; headers?: Record<string, string>; timeout: number; extraQuery?: Array<[string, string]>; noRateRetry?: boolean }
 ): Promise<Response> {
-  const isRead = request.method === "GET";
+  const isRead = request.method === "GET" && !init.noRateRetry;
   let waited = 0;
   for (let attempt = 1; ; attempt++) {
     const res = await send(token, request, label, init);
@@ -322,8 +329,9 @@ export async function directApi(
         hasBody || options?.ifMatch
           ? { ...(hasBody ? { "Content-Type": "application/json" } : {}), ...(options?.ifMatch ? { "If-Match": options.ifMatch } : {}) }
           : undefined,
-      timeout: options?.pageAll ? PAGE_ALL_TIMEOUT_MS : DEFAULT_TIMEOUT_MS,
+      timeout: options?.timeoutMs ?? (options?.pageAll ? PAGE_ALL_TIMEOUT_MS : DEFAULT_TIMEOUT_MS),
       extraQuery,
+      noRateRetry: options?.noRateRetry,
     });
     return readCapped(res, label, limit);
   };

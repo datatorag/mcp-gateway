@@ -76,6 +76,8 @@ export const PUBLIC_TITLES: Readonly<Record<string, string>> = {
   "DR9": "Be told a PDF cannot be read as text, and get a way to download it",
   "DR10": "Search Drive and be told when there are more results than were returned",
   "DR11": "Search Drive and see which of your accounts was searched",
+  "DR12": "Read a long spreadsheet tab in parts that pick up exactly where the last one stopped",
+  "DR13": "Read a spreadsheet and see every tab, where its data ends, and a hidden tab by name",
   "DC1": "Read a document's text with its tables and link addresses in place",
   "DC2": "Read one tab of a document, another tab by name, or every tab",
   "DC3": "Read a document's headers, footers, and footnotes with its text",

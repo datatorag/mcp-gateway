@@ -302,3 +302,25 @@ describe("what counts as a rate refusal", () => {
     expect(isRateLimited(503, body("backendError"))).toBe(false);
   });
 });
+
+describe("a read the caller drops when slow (GWS step 2, the workbook reader's fuller read)", () => {
+  it("noRateRetry: a 429 is thrown at once, after one request, with no wait", async () => {
+    const gmail = agent.get(GMAIL);
+    gmail.intercept({ path: LIST, method: "GET" }).reply(429, CONCURRENT);
+    gmail.intercept({ path: LIST, method: "GET" }).reply(200, { messages: [] });
+    const client = new GwsClient({ accessToken: TOKEN });
+    await expect(client.api("gmail", "users.messages", "list", { params: { userId: "me", q: "x" }, noRateRetry: true })).rejects.toThrow();
+    expect(waits).toEqual([]);
+    // The second answer was never asked for.
+    expect(agent.pendingInterceptors()).toHaveLength(1);
+  });
+
+  it("timeoutMs: the request gives up after its own timeout, as a timeout", async () => {
+    const gmail = agent.get(GMAIL);
+    gmail.intercept({ path: LIST, method: "GET" }).reply(200, { messages: [] }).delay(2_000);
+    const client = new GwsClient({ accessToken: TOKEN });
+    const started = Date.now();
+    await expect(client.api("gmail", "users.messages", "list", { params: { userId: "me", q: "x" }, timeoutMs: 50 })).rejects.toThrow(/timed out/);
+    expect(Date.now() - started).toBeLessThan(1_500);
+  });
+});

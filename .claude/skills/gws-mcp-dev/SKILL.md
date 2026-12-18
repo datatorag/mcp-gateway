@@ -342,7 +342,8 @@ gateway deploy carries it. What goes with it:
   `grid` (the tab's grid size against the A1 range read, not where data
   ends) and `skipped` (counts per kind, zeros included) where they apply.
   The reader counts (`readDocument` in `src/readers/document.ts`,
-  `readDeck` in `src/readers/deck.ts`, `sheetCoverage` in `drive.ts`); the
+  `readDeck` in `src/readers/deck.ts`, `readWorkbook` in
+  `src/readers/workbook.ts`); the
   builder alone decides `complete`, and `truncated` comes from `capText` in
   `response.ts`, the same 900 KB cap `jsonResponse` uses (a cut answer
   carries the block in a second content part), or from a reader that
@@ -413,8 +414,61 @@ gateway deploy carries it. What goes with it:
   inside a returned group goes under `*_in_groups`. Tests
   pin the old answer for a text-only deck and for one with tables and
   groups (elements byte for byte), captured from origin/main's code: with only the keys in its `ADDED_KEYS` list removed, today's
-  answer equals it byte for byte, and no other key may appear. The
-  workbook reader (`readers/workbook.ts`) is the next change.
+  answer equals it byte for byte, and no other key may appear.
+  A workbook, and an Excel file through its converted copy, is read by
+  `readWorkbook` (`src/readers/workbook.ts`), called by `drive_read_file`.
+  No call reads another tab's cells (HQ ruling), so `tab_list` gives `used`
+  (A1 to its last row and column with data) only for the tab read, and only
+  when its whole grid was read. A call made the old way sends origin/main's
+  two requests first, in parallel and in its order (`values.get` of A1:Z1000
+  and the tab properties), so the old answer is always in hand at the old
+  speed. A grid inside A1:Z1000 needs nothing more. Otherwise the rest is one
+  bounded extra `values.get` (the grid's columns by as many rows as
+  `FULLER_READ_CELLS` allows, never the whole tab) with its own timeout
+  (`fullerRead.timeoutMs`, 8 s, through the transport's `timeoutMs` option)
+  and no rate retry (`noRateRetry`); slow or failed, it is dropped with
+  `rest_unread` and `next` `{tab, start_row: 1}`. An A1:Z1000 block past the
+  cap answers exactly as origin/main did (coveredResponse cuts it into two
+  parts) plus `next` in the coverage part. With the extra in hand, old rows
+  (as origin/main returned them) all stay, rows go in full in order while
+  the added characters fit `ANSWER_BUDGET`, rows of the old block that did
+  not fit stay in old form under `rows.narrow`, and `next` (`{tab,
+  start_row}`) returns them in full (old content first over no repeats, as
+  for decks). On a call made the old way `grid.returned` is always
+  origin/main's echo and `complete` keeps origin/main's meaning; the extra
+  read's additions go in `also_returned` (absent when content equals
+  origin/main's) and `whole_tab`. An unexpected answer to the extra read
+  (`valueRangeOf` throws) drops it with `rest_unread`. `tab`,
+  `start_row`, and `max_rows` read the named tab with one bounded
+  `values.get` of the quoted tab (`'Tab1'`; an unquoted `Tab1` is a cell):
+  the grid's columns, rows from `start_row`, the budget's rows
+  (`RANGED_READ_CELLS` over the columns) or `max_rows`, plus a look-ahead (as
+  many again, at least `LOOKAHEAD_ROWS`) to see what follows, the same
+  timeout, a failure thrown as is (no fallback on an opt-in call); whole rows
+  held to the budget, `next` carrying `max_rows`, ranged pages never
+  repeating, no `rows.total` when the read stopped before the grid's end, and
+  blank rows past the page named in `rows.blank` with `next` skipping to the
+  first unread row, so an incomplete answer always has a `next`, with
+  `data_end` naming `sheets_get_metadata` `include_used`; `rows.total` is the
+  last row holding data (0 for an empty tab), absent when unknown; the opt-in
+  reads time out at 8 s and the values read is not rate-retried (40 s worst
+  case); a
+  `start_row` past the grid is refused, past the data answers no rows. A row
+  over the cap alone is `full_form_too_large: {start_row}`.
+  `sheets_get_metadata` called the old way makes exactly its one old request;
+  `include_used: true` opts in to `usedRanges`: one `values.batchGet` with
+  every grid tab quoted, split by grid size (`GRID_CELLS_PER_CALL`) and query
+  length (`RANGE_QUERY_PER_CALL`), a chart sheet not asked for; a tab gains
+  `used`, a failed call adds `used_unavailable` and never fails the
+  structure, the batches share `usedRead.budgetMs` (40 s, hard: each batch
+  gets what is left as its timeout and no rate retry) and the tabs left
+  unread are named in `used_not_read`, and an answer past the cap with `used`
+  goes without it.
+  `sheets_read` is unchanged. Tests run against a stand-in for the Sheets
+  API (`readers/workbook.sheets-api.test-helper.ts`) that answers the old
+  and the new read from one model, so origin/main's answers
+  (`workbook.main-answers.fixture.json`, captured by running its code) and
+  today's come from the same cells.
 - **An Office file is not a Google file** (SCRUM-455). Which Office types
   convert to which Google type is one function, `googleTypeFor` in
   `src/tools/office-files.ts`. `drive-ops.ts` holds the two Drive steps

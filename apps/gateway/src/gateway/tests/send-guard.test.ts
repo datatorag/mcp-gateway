@@ -1063,10 +1063,11 @@ describe("the scrape tools in a test run", () => {
   });
 });
 
-/* The coverage cases (DR8 to DR11, DC1 to DC4, S1 and S2) write only files
+/* The coverage cases (DR8 to DR13, DC1 to DC4, S1 and S2) write only files
  * they make: an upload by content reference into the fixture folder, a trash
- * of that upload, a doc they create, edit with batch updates and delete, and
- * a deck they create, build with batch updates and delete. DC2 to DC4 add a
+ * of that upload, a doc they create, edit with batch updates and delete, a
+ * deck they create, build with batch updates and delete, and a spreadsheet
+ * they create, give a hidden tab, write cells into and delete (DR12, DR13). DC2 to DC4 add a
  * tab, a header, a footer, and a footnote to their own doc and write into
  * them; a doc's contents are outside this guard (see its header), and none of
  * those requests reaches a person. None sends,
@@ -1098,6 +1099,13 @@ describe("the coverage cases' writes", () => {
     ["gws-mcp__slides_batch_update", { presentation_id: "deck-id", requests: [{ insertText: { objectId: "p_speaker", text: "S1 speaker notes stamp", insertionIndex: 0 } }] }],
     ["gws-mcp__gws_run", { service: "slides", resource: "presentations.pages", method: "get", params: { presentationId: "deck-id", pageObjectId: "p", fields: "slideProperties.notesPage.notesProperties.speakerNotesObjectId" } }],
     ["gws-mcp__slides_delete", { presentation_id: "deck-id" }],
+    // DR12 and DR13: a spreadsheet they create, a tab they add and hide,
+    // cells they write, and the spreadsheet deleted.
+    ["gws-mcp__sheets_create", { title: "[smoke] workbook tabs stamp" }],
+    ["gws-mcp__sheets_add_tab", { spreadsheet_id: "sheet-id", title: "DR13 hidden" }],
+    ["gws-mcp__sheets_batch_update", { spreadsheet_id: "sheet-id", requests: [{ updateSheetProperties: { properties: { sheetId: 7, hidden: true }, fields: "hidden" } }] }],
+    ["gws-mcp__sheets_update", { spreadsheet_id: "sheet-id", range: "'Sheet1'!A1:C3", values: [["dr13 a1"]] }],
+    ["gws-mcp__sheets_delete", { spreadsheet_id: "sheet-id" }],
   ])("%s passes", async (tool, args) => {
     expect(await check(tool, args)).toEqual({ ok: true });
   });

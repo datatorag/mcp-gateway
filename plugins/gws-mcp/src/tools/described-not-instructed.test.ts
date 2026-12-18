@@ -144,7 +144,7 @@ describe("the reads say what they leave out (GWS step 1, item 5)", () => {
       expect(text).toContain(word);
     }
     const props = allTools.find((t) => t.name === "drive_read_file")!.inputSchema.properties;
-    expect(Object.keys(props)).toEqual(["file_id", "tab", "start_index", "start_slide", "end_slide"]);
+    expect(Object.keys(props)).toEqual(["file_id", "tab", "start_index", "start_slide", "end_slide", "start_row", "max_rows"]);
   });
 
   it("slides_get names what the outline leaves out", () => {
@@ -166,6 +166,20 @@ describe("the reads say what they leave out (GWS step 1, item 5)", () => {
   it("drive_read_file says a deck reads as slides_get does, and takes start_slide and end_slide (GWS step 2)", () => {
     const text = described("drive_read_file");
     for (const word of ["the slides slides_get returns, from the same reader", "speaker notes", "start_slide and end_slide", "outline_only", "return it again in full", "full_form_too_large", "elements holds no table or group", "position among the slide's page elements"]) {
+      expect(text).toContain(word);
+    }
+  });
+
+  it("drive_read_file says what a workbook read returns, how it continues, and takes tab, start_row, and max_rows (GWS step 2)", () => {
+    const text = described("drive_read_file");
+    for (const word of ["every row and column that holds data", "A1:Z1000 that it returned before", "100,000 characters", "coverage.rows.narrow", "tab and start_row", "max_rows", "coverage.tab_list", "used, the range from A1", "only for the tab read", "full_form_too_large", "one bounded range", "coverage.rest_unread", "coverage.also_returned", "cut there as before", "coverage.grid.returned and complete mean what they meant before", "coverage.whole_tab", "a bounded range of rows from start_row", "answered as an error that names the failure", "coverage.rows.blank", "following coverage.next to the end reaches every cell", "coverage.data_end", "coverage.rows.total is the last row holding data"]) {
+      expect(text).toContain(word);
+    }
+  });
+
+  it("sheets_get_metadata reads no cell unless include_used asks for used, and says how used is read and what a failed read says (GWS step 2)", () => {
+    const text = described("sheets_get_metadata");
+    for (const word of ["without reading any cell", "include_used", "used, the range from A1", "values.batchGet", "used_unavailable", "not part of the response at any spreadsheet size"]) {
       expect(text).toContain(word);
     }
   });
