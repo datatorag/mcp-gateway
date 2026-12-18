@@ -148,9 +148,11 @@ Sheet or an Excel file. `sheets_get_metadata` reports its used ranges when asked
   columns past Z can still be reached.
 - **What a read returns.** `content` stays rows of cell values, now with every row and column of
   the tab that holds data, each row as wide as the widest. Coverage keeps `tabs` and `grid` with
-  their meaning (`grid.returned` is the range content holds, as Google's echo spells the tab: the
-  rectangle when every row came in full, else the old A1:Z1000 echo, still wholly present, with
-  the rows given past Z named in `also_returned`) and
+  their meaning. On a call made the old way, `grid.returned` is always the old read's echo
+  (A1:Z1000) and `complete` keeps the old meaning with it; what the extra read adds or proves goes
+  in new keys: `also_returned` (the range content holds past the old answer, absent when content
+  equals it) and `whole_tab` (every cell of the tab is in content). On a call with the new
+  arguments, `grid.returned` is the range content holds. Coverage
   adds `tab_list` (every tab: title, hidden, grid rows and columns, and `used` only where it
   was read, the tab returned), `rows` (the rows the
   answer holds, with their A1 address, when it is not the whole tab), and `next`. The tab list is
@@ -171,9 +173,14 @@ Sheet or an Excel file. `sheets_get_metadata` reports its used ranges when asked
   least 100, never more than the budget's rows, so a blank row inside the data does not end the
   pages), with the same 8 second timeout. A read that fails or times out is the answer, in the
   transport's own words: an opt-in call has no old answer to fall back to, and the error keeps its
-  kind, so a timeout stays a failure that is not counted against the caller. When no data was seen
-  past the page but the read stopped before the grid's end, `rows` has no `total` and the answer
-  is not complete. `tab: "all"` is a Doc's and is refused for a workbook unless a tab
+  kind, so a timeout stays a failure that is not counted against the caller. An answer that is not
+  complete always carries a `next` that moves forward: when nothing past the page holds data but the
+  read stopped before the grid's end, the rows to the read's end are blank, named in `rows.blank`,
+  and `next` skips to the first row not read, so following `next` to the end reaches every cell. An
+  opt-in call's worst case stays under the gateway's 60 seconds: the tab properties with an 8 second
+  timeout and the usual rate retries (32 seconds), then one values read of 8 seconds that is not
+  retried on a rate refusal (40 seconds in all). Any answer from the extra read on a call made the
+  old way that is not a value range drops it with `rest_unread`. `tab: "all"` is a Doc's and is refused for a workbook unless a tab
   has that title.
 - **Stops.** `truncated` is true only when the old block itself passes the cap. A `start_row`
   past the tab's grid is refused; one inside the grid but past the data answers no rows and no
@@ -189,7 +196,9 @@ Sheet or an Excel file. `sheets_get_metadata` reports its used ranges when asked
   cells in all or the names pass 6,000 characters of query, and each tab gains `used` (`null` for
   a grid tab with no data, absent for a chart sheet). The values are read and dropped; no cell is
   in the answer. A failed call leaves its tabs without `used` and adds `used_unavailable`; it
-  never fails the structure. An answer that would pass the size cap with `used` goes as before.
+  never fails the structure. The batches share an overall budget of 40 seconds, each with what is
+  left as its timeout; the tabs not read by then have no `used` and are named in `used_not_read`.
+  An answer that would pass the size cap with `used` goes as before.
 
 `drive_read_file` takes `tab`, `start_row`, and `max_rows` for a Sheet or Excel file, so the
 `next` it gives is a call it can make; `start_row` and `max_rows` are refused for any other type

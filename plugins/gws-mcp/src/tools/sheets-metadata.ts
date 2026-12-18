@@ -23,7 +23,7 @@ export const sheetsMetadataTools: ToolDef[] = [
   {
     name: "sheets_get_metadata",
     description:
-      "Describes the structure of a Google Sheets spreadsheet without reading any cell. Takes the spreadsheet ID. Returns the spreadsheet's title, locale, time zone and link, and one entry per tab in tab order: its title, its numeric sheetId, its position, its type, whether it is hidden, its grid size in rows and columns, and how many rows and columns are frozen. The title is what range arguments name a tab by; the sheetId is what sheets_batch_update requests address a tab by. With include_used true, each grid tab also has used, the range from A1 to its last row and column holding data (null for a tab with no data); that reads every grid tab's values in one values.batchGet (more for very large grids), a tab whose values could not be read has no used and used_unavailable says why, and an answer that would pass the size limit with used comes without it. Cell values, formulas and formatting are not part of the response at any spreadsheet size.",
+      "Describes the structure of a Google Sheets spreadsheet without reading any cell. Takes the spreadsheet ID. Returns the spreadsheet's title, locale, time zone and link, and one entry per tab in tab order: its title, its numeric sheetId, its position, its type, whether it is hidden, its grid size in rows and columns, and how many rows and columns are frozen. The title is what range arguments name a tab by; the sheetId is what sheets_batch_update requests address a tab by. With include_used true, each grid tab also has used, the range from A1 to its last row and column holding data (null for a tab with no data); that reads every grid tab's values in one values.batchGet (more for very large grids), a tab whose values could not be read has no used and used_unavailable says why, the reads stop after 40 seconds with the tabs not read named in used_not_read, and an answer that would pass the size limit with used comes without it. Cell values, formulas and formatting are not part of the response at any spreadsheet size.",
     inputSchema: {
       type: "object",
       properties: {
@@ -131,7 +131,7 @@ export async function handleSheetsMetadata(client: GwsClient, toolName: string, 
       // over the grid tabs (the workbook reader's). The values are read and
       // dropped: no cell is in the answer. A failed read leaves those tabs
       // without used and says why; it never fails the structure.
-      const { used, failure } = await usedRanges(
+      const { used, failure, notRead } = await usedRanges(
         client,
         args.spreadsheet_id,
         (data.sheets ?? []).map(({ properties: p = {} }) => ({ title: p.title, gridProperties: p.gridProperties }))
@@ -140,6 +140,8 @@ export async function handleSheetsMetadata(client: GwsClient, toolName: string, 
         ...answer,
         tabs: tabs.map((t, i) => (used[i] === undefined ? t : { ...t, used: used[i] })),
         ...(failure ? { used_unavailable: failure } : {}),
+        // Tabs the overall time budget left unread, by title.
+        ...(notRead ? { used_not_read: notRead } : {}),
       };
       // What the answer held before comes first: when the added keys would
       // take it past the size cap and it fitted without them, it goes as

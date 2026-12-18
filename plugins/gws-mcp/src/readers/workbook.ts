@@ -90,6 +90,11 @@ export const LOOKAHEAD_ROWS = 100;
 /** Characters of `ranges=` query per values.batchGet, so a workbook of many
  * long tab names never asks for a URL Google refuses as too long. */
 export const RANGE_QUERY_PER_CALL = 6_000;
+/** The overall time sheets_get_metadata's include_used may spend reading
+ * values, under the gateway's 60 second limit: the batches are read in turn,
+ * each with what is left as its timeout, and the tabs not read by then are
+ * named. An object, so a test can shorten it. */
+export const usedRead = { budgetMs: 40_000 };
 
 export interface SheetTabProperties {
   title?: string;
@@ -135,7 +140,7 @@ interface TabValues {
   echo: string;
   values: string[][];
 }
-type TabRead = TabValues | { failed: unknown } | undefined;
+type TabRead = TabValues | { failed: unknown } | { notRead: true } | undefined;
 
 const hasGrid = (t: SheetTabProperties) => Boolean(t.gridProperties);
 const gridCells = (t: SheetTabProperties) => (t.gridProperties?.rowCount ?? 0) * (t.gridProperties?.columnCount ?? 0);
@@ -143,7 +148,12 @@ const gridCells = (t: SheetTabProperties) => (t.gridProperties?.rowCount ?? 0) *
 /** Every grid tab's values, by tab index (undefined for a tab with no grid),
  * in as few values.batchGet calls as the grid sizes allow. A failed call
  * marks its own tabs failed and does not stop the others. */
-export async function readTabValues(client: GwsClient, spreadsheetId: unknown, tabs: SheetTabProperties[]): Promise<TabRead[]> {
+export async function readTabValues(
+  client: GwsClient,
+  spreadsheetId: unknown,
+  tabs: SheetTabProperties[],
+  budgetMs = Infinity
+): Promise<TabRead[]> {
   const groups: number[][] = [];
   let cells = 0;
   let query = 0;
@@ -162,10 +172,19 @@ export async function readTabValues(client: GwsClient, spreadsheetId: unknown, t
     query += chars;
   });
   const out: TabRead[] = tabs.map(() => undefined);
+  const deadline = Date.now() + budgetMs;
   for (const group of groups) {
     const ranges = group.map((i) => quoteTabForRange(tabs[i].title ?? ""));
+    const left = deadline - Date.now();
+    if (left <= 0) {
+      for (const i of group) out[i] = { notRead: true };
+      continue;
+    }
     try {
-      const result = await client.api("sheets", "spreadsheets.values", "batchGet", { params: { spreadsheetId, ranges } });
+      const result = await client.api("sheets", "spreadsheets.values", "batchGet", {
+        params: { spreadsheetId, ranges },
+        ...(Number.isFinite(left) ? { timeoutMs: Math.min(left, 30_000) } : {}),
+      });
       // The API answers in the order the ranges were asked for.
       const valueRanges = ((result.data as { valueRanges?: Array<{ range?: string; values?: string[][] }> } | undefined)?.valueRanges ?? []);
       group.forEach((i, j) => {
@@ -173,10 +192,27 @@ export async function readTabValues(client: GwsClient, spreadsheetId: unknown, t
         out[i] = vr ? { echo: typeof vr.range === "string" ? vr.range : ranges[j], values: vr.values ?? [] } : { failed: new Error("no value range answered") };
       });
     } catch (err) {
-      for (const i of group) out[i] = { failed: err };
+      // A call cut short by the budget is a tab not read, not a failure.
+      const cut = Date.now() >= deadline;
+      for (const i of group) out[i] = cut ? { notRead: true } : { failed: err };
     }
   }
   return out;
+}
+
+/** One value range from a values.get answer, checked: an answer that is not
+ * an object with `values` as rows (a non-JSON body, a changed shape) is
+ * thrown, so the caller handles it as any failed read. */
+function valueRangeOf(data: unknown, asked: string): TabValues {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error(`Google answered ${asked} with something that is not a value range.`);
+  }
+  const { range, values } = data as { range?: unknown; values?: unknown };
+  if (values !== undefined && !(Array.isArray(values) && values.every((r) => Array.isArray(r)))) {
+    throw new Error(`Google answered ${asked} with values that are not rows of cells.`);
+  }
+  const rows = ((values ?? []) as unknown[][]).map((r) => r.map((v) => (v === null || v === undefined ? "" : String(v))));
+  return { echo: typeof range === "string" ? range : asked, values: rows };
 }
 
 const columnLetters = (n: number): string => {
@@ -202,14 +238,19 @@ export async function usedRanges(
   client: GwsClient,
   spreadsheetId: unknown,
   tabs: SheetTabProperties[]
-): Promise<{ used: Array<string | null | undefined>; failure?: string }> {
-  const reads = await readTabValues(client, spreadsheetId, tabs);
+): Promise<{ used: Array<string | null | undefined>; failure?: string; notRead?: string[] }> {
+  const reads = await readTabValues(client, spreadsheetId, tabs, usedRead.budgetMs);
   const failed = reads.filter((r): r is { failed: unknown } => Boolean(r && "failed" in r));
   const used = reads.map((r) => (r && "values" in r ? usedOf(r) : undefined));
-  if (failed.length === 0) return { used };
-  const gridTabs = tabs.filter(hasGrid).length;
-  const reason = errorMessage(failed[0].failed).slice(0, 300);
-  return { used, failure: `The used range of ${failed.length} of ${gridTabs} tabs could not be read, so those tabs have no used: ${reason}` };
+  const notRead = tabs.flatMap((t, i) => (reads[i] && "notRead" in reads[i] ? [t.title ?? ""] : []));
+  const out: { used: Array<string | null | undefined>; failure?: string; notRead?: string[] } = { used };
+  if (notRead.length > 0) out.notRead = notRead;
+  if (failed.length > 0) {
+    const gridTabs = tabs.filter(hasGrid).length;
+    const reason = errorMessage(failed[0].failed).slice(0, 300);
+    out.failure = `The used range of ${failed.length} of ${gridTabs} tabs could not be read, so those tabs have no used: ${reason}`;
+  }
+  return out;
 }
 
 /* ---------- origin/main's read, kept for when the fuller read fails ---------- */
@@ -252,8 +293,11 @@ const tabsCoverage = (tabs: SheetTabProperties[], at: number) => ({
 });
 
 /** The tab properties, with the mask origin/main sent. */
-async function readTabProperties(client: GwsClient, spreadsheetId: unknown): Promise<SheetTabProperties[]> {
-  const result = await client.api("sheets", "spreadsheets", "get", { params: { spreadsheetId, fields: SHEET_TAB_FIELDS } });
+async function readTabProperties(client: GwsClient, spreadsheetId: unknown, timeoutMs?: number): Promise<SheetTabProperties[]> {
+  const result = await client.api("sheets", "spreadsheets", "get", {
+    params: { spreadsheetId, fields: SHEET_TAB_FIELDS },
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  });
   return ((result.data as { sheets?: { properties?: SheetTabProperties }[] } | undefined)?.sheets ?? []).map((s) => s.properties ?? {});
 }
 
@@ -322,8 +366,8 @@ async function readOldWay(client: GwsClient, spreadsheetId: unknown, fitsCap: (c
       timeoutMs: fullerRead.timeoutMs,
       noRateRetry: true,
     });
-    const data = (result.data ?? {}) as { range?: unknown; values?: string[][] };
-    win = { echo: typeof data.range === "string" ? data.range : range, values: data.values ?? [] };
+    // Checked inside the guard: an unexpected answer drops the extra read.
+    win = valueRangeOf(result.data, range);
   } catch (err) {
     coverage.tab_list = tabList(tabs, at, undefined);
     coverage.rest_unread = `The rest of the tab was not read: ${errorMessage(err).slice(0, 300)}`;
@@ -332,7 +376,7 @@ async function readOldWay(client: GwsClient, spreadsheetId: unknown, fitsCap: (c
   }
 
   const wholeGrid = lastRow >= gridRows;
-  const values = win.values.map((r) => r.map((v) => v ?? ""));
+  const values = win.values;
   const n = values.length;
   const width = widthOf(values);
   const F = sums(values.map((r) => rowChars(pad(r, width))));
@@ -344,17 +388,14 @@ async function readOldWay(client: GwsClient, spreadsheetId: unknown, fitsCap: (c
   while (k < n && ok(k + 1)) k++;
   const content = [...values.slice(0, k).map((r) => pad(r, width)), ...oldRows.slice(k, m0)];
   const prefix = tabPrefix(win.echo);
-  const lastColumn = columnLetters(gridColumns);
-  if (k >= m0 && k > 0) {
-    // One rectangle: every row in full. grid.returned is what it holds.
-    coverage.grid = { ...coverage.grid!, returned: k === n && wholeGrid ? win.echo : `${prefix}!A1:${lastColumn}${k}` };
-  } else if (k >= m0 && wholeGrid && n === 0) {
-    coverage.grid = { ...coverage.grid!, returned: win.echo };
-  } else if (k > 0) {
-    // Not one rectangle: grid.returned stays origin/main's A1:Z1000, wholly
-    // present, and the rows given past Z are named apart.
-    coverage.also_returned = `${prefix}!A1:${lastColumn}${k}`;
+  // grid.returned stays origin/main's echo of its own read, and complete
+  // keeps origin/main's meaning with it (HQ, PR 301). What the extra read
+  // adds goes in new keys: also_returned when content holds more than
+  // origin/main's, whole_tab when every cell of the tab is in content.
+  if (k > 0 && JSON.stringify(content) !== JSON.stringify(oldRows)) {
+    coverage.also_returned = `${prefix}!A1:${columnLetters(gridColumns)}${k}`;
   }
+  if (wholeGrid && k === n) coverage.whole_tab = true;
   if (k < n || !wholeGrid) {
     coverage.rows = {
       ...(wholeGrid ? { total: n } : {}),
@@ -419,7 +460,11 @@ export async function readWorkbook(client: GwsClient, spreadsheetId: unknown, ar
   const fitsCap = (chars: number) => envelope + chars <= MAX_RESPONSE_SIZE;
   if (oldWay) return readOldWay(client, spreadsheetId, fitsCap);
 
-  const tabs = await readTabProperties(client, spreadsheetId);
+  // An opt-in call reads with short timeouts, so its worst case stays under
+  // the gateway's 60 seconds: the tab properties, three attempts of 8
+  // seconds and 8 seconds of rate waits (32 s), then one values read of 8
+  // seconds, not retried (40 s in all).
+  const tabs = await readTabProperties(client, spreadsheetId, fullerRead.timeoutMs);
   const at = tab !== undefined ? findTab(args.tool, tabs, tab) : tabs.findIndex((t) => !t.hidden && hasGrid(t));
   if (at === -1) throw new WorkbookArgumentError(`${args.tool}: the spreadsheet has no visible tab with cells to read.`);
   const title = tabs[at].title ?? "";
@@ -446,10 +491,13 @@ export async function readWorkbook(client: GwsClient, spreadsheetId: unknown, ar
   const lookahead = Math.min(budgetRows, Math.max(pageRows, LOOKAHEAD_ROWS));
   const readTo = Math.max(s, Math.min(gridRows, s + pageRows + lookahead - 1));
   const range = `${quoteTabForRange(title)}!A${s}:${columnLetters(gridColumns)}${readTo}`;
-  const result = await client.api("sheets", "spreadsheets.values", "get", { params: { spreadsheetId, range }, timeoutMs: fullerRead.timeoutMs });
-  const data = (result.data ?? {}) as { range?: unknown; values?: string[][] };
-  const read: TabValues = { echo: typeof data.range === "string" ? data.range : range, values: data.values ?? [] };
-  const values = read.values.map((r) => r.map((v) => v ?? ""));
+  const result = await client.api("sheets", "spreadsheets.values", "get", {
+    params: { spreadsheetId, range },
+    timeoutMs: fullerRead.timeoutMs,
+    noRateRetry: true,
+  });
+  const read = valueRangeOf(result.data, range);
+  const values = read.values;
   const n = values.length;
   const reachedEnd = readTo >= gridRows;
   const prefix = tabPrefix(read.echo);
@@ -480,7 +528,8 @@ export async function readWorkbook(client: GwsClient, spreadsheetId: unknown, ar
     coverage.full_form_too_large = { start_row: s };
     settle(0);
     coverage.rangePartial = true;
-    if (n > 1 || !reachedEnd) coverage.next = withMax(s + 1);
+    if (n > 1) coverage.next = withMax(s + 1);
+    else if (!reachedEnd) coverage.next = withMax(readTo + 1);
     return { content: [], coverage };
   }
   // Whole rows in full while the content stays within the budget and the
@@ -493,10 +542,17 @@ export async function readWorkbook(client: GwsClient, spreadsheetId: unknown, ar
   }
   settle(taken);
   // Rows follow when the budget stopped the page or data lies past it in
-  // what was read. When nothing past the page was seen but the read stopped
-  // before the grid's end, rows past readTo were not read: not complete.
-  const more = taken < span || n > taken;
-  if (more) coverage.next = withMax(s + taken);
-  coverage.rangePartial = s > 1 || more || !reachedEnd;
+  // what was read: next is the row after the page. When nothing past the
+  // page holds data but the read stopped before the grid's end, the rows to
+  // readTo are blank and named in rows.blank, and next skips them to the
+  // first row not read, so following next reaches every cell and an answer
+  // that is not complete always carries a next that moves on.
+  if (taken < span || n > taken) {
+    coverage.next = withMax(s + taken);
+  } else if (!reachedEnd) {
+    if (s + taken <= readTo) coverage.rows = { ...coverage.rows!, blank: { start_row: s + taken, end_row: readTo } };
+    coverage.next = withMax(readTo + 1);
+  }
+  coverage.rangePartial = s > 1 || coverage.next !== undefined;
   return { content: full.slice(0, taken), coverage };
 }

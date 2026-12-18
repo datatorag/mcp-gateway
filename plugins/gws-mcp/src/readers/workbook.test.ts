@@ -125,10 +125,11 @@ const ADDED_DRIVE_KEYS = [
   "coverage.next.start_row",
   "coverage.also_returned",
   "coverage.rest_unread",
+  "coverage.whole_tab",
 ] as const;
 /** The key sheets_get_metadata adds to each tab, and its sentence when the
  * values read fails. */
-const ADDED_META_KEYS = ["tabs[].used", "used_unavailable"] as const;
+const ADDED_META_KEYS = ["tabs[].used", "used_unavailable", "used_not_read"] as const;
 
 /** Every key path in a JSON value; a list's items under `[]`. Content cells
  * are values, not keys, so `content` is not walked. */
@@ -259,16 +260,20 @@ describe("drive_read_file on a workbook, called the old way", () => {
         { title: "Wide", hidden: false, rows: 1200, columns: 30, used: "Wide!A1:AD1100" },
         { title: "Tab1", hidden: false, rows: 1000, columns: 26 },
       ],
-      // The range read: the whole tab, as Google echoes it.
-      grid: { columns: 30, rows: 1200, returned: "Wide!A1:AD1200" },
+      // origin/main's echo of its own read; what the extra read added is in
+      // also_returned, and whole_tab says every cell is here.
+      grid: { columns: 30, rows: 1200, returned: "Wide!A1:Z1000" },
+      also_returned: "Wide!A1:AD1100",
+      whole_tab: true,
       truncated: false,
     });
   });
 
-  it("a one-tab workbook read whole says complete, though its grid is wider than Z", async () => {
+  it("a one-tab workbook read whole keeps origin/main's complete (false, its grid passes A1:Z1000) and says whole_tab", async () => {
     const one: ModelSheet = { spreadsheetId: "wb-one", title: "one", tabs: [WIDE.tabs[0]] };
     const now = body((await read(one)).res);
-    expect(now.coverage.complete).toBe(true);
+    expect(now.coverage.complete).toBe(false);
+    expect(now.coverage.whole_tab).toBe(true);
     expect(now.coverage.next).toBeUndefined();
   });
 });
@@ -863,6 +868,134 @@ describe("a call with tab, start_row, or max_rows reads a bounded range too", ()
       expect(res.content[0].text).toMatch(/timed out/);
     } finally {
       reader.fullerRead.timeoutMs = before;
+    }
+  });
+});
+
+/* ---------- HQ's third read of PR 301 ---------- */
+
+/** A tab whose cells are given by row: each listed row holds `columns`
+ * cells, `cell(r, c)`, the rest of the grid empty. */
+function sparseTab(title: string, grid: { rows: number; columns: number }, rows: number[], columns: number, cell = (r: number, c: number) => `${columnLetters(c + 1)}${r + 1}`) {
+  const cells: string[][] = [];
+  for (const r of rows) cells[r] = Array.from({ length: columns }, (_, c) => cell(r, c));
+  for (let i = 0; i < cells.length; i++) cells[i] ??= [];
+  return { title, sheetId: 0, rows: grid.rows, columns: grid.columns, cells };
+}
+const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from - 1 + i);
+
+/** Every non-empty cell of the model's first tab, by "row,column" (1-based). */
+function modelCells(model: ModelSheet): Map<string, string> {
+  const out = new Map<string, string>();
+  model.tabs[0].cells.forEach((row, r) => row.forEach((v, c) => v && out.set(`${r + 1},${c + 1}`, v)));
+  return out;
+}
+/** Every non-empty cell the pages hold, placed by each page's start row. */
+function pageCells(pages: Array<Record<string, any>>): Map<string, string> {
+  const out = new Map<string, string>();
+  pages.forEach((page, i) => {
+    const start = i === 0 ? 1 : page.coverage.rows.start_row;
+    (page.content as string[][]).forEach((row, r) =>
+      row.forEach((v, c) => {
+        if (!v) return;
+        const key = `${start + r},${c + 1}`;
+        if (out.has(key)) expect(out.get(key), key).toBe(v);
+        out.set(key, v);
+      })
+    );
+  });
+  return out;
+}
+
+describe("an old-style call keeps origin/main's grid.returned and complete", () => {
+  it.each([
+    ["data only in A1:J50 of a 30 by 1,200 grid", range(1, 50), 10],
+    ["data in A:B, rows 1 to 1,100", range(1, 1100), 2],
+  ])("%s: grid.returned is origin/main's echo, complete is origin/main's, and what the extra read adds is in new keys", async (_label, rows, columns) => {
+    const model: ModelSheet = { spreadsheetId: "wb-t", title: "t", tabs: [sparseTab("T", { rows: 1200, columns: 30 }, rows, columns)] };
+    const now = body((await read(model)).res);
+    const main = JSON.parse(mainDrive(model).text);
+    // Coverage is origin/main's, key for key, once the added keys are removed.
+    expect(JSON.stringify(withoutKeys(now, ADDED_DRIVE_KEYS).coverage)).toBe(JSON.stringify(main.coverage));
+    expect(now.coverage.grid.returned).toBe("T!A1:Z1000");
+    expect(now.coverage.complete).toBe(false);
+    expect(now.coverage.whole_tab).toBe(true);
+    expect(now.coverage.next).toBeUndefined();
+    if (rows.length <= 1000) {
+      // Content is origin/main's byte for byte, so nothing is added.
+      expect(JSON.stringify(now.content)).toBe(JSON.stringify(main.content));
+      expect(now.coverage.also_returned).toBeUndefined();
+    } else {
+      expect(now.content.slice(0, 1000)).toEqual(main.content);
+      expect(now.content).toHaveLength(1100);
+      expect(now.coverage.also_returned).toBe("T!A1:AD1100");
+    }
+  });
+});
+
+describe("following next reaches every cell", () => {
+  it.each([
+    ["200 columns, data in rows 1 to 50 and 901 to 905", { rows: 1000, columns: 200 }, [...range(1, 50), ...range(901, 905)], 200, -1],
+    ["30 by 5,000, data to row 1,100 and one cell in row 4,000", { rows: 5000, columns: 30 }, range(1, 1100), 30, 4000],
+  ])("%s", async (_label, grid, rows, columns, lone) => {
+    const tab = sparseTab("Gaps", grid, rows, columns);
+    if (lone > 0) {
+      tab.cells[lone - 1] = [];
+      tab.cells[lone - 1][28] = "lone";
+      for (let i = 0; i < 28; i++) tab.cells[lone - 1][i] = "";
+    }
+    const model: ModelSheet = { spreadsheetId: "wb-gaps", title: "g", tabs: [tab] };
+    const pages = await follow(model);
+    // An answer that is not complete always carries a next that moves on.
+    for (const p of pages.slice(0, -1)) expect(p.coverage.next).toBeDefined();
+    expect(pages[pages.length - 1].coverage.next).toBeUndefined();
+    expect(pageCells(pages)).toEqual(modelCells(model));
+  });
+});
+
+describe("an unexpected answer to the extra read drops it", () => {
+  it.each([
+    ["a 200 whose values are not rows", () => new Response(JSON.stringify({ range: "Wide!A1:AD1200", values: 5 }))],
+    ["a 200 that is not JSON", () => new Response("<html>busy</html>")],
+  ])("%s: origin/main's answer, and rest_unread", async (_label, answer) => {
+    serveWorkbook(WIDE, GOOGLE_SHEET, (req) => (isFullerRead(req) ? answer() : undefined));
+    const res = await call("drive_read_file", { file_id: "wb-wide" });
+    expect(res.isError).toBeFalsy();
+    const now = body(res);
+    expect(sha(JSON.stringify(withoutKeys(now, ADDED_DRIVE_KEYS)))).toBe(MAIN.wide_drive.sha256);
+    expect(now.coverage.rest_unread).toMatch(/^The rest of the tab was not read: /);
+  });
+});
+
+describe("time limits on the opt-in reads", () => {
+  it("a ranged read refused for rate is not retried: the refusal is the answer, after one request", async () => {
+    const sent = serveWorkbook(DATA, GOOGLE_SHEET, (req) => (req.url.pathname.includes("/values/") ? refusal(429) : undefined));
+    const res = await call("drive_read_file", { file_id: "wb-data", tab: "Data" });
+    expect(res.isError).toBe(true);
+    expect(sent.filter((s) => s.url.pathname.includes("/values/"))).toHaveLength(1);
+  });
+
+  it("include_used stops at its overall budget, returns the used ranges it has, and names the tabs it did not read", async () => {
+    const before = reader.usedRead.budgetMs;
+    reader.usedRead.budgetMs = 200;
+    try {
+      const big = (title: string, id: number) => ({ title, sheetId: id, rows: 10000, columns: 20, cells: [[title]] });
+      const model: ModelSheet = { spreadsheetId: "wb-slow", title: "s", tabs: [big("One", 1), big("Two", 2), big("Three", 3)] };
+      serveWorkbook(model, GOOGLE_SHEET, async (req, signal) => {
+        if (!req.url.pathname.endsWith("values:batchGet")) return undefined;
+        await new Promise<void>((resolve, reject) => {
+          const t = setTimeout(resolve, 120);
+          signal?.addEventListener("abort", () => (clearTimeout(t), reject(signal.reason)));
+        });
+        return undefined;
+      });
+      const started = Date.now();
+      const now = body(await call("sheets_get_metadata", { spreadsheet_id: "wb-slow", include_used: true }));
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(now.tabs.map((t: any) => t.used)).toEqual(["One!A1:A1", undefined, undefined]);
+      expect(now.used_not_read).toEqual(["Two", "Three"]);
+    } finally {
+      reader.usedRead.budgetMs = before;
     }
   });
 });

@@ -147,10 +147,10 @@ describe("drive_read_file on a Google Sheet reports tabs and grid", () => {
   });
 });
 
-/* The three tabs: the first read whole (its whole grid came back in the
- * bounded read, so grid.returned is that range), the other two named, and
- * every tab listed with its grid, with where its data ends only for the tab
- * read (GWS step 2). */
+/* The three tabs: the first read whole (grid.returned stays origin/main's
+ * echo of its own read, and whole_tab says every cell came back), the other
+ * two named, and every tab listed with its grid, with where its data ends
+ * only for the tab read (GWS step 2). */
 const THREE_TABS_COVERAGE = {
   complete: false,
   tabs: { total: 3, returned: 1, not_returned: ["Second", "HiddenThird (hidden)"] },
@@ -159,7 +159,8 @@ const THREE_TABS_COVERAGE = {
     { title: "Second", hidden: false, rows: 1000, columns: 26 },
     { title: "HiddenThird", hidden: true, rows: 1000, columns: 26 },
   ],
-  grid: { columns: 30, rows: 5, returned: "Wide!A1:AD5" },
+  grid: { columns: 30, rows: 5, returned: "Wide!A1:Z1000" },
+  whole_tab: true,
   truncated: false,
 };
 

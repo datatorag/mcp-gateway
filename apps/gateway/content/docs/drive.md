@@ -105,15 +105,17 @@ columns A to Z only are named in `coverage.rows.narrow`, the rows given past Z i
 returns them in full and goes on. When the rest is slow or cannot be read, the answer is the one
 it gave before, with `coverage.rest_unread` saying why and `coverage.next` for the rest. When
 A1:Z1000 alone passes the size limit, the answer is cut there as before, and `coverage.next`
-returns the tab in parts. `coverage.grid.returned` is the range `content` holds, or A1:Z1000 when
-`content` holds that and more.
+returns the tab in parts. On such a read `coverage.grid.returned` and `complete` mean what they
+meant before: `grid.returned` is the A1:Z1000 range the read returned before.
+`coverage.also_returned` names the range `content` holds past it, and `coverage.whole_tab` is true
+when every cell of the tab is in `content`.
 
 A read with `tab`, `start_row`, or `max_rows` returns whole rows from `start_row` (1 when absent),
 up to 100,000 characters or `max_rows` rows, and `coverage.next` holds the call that continues. It
 reads a bounded range of rows from `start_row`, never the whole tab, with a short timeout; a read
-that fails or times out is answered as an error that names the failure. When no data was seen past
-the answer but the read stopped before the end of the grid, `coverage.rows` has no `total` and
-`complete` is false.
+that fails or times out is answered as an error that names the failure. Rows read past the answer
+and found blank are named in `coverage.rows.blank`, and `coverage.next` skips them to the first row
+not read, so following `coverage.next` to the end reaches every cell.
 Pages joined by `coverage.next` hold every row once. A row too large to return even on its own is
 named in `coverage.full_form_too_large`, and the read moves past it.
 

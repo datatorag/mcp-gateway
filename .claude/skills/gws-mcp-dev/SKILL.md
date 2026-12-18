@@ -434,9 +434,11 @@ gateway deploy carries it. What goes with it:
   the added characters fit `ANSWER_BUDGET`, rows of the old block that did
   not fit stay in old form under `rows.narrow`, and `next` (`{tab,
   start_row}`) returns them in full (old content first over no repeats, as
-  for decks). `grid.returned` keeps origin/main's meaning, the range content
-  holds: the rectangle when every row is full, else origin/main's A1:Z1000
-  echo with `also_returned` naming the rows given past Z. `tab`,
+  for decks). On a call made the old way `grid.returned` is always
+  origin/main's echo and `complete` keeps origin/main's meaning; the extra
+  read's additions go in `also_returned` (absent when content equals
+  origin/main's) and `whole_tab`. An unexpected answer to the extra read
+  (`valueRangeOf` throws) drops it with `rest_unread`. `tab`,
   `start_row`, and `max_rows` read the named tab with one bounded
   `values.get` of the quoted tab (`'Tab1'`; an unquoted `Tab1` is a cell):
   the grid's columns, rows from `start_row`, the budget's rows
@@ -444,7 +446,11 @@ gateway deploy carries it. What goes with it:
   many again, at least `LOOKAHEAD_ROWS`) to see what follows, the same
   timeout, a failure thrown as is (no fallback on an opt-in call); whole rows
   held to the budget, `next` carrying `max_rows`, ranged pages never
-  repeating, and no `rows.total` when the read stopped before the grid's end; a
+  repeating, no `rows.total` when the read stopped before the grid's end, and
+  blank rows past the page named in `rows.blank` with `next` skipping to the
+  first unread row, so an incomplete answer always has a `next`; the opt-in
+  reads time out at 8 s and the values read is not rate-retried (40 s worst
+  case); a
   `start_row` past the grid is refused, past the data answers no rows. A row
   over the cap alone is `full_form_too_large: {start_row}`.
   `sheets_get_metadata` called the old way makes exactly its one old request;
@@ -452,7 +458,9 @@ gateway deploy carries it. What goes with it:
   every grid tab quoted, split by grid size (`GRID_CELLS_PER_CALL`) and query
   length (`RANGE_QUERY_PER_CALL`), a chart sheet not asked for; a tab gains
   `used`, a failed call adds `used_unavailable` and never fails the
-  structure, and an answer past the cap with `used` goes without it.
+  structure, the batches share `usedRead.budgetMs` (40 s) and the tabs left
+  unread are named in `used_not_read`, and an answer past the cap with `used`
+  goes without it.
   `sheets_read` is unchanged. Tests run against a stand-in for the Sheets
   API (`readers/workbook.sheets-api.test-helper.ts`) that answers the old
   and the new read from one model, so origin/main's answers

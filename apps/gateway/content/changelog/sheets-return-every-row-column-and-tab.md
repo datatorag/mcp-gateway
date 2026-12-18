@@ -33,9 +33,9 @@ answer holds, the answer stops after a whole row, and `coverage.next` holds the 
 `start_row` of the next call. Rows that came with columns A to Z only are named in
 `coverage.rows.narrow`, and the next call returns them in full. Nothing is cut without saying so.
 
-**A fix to what a read said before.** A one-tab sheet whose grid ran past column Z or row 1000 used to report
-`complete: false` even when the read returned all of its data, because it judged the grid rather
-than the data. A read that returns the whole tab now reports `complete: true`.
+**What the old keys say is unchanged.** On a read without `tab`, `start_row`, or `max_rows`,
+`coverage.grid.returned` and `complete` mean what they did. `coverage.also_returned` names what the
+answer holds past A1:Z1000, and `coverage.whole_tab` is true when every cell of the tab came back.
 
 `sheets_read` is unchanged.
 

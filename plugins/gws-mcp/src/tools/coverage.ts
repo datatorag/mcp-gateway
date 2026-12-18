@@ -71,6 +71,8 @@ export interface RowsCoverage {
   end_row: number;
   range?: string;
   narrow?: { start_row: number; end_row: number };
+  /** Rows read past the page and found blank: next skips them. */
+  blank?: { start_row: number; end_row: number };
 }
 
 /** What a read found and did not return, by kind, with zeros, for the kinds
@@ -95,6 +97,10 @@ export interface CoverageParts {
    * the bounded extra read was slow or failed, so the answer is the read as
    * it was before (GWS step 2). */
   rest_unread?: string;
+  /** On a call made the old way, true when every cell of the tab is in
+   * content (the extra read covered the whole grid). grid.returned and
+   * complete keep the old meaning beside it (GWS step 2). */
+  whole_tab?: boolean;
   /** True when the range leaves out part of the body (judged by the reader,
    * which knows where the body starts). */
   rangePartial?: boolean;
@@ -165,6 +171,7 @@ export function buildCoverage(parts: CoverageParts, truncated: boolean): Coverag
     ...(parts.grid ? { grid: parts.grid } : {}),
     ...(parts.also_returned ? { also_returned: parts.also_returned } : {}),
     ...(parts.rest_unread ? { rest_unread: parts.rest_unread } : {}),
+    ...(parts.whole_tab ? { whole_tab: true } : {}),
     ...(parts.range ? { range: parts.range } : {}),
     ...(parts.slides ? { slides: parts.slides } : {}),
     ...(parts.rows ? { rows: parts.rows } : {}),

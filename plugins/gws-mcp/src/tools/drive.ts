@@ -70,10 +70,11 @@ export const driveTools: ToolDef[] = [
       "rows that came with columns A to Z only are named in coverage.rows.narrow, the rows given past Z in coverage.also_returned, and coverage.next holds the tab and start_row of the call that returns them in full and goes on. " +
       "When the rest is slow or cannot be read, the answer is the one it gave before, with coverage.rest_unread saying why and coverage.next for the rest; " +
       "when A1:Z1000 alone passes the size limit, the answer is cut there as before, and coverage.next returns the tab in parts. " +
-      "coverage.grid.returned is the range content holds, or A1:Z1000 when content holds that and more. " +
+      "On such a call coverage.grid.returned and complete mean what they meant before (grid.returned is the A1:Z1000 range the read returned before); " +
+      "coverage.also_returned names the range content holds past it, and coverage.whole_tab is true when every cell of the tab is in content. " +
       "Called with tab, start_row, or max_rows, it returns whole rows from start_row (1 when absent) up to 100,000 characters or max_rows rows, and coverage.next holds the call that continues; " +
       "it reads a bounded range of rows from start_row with a short timeout, not the whole tab, and a read that fails or times out is answered as an error that names the failure; " +
-      "when no data was seen past the answer but the read stopped before the end of the grid, coverage.rows has no total and complete is false; " +
+      "rows read past the answer and found blank are named in coverage.rows.blank, and coverage.next skips them to the next row not read, so following coverage.next to the end reaches every cell; " +
       "a row whose full form alone passes the size limit is named in coverage.full_form_too_large, and coverage.next moves past it. " +
       "coverage.tab_list names every tab with whether it is hidden and its grid's rows and columns, and only for the tab read, used, the range from A1 to its last row and column holding data; no other tab's cells are read. " +
       "A Slides or PowerPoint file returns the slides slides_get returns, from the same reader: each slide's objectId, placeholder_map, and elements as before (elements holds no table or group), " +
