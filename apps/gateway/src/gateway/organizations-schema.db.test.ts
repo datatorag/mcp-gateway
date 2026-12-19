@@ -6,21 +6,18 @@
  * What it pins: the new tables exist; every `organization_id` added to an
  * existing table is nullable with no default and references organizations;
  * an insert written the way today's code writes it (no organization named)
- * still succeeds and lands in the personal space; and every index and unique
- * key on those tables is exactly what it was before this migration. The
- * expected index list below was read from a fresh database built from the
- * migrations as they stood before it; the key replacements wait for the next
- * phase, and this list is what will show them.
+ * still succeeds and lands in the personal space; and today's index list on
+ * those tables, pinned so any change to them shows. The list was read from a
+ * fresh database built from the migrations before this one.
  *
  * Deleting an organization: what is access (tokens, codes, consents,
  * connections, links, schedules, members, rules, entitlements) cascades;
  * what is history (usage, run cost, skill runs, both audit trails) refuses,
- * so an organization with history cannot be hard-deleted.
+ * because history must not be erased or relabelled as personal.
  *
  * Deleting a user: their memberships cascade; on both audit trails and on
  * the rows they created, the user column is set to null and the row stays,
- * so the trail keeps that a member joined or left on a date while a deleted
- * account's identity goes.
+ * because deleting an account must not delete an organization or its trail.
  *
  * During a deploy the previous image keeps writing against the new schema.
  * Its inserts list the columns of the schema it was built from, which is

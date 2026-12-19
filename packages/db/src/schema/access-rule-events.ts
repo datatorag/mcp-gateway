@@ -3,24 +3,21 @@ import { users } from "./users";
 import { organizations } from "./organizations";
 import type { AccessRuleState, AccessRuleSubjectKind, AccessRuleTargetKind } from "./access-rules";
 
-/** A rule is never updated, so a change is a `removed` followed by a
- * `created`. */
+/** What an event records happened to a rule. */
 export const ACCESS_RULE_ACTIONS = ["created", "removed"] as const;
 export type AccessRuleAction = (typeof ACCESS_RULE_ACTIONS)[number];
 
 /**
- * The audit trail of access rules. Append-only: rows are inserted, never
- * updated or deleted by the product.
- *
- * Each row copies the rule's fields, so the trail still reads after the rule
- * itself is gone; `rule_id` is therefore not a foreign key.
+ * The audit trail of access rules. Each row copies the rule's fields, so it
+ * still reads after the rule is deleted; `rule_id` is therefore not a
+ * foreign key.
  */
 export const accessRuleEvents = pgTable(
   "access_rule_events",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    // NO ACTION: the trail outlives the organization, so one with events
-    // cannot be hard-deleted.
+    // NO ACTION: history must not be erased, so an organization with events
+    // cannot be deleted.
     organizationId: uuid("organization_id")
       .notNull()
       .references(() => organizations.id, { onDelete: "no action" }),
@@ -31,7 +28,7 @@ export const accessRuleEvents = pgTable(
     targetKind: text("target_kind").$type<AccessRuleTargetKind>().notNull(),
     target: text("target").notNull(),
     state: text("state").$type<AccessRuleState>().notNull(),
-    // SET NULL: the trail outlives the account that acted.
+    // SET NULL: deleting the account that acted keeps the event.
     actorId: uuid("actor_id").references(() => users.id, { onDelete: "set null" }),
     note: text("note"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

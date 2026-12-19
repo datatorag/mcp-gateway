@@ -2,9 +2,8 @@ import { index, pgTable, primaryKey, text, timestamp, uuid } from "drizzle-orm/p
 import { users } from "./users";
 import { organizations } from "./organizations";
 
-/** Who runs the organization. Unconstrained text, like `users.role`: the
- * read decides, and anything other than these exact strings grants nothing.
- * Not related to `users.role`, which is platform staff and stays separate. */
+/** A member's role in the organization; text with a TS union, like
+ * `users.role`, and unrelated to it. */
 export const ORGANIZATION_ROLES = ["owner", "admin", "member"] as const;
 export type OrganizationRole = (typeof ORGANIZATION_ROLES)[number];
 
@@ -24,8 +23,8 @@ export const organizationMembers = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     role: text("role").$type<OrganizationRole>().notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    // Null for whoever created the organization, and once the inviter's
-    // account is deleted: a membership outlives the person who sent it.
+    // Nullable and SET NULL: deleting the inviter's account keeps the
+    // membership.
     invitedBy: uuid("invited_by").references(() => users.id, { onDelete: "set null" }),
   },
   (table) => [

@@ -1,17 +1,17 @@
 /**
- * The schema for organizations and access rules, phase 1: tables and columns
- * only, nothing reads them yet.
+ * The schema for organizations and access rules: tables and columns, which
+ * no code reads yet.
  *
  * Two claims, checked without a database:
  *
- * 1. Every existing table that gains `organization_id` gains it nullable,
- *    with no default, referencing `organizations`. Null means the personal
- *    space, so every row written before this ships, and every row written
- *    by today's code, is personal with no backfill.
+ * 1. Every existing table with `organization_id` has it nullable, with no
+ *    default, referencing `organizations`. Null means the personal space,
+ *    which is every existing row and every row an insert that does not name
+ *    it writes, with no backfill.
  * 2. The migration that adds it is additive: it creates tables, adds
  *    columns, creates indexes and adds foreign keys, and does nothing else.
- *    No DROP, no change to an existing column, no data written. The unique
- *    keys that will gain the column are replaced in a later phase, not here.
+ *    No DROP, no change to an existing column, no data written, and no
+ *    existing index or unique key changed.
  *
  * The real migration on a real Postgres is `organizations-schema.db.test.ts`.
  */
@@ -72,7 +72,7 @@ describe("organization_id on the existing tables", () => {
       expect(getTableConfig(fk!.reference().foreignTable).name).toBe(getTableConfig(organizations).name);
     });
 
-    it(`${config.name} has no index or unique key on organization_id yet`, () => {
+    it(`${config.name} has no index or unique key on organization_id`, () => {
       const indexed = config.indexes.filter((i) =>
         i.config.columns.some((c) => "name" in c && c.name === "organization_id")
       );

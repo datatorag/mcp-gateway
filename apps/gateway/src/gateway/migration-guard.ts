@@ -12,7 +12,7 @@
  * drizzle.__drizzle_migrations with the sha256 hex of the migration's SQL
  * text as `hash` and the journal entry's `when` as `created_at`. The guard
  * asks for a row with both. A rollback to an older image still finds its own
- * newest row, because later migrations only add rows.
+ * newest row, because applying newer migrations only adds rows.
  *
  * Three outcomes. Applied: continue. Missing: one plain line and exit 1, so
  * /health never answers and the deploy's health wait fails and rolls back.

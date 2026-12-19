@@ -2,14 +2,12 @@ import { index, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { users } from "./users";
 import { organizations } from "./organizations";
 
-/** Who a rule is about, inside one organization. `subject_id` is null for
- * `organization` and `everyone`, a group id for `group`, a user id for
- * `member`. */
+/** The kind of a rule's subject. `subject_id` holds the id the kind names,
+ * if any. */
 export const ACCESS_RULE_SUBJECT_KINDS = ["organization", "everyone", "group", "member"] as const;
 export type AccessRuleSubjectKind = (typeof ACCESS_RULE_SUBJECT_KINDS)[number];
 
-/** What a rule is about: a whole connector, a grouping of its tools (reads,
- * writes), or one tool. `target` names it. */
+/** The kind of a rule's target; `target` holds its name. */
 export const ACCESS_RULE_TARGET_KINDS = ["connector", "grouping", "tool"] as const;
 export type AccessRuleTargetKind = (typeof ACCESS_RULE_TARGET_KINDS)[number];
 
@@ -17,12 +15,8 @@ export const ACCESS_RULE_STATES = ["available", "blocked", "allowed", "ask", "of
 export type AccessRuleState = (typeof ACCESS_RULE_STATES)[number];
 
 /**
- * One access rule in one organization. A rule is never updated, only
- * replaced: the write path removes the old row and inserts a new one, and
- * records both in `access_rule_events`.
- *
- * All the kinds are unconstrained text with TS unions, like `users.role`:
- * the reader decides, and a value it does not know grants nothing.
+ * One access rule in one organization; it cascades with the organization.
+ * Every kind and state is text with a TS union, like `users.role`.
  */
 export const accessRules = pgTable(
   "access_rules",
@@ -32,12 +26,12 @@ export const accessRules = pgTable(
       .notNull()
       .references(() => organizations.id, { onDelete: "cascade" }),
     subjectKind: text("subject_kind").$type<AccessRuleSubjectKind>().notNull(),
-    // No foreign key: it names a user or a group depending on the kind.
+    // No foreign key: what it names depends on the kind.
     subjectId: uuid("subject_id"),
     targetKind: text("target_kind").$type<AccessRuleTargetKind>().notNull(),
     target: text("target").notNull(),
     state: text("state").$type<AccessRuleState>().notNull(),
-    // SET NULL: a rule stays in force after the admin who wrote it leaves.
+    // SET NULL: deleting the account that wrote a rule keeps the rule.
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },

@@ -27,8 +27,8 @@ export const skillRuns = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    // NO ACTION: history outlives an organization, so one with these rows
-    // cannot be hard-deleted (SET NULL would relabel them as personal).
+    // NO ACTION: history must not be erased or relabelled as personal, so an
+    // organization with these rows cannot be deleted.
     organizationId: spaceOrganizationId("no action"),
     skillSlug: text("skill_slug").notNull(),
     trigger: text("trigger").notNull().default("scheduled"),

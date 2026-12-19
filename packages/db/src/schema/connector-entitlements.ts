@@ -1,19 +1,15 @@
 import { pgTable, text, unique, uuid } from "drizzle-orm/pg-core";
 import { organizations } from "./organizations";
 
-/** Who a restricted connector, or one of its tools, is entitled to.
- * `organization` names one organization; `staff` is platform staff (the
- * `users.role` admin); `env_allowlist` is the configured allowlist. */
+/** The subject of an entitlement row; text with a TS union, like
+ * `users.role`. */
 export const ENTITLEMENT_SUBJECT_KINDS = ["organization", "staff", "env_allowlist"] as const;
 export type EntitlementSubjectKind = (typeof ENTITLEMENT_SUBJECT_KINDS)[number];
 
 /**
- * Which connectors (or tools) are made available beyond the public set, and
- * to whom. An entitlement only makes a connector available; what members of
- * an organization may then use is the organization's access rules.
- *
- * `organization_id` is set only for `subject_kind = 'organization'`; `tool`
- * is null for the whole connector.
+ * Connector entitlements: a connector, optionally one tool (`tool` null
+ * means the whole connector), and a subject. `organization_id` names the
+ * organization for `subject_kind = 'organization'` and cascades with it.
  */
 export const connectorEntitlements = pgTable(
   "connector_entitlements",
