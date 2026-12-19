@@ -81,8 +81,12 @@ import { securityHeaders } from "./src/gateway/security-headers";
 import { captureEntry } from "./src/gateway/attribution";
 import { createFileDownloadRouter, quietDecodeErrors } from "./src/gateway/file-download-route";
 import { assertHeldUploadCeiling } from "./src/gateway/file-download";
+import { embeddedMigration, guardMigrations } from "./src/gateway/migration-guard";
 
 const dev = process.env.NODE_ENV !== "production";
+
+// Defined by tsup.config.ts at build time: the newest journal entry, as JSON.
+declare const __LATEST_MIGRATION__: string | undefined;
 
 async function main() {
   // Held uploads live in this process's memory (SCRUM-437). A ceiling set
@@ -101,6 +105,17 @@ async function main() {
   // Without it those keys are null, which nothing else reports.
   console.log(`[config] LEADS_IP_SALT ${ipSaltState(env.LEADS_IP_SALT)}`);
   const db = createDb(env.DATABASE_URL);
+  // Before anything reads or writes the database, and long before listen:
+  // an image started ahead of its migration exits here with one line, so
+  // /health never answers and the deploy rolls back. Production only (local
+  // dev often points at a stale branch); a failing check warns and boots.
+  await guardMigrations({
+    db,
+    expected: embeddedMigration(
+      typeof __LATEST_MIGRATION__ === "undefined" ? undefined : __LATEST_MIGRATION__
+    ),
+    production: !dev,
+  });
   const pool = new ConnectionPool();
   const baseUrl = env.GATEWAY_BASE_URL;
 
