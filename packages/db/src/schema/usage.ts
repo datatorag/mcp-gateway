@@ -9,6 +9,7 @@ import {
   primaryKey,
 } from "drizzle-orm/pg-core";
 import { users } from "./users";
+import { organizations } from "./organizations";
 
 export const usageEvents = pgTable(
   "usage_events",
@@ -17,6 +18,13 @@ export const usageEvents = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    // The organization this row belongs to; null is the personal space,
+    // which is every row written before organizations existed. NO ACTION:
+    // history outlives an organization, so one with usage rows cannot be
+    // hard-deleted (SET NULL would relabel the rows as personal).
+    organizationId: uuid("organization_id").references(() => organizations.id, {
+      onDelete: "no action",
+    }),
     toolName: text("tool_name").notNull(),
     connector: text("connector"),
     accountEmail: text("account_email"),

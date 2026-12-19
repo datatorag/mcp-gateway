@@ -7,6 +7,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { users } from "./users";
+import { organizations } from "./organizations";
 import { serviceConnections } from "./service-connections";
 
 export const connectedAccounts = pgTable(
@@ -16,6 +17,11 @@ export const connectedAccounts = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    // The organization this row belongs to; null is the personal space,
+    // which is every row written before organizations existed.
+    organizationId: uuid("organization_id").references(() => organizations.id, {
+      onDelete: "cascade",
+    }),
     connectorType: text("connector_type").notNull(), // "google-workspace", "atlassian"
     label: text("label"), // display label: "work", "personal"
     accountEmail: text("account_email").notNull(), // routing key
