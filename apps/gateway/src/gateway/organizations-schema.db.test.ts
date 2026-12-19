@@ -17,6 +17,11 @@
  * what is history (usage, run cost, skill runs, both audit trails) refuses,
  * so an organization with history cannot be hard-deleted.
  *
+ * Deleting a user: their memberships cascade; on both audit trails and on
+ * the rows they created, the user column is set to null and the row stays,
+ * so the trail keeps that a member joined or left on a date while a deleted
+ * account's identity goes.
+ *
  * During a deploy the previous image keeps writing against the new schema.
  * Its inserts list the columns of the schema it was built from, which is
  * migration 0037's snapshot, so the hot writes are replayed here with that
@@ -112,6 +117,18 @@ const ON_DELETE_FROM_ORGANIZATIONS: Record<string, "c" | "a"> = {
   skill_runs: "a",
   access_rule_events: "a",
   organization_member_events: "a",
+};
+
+// ON DELETE for every foreign key from a new table to users, by constraint
+// name: c = cascade, n = set null.
+const ON_DELETE_FROM_USERS: Record<string, "c" | "n"> = {
+  access_rule_events_actor_id_users_id_fk: "n",
+  access_rules_created_by_users_id_fk: "n",
+  organization_member_events_actor_id_users_id_fk: "n",
+  organization_member_events_member_user_id_users_id_fk: "n",
+  organization_members_invited_by_users_id_fk: "n",
+  organization_members_user_id_users_id_fk: "c",
+  organizations_created_by_users_id_fk: "n",
 };
 
 /** The columns a table had in the schema the previous image was built from. */
@@ -281,6 +298,45 @@ describe.skipIf(!dockerAvailable)("organizations and access rules schema on a fr
     `);
     const actual = Object.fromEntries(rows.map((r) => [String(r.table_name), String(r.confdeltype)]));
     expect(actual).toEqual(ON_DELETE_FROM_ORGANIZATIONS);
+  });
+
+  it("every foreign key from a new table to users has the ON DELETE it was given", async () => {
+    const rows = await db.execute(sql`
+      SELECT conname, confdeltype
+      FROM pg_constraint
+      WHERE contype = 'f' AND confrelid = 'public.users'::regclass
+        AND conrelid::regclass::text IN ${sql.raw(`(${NEW_TABLES.map((t) => `'${t}'`).join(", ")})`)}
+      ORDER BY 1
+    `);
+    const actual = Object.fromEntries(rows.map((r) => [String(r.conname), String(r.confdeltype)]));
+    expect(actual).toEqual(ON_DELETE_FROM_USERS);
+  });
+
+  it("organization_member_events.member_user_id is nullable", async () => {
+    const rows = await db.execute(sql`
+      SELECT is_nullable FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'organization_member_events'
+        AND column_name = 'member_user_id'
+    `);
+    expect(rows).toEqual([{ is_nullable: "YES" }]);
+  });
+
+  it("deleting a user who has a member event keeps the event and nulls the member", async () => {
+    const userId = await insertTestUser(db);
+    const orgId = await insertOrganization(db, "member-left");
+    const eventId = randomUUID();
+    await db.execute(sql`
+      INSERT INTO organization_member_events (id, organization_id, member_user_id, action, to_role)
+      VALUES (${eventId}, ${orgId}, ${userId}, 'added', 'member')
+    `);
+    await db.execute(sql`DELETE FROM users WHERE id = ${userId}`);
+    const rows = await db.execute(sql`
+      SELECT organization_id, member_user_id, action, to_role
+      FROM organization_member_events WHERE id = ${eventId}
+    `);
+    expect(rows).toEqual([
+      { organization_id: orgId, member_user_id: null, action: "added", to_role: "member" },
+    ]);
   });
 
   it("deleting an organization that has a usage row is refused, and the row stays", async () => {

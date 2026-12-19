@@ -11,6 +11,7 @@ export type OrganizationMemberAction = (typeof ORGANIZATION_MEMBER_ACTIONS)[numb
  * updated or deleted by the product.
  *
  * `from_role` is null for `added`, `to_role` is null for `removed`.
+ * `member_user_id` and `actor_id` are null once that account is deleted.
  */
 export const organizationMemberEvents = pgTable(
   "organization_member_events",
@@ -21,9 +22,9 @@ export const organizationMemberEvents = pgTable(
     organizationId: uuid("organization_id")
       .notNull()
       .references(() => organizations.id, { onDelete: "no action" }),
-    memberUserId: uuid("member_user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
+    // SET NULL: the trail keeps that a member joined or left on this date,
+    // while a deleted account's identity goes with the account.
+    memberUserId: uuid("member_user_id").references(() => users.id, { onDelete: "set null" }),
     action: text("action").$type<OrganizationMemberAction>().notNull(),
     fromRole: text("from_role").$type<OrganizationRole>(),
     toRole: text("to_role").$type<OrganizationRole>(),

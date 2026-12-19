@@ -1,5 +1,5 @@
 {
-  "id": "e52ac87c-8e01-4ada-b771-49bb383f1c19",
+  "id": "fa2f317b-7bde-4047-8772-c757e915e272",
   "prevId": "2772177a-2b35-46e1-8f32-8158ad5fa700",
   "version": "7",
   "dialect": "postgresql",
@@ -1953,7 +1953,7 @@
           "name": "member_user_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "action": {
           "name": "action",
@@ -2034,7 +2034,7 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
+          "onDelete": "set null",
           "onUpdate": "no action"
         },
         "organization_member_events_actor_id_users_id_fk": {
