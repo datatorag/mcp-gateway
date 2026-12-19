@@ -9,7 +9,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { users } from "./users";
-import { organizations } from "./organizations";
+import { spaceOrganizationId } from "./organizations";
 
 export const SCHEDULE_CADENCES = ["daily", "weekdays", "weekly"] as const;
 export type ScheduleCadence = (typeof SCHEDULE_CADENCES)[number];
@@ -35,11 +35,7 @@ export const skillSchedules = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    // The organization this row belongs to; null is the personal space,
-    // which is every row written before organizations existed.
-    organizationId: uuid("organization_id").references(() => organizations.id, {
-      onDelete: "cascade",
-    }),
+    organizationId: spaceOrganizationId("cascade"),
     skillSlug: text("skill_slug").notNull(),
     cadence: text("cadence").$type<ScheduleCadence>().notNull(),
     /** 0-23, in `timezone`. */

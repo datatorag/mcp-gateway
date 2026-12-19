@@ -27,3 +27,13 @@ export const organizations = pgTable("organizations", {
   // every member's space with it.
   createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
 });
+
+/**
+ * The `organization_id` on a row that lives in one space. Nullable with no
+ * default: null is the personal space, which is every row written before
+ * organizations existed, and an insert that does not name it stays personal.
+ * `onDelete` is the table's choice: rows that belong to the organization go
+ * with it, history refuses the delete.
+ */
+export const spaceOrganizationId = (onDelete: "cascade" | "no action") =>
+  uuid("organization_id").references(() => organizations.id, { onDelete });
