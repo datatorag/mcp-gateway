@@ -81,6 +81,30 @@ describe("confluence_search refusals, by Atlassian's own answer (SCRUM-536)", ()
     expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "http", status: 400 });
   });
 
+  // A 400 whose cause is not the CQL (a refused limit, or words that only
+  // look like a CQL complaint) is not called a rejected query.
+  it.each([
+    ["a refused limit", "com.atlassian.confluence.api.service.exceptions.api.BadRequestException: Limit must be a positive number"],
+    ["a near miss on the parse words", "com.atlassian.confluence.api.service.exceptions.api.BadRequestException: Could not parse limit"],
+    ["the words without Atlassian's exception kind", "Could not parse cql : "],
+  ])("a 400 for %s says Confluence refused the search, then Atlassian's cause", async (_label, message) => {
+    const body = { statusCode: 400, data: { authorized: true, valid: true, errors: [], successful: true }, message };
+    atlassian(F.sites_confluence, { status: 400, body });
+    const res = await search(CQL);
+    expect(res.content[0].text).toBe("Error: Confluence refused the search. " + raw(400, body));
+    expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "http", status: 400 });
+  });
+
+  it("caps the relayed Atlassian text at 500 characters with an ellipsis, keeping the frame", async () => {
+    const message = `com.atlassian.confluence.api.service.exceptions.api.BadRequestException: Could not parse cql : ${"x".repeat(2000)}`;
+    atlassian(F.sites_confluence, { status: 400, body: { statusCode: 400, message } });
+    const text = (await search(CQL)).content[0].text;
+    const lead = "Error: Confluence rejected the CQL query, so nothing was searched. (Atlassian: ";
+    expect(text.startsWith(lead)).toBe(true);
+    expect(text.endsWith("\u2026)")).toBe(true);
+    expect(text.length).toBe(lead.length + 500 + "\u2026)".length);
+  });
+
   it("says the site has no Confluence when Atlassian lists no Confluence access for it", async () => {
     atlassian(F.sites_jira_only, F.router_404);
     const res = await search(CQL);
