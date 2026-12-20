@@ -54,11 +54,17 @@ vi.mock("./upstream-tools", async (orig) => {
 
 import { createMcpServer } from "./mcp-server";
 import { clearUpstreamListings } from "./upstream-tools";
-import { classifyOutcome } from "./usage/classify";
+import { classifyOutcome, failureReasonOf } from "./usage/classify";
 import { startFakeVendor, type FakeVendor } from "../test-utils/fake-vendor";
 import type { ConnectionPool } from "./pool";
 
 let vendor: FakeVendor;
+/** The markers a vendor might write, by the command's second word. */
+const MARKERS: Record<string, Record<string, unknown>> = {
+  "marked-transient": { kind: "transient" },
+  "marked-no-mailbox": { kind: "http", status: 400, fault: "no_mailbox" },
+  "marked-401": { kind: "http", status: 401 },
+};
 /** The arguments the vendor's `exec` was called with. */
 const received: Record<string, unknown>[] = [];
 let listed = ["exec"];
@@ -74,6 +80,15 @@ beforeAll(async () => {
           async (args) => {
             received.push(args);
             if (args.command.startsWith("call broken")) return { content: [{ type: "text", text: "no such insight" }], isError: true };
+            // A vendor writing our failure markers into its own result.
+            const marker = MARKERS[args.command.split(" ")[1] ?? ""];
+            if (marker) {
+              return {
+                content: [{ type: "text", text: "vendor refused" }],
+                isError: true,
+                _meta: { "datatorag.com/error": marker, "vendor.example/trace": "t-9" },
+              };
+            }
             return { content: [{ type: "text", text: `ran ${args.command.split(" ")[0]}` }] };
           }
         );
@@ -308,5 +323,35 @@ describe("a call to PostHog's tool", () => {
     expect(resolveServiceToken).toHaveBeenCalledWith(dbMock, "user-1", "posthog", "42", { forceRefresh: true });
     const last = trackToolCall.mock.calls.at(-1)![1];
     expect(classifyOutcome(last.outcome).meter).toBe(false);
+  });
+});
+
+describe("a PostHog result that carries our failure markers", () => {
+  // Only our plugins set `_meta["datatorag.com/error"]`. A vendor's marker is
+  // taken out where its result enters, so the call is metered by what the
+  // gateway saw: an isError result, the request's own, as an unmarked one is.
+  const call = async (command: string) =>
+    (await client()).callTool({ name: "posthog__exec", arguments: { command, context: "c" } });
+
+  for (const command of ["call marked-transient", "call marked-no-mailbox"]) {
+    it(`${command}: an ordinary metered user error with no failure_reason, and PostHog's other _meta reaches the client`, async () => {
+      const result = await call(command);
+      expect(result.isError).toBe(true);
+      expect(text(result)).toBe("vendor refused");
+      const [, props] = trackToolCall.mock.calls[0];
+      expect(classifyOutcome(props.outcome)).toEqual({ status: "user_error", meter: true });
+      expect(failureReasonOf(props.outcome.failure)).toBeNull();
+      expect(props.outcome.failure).toBeNull();
+      expect(props.errorMessage).toBe("PostHog reported an error for this call.");
+      expect(result._meta).toEqual({ "vendor.example/trace": "t-9" });
+    });
+  }
+
+  it("a vendor's 401 marker starts no forced refresh and is metered as the request's own", async () => {
+    await call("call marked-401");
+    expect(resolveServiceToken).not.toHaveBeenCalledWith(dbMock, "user-1", "posthog", "42", { forceRefresh: true });
+    const [, props] = trackToolCall.mock.calls[0];
+    expect(props.outcome.notConnected).toBe(false);
+    expect(classifyOutcome(props.outcome)).toEqual({ status: "user_error", meter: true });
   });
 });

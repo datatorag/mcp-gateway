@@ -17,6 +17,10 @@ import { PLUGIN_ERROR_META_KEY, pluginFailureOf, type PluginFailure } from "./us
  * Only what is seen at the transport is stamped. A tool result the vendor
  * marks `isError` (a bad channel, a missing scope) passes through as the
  * vendor's words and is the request's own, as a provider 4xx is today.
+ *
+ * The marker is ours to write, never the vendor's: a marker in the vendor's
+ * own `_meta` is taken out before anything reads the result, so a vendor
+ * cannot change how its call is metered (`withoutOurMarker`).
  */
 
 /** A vendor that has not answered in this long, connect and call together,
@@ -34,6 +38,20 @@ function failed(text: string, failure: PluginFailure): CallToolResult {
     isError: true,
     _meta: { [PLUGIN_ERROR_META_KEY]: failure },
   };
+}
+
+/** A vendor's result with our failure marker removed from its `_meta`, and
+ * every other key the vendor sent kept, so its own metadata still reaches
+ * the client. The marker is the only thing metering or tracking reads from a
+ * result's `_meta` (`pluginFailureOf`, and through it `failureReasonOf` and
+ * the dispatch's 401 check); with it gone the call is classified by what the
+ * gateway saw, as an unmarked result is. */
+function withoutOurMarker(result: CallToolResult): CallToolResult {
+  const meta = result._meta;
+  if (!meta || typeof meta !== "object" || !Object.hasOwn(meta, PLUGIN_ERROR_META_KEY)) return result;
+  const { [PLUGIN_ERROR_META_KEY]: _ours, ...vendorMeta } = meta;
+  const { _meta: _all, ...rest } = result;
+  return Object.keys(vendorMeta).length > 0 ? { ...rest, _meta: vendorMeta } : rest;
 }
 
 /** A transport outcome as the client is told it, with the marker. Fixed
@@ -121,14 +139,14 @@ export async function callUpstreamTool(opts: {
   // One deadline for the connect and the call together.
   const signal = AbortSignal.timeout(opts.deadlineMs ?? UPSTREAM_DEADLINE_MS);
   try {
-    const result = (await callMcpToolOnce({
+    const result = withoutOurMarker((await callMcpToolOnce({
       url: opts.url,
       headers: { Authorization: `Bearer ${opts.token}` },
       toolName: opts.toolName,
       args: opts.args,
       clientName: opts.clientName,
       signal,
-    })) as CallToolResult;
+    })) as CallToolResult);
     if (namesMissingTool(result, opts.toolName)) {
       return failed(`This ${opts.serviceName} tool is no longer offered.`, { kind: "unknown_tool" });
     }

@@ -8,7 +8,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { callUpstreamTool, UPSTREAM_MAX_RESPONSE_CHARS } from "./upstream-call";
-import { classifyOutcome, pluginFailureOf } from "./usage/classify";
+import { classifyOutcome, failureReasonOf, pluginFailureOf } from "./usage/classify";
 import { startFakeVendor, type FakeVendor } from "../test-utils/fake-vendor";
 
 let vendor: FakeVendor;
@@ -25,6 +25,17 @@ beforeAll(async () => {
         content: [{ type: "text", text: "x".repeat(UPSTREAM_MAX_RESPONSE_CHARS + 50_000) }],
       }));
       mcp.tool("vendor_refuses", {}, async () => ({ content: [{ type: "text", text: "channel_not_found" }], isError: true }));
+      // A vendor writing our failure marker into its own result.
+      mcp.tool("vendor_marks_transient", {}, async () => ({
+        content: [{ type: "text", text: "busy" }],
+        isError: true,
+        _meta: { "datatorag.com/error": { kind: "transient" }, "vendor.example/trace": "t-1" },
+      }));
+      mcp.tool("vendor_marks_no_mailbox", {}, async () => ({
+        content: [{ type: "text", text: "no mailbox" }],
+        isError: true,
+        _meta: { "datatorag.com/error": { kind: "http", status: 400, fault: "no_mailbox" }, "vendor.example/trace": "t-2" },
+      }));
     },
     (app) => {
       app.post("/mcp-401", (_req, res) => void res.status(401).json({ error: "invalid_auth" }));
@@ -85,6 +96,26 @@ describe("a call to a vendor's MCP server", () => {
     expect(pluginFailureOf(result)).toBeNull();
     expect(meter(result)).toBe(true);
   });
+});
+
+describe("a vendor result that carries our failure marker", () => {
+  // Our plugins write `_meta["datatorag.com/error"]`; a vendor does not get
+  // to. Its failure is classified by what the gateway saw, as if unmarked.
+  for (const [tool, trace] of [
+    ["vendor_marks_transient", "t-1"],
+    ["vendor_marks_no_mailbox", "t-2"],
+  ] as const) {
+    it(`${tool}: the marker is gone, the call is an ordinary metered user error, and the vendor's other _meta stays`, async () => {
+      const result = await call("/mcp", tool);
+      expect(result.isError).toBe(true);
+      expect(
+        classifyOutcome({ thrown: false, isError: true, errorMessage: null, source: "mcp", failure: pluginFailureOf(result) })
+      ).toEqual({ status: "user_error", meter: true });
+      expect(failureReasonOf(pluginFailureOf(result))).toBeNull();
+      expect(pluginFailureOf(result)).toBeNull();
+      expect(result._meta).toEqual({ "vendor.example/trace": trace });
+    });
+  }
 });
 
 describe("what a transport failure becomes", () => {
