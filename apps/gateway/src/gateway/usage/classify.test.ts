@@ -286,6 +286,20 @@ describe("a user fault the plugin names (SCRUM-536)", () => {
     expect(pluginFailureOf(withMeta({ kind: "http", status: 400, fault: "constructor" }))).toEqual({ kind: "http", status: 400 });
   });
 
+  // no_mailbox is Gmail's 400; the plugin emits it at no other status, so a
+  // statement pairing it with another status is classified as if it were absent.
+  it("no_mailbox at a status other than 400 is classified as before, with no failure_reason", () => {
+    const at500: PluginFailure = { kind: "http", status: 500, reason: "backendError", fault: "no_mailbox" };
+    expect(failed(at500)).toEqual({ status: "server_error", meter: false });
+    expect(failureReasonOf(at500)).toBeNull();
+    const at401: PluginFailure = { kind: "http", status: 401, fault: "no_mailbox" };
+    expect(failed(at401)).toEqual({ status: "user_error", meter: true });
+    expect(failureReasonOf(at401)).toBeNull();
+    const noStatus: PluginFailure = { kind: "http", fault: "no_mailbox" };
+    expect(failed(noStatus)).toEqual({ status: "user_error", meter: true });
+    expect(failureReasonOf(noStatus)).toBeNull();
+  });
+
   it("an older plugin's statement, with no fault, is classified as before", () => {
     expect(failed({ kind: "http", status: 400, reason: "failedPrecondition" })).toEqual({ status: "user_error", meter: true });
   });

@@ -62,6 +62,11 @@ const FAILURE_KINDS = ["http", "transient", "unreachable", "crash", "refused", "
 export const USER_FAULTS = ["no_mailbox"] as const;
 export type UserFault = (typeof USER_FAULTS)[number];
 
+/** The provider status each fault is emitted with, and the only one it counts
+ * at: Gmail's no-mailbox refusal is a 400. A fault paired with another
+ * status is classified as if it were absent. */
+const USER_FAULT_STATUS: Readonly<Record<UserFault, number>> = { no_mailbox: 400 };
+
 /** Mirrors `ErrorMeta` in each plugin's `error-meta.ts`. */
 export type PluginFailure = {
   kind: (typeof FAILURE_KINDS)[number];
@@ -113,10 +118,12 @@ export function failureReasonOf(failure: PluginFailure | null | undefined): Fail
   return (FAILURE_REASONS as readonly string[]).includes(failure.reason) ? (failure.reason as FailureReason) : null;
 }
 
-/** The user fault an http failure names, when it is on `USER_FAULTS`. */
+/** The user fault an http failure names, when it is on `USER_FAULTS` and
+ * the failure's status is the one that fault is emitted with. */
 function userFaultOf(failure: PluginFailure | null | undefined): UserFault | null {
   if (failure?.kind !== "http" || typeof failure.fault !== "string") return null;
-  return (USER_FAULTS as readonly string[]).includes(failure.fault) ? failure.fault : null;
+  if (!(USER_FAULTS as readonly string[]).includes(failure.fault)) return null;
+  return failure.status === USER_FAULT_STATUS[failure.fault] ? failure.fault : null;
 }
 
 /** Google's reasons for a token that lacks the scope a call needs, as its two
