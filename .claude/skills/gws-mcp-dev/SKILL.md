@@ -500,6 +500,23 @@ gateway deploy carries it. What goes with it:
   Google's own answer: a Gmail thread 404 asks whether the id is a message's,
   and a Docs, Sheets or Slides 404 asks Drive the file's type. A row is one
   entry in the table; the `_meta` error field is never changed.
+- **A provider's refusal is worded by its own answer** (SCRUM-536). Three
+  more cases in the same catch, each keyed on the failed request and the
+  provider's code, never the words alone, with the provider's answer after
+  ours and `_meta` unchanged. A Google account with no Gmail (Gmail's 400
+  `failedPrecondition` "Mail service not enabled", `noMailboxAnswer` in
+  `src/tools/no-mailbox.ts`) names the account from the gateway's
+  `X-DataToRAG-Account` header and makes no call. A Docs batchUpdate field
+  one level too high keeps Google's message and gains one line per field
+  from `MISPLACED_FIELDS` in `src/tools/misplaced-field.ts`, a small map
+  checked against the Docs Discovery document (the plugin has no request
+  schema); a new entry is checked the same way. In atlassian-mcp,
+  `confluenceSearchRefusal` (`src/tools/confluence-search-refusal.ts`)
+  words a 400 as a CQL query Confluence cannot parse and reads a 404
+  against the accessible-resources site list the client keeps
+  (`confluenceAccess`): no Confluence scope on the site means no Confluence
+  for this connection. V1 CQL search is not deprecated (Atlassian's OpenAPI
+  document, checked 2026-12-20) and v2 has none.
 - **A raw call a named tool covers says so** (SCRUM-499). `NAMED_TOOL_FOR` in
   `src/tools/named-tool-hints.ts` maps a `service resource.method` to the named
   tool and the query parameters and body fields under which that tool returns
