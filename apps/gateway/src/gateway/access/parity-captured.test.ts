@@ -21,8 +21,8 @@ vi.mock("../../lib/posthog-server", () => ({ getPosthog: () => null, shutdownPos
 vi.mock("../../lib/slack", () => ({ sendSlack: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../lib/brevo", () => ({ isInternalEmail: () => false }));
 vi.mock("../billing/enforce", async () => {
-  const { PARITY_ALLOWANCE } = await import("./parity-capture-stubs");
-  return { checkCallAllowance: vi.fn(async () => ({ allowed: false, message: PARITY_ALLOWANCE })) };
+  const { parityAllowance } = await import("./parity-capture-stubs");
+  return { checkCallAllowance: vi.fn(async (db: unknown, userId: string) => parityAllowance(db, userId)) };
 });
 vi.mock("../upstream-tools", async (orig) => {
   const { PARITY_VENDOR_TOOLS } = await import("./parity-capture-stubs");

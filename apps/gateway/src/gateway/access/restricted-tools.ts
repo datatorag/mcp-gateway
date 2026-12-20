@@ -1,4 +1,5 @@
-import type { VisibilityDecl } from "./visibility";
+import { CONNECTOR_REGISTRY, type ConnectorRecord } from "../connectors/registry";
+import { isRestricted, type VisibilityDecl } from "./visibility";
 
 /**
  * The restricted tools by name, in a module that imports no MCP server, so a
@@ -39,4 +40,32 @@ const PUBLIC: VisibilityDecl = {};
 /** The declaration of a plugin tool: its row in the table, else public. */
 export function pluginToolVisibility(namespacedName: string): VisibilityDecl {
   return RESTRICTED_PLUGIN_TOOLS.get(namespacedName) ?? PUBLIC;
+}
+
+/** A restricted connector, as the access view needs it: its service id and
+ * its declaration. */
+export type RestrictedConnector = { id: string } & VisibilityDecl;
+
+/** Every restricted connector by the server slug its tools are named with:
+ * its plugin's slug (the slug `PLUGIN_SERVICE_MAP` maps to it) and, where
+ * the vendor's own server serves its tools (SCRUM-511), the vendor's slug.
+ * The one derivation of those slugs: `RESTRICTED_PLUGIN_SLUGS`, the list the
+ * public surfaces leave out, is its keys, so the public surfaces and the
+ * access view's rule for a user who is not entitled read the same slugs. A Map, so a slug named like
+ * an Object property is never found. */
+const RESTRICTED_CONNECTOR_BY_SLUG: ReadonlyMap<string, RestrictedConnector> = new Map(
+  (CONNECTOR_REGISTRY as readonly ConnectorRecord[]).filter(isRestricted).flatMap((c) => {
+    const decl: RestrictedConnector = { id: c.id, visibility: c.visibility, entitledTo: c.entitledTo };
+    return [[c.pluginSlug, decl] as const, ...(c.upstream ? [[c.upstream.slug, decl] as const] : [])];
+  })
+);
+
+/** The server slugs of the restricted connectors' tools: plugin slugs, then
+ * vendor slugs, in registry order. */
+export const RESTRICTED_CONNECTOR_SLUGS: readonly string[] = [...RESTRICTED_CONNECTOR_BY_SLUG.keys()];
+
+/** The restricted connector whose tools are named with this server slug,
+ * matched exactly, or undefined for any other slug. */
+export function restrictedConnectorBySlug(slug: string): RestrictedConnector | undefined {
+  return RESTRICTED_CONNECTOR_BY_SLUG.get(slug);
 }

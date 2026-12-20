@@ -1,5 +1,5 @@
 {
-  "_source": "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts, with the scrape settings on (PARITY_SCRAPE_ENV); compared byte for byte by access/parity-captured.test.ts.",
+  "_source": "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts, with the scrape settings on (PARITY_SCRAPE_ENV) and the allowance open for the two users who call restricted tools by name (PARITY_OPEN_ALLOWANCE_USERS); compared byte for byte by access/parity-captured.test.ts. Recaptured for one approved change, restricted connectors hidden from users who are not entitled: a restricted connector's tools are unknown to every user who is not entitled to it, so a user who is not staff is listed none of them, and a call to one by name past the allowance answers as a name with no registered server does. Every other entry is as captured.",
   "users": {
     "plain, no connections": {
       "toolsList": {
@@ -11955,212 +11955,6 @@
       "toolsList": {
         "tools": [
           {
-            "name": "slack-mcp__slack_channel_history",
-            "description": "Fixture description of slack-mcp__slack_channel_history.",
-            "inputSchema": {
-              "type": "object",
-              "required": [
-                "q"
-              ],
-              "properties": {
-                "q": {
-                  "type": "string"
-                },
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            },
-            "annotations": {
-              "readOnlyHint": true
-            }
-          },
-          {
-            "name": "slack-mcp__slack_channels_list",
-            "description": "Fixture description of slack-mcp__slack_channels_list.",
-            "inputSchema": {
-              "type": "object",
-              "properties": {
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            },
-            "annotations": {
-              "readOnlyHint": true
-            }
-          },
-          {
-            "name": "slack-mcp__slack_dm_send",
-            "description": "Fixture description of slack-mcp__slack_dm_send.",
-            "inputSchema": {
-              "type": "object",
-              "required": [
-                "q"
-              ],
-              "properties": {
-                "q": {
-                  "type": "string"
-                },
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            },
-            "annotations": {
-              "readOnlyHint": false,
-              "destructiveHint": false
-            }
-          },
-          {
-            "name": "slack-mcp__slack_files_list",
-            "description": "Fixture description of slack-mcp__slack_files_list.",
-            "inputSchema": {
-              "type": "object",
-              "required": [
-                "q"
-              ],
-              "properties": {
-                "q": {
-                  "type": "string"
-                },
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            }
-          },
-          {
-            "name": "slack-mcp__slack_message_post",
-            "description": "Fixture description of slack-mcp__slack_message_post.",
-            "inputSchema": {
-              "type": "object",
-              "required": [
-                "q"
-              ],
-              "properties": {
-                "q": {
-                  "type": "string"
-                },
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            },
-            "annotations": {
-              "readOnlyHint": false,
-              "destructiveHint": false
-            }
-          },
-          {
-            "name": "slack-mcp__slack_message_update",
-            "description": "Fixture description of slack-mcp__slack_message_update.",
-            "inputSchema": {
-              "type": "object",
-              "required": [
-                "q"
-              ],
-              "properties": {
-                "q": {
-                  "type": "string"
-                },
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            },
-            "annotations": {
-              "readOnlyHint": false,
-              "destructiveHint": true
-            }
-          },
-          {
-            "name": "slack-mcp__slack_messages_search",
-            "description": "Fixture description of slack-mcp__slack_messages_search.",
-            "inputSchema": {
-              "type": "object",
-              "required": [
-                "q"
-              ],
-              "properties": {
-                "q": {
-                  "type": "string"
-                },
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            },
-            "annotations": {
-              "readOnlyHint": true
-            }
-          },
-          {
-            "name": "slack-mcp__slack_reactions_add",
-            "description": "Fixture description of slack-mcp__slack_reactions_add.",
-            "inputSchema": {
-              "type": "object",
-              "required": [
-                "q"
-              ],
-              "properties": {
-                "q": {
-                  "type": "string"
-                },
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            },
-            "annotations": {
-              "readOnlyHint": false,
-              "destructiveHint": true
-            }
-          },
-          {
-            "name": "slack-mcp__slack_thread_read",
-            "description": "Fixture description of slack-mcp__slack_thread_read.",
-            "inputSchema": {
-              "type": "object",
-              "properties": {
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            }
-          },
-          {
-            "name": "slack-mcp__slack_users_lookup",
-            "description": "Fixture description of slack-mcp__slack_users_lookup.",
-            "inputSchema": {
-              "type": "object",
-              "required": [
-                "q"
-              ],
-              "properties": {
-                "q": {
-                  "type": "string"
-                },
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            },
-            "annotations": {
-              "readOnlyHint": true
-            }
-          },
-          {
             "name": "skills_search",
             "description": "Search the published skill catalogue: routines that tell an agent what to do with the user's connected accounts and in what order. Returns each matching skill's slug, title, the situation it is for, what it produces, the tools it uses, the services it needs, and whether this user has them connected. Call skills_get with a slug to load one into this session.",
             "inputSchema": {
@@ -12627,6 +12421,578 @@
         "scrape_fetch": "reached the allowance",
         "scrape_result": "reached the allowance",
         "echo": "built-in runs"
+      }
+    },
+    "not staff, no connections, calling restricted tools by name past the allowance": {
+      "toolsList": {
+        "tools": [
+          {
+            "name": "skills_search",
+            "description": "Search the published skill catalogue: routines that tell an agent what to do with the user's connected accounts and in what order. Returns each matching skill's slug, title, the situation it is for, what it produces, the tools it uses, the services it needs, and whether this user has them connected. Call skills_get with a slug to load one into this session.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "query": {
+                  "type": "string",
+                  "description": "Free text matched against titles, situations, outcomes and tool names. Omit to list every skill."
+                }
+              }
+            },
+            "annotations": {
+              "readOnlyHint": true
+            }
+          },
+          {
+            "name": "skills_get",
+            "description": "Load one published skill into this session. Returns the skill file to follow, prefaced by which of its services this user has connected and which account the run will use. Pass account (one of the user's connected addresses) to choose; otherwise the default account is used.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "slug": {
+                  "type": "string",
+                  "description": "The skill's slug, from skills_search."
+                },
+                "account": {
+                  "type": "string",
+                  "description": "Optional. The connected account the skill should run against."
+                }
+              }
+            },
+            "annotations": {
+              "readOnlyHint": true
+            }
+          },
+          {
+            "name": "skills_create",
+            "description": "Save a new skill of your own: a routine the agent can run for you on your connected accounts. Private to you. Takes the title, the situation it is for, what it produces, the skill file (markdown, the same shape as a published skill), the tools it uses, and whether it runs on a single account or multiple. Answers with the slug and version.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "description": "Query-shaped, like a published skill's title."
+                },
+                "situation": {
+                  "type": "string",
+                  "description": "The problem, in your words. Optional."
+                },
+                "produces": {
+                  "type": "string",
+                  "description": "What the run produces. Optional."
+                },
+                "source": {
+                  "type": "string",
+                  "description": "The skill file itself, markdown with frontmatter."
+                },
+                "tools": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The tools it uses, by name."
+                },
+                "accounts": {
+                  "type": "string",
+                  "enum": [
+                    "single",
+                    "multiple"
+                  ],
+                  "description": "Optional; single by default."
+                }
+              },
+              "required": [
+                "title",
+                "source",
+                "tools"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": false
+            }
+          },
+          {
+            "name": "skills_update",
+            "description": "Save a new version of one of your own skills. Every save is a new immutable version; the previous one is kept. Takes the slug and the same fields as skills_create. A published skill cannot be edited: fork it first with skills_fork.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "slug": {
+                  "type": "string",
+                  "description": "The slug of your skill."
+                },
+                "title": {
+                  "type": "string",
+                  "description": "Query-shaped, like a published skill's title."
+                },
+                "situation": {
+                  "type": "string",
+                  "description": "The problem, in your words. Optional."
+                },
+                "produces": {
+                  "type": "string",
+                  "description": "What the run produces. Optional."
+                },
+                "source": {
+                  "type": "string",
+                  "description": "The skill file itself, markdown with frontmatter."
+                },
+                "tools": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The tools it uses, by name."
+                },
+                "accounts": {
+                  "type": "string",
+                  "enum": [
+                    "single",
+                    "multiple"
+                  ],
+                  "description": "Optional; single by default."
+                }
+              },
+              "required": [
+                "slug",
+                "title",
+                "source",
+                "tools"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": false
+            }
+          },
+          {
+            "name": "skills_fork",
+            "description": "Copy a published skill into your own skills, keeping its slug, so your version runs in its place for you. Records which published version it came from. Edit the copy with skills_update; delete it with skills_delete to get the published one back.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "slug": {
+                  "type": "string",
+                  "description": "The published skill's slug, from skills_search."
+                }
+              },
+              "required": [
+                "slug"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": false
+            }
+          },
+          {
+            "name": "skills_delete",
+            "description": "Delete one of your own skills. If it was your version of a published skill, the published one is available to you again.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "slug": {
+                  "type": "string",
+                  "description": "The slug of your skill."
+                }
+              },
+              "required": [
+                "slug"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": false
+            }
+          },
+          {
+            "name": "connect",
+            "description": "Shows which of the user's Google Workspace, Atlassian and Notion accounts are connected, and gives a one-click link to connect each one that is not. Call it first when you do not know what is connected, and whenever a tool says a provider is not connected. Each provider's tools are only listed once it is connected. Pass service to get a link for that provider even when it is already connected, to add another account. The link is for the user to open in their browser: it works once and expires after ten minutes.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "service": {
+                  "type": "string",
+                  "enum": [
+                    "google-workspace",
+                    "atlassian",
+                    "notion"
+                  ],
+                  "description": "One provider to report on, with a link even when it is already connected. Omit it to report on all of them."
+                }
+              }
+            },
+            "annotations": {
+              "readOnlyHint": true
+            }
+          },
+          {
+            "name": "list_connected_accounts",
+            "description": "List the user's connected accounts grouped by service. Use this to discover which accounts are available before passing the 'account' parameter to other tools. Each Google Workspace account also says which services it granted (granted_services) and which it did not (missing_services). Each Notion account names its workspace (workspace, workspace_id); when one email holds several Notion workspaces, pass the workspace name or id as 'account' instead of the email. An account whose provider no longer accepts its access is marked needs_reconnect: true. A call that fails for a missing permission is explained here, and the account is reconnected at /dashboard/connections.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {}
+            },
+            "annotations": {
+              "readOnlyHint": true
+            }
+          },
+          {
+            "name": "file_download_link",
+            "description": "Makes a download link for a file named by a file reference, so the user can save it to their own computer. A gmail_message reference gives a whole email as its original .eml exactly as Gmail returns it; a gmail_attachment reference gives one attachment of an email, named by the part id gmail_read lists for it; a drive_file reference gives a Google Drive file as stored; a drive_export reference gives a Google Docs, Sheets or Slides file exported to a format such as pdf, docx or xlsx. The answer is a receipt: the file's name, its size in bytes and its SHA-256, and a link on this service. The link opens a page with one button that saves the file. It works once and stops working after ten minutes. The receipt also carries a one-line command that saves the file without the page, under the sender's file name, in the directory it is run in. The file's content is not returned and does not enter the conversation. The link is for the user: a call to any tool on this service that carries the link is refused and the link is cancelled. One file a call, at most 25 MB.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "file": {
+                  "type": "object",
+                  "description": "A file reference: {\"type\":\"gmail_message\",\"message_id\":\"...\"} for an email, {\"type\":\"gmail_attachment\",\"message_id\":\"...\",\"part_id\":\"...\"} for one attachment, {\"type\":\"drive_file\",\"file_id\":\"...\"} for a Drive file as stored, or {\"type\":\"drive_export\",\"file_id\":\"...\",\"format\":\"pdf\"} for a Google Docs, Sheets or Slides file exported. An optional \"account\" names the connected Google account that holds the message or file."
+                }
+              },
+              "required": [
+                "file"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": false
+            }
+          },
+          {
+            "name": "file_upload_link",
+            "description": "Makes a link that takes one file from the user's own computer, so it can be put into Drive, attached to a Jira issue, put on a Notion page, or attached to an email without passing through the conversation. The answer is a link on this service, which opens a page where the user chooses or drops the file, and a one-line command, curl -T with the file's path, that sends the file to it from a terminal. The link takes one file, once, within ten minutes. Sending the file answers a receipt with its name, size and SHA-256, and a file reference, {\"type\":\"upload\",\"upload_id\":\"...\"}, which drive_upload_file, jira_add_attachment, notion_attach_file, and the email tools' attachments take. The file is held in memory for ten minutes after it arrives, goes to one call and is never written to disk. A call to any tool on this service that carries the link itself is refused and the link is cancelled. At most 25 MB, and three upload links or uploaded files waiting at a time.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The file's name, used when the upload itself carries none. Optional."
+                },
+                "max_bytes": {
+                  "type": "integer",
+                  "description": "The largest file the link takes, in bytes. Optional; at most and by default 26214400 (25 MB)."
+                }
+              }
+            },
+            "annotations": {
+              "readOnlyHint": false
+            }
+          },
+          {
+            "name": "echo",
+            "description": "Echo back the input message. A built-in test tool to verify the gateway is working.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "message": {
+                  "type": "string",
+                  "description": "The message to echo back"
+                }
+              },
+              "required": [
+                "message"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": true
+            }
+          }
+        ]
+      },
+      "offered": [
+        "google-workspace",
+        "atlassian",
+        "notion"
+      ],
+      "instructions": "DataToRAG gives you tools for the user's Google Workspace, Atlassian, and Notion.\nEach provider's tools need that account connected first; until then they are not listed.\nCall `connect` first to see what is connected and to get a link for anything that is not.",
+      "gate": {
+        "brevo-mcp__lists_get": "Unknown server: \"brevo-mcp\"",
+        "slack-mcp__slack_users_lookup": "Unknown server: \"slack-mcp\"",
+        "slack-mcp__no_such_tool": "Unknown server: \"slack-mcp\"",
+        "posthog-mcp__posthog_project_get": "Unknown tool: \"posthog-mcp__posthog_project_get\"",
+        "posthog__exec": "Unknown server: \"posthog\"",
+        "foo__x": "Unknown server: \"foo\"",
+        "no_such_tool": "Unknown tool: \"no_such_tool\""
+      }
+    },
+    "not staff, holding Brevo and PostHog, calling restricted tools by name past the allowance": {
+      "toolsList": {
+        "tools": [
+          {
+            "name": "skills_search",
+            "description": "Search the published skill catalogue: routines that tell an agent what to do with the user's connected accounts and in what order. Returns each matching skill's slug, title, the situation it is for, what it produces, the tools it uses, the services it needs, and whether this user has them connected. Call skills_get with a slug to load one into this session.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "query": {
+                  "type": "string",
+                  "description": "Free text matched against titles, situations, outcomes and tool names. Omit to list every skill."
+                }
+              }
+            },
+            "annotations": {
+              "readOnlyHint": true
+            }
+          },
+          {
+            "name": "skills_get",
+            "description": "Load one published skill into this session. Returns the skill file to follow, prefaced by which of its services this user has connected and which account the run will use. Pass account (one of the user's connected addresses) to choose; otherwise the default account is used.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "slug": {
+                  "type": "string",
+                  "description": "The skill's slug, from skills_search."
+                },
+                "account": {
+                  "type": "string",
+                  "description": "Optional. The connected account the skill should run against."
+                }
+              }
+            },
+            "annotations": {
+              "readOnlyHint": true
+            }
+          },
+          {
+            "name": "skills_create",
+            "description": "Save a new skill of your own: a routine the agent can run for you on your connected accounts. Private to you. Takes the title, the situation it is for, what it produces, the skill file (markdown, the same shape as a published skill), the tools it uses, and whether it runs on a single account or multiple. Answers with the slug and version.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "description": "Query-shaped, like a published skill's title."
+                },
+                "situation": {
+                  "type": "string",
+                  "description": "The problem, in your words. Optional."
+                },
+                "produces": {
+                  "type": "string",
+                  "description": "What the run produces. Optional."
+                },
+                "source": {
+                  "type": "string",
+                  "description": "The skill file itself, markdown with frontmatter."
+                },
+                "tools": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The tools it uses, by name."
+                },
+                "accounts": {
+                  "type": "string",
+                  "enum": [
+                    "single",
+                    "multiple"
+                  ],
+                  "description": "Optional; single by default."
+                }
+              },
+              "required": [
+                "title",
+                "source",
+                "tools"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": false
+            }
+          },
+          {
+            "name": "skills_update",
+            "description": "Save a new version of one of your own skills. Every save is a new immutable version; the previous one is kept. Takes the slug and the same fields as skills_create. A published skill cannot be edited: fork it first with skills_fork.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "slug": {
+                  "type": "string",
+                  "description": "The slug of your skill."
+                },
+                "title": {
+                  "type": "string",
+                  "description": "Query-shaped, like a published skill's title."
+                },
+                "situation": {
+                  "type": "string",
+                  "description": "The problem, in your words. Optional."
+                },
+                "produces": {
+                  "type": "string",
+                  "description": "What the run produces. Optional."
+                },
+                "source": {
+                  "type": "string",
+                  "description": "The skill file itself, markdown with frontmatter."
+                },
+                "tools": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The tools it uses, by name."
+                },
+                "accounts": {
+                  "type": "string",
+                  "enum": [
+                    "single",
+                    "multiple"
+                  ],
+                  "description": "Optional; single by default."
+                }
+              },
+              "required": [
+                "slug",
+                "title",
+                "source",
+                "tools"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": false
+            }
+          },
+          {
+            "name": "skills_fork",
+            "description": "Copy a published skill into your own skills, keeping its slug, so your version runs in its place for you. Records which published version it came from. Edit the copy with skills_update; delete it with skills_delete to get the published one back.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "slug": {
+                  "type": "string",
+                  "description": "The published skill's slug, from skills_search."
+                }
+              },
+              "required": [
+                "slug"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": false
+            }
+          },
+          {
+            "name": "skills_delete",
+            "description": "Delete one of your own skills. If it was your version of a published skill, the published one is available to you again.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "slug": {
+                  "type": "string",
+                  "description": "The slug of your skill."
+                }
+              },
+              "required": [
+                "slug"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": false
+            }
+          },
+          {
+            "name": "connect",
+            "description": "Shows which of the user's Google Workspace, Atlassian and Notion accounts are connected, and gives a one-click link to connect each one that is not. Call it first when you do not know what is connected, and whenever a tool says a provider is not connected. Each provider's tools are only listed once it is connected. Pass service to get a link for that provider even when it is already connected, to add another account. The link is for the user to open in their browser: it works once and expires after ten minutes.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "service": {
+                  "type": "string",
+                  "enum": [
+                    "google-workspace",
+                    "atlassian",
+                    "notion"
+                  ],
+                  "description": "One provider to report on, with a link even when it is already connected. Omit it to report on all of them."
+                }
+              }
+            },
+            "annotations": {
+              "readOnlyHint": true
+            }
+          },
+          {
+            "name": "list_connected_accounts",
+            "description": "List the user's connected accounts grouped by service. Use this to discover which accounts are available before passing the 'account' parameter to other tools. Each Google Workspace account also says which services it granted (granted_services) and which it did not (missing_services). Each Notion account names its workspace (workspace, workspace_id); when one email holds several Notion workspaces, pass the workspace name or id as 'account' instead of the email. An account whose provider no longer accepts its access is marked needs_reconnect: true. A call that fails for a missing permission is explained here, and the account is reconnected at /dashboard/connections.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {}
+            },
+            "annotations": {
+              "readOnlyHint": true
+            }
+          },
+          {
+            "name": "file_download_link",
+            "description": "Makes a download link for a file named by a file reference, so the user can save it to their own computer. A gmail_message reference gives a whole email as its original .eml exactly as Gmail returns it; a gmail_attachment reference gives one attachment of an email, named by the part id gmail_read lists for it; a drive_file reference gives a Google Drive file as stored; a drive_export reference gives a Google Docs, Sheets or Slides file exported to a format such as pdf, docx or xlsx. The answer is a receipt: the file's name, its size in bytes and its SHA-256, and a link on this service. The link opens a page with one button that saves the file. It works once and stops working after ten minutes. The receipt also carries a one-line command that saves the file without the page, under the sender's file name, in the directory it is run in. The file's content is not returned and does not enter the conversation. The link is for the user: a call to any tool on this service that carries the link is refused and the link is cancelled. One file a call, at most 25 MB.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "file": {
+                  "type": "object",
+                  "description": "A file reference: {\"type\":\"gmail_message\",\"message_id\":\"...\"} for an email, {\"type\":\"gmail_attachment\",\"message_id\":\"...\",\"part_id\":\"...\"} for one attachment, {\"type\":\"drive_file\",\"file_id\":\"...\"} for a Drive file as stored, or {\"type\":\"drive_export\",\"file_id\":\"...\",\"format\":\"pdf\"} for a Google Docs, Sheets or Slides file exported. An optional \"account\" names the connected Google account that holds the message or file."
+                }
+              },
+              "required": [
+                "file"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": false
+            }
+          },
+          {
+            "name": "file_upload_link",
+            "description": "Makes a link that takes one file from the user's own computer, so it can be put into Drive, attached to a Jira issue, put on a Notion page, or attached to an email without passing through the conversation. The answer is a link on this service, which opens a page where the user chooses or drops the file, and a one-line command, curl -T with the file's path, that sends the file to it from a terminal. The link takes one file, once, within ten minutes. Sending the file answers a receipt with its name, size and SHA-256, and a file reference, {\"type\":\"upload\",\"upload_id\":\"...\"}, which drive_upload_file, jira_add_attachment, notion_attach_file, and the email tools' attachments take. The file is held in memory for ten minutes after it arrives, goes to one call and is never written to disk. A call to any tool on this service that carries the link itself is refused and the link is cancelled. At most 25 MB, and three upload links or uploaded files waiting at a time.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The file's name, used when the upload itself carries none. Optional."
+                },
+                "max_bytes": {
+                  "type": "integer",
+                  "description": "The largest file the link takes, in bytes. Optional; at most and by default 26214400 (25 MB)."
+                }
+              }
+            },
+            "annotations": {
+              "readOnlyHint": false
+            }
+          },
+          {
+            "name": "echo",
+            "description": "Echo back the input message. A built-in test tool to verify the gateway is working.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "message": {
+                  "type": "string",
+                  "description": "The message to echo back"
+                }
+              },
+              "required": [
+                "message"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": true
+            }
+          }
+        ]
+      },
+      "offered": [
+        "google-workspace",
+        "atlassian",
+        "notion"
+      ],
+      "instructions": "DataToRAG gives you tools for the user's Google Workspace, Atlassian, and Notion.\nEach provider's tools need that account connected first; until then they are not listed.\nCall `connect` first to see what is connected and to get a link for anything that is not.",
+      "gate": {
+        "brevo-mcp__lists_get": "Unknown server: \"brevo-mcp\"",
+        "slack-mcp__slack_users_lookup": "Unknown server: \"slack-mcp\"",
+        "slack-mcp__no_such_tool": "Unknown server: \"slack-mcp\"",
+        "posthog-mcp__posthog_project_get": "Unknown tool: \"posthog-mcp__posthog_project_get\"",
+        "posthog__exec": "Unknown server: \"posthog\"",
+        "foo__x": "Unknown server: \"foo\"",
+        "no_such_tool": "Unknown tool: \"no_such_tool\""
       }
     }
   }

@@ -62,6 +62,7 @@ const { recordRefreshFailure } = await import("../refresh-failure");
 // audience, which the oracle reads.
 const { BUILT_IN_TOOLS, CONNECTABLE_SERVICES, PUBLIC_SERVICE_IDS } = await import("./access-parity.main-shapes");
 const { REGISTRY_CLASSIFICATION } = await import("../playground/registry-snapshot");
+const { RESTRICTED_PLUGIN_SLUGS } = await import("@/app/dashboard/connections/service-registry");
 
 type ConnectionPool = import("../pool").ConnectionPool;
 type UserToolRow = import("../user-tools").UserToolRow;
@@ -587,6 +588,16 @@ async function oracleGate(db: Database, userId: string, name: string): Promise<s
   return ALLOWANCE;
 }
 
+// The one approved change since the oracle was copied: a restricted
+// connector's tools are unknown to every user who is not entitled to it. The
+// oracle's listing for a user who is not staff loses those tools (here, the
+// non-staff Slack holder's Slack tools). Its gate outcomes need no change: a
+// call to one answers past the allowance, as a name with no registered server
+// does, and the stand-in allowance stops both there. Every other expectation
+// is the oracle's.
+const approvedHidden = (f: Fixture, name: string) =>
+  !f.staff && RESTRICTED_PLUGIN_SLUGS.includes(name.slice(0, name.indexOf("__")));
+
 async function nextGate(db: Database, userId: string, name: string, client: Client): Promise<string | null> {
   if (await nextFindVisibleBuiltin(db, userId, name, sessionEntries)) return "built-in runs";
   return text(await client.callTool({ name, arguments: {} }));
@@ -628,7 +639,7 @@ describe.skipIf(!dockerAvailable)("personal space: today's product, byte for byt
     const user = () => userIds.get(f.name)!;
 
     it("lists the same tools/list answer, byte for byte, and the same built-ins", async () => {
-      const oracleRows = await listUserToolRows(db, user());
+      const oracleRows = (await listUserToolRows(db, user())).filter((r) => !approvedHidden(f, r.namespacedName));
       const oracleBuiltins = await visibleBuiltins(db, user(), sessionEntries);
       const { toolsResult } = await rawToolsList(db, user(), "");
       expect(JSON.stringify(toolsResult)).toBe(JSON.stringify({ tools: listedTools(oracleRows, oracleBuiltins) }));

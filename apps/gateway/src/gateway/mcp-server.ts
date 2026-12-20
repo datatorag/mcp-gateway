@@ -20,7 +20,6 @@ import {
   echoName,
   topResultKind,
 } from "./skills-catalogue";
-import { listConnectedServiceIds } from "./connected-services";
 import { trackConnectLinkEvent, trackSkillApplied, trackSkillEvent, trackSkillSearched } from "./track";
 import { gwsRunFields } from "./usage/gws-run-fields";
 import { argumentNames } from "./usage/argument-names";
@@ -64,7 +63,8 @@ import { trackMcpToolsListed } from "./mcp-analytics";
 import { msSince, poolStats, timed, timingProps, type PhaseTimings } from "./mcp-timings";
 import { checkCallAllowance } from "./billing/enforce";
 import { GWS_RUN_REFUSAL } from "./gws-run-access";
-import { accessFor } from "./access/access";
+import { accessFor, listUsableServiceIds, usableAccounts, type AccessView } from "./access/access";
+import { GWS_RUN_TOOL } from "./access/restricted-tools";
 import { isRestricted, type VisibilityDecl } from "./access/visibility";
 import {
   checkScopeForTool,
@@ -519,7 +519,7 @@ export const BUILT_IN_TOOLS: (VisibilityDecl & {
       const query = typeof args?.query === "string" ? args.query : null;
       const [matches, connected] = await Promise.all([
         searchSkills(userId, query),
-        listConnectedServiceIds(db, userId),
+        listUsableServiceIds(db, userId),
       ]);
       // Search text is user content: the event carries its length, the
       // result count and the top result's kind, never the string.
@@ -919,9 +919,10 @@ async function applySkillFor(
   connectionsUrl: string
 ): Promise<{ text: string; runnable: boolean }> {
   const skill = (await findSkill(userId, slug))!;
+  const view = accessFor(db, userId);
   const [connected, accounts] = await Promise.all([
-    listConnectedServiceIds(db, userId),
-    listConnectedAccounts(db, userId),
+    listUsableServiceIds(db, userId, view),
+    listConnectedAccounts(db, userId).then((rows) => usableAccounts(rows, view)),
   ]);
   const summary = skillSummary(skill, connected);
   const text = skillApplyText(skill, {
@@ -950,15 +951,17 @@ async function applySkillFor(
  * than after them.
  *
  * `timing` (tools/list only) receives how long the role read took,
- * and stays without `adminMs` when there was none.
+ * and stays without `adminMs` when there was none. `view` is the request's
+ * own when it decides more than the built-ins (tools/list hands the tool
+ * rows the same one), so the role is read once per request.
  */
 export async function visibleBuiltins(
   db: Database,
   userId: string,
   entries: typeof BUILT_IN_TOOLS = BUILT_IN_TOOLS,
-  timing?: Pick<PhaseTimings, "adminMs">
+  timing?: Pick<PhaseTimings, "adminMs">,
+  view: AccessView = accessFor(db, userId, { builtins: entries, timing })
 ): Promise<typeof BUILT_IN_TOOLS> {
-  const view = accessFor(db, userId, { builtins: entries, timing });
   const decisions = await Promise.all(entries.map((t) => view.tool(t.definition.name)));
   const kept = entries.filter((_, i) => decisions[i].state !== "off");
   // The list itself when nothing was switched off, as it always was.
@@ -987,6 +990,13 @@ export async function findVisibleBuiltin(
   if (!entry) return undefined;
   const decision = await accessFor(db, userId, { builtins: entries }).tool(name);
   return decision.state === "off" ? undefined : entry;
+}
+
+/** The answer to a call naming a tool this caller has no such tool by: a
+ * name with no server part, or a superseded plugin's tool. Untracked and
+ * unmetered wherever it is returned. */
+function unknownToolResult(name: string): CallToolResult {
+  return { content: [{ type: "text" as const, text: `Unknown tool: ${JSON.stringify(echoName(name))}` }], isError: true };
 }
 
 /** One tool as tools/list serves it. */
@@ -1290,17 +1300,19 @@ function buildMcpServer(
     // shapes the rows for MCP: inject the `account` param on service-backed
     // tools and append the built-in tools.
     // Independent reads, issued together: the role read behind
-    // `visibleBuiltins` would otherwise wait for the tool rows.
+    // `visibleBuiltins` would otherwise wait for the tool rows. One access
+    // view for both, so the role is read once.
+    const view = accessFor(db, userId, { builtins: builtinEntries, timing: phases });
     const [rows, builtins] = await Promise.all([
       // Two queries in parallel: the connected services and the tool rows.
       timed(
-        () => listUserToolRows(db, userId),
+        () => listUserToolRows(db, userId, view),
         (ms) => {
           phases.toolsRowsMs = ms;
         },
         2
       ),
-      visibleBuiltins(db, userId, builtinEntries, phases),
+      visibleBuiltins(db, userId, builtinEntries, phases, view),
     ]);
 
     const toolList = listedTools(rows, builtins);
@@ -1444,18 +1456,21 @@ function buildMcpServer(
       }
     }
 
-    // SCRUM-419: gws_run is for the allowlisted accounts only. For anyone
-    // else it is not on the list, and a direct call (a client holding an old
-    // list, or a name typed by hand) is refused here, before the allowance
-    // gate, so it is never metered: to this account the tool does not exist,
-    // and an unknown tool is not metered either. Charging a call to a tool
-    // we took off someone's list would bill them for our change.
+    // What the access view switches off for this caller. gws_run is refused
+    // here, before the allowance gate, in its own words (SCRUM-419), which
+    // name the dedicated tools to use instead; never metered, because
+    // charging a call to a tool we took off someone's list would bill them
+    // for our change.
     //
-    // The access view decides, as a plugin tool: a built-in this caller may
-    // not see has already fallen through the lookup above and goes on to the
-    // unknown-tool answer, as a name nobody registered does. The only plugin
-    // tool the personal space switches off is gws_run, hence its words.
-    if ((await accessFor(db, userId).tool(name)).state === "off") {
+    // Any other switched-off tool (a restricted connector's, for a user who
+    // is not entitled to it) answers exactly as a name with no registered
+    // server does, at the same point: past the allowance gate, at the server
+    // lookup below, untracked, with no token resolved and no plugin or
+    // vendor reached. A built-in this caller may not see has already fallen
+    // through the lookup above; the view decides its name as a plugin tool
+    // here, and it reaches the unknown-tool answer further down.
+    const hidden = (await accessFor(db, userId).tool(name)).state === "off";
+    if (hidden && name === GWS_RUN_TOOL) {
       return { content: [{ type: "text" as const, text: GWS_RUN_REFUSAL }], isError: true };
     }
 
@@ -1480,14 +1495,7 @@ function buildMcpServer(
     const runFields = gwsRunFields(name, args);
 
     const separatorIndex = name.indexOf(NAMESPACE_SEPARATOR);
-    if (separatorIndex === -1) {
-      return {
-        content: [
-          { type: "text" as const, text: `Unknown tool: ${JSON.stringify(echoName(name))}` },
-        ],
-        isError: true,
-      };
-    }
+    if (separatorIndex === -1) return unknownToolResult(name);
 
     const serverSlug = name.slice(0, separatorIndex);
     const toolName = name.slice(separatorIndex + NAMESPACE_SEPARATOR.length);
@@ -1496,12 +1504,7 @@ function buildMcpServer(
     // Its tools are named `<vendor slug>__<tool>`; the plugin it replaced
     // answers to nothing, whatever rows it still has in the registry.
     const vendor = vendorServed(serverSlug);
-    if (supersededPlugin(serverSlug)) {
-      return {
-        content: [{ type: "text" as const, text: `Unknown tool: ${JSON.stringify(echoName(name))}` }],
-        isError: true,
-      };
-    }
+    if (supersededPlugin(serverSlug)) return unknownToolResult(name);
     // What the usage event calls this call. For a vendor tool with a rule,
     // the name and what kind of call it was, never an argument's value.
     const usageName = vendor ? upstreamUsageName(name, args) : name;
@@ -1518,7 +1521,7 @@ function buildMcpServer(
       .where(eq(mcpServers.slug, vendor ? vendor.pluginSlug : serverSlug))
       .limit(1);
 
-    if (!mcpServer) {
+    if (!mcpServer || hidden) {
       return {
         content: [
           {

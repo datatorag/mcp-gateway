@@ -8,6 +8,7 @@ import { callUpstreamTool } from "../upstream-call";
 import { supersededPlugin, vendorServed } from "../upstream-tools";
 import { GWS_RUN_REFUSAL } from "../gws-run-access";
 import { accessFor } from "../access/access";
+import { GWS_RUN_TOOL } from "../access/restricted-tools";
 
 /**
  * Two things live here, and they are no longer one feature.
@@ -307,8 +308,8 @@ export function flattenToolResult(result: {
  * dispatch (`tool-tester.ts`, or the agent's client). Strips any `account`
  * key from args: it always reads the user's default account for the service.
  *
- * Throws a ToolCallError for pre-flight failures (bad name, gws_run off for
- * this account, unknown server, no service mapping, service not connected).
+ * Throws a ToolCallError for pre-flight failures (bad name, a tool the access
+ * view switches off for this account, unknown server, no service mapping, service not connected).
  * Plugin connection or execution failures propagate as plain Errors. The
  * suggestions catch both and show fewer suggestions.
  */
@@ -320,11 +321,11 @@ export async function executeUserTool(
 ): Promise<{ text: string; isError: boolean }> {
   const { serverSlug, toolName } = parseNamespacedName(namespacedName);
 
-  // SCRUM-419: gws_run is refused here for an account not on its allowlist,
-  // as on the MCP path; this read does not consult the listing.
-  if ((await accessFor(db, userId).tool(namespacedName)).state === "off") {
-    throw new ToolCallError(GWS_RUN_REFUSAL, 403);
-  }
+  // What the access view switches off is refused here, as on the MCP path;
+  // this read does not consult the listing. gws_run has its own words
+  // (SCRUM-419); anything else switched off answers as an unknown server.
+  const off = (await accessFor(db, userId).tool(namespacedName)).state === "off";
+  if (off && namespacedName === GWS_RUN_TOOL) throw new ToolCallError(GWS_RUN_REFUSAL, 403);
 
   const vendor = vendorServed(serverSlug);
   const [mcpServer] = await db
@@ -339,7 +340,7 @@ export async function executeUserTool(
     .where(eq(mcpServers.slug, vendor ? vendor.pluginSlug : serverSlug))
     .limit(1);
 
-  if (!mcpServer || supersededPlugin(serverSlug)) {
+  if (off || !mcpServer || supersededPlugin(serverSlug)) {
     throw new ToolCallError(`Unknown server: ${serverSlug}`, 400);
   }
 

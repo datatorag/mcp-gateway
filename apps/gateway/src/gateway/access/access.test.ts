@@ -13,7 +13,7 @@ vi.mock("../user-email", () => ({ resolveUserEmail: (...a: unknown[]) => resolve
 const launchedServiceIds = vi.fn();
 vi.mock("../service-launch", () => ({ launchedServiceIds: (...a: unknown[]) => launchedServiceIds(...a) }));
 
-import { accessFor } from "./access";
+import { accessFor, usableServices } from "./access";
 import { GWS_RUN_TOOL, RESTRICTED_PLUGIN_TOOLS } from "./restricted-tools";
 import { isRestricted } from "./visibility";
 import { CONNECTABLE_SERVICES } from "@/app/dashboard/connections/service-registry";
@@ -204,5 +204,89 @@ describe("entitlements", () => {
     expect(isAdmin).not.toHaveBeenCalled();
     expect(resolveUserEmail).not.toHaveBeenCalled();
     expect(launchedServiceIds).not.toHaveBeenCalled();
+  });
+});
+
+describe("a restricted connector's plugin tools", () => {
+  const SLACK_TOOL = "slack-mcp__slack_channels_list";
+  const BREVO_TOOL = "brevo-mcp__account_get";
+  const VENDOR_TOOL = "posthog__exec";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    isAdmin.mockResolvedValue(false);
+    launchedServiceIds.mockResolvedValue(new Set(CONNECTABLE_SERVICES.map((s) => s.id)));
+  });
+
+  it("are off for every user who is not staff, plugin and vendor tools alike", async () => {
+    const view = accessFor(db, USER);
+    for (const name of [SLACK_TOOL, BREVO_TOOL, VENDOR_TOOL, "posthog-mcp__insights_list", "slack-mcp__not_a_real_tool"]) {
+      expect(await view.tool(name), name).toEqual({ state: "off" });
+    }
+  });
+
+  it("are allowed for staff", async () => {
+    isAdmin.mockResolvedValue(true);
+    const view = accessFor(db, USER);
+    for (const name of [SLACK_TOOL, BREVO_TOOL, VENDOR_TOOL]) expect(await view.tool(name), name).toEqual({ state: "allowed" });
+  });
+
+  it("decide a connector by id and a server by slug the same way, with no launch read", async () => {
+    const view = accessFor(db, USER);
+    for (const id of ["slack", "brevo", "posthog"]) expect(await view.service(id), id).toEqual({ state: "off" });
+    for (const slug of ["slack-mcp", "brevo-mcp", "posthog-mcp", "posthog"]) expect(await view.server(slug), slug).toEqual({ state: "off" });
+    expect(await view.service("google-workspace")).toEqual({ state: "allowed" });
+    expect(await view.server("gws-mcp")).toEqual({ state: "allowed" });
+    expect(await view.service("not-a-service")).toEqual({ state: "allowed" });
+    expect(launchedServiceIds).not.toHaveBeenCalled();
+  });
+
+  it("match the server slug exactly, before the first separator, and nothing named like an Object property", async () => {
+    const view = accessFor(db, USER);
+    expect(await view.tool("Slack-mcp__x")).toEqual({ state: "allowed" });
+    expect(await view.tool("constructor__x")).toEqual({ state: "allowed" });
+    expect(await view.tool("toString__x")).toEqual({ state: "allowed" });
+    expect(isAdmin).not.toHaveBeenCalled();
+    expect(await view.tool("slack-mcp___x")).toEqual({ state: "off" });
+    expect(await view.tool("slack-mcp__x__y")).toEqual({ state: "off" });
+  });
+
+  it("read nothing for a tool of a public connector", async () => {
+    const view = accessFor(db, USER);
+    expect(await view.tool("gws-mcp__gmail_search")).toEqual({ state: "allowed" });
+    expect(await view.tool("notion-mcp__notion_search")).toEqual({ state: "allowed" });
+    expect(isAdmin).not.toHaveBeenCalled();
+  });
+
+  it("read the role once per view, shared with the built-ins and the connector decisions", async () => {
+    const view = accessFor(db, USER, { builtins });
+    await view.tool("tests_run");
+    for (const name of [SLACK_TOOL, BREVO_TOOL, VENDOR_TOOL]) await view.tool(name);
+    await view.connector("slack");
+    expect(isAdmin).toHaveBeenCalledTimes(1);
+  });
+
+  it("let a failed role read fail the decision, as the listing always has", async () => {
+    isAdmin.mockRejectedValue(new Error("db down"));
+    await expect(accessFor(db, USER).tool(SLACK_TOOL)).rejects.toThrow("db down");
+  });
+});
+
+describe("usableServices", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    isAdmin.mockResolvedValue(false);
+  });
+
+  it("drops a restricted service for a user who is not staff, and keeps it for staff", async () => {
+    const connected = new Set(["google-workspace", "slack", "posthog"]);
+    expect([...(await usableServices(connected, accessFor(db, USER)))]).toEqual(["google-workspace"]);
+    isAdmin.mockResolvedValue(true);
+    expect([...(await usableServices(connected, accessFor(db, USER)))]).toEqual(["google-workspace", "slack", "posthog"]);
+  });
+
+  it("reads no role when no restricted service is connected", async () => {
+    expect([...(await usableServices(new Set(["notion"]), accessFor(db, USER)))]).toEqual(["notion"]);
+    expect(isAdmin).not.toHaveBeenCalled();
   });
 });

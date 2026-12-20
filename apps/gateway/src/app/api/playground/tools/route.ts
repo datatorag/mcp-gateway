@@ -16,8 +16,11 @@ export const GET = withRoute(async (userId, request) => {
     );
   }
 
+  // A restricted service this user is not entitled to answers exactly as a
+  // service that does not exist, with no registry read.
+  const view = accessFor(db, userId);
   const slug = SERVICE_PLUGIN_MAP[service];
-  if (!slug) {
+  if (!slug || (await view.service(service)).state === "off") {
     return NextResponse.json(
       { error: `Unknown service: ${service}` },
       { status: 400 }
@@ -38,7 +41,6 @@ export const GET = withRoute(async (userId, request) => {
 
   // SCRUM-419: the tool tester lists gws_run only for the allowlist, as the
   // MCP listing does.
-  const view = accessFor(db, userId);
   const visible = [];
   for (const row of rows) {
     if ((await view.tool(row.namespacedName)).state !== "off") visible.push(row);

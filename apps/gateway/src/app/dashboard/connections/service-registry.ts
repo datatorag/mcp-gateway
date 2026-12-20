@@ -12,6 +12,7 @@
  */
 import { CONNECTOR_REGISTRY, type ConnectorId } from "@/gateway/connectors/registry";
 import { isRestricted, type VisibilityDecl } from "@/gateway/access/visibility";
+import { RESTRICTED_CONNECTOR_SLUGS } from "@/gateway/access/restricted-tools";
 
 /** `visibility` and `entitledTo` (from `VisibilityDecl`) are who may be
  * offered it (SCRUM-468), copied from the connector record. `"restricted"`
@@ -59,20 +60,20 @@ export const ALWAYS_OFFERED_SERVICE_IDS: readonly string[] =
  * the same for every user, so naming one would announce it to all of them. */
 export const PUBLIC_SERVICE_IDS: readonly string[] = CONNECTABLE_SERVICES.filter((s) => !isRestricted(s)).map((s) => s.id);
 
-/** The plugins whose service is restricted: the `launchPluginSlug` of every
- * restricted entry (Brevo, SCRUM-468; Slack, SCRUM-454). The one list the
- * public surfaces leave out (the status page's tools, the public tool
- * counts, `/tools/<slug>` and the sitemap), so another restricted service
- * needs no edit there.
+/** The plugins whose service is restricted (Brevo, SCRUM-468; Slack,
+ * SCRUM-454; PostHog, SCRUM-471): the one list the public surfaces leave out
+ * (the status page's tools, the public tool counts, `/tools/<slug>` and the
+ * sitemap), so another restricted service needs no edit there.
  *
  * Where the vendor's own server serves such a service's tools (SCRUM-511),
  * they are named by the vendor's prefix and not by a plugin's slug, so that
  * prefix is in the list too: a restricted service stays off the public
- * surfaces whoever serves its tools. */
-export const RESTRICTED_PLUGIN_SLUGS: readonly string[] = [
-  ...CONNECTABLE_SERVICES.filter((s) => isRestricted(s) && s.launchPluginSlug).map((s) => s.launchPluginSlug!),
-  ...CONNECTOR_REGISTRY.flatMap((c) => ("visibility" in c && isRestricted(c) && "upstream" in c ? [c.upstream.slug] : [])),
-];
+ * surfaces whoever serves its tools.
+ *
+ * It is the access view's own slug table (`RESTRICTED_CONNECTOR_SLUGS` in
+ * `access/restricted-tools.ts`), so what the public surfaces leave out and
+ * what the view hides from a user who is not entitled are the same slugs. */
+export const RESTRICTED_PLUGIN_SLUGS: readonly string[] = RESTRICTED_CONNECTOR_SLUGS;
 
 /** The entries of `services` a surface may offer, given the launched ids
  * (`launchedServiceIds` on the server, `launchedServices` in the connections

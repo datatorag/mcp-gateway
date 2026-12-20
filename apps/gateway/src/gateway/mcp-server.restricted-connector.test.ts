@@ -1,0 +1,166 @@
+/**
+ * A restricted connector's tools at dispatch (Slack, Brevo, and PostHog are
+ * for staff): for every user who is not entitled, holder or not, a call by
+ * name answers exactly as a name with no registered server does, at the same
+ * point in the order (past the allowance gate, at the server lookup),
+ * untracked, with no token resolved, no connect link, and no plugin or
+ * vendor reached. Staff call them. The listing side is in
+ * user-tools.restricted-connector.test.ts.
+ *
+ * Driven through a real client/server pair over InMemoryTransport, like
+ * mcp-server.gws-run.test.ts, whose harness this mirrors.
+ */
+
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import type { Database } from "@datatorag-mcp/db";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+
+const trackToolCall = vi.fn().mockResolvedValue(undefined);
+vi.mock("./track", () => ({
+  trackToolCall: (...args: unknown[]) => trackToolCall(...args),
+}));
+vi.mock("./mcp-analytics", () => ({
+  trackMcpToolsListed: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("./connected-accounts", () => ({
+  listConnectedAccounts: vi.fn().mockResolvedValue([]),
+  accountsGrantingScope: vi.fn().mockResolvedValue([]),
+}));
+const callPluginToolOnce = vi.fn();
+vi.mock("./user-tools", () => ({
+  listUserToolRows: vi.fn().mockResolvedValue([]),
+  buildPluginServerUrl: () => "http://127.0.0.1:40000/mcp",
+  callPluginToolOnce: (...args: unknown[]) => callPluginToolOnce(...args),
+}));
+const checkCallAllowance = vi.fn();
+vi.mock("./billing/enforce", () => ({
+  checkCallAllowance: (...args: unknown[]) => checkCallAllowance(...args),
+}));
+const resolveServiceToken = vi.fn();
+vi.mock("./service-token", () => ({
+  PLUGIN_SERVICE_MAP: { "gws-mcp": "google-workspace", "slack-mcp": "slack", "brevo-mcp": "brevo", "posthog-mcp": "posthog" },
+  pluginContextHeaders: () => ({}),
+  resolveServiceToken: (...args: unknown[]) => resolveServiceToken(...args),
+}));
+const issueConnectLink = vi.fn();
+vi.mock("./connect-links", async (orig) => ({
+  ...(await orig<typeof import("./connect-links")>()),
+  issueConnectLink: (...args: unknown[]) => issueConnectLink(...args),
+}));
+const isAdmin = vi.fn();
+vi.mock("./admin", () => ({ isAdmin: (...args: unknown[]) => isAdmin(...args) }));
+const callUpstreamTool = vi.fn();
+vi.mock("./upstream-call", async (orig) => ({
+  ...(await orig<typeof import("./upstream-call")>()),
+  callUpstreamTool: (...args: unknown[]) => callUpstreamTool(...args),
+}));
+const listUpstreamTools = vi.fn();
+vi.mock("./upstream-tools", async (orig) => ({
+  ...(await orig<typeof import("./upstream-tools")>()),
+  listUpstreamTools: (...args: unknown[]) => listUpstreamTools(...args),
+}));
+
+import { createMcpServer } from "./mcp-server";
+import type { ConnectionPool } from "./pool";
+
+/** The registry's servers, by slug: what the server lookup finds. */
+const SERVERS: Record<string, { id: string; slug: string; containerPort: number; githubRepoUrl: null }> = {
+  "gws-mcp": { id: "srv-gws", slug: "gws-mcp", containerPort: 40000, githubRepoUrl: null },
+  "slack-mcp": { id: "srv-slack", slug: "slack-mcp", containerPort: 40001, githubRepoUrl: null },
+  "brevo-mcp": { id: "srv-brevo", slug: "brevo-mcp", containerPort: 40002, githubRepoUrl: null },
+  "posthog-mcp": { id: "srv-posthog", slug: "posthog-mcp", containerPort: 40003, githubRepoUrl: null },
+};
+/** The slug the next call's server lookup is for, set from the call's name. */
+let lookingFor = "";
+const dbMock = {
+  select: () => ({
+    from: () => ({
+      where: () => ({ limit: async () => (SERVERS[lookingFor] ? [SERVERS[lookingFor]] : []) }),
+    }),
+  }),
+} as unknown as Database;
+const poolMock = { acquire: vi.fn(), release: vi.fn() } as unknown as ConnectionPool;
+
+async function connectedClient(surface?: "mcp" | "agent") {
+  const server = createMcpServer("user-1", dbMock, poolMock, { surface });
+  const client = new Client({ name: "test-client", version: "0.0.0" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  const call = (name: string, args: Record<string, unknown> = {}) => {
+    const slug = name.slice(0, name.indexOf("__"));
+    lookingFor = slug === "posthog" ? "posthog-mcp" : slug;
+    return client.callTool({ name, arguments: args });
+  };
+  return { call };
+}
+
+const unknownServer = (slug: string) =>
+  JSON.stringify({ content: [{ type: "text", text: `Unknown server: ${JSON.stringify(slug)}` }], isError: true });
+
+const RESTRICTED = ["slack-mcp__slack_channels_list", "slack-mcp__anything", "brevo-mcp__account_get", "posthog__exec"];
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  isAdmin.mockResolvedValue(false);
+  checkCallAllowance.mockResolvedValue({ allowed: true });
+  resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com", scopes: null });
+  issueConnectLink.mockResolvedValue({ url: "https://gw.example.test/connect/x" });
+  callPluginToolOnce.mockResolvedValue({ isError: false, content: [{ type: "text", text: "{}" }] });
+  listUpstreamTools.mockResolvedValue([{ name: "exec", description: "", inputSchema: { type: "object" } }]);
+  callUpstreamTool.mockResolvedValue({ content: [{ type: "text", text: "ran" }] });
+});
+
+describe("a restricted connector's tool at dispatch, for a user who is not staff", () => {
+  it("answers exactly as a name with no registered server, byte for byte, the slug echoed", async () => {
+    const { call } = await connectedClient();
+    expect(JSON.stringify(await call("foo__x"))).toBe(unknownServer("foo"));
+    for (const name of RESTRICTED) {
+      const slug = name.slice(0, name.indexOf("__"));
+      expect(JSON.stringify(await call(name)), name).toBe(unknownServer(slug));
+    }
+  });
+
+  it("reaches nothing: no token, no connect link, no tracking, no plugin, no vendor", async () => {
+    const { call } = await connectedClient();
+    for (const name of RESTRICTED) await call(name, { command: "x", context: "y" });
+    expect(resolveServiceToken).not.toHaveBeenCalled();
+    expect(issueConnectLink).not.toHaveBeenCalled();
+    expect(trackToolCall).not.toHaveBeenCalled();
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
+    expect(listUpstreamTools).not.toHaveBeenCalled();
+    expect(callUpstreamTool).not.toHaveBeenCalled();
+  });
+
+  it("answers a capped user with the allowance message, as it answers a name with no registered server", async () => {
+    checkCallAllowance.mockResolvedValue({ allowed: false, message: "You have used this month's calls." });
+    const { call } = await connectedClient();
+    const capped = JSON.stringify(await call("foo__x"));
+    expect(capped).toContain("You have used this month's calls.");
+    for (const name of RESTRICTED) expect(JSON.stringify(await call(name)), name).toBe(capped);
+  });
+
+  it("answers the agent's in-process server the same way", async () => {
+    const { call } = await connectedClient("agent");
+    expect(JSON.stringify(await call("slack-mcp__slack_channels_list"))).toBe(unknownServer("slack-mcp"));
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
+  });
+});
+
+describe("a restricted connector's tool at dispatch, for staff", () => {
+  it("is called", async () => {
+    isAdmin.mockResolvedValue(true);
+    const result = await (await connectedClient()).call("slack-mcp__slack_channels_list");
+    expect(result.isError).toBeFalsy();
+    expect(callPluginToolOnce).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a public connector's tool at dispatch", () => {
+  it("reads no role", async () => {
+    const result = await (await connectedClient()).call("gws-mcp__gmail_search", { query: "x" });
+    expect(result.isError).toBeFalsy();
+    expect(isAdmin).not.toHaveBeenCalled();
+  });
+});

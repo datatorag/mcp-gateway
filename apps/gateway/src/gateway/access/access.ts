@@ -4,7 +4,8 @@ import { onEnvAllowlist } from "../gws-run-access";
 import { timed, type PhaseTimings } from "../mcp-timings";
 import { launchedServiceIds } from "../service-launch";
 import { getConnectableService } from "@/app/dashboard/connections/service-registry";
-import { pluginToolVisibility } from "./restricted-tools";
+import { listConnectedServiceIds } from "../connected-services";
+import { pluginToolVisibility, restrictedConnectorBySlug } from "./restricted-tools";
 import { isRestricted, type Entitlement, type VisibilityDecl } from "./visibility";
 
 /**
@@ -15,8 +16,11 @@ import { isRestricted, type Entitlement, type VisibilityDecl } from "./visibilit
  * (`visibleBuiltins`, `findVisibleBuiltin`), the gate before a plugin tool's
  * allowance in the CallTool dispatch (which the tool tester's call goes
  * through), the tool tester's listing, the suggestions' direct read
- * (`executeUserTool`), and the connect surfaces (`offeredServiceIdsFor`, `serviceOfferedTo`, the
- * connect routes and the agent's `request_connection`, which read those two).
+ * (`executeUserTool`), the connect surfaces (`offeredServiceIdsFor`,
+ * `serviceOfferedTo`, the connect routes and the agent's
+ * `request_connection`, which read those two), and the skills' connected
+ * set (`usableServices`: `skills_search`, `skills_get`, `prompts/get`, and
+ * `createSchedule`).
  *
  * Every item declares its visibility in code (`visibility.ts`): a connector
  * in the connector registry, a built-in in its own entry, a plugin tool in
@@ -25,12 +29,22 @@ import { isRestricted, type Entitlement, type VisibilityDecl } from "./visibilit
  * of its `entitledTo` entries matches this user, and to nobody when it names
  * none. No entitlement is read from the database's entitlement rows.
  *
+ * A restricted connector's tools are the connector's: `service(id)` and
+ * `server(slug)` (its plugin's slug, or the vendor's slug where the vendor's
+ * own server serves the tools) are off for every user who is not entitled to
+ * it, whether or not they hold a connection, by the connector decision's own
+ * entitlement resolution and with no launch read. Every tool named with an
+ * off slug is off.
+ *
  * It reads three facts: the `staff` entitlement is `users.role` through
  * `isAdmin`, the `env_allowlist` entitlement is the login email against the
  * environment through `gws-run-access.ts`, and a connector's launch is its
  * `mcp_servers` row. Each read happens only when an answer needs it, at most
  * once per view, and a view lives for one request: nothing is cached across
  * requests, because a cached role is a revocation that does not take effect.
+ * A request that decides more than one thing hands one view to each, so the
+ * role is read once per request (tools/list shares one between the built-ins
+ * and the tool rows).
  */
 
 export type ToolDecision = { state: "allowed" } | { state: "off" };
@@ -45,6 +59,14 @@ export type BuiltinAccess = { definition: { name: string } } & VisibilityDecl;
 export interface AccessView {
   /** Whether a connectable service is offered to this user. */
   connector(id: string): Promise<ConnectorDecision>;
+  /** Whether a connector's tools are this user's: off for a restricted
+   * connector this user is not entitled to, allowed for every other id.
+   * Reads no launch row. */
+  service(id: string): Promise<ToolDecision>;
+  /** `service` for the connector whose tools are named with this server
+   * slug, matched exactly; allowed for a slug that is no restricted
+   * connector's. */
+  server(slug: string): Promise<ToolDecision>;
   /** A plugin tool by its namespaced name, or a built-in named in `builtins`. */
   tool(namespacedName: string): Promise<ToolDecision>;
 }
@@ -99,7 +121,21 @@ export function accessFor(db: Database, userId: string, opts: AccessOptions = {}
     return false;
   }
 
+  async function service(id: string): Promise<ToolDecision> {
+    const entry = getConnectableService(id);
+    // A failed read fails the decision.
+    return !entry || (await entitled(entry)) ? ALLOWED : OFF;
+  }
+
+  async function server(slug: string): Promise<ToolDecision> {
+    const connector = restrictedConnectorBySlug(slug);
+    return connector ? service(connector.id) : ALLOWED;
+  }
+
   return {
+    service,
+    server,
+
     async connector(id) {
       const entry = getConnectableService(id);
       if (!entry) return NOT_OFFERED;
@@ -112,7 +148,47 @@ export function accessFor(db: Database, userId: string, opts: AccessOptions = {}
     async tool(namespacedName) {
       // A failed read fails the decision, as the listing always has.
       const builtin = builtins.find((t) => t.definition.name === namespacedName);
-      return (await entitled(builtin ?? pluginToolVisibility(namespacedName))) ? ALLOWED : OFF;
+      if (builtin) return (await entitled(builtin)) ? ALLOWED : OFF;
+      // A plugin tool is off when its server slug, the text before the first
+      // `__`, is off.
+      const at = namespacedName.indexOf("__");
+      if (at !== -1 && (await server(namespacedName.slice(0, at))).state === "off") return OFF;
+      return (await entitled(pluginToolVisibility(namespacedName))) ? ALLOWED : OFF;
     },
   };
+}
+
+/** The services in `connected` whose tools are this user's: a restricted
+ * one only for a user entitled to it. */
+export async function usableServices(connected: ReadonlySet<string>, view: Pick<AccessView, "service">): Promise<Set<string>> {
+  const usable = new Set<string>();
+  for (const id of connected) if ((await view.service(id)).state !== "off") usable.add(id);
+  return usable;
+}
+
+/**
+ * The services this user has connected whose tools are theirs: what every
+ * surface that says "connected" outside the tool list answers with (the
+ * skills, the skills page, a schedule), so a user who is not entitled to a
+ * restricted service is never told it is connected, or that a skill needing
+ * it is runnable, when the run would not be handed its tools. Pass the
+ * request's view when it decides anything else, so the role is read once.
+ */
+export async function listUsableServiceIds(
+  db: Database,
+  userId: string,
+  view: Pick<AccessView, "service"> = accessFor(db, userId)
+): Promise<Set<string>> {
+  return usableServices(await listConnectedServiceIds(db, userId), view);
+}
+
+/** The accounts in `accounts` whose service's tools are this user's, for the
+ * same reason: a run's account list and a skill's preface never name an
+ * account of a restricted service to a user who is not entitled to it. */
+export async function usableAccounts<T extends { connectorType: string }>(
+  accounts: readonly T[],
+  view: Pick<AccessView, "service">
+): Promise<T[]> {
+  const usable = await usableServices(new Set(accounts.map((a) => a.connectorType)), view);
+  return accounts.filter((a) => usable.has(a.connectorType));
 }

@@ -101,6 +101,20 @@ vi.mock("@/gateway/connected-accounts", () => ({
   listConnectedAccounts: (...args: unknown[]) => listConnectedAccounts(...args),
 }));
 
+/** A restricted service's account is in a run message only for a user
+ * entitled to it; the role read is mocked, staff only when a test says so. */
+const isAdmin = vi.fn(async (..._args: unknown[]) => false);
+vi.mock("@/gateway/admin", () => ({ isAdmin: (...args: unknown[]) => isAdmin(...args) }));
+/** One user skill that needs Slack, beside the real catalogue. */
+vi.mock("@/lib/skills", async (orig) => {
+  const real = await orig<typeof import("@/lib/skills")>();
+  const slackSkill = { ...real.readSkillFiles()[0], slug: "slack-digest", title: "Slack digest", tools: ["slack_channels_list"] };
+  return {
+    ...real,
+    getSkillBySlug: async (slug: string, viewer: string | null) => (slug === "slack-digest" ? slackSkill : real.getSkillBySlug(slug, viewer)),
+  };
+});
+
 const userOwnsThread = vi.fn();
 vi.mock("@/gateway/playground/threads", () => ({
   userOwnsThread: (...args: unknown[]) => userOwnsThread(...args),
@@ -383,6 +397,31 @@ describe("POST /api/playground/chat — the turn cap", () => {
       USER,
       expect.objectContaining({ skill: null })
     );
+    listConnectedAccounts.mockResolvedValue([]);
+  });
+
+  it("recognises a run message that names no restricted account for a user who is not staff, and one that does for staff", async () => {
+    const skill = { ...readSkillFiles()[0]!, slug: "slack-digest", title: "Slack digest", tools: ["slack_channels_list"] };
+    const rows = [
+      { connectorType: "google-workspace", accountEmail: "a@example.com", isDefault: true },
+      { connectorType: "slack", accountEmail: "slack-a@example.com", isDefault: true },
+    ];
+    listConnectedAccounts.mockResolvedValue(rows);
+    const withSlack = skillRunMessage(skill, runAccountsFrom(rows));
+    const withoutSlack = skillRunMessage(skill, runAccountsFrom([rows[0]!]));
+    const send = async (text: string) =>
+      drain(await POST(post({ messages: [{ id: "u1", role: "user", parts: [{ type: "text", text }] }], skill: "slack-digest", skillTrigger: "manual" })));
+
+    isAdmin.mockResolvedValue(false);
+    await send(withoutSlack);
+    expect(trackAgentRun).toHaveBeenLastCalledWith(expect.anything(), USER, expect.objectContaining({ skill: "slack-digest" }));
+    await send(withSlack);
+    expect(trackAgentRun).toHaveBeenLastCalledWith(expect.anything(), USER, expect.objectContaining({ skill: null }));
+
+    isAdmin.mockResolvedValue(true);
+    await send(withSlack);
+    expect(trackAgentRun).toHaveBeenLastCalledWith(expect.anything(), USER, expect.objectContaining({ skill: "slack-digest" }));
+    isAdmin.mockResolvedValue(false);
     listConnectedAccounts.mockResolvedValue([]);
   });
 
