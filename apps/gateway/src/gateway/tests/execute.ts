@@ -3,7 +3,7 @@ import type { Database, TestRunScope, TestRunTotals } from "@datatorag-mcp/db";
 import { getEnv } from "@datatorag-mcp/config";
 import { createMcpServer } from "../mcp-server";
 import { connectInProcess } from "../in-process-client";
-import { FILE_CONSUMING_TOOLS } from "../file-crossing";
+import { CROSSING_CALL_TIMEOUT_MS, FILE_CONSUMING_TOOLS } from "../file-crossing";
 import { DOWNLOAD_TOOL, UPLOAD_TOOL } from "../file-download";
 import { NAMESPACE_SEPARATOR, PLUGINS_DIR, PLUGINS_FROM_IMAGE } from "../plugin-manager";
 import { clip, resultText } from "./result-json";
@@ -214,7 +214,9 @@ export async function createRunnerClient(
       }));
     },
     async callTool(name, args) {
-      const result = await client.callTool({ name, arguments: args });
+      // Outlasts a file crossing's own deadline, as the agent's and the
+      // tool tester's calls do.
+      const result = await client.callTool({ name, arguments: args }, undefined, { timeout: CROSSING_CALL_TIMEOUT_MS });
       return result as { content: { type: string; text?: string }[]; isError?: boolean };
     },
     async close() {

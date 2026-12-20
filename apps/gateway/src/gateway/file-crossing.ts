@@ -151,6 +151,19 @@ export const MAX_UPLOADS_HOST = 2;
 export const MAX_TRANSFERS_PER_USER = 1;
 export const TRANSFER_TIMEOUT_MS = 60_000;
 
+/** What may run inside a tool call before a file crossing's own deadline
+ * starts: the allowance read, the destination's token resolution (a refresh
+ * is bounded at 10 s), the scope pre-check, and the source's token
+ * resolution (another refresh). */
+export const PRE_TRANSFER_MARGIN_MS = 30_000;
+
+/** The timeout of an in-process tool call (the tool tester, the agent, the
+ * test runner). It outlasts a crossing's own deadline, so a slow crossing
+ * answers in its own words (which say whether the file may already have
+ * arrived) rather than as a timeout of the call while the upload is still
+ * going, which a retry would duplicate. */
+export const CROSSING_CALL_TIMEOUT_MS = TRANSFER_TIMEOUT_MS + PRE_TRANSFER_MARGIN_MS;
+
 /** The arguments travel as one field of the multipart body handed to the
  * plugin (SCRUM-437), so an email's body fits; the plugins refuse a larger
  * field. Refused here before any byte moves. */
