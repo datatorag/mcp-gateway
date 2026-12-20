@@ -592,7 +592,7 @@ async function nextGate(db: Database, userId: string, name: string, client: Clie
   return text(await client.callTool({ name, arguments: {} }));
 }
 
-describe.skipIf(!dockerAvailable)("solo-untouched: a user with no organization sees today's product", () => {
+describe.skipIf(!dockerAvailable)("personal space: today's product, byte for byte", () => {
   let db: Database;
   const userIds = new Map<string, string>();
   const savedList = process.env.GWS_RUN_ALLOWED_ACCOUNTS;

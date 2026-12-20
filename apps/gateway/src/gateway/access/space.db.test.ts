@@ -1,11 +1,11 @@
 /**
  * The personal space on a real Postgres: every read, update, and delete of a
  * user's connections at plain `/mcp` sees only rows whose organization_id is
- * null, and a row planted in an organization's space is never read, moved, or
+ * null, and a row planted with organization_id set is never read, moved, or
  * removed from there. The one exception is the check before an upstream
  * revoke, which counts every row of the account except the caller's own
- * personal-space rows, so a disconnect never revokes a grant another space
- * uses.
+ * personal-space rows, so a disconnect never revokes a grant that a row
+ * outside the personal space still uses.
  */
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -52,7 +52,7 @@ describe.skipIf(!dockerAvailable)("the personal space reads only its own connect
     await stopTestDb();
   });
 
-  /** A user whose only connection of `service` is in the organization's space. */
+  /** A user whose only connection of `service` has organization_id set. */
   async function userWithOnlyOrgRow(service = SLACK, scopes: string | null = null) {
     const userId = await insertTestUser(db);
     const org = await seedConnection(db, {
@@ -65,14 +65,14 @@ describe.skipIf(!dockerAvailable)("the personal space reads only its own connect
     return { userId, org };
   }
 
-  it("lists no connected service, and no account, for a connection made in another space", async () => {
+  it("lists no connected service, and no account, for a row outside the personal space", async () => {
     const { userId } = await userWithOnlyOrgRow();
     expect([...(await listConnectedServiceIds(db, userId))]).toEqual([]);
     expect(await listConnectedAccounts(db, userId)).toEqual([]);
     expect(await countServiceAccounts(db, userId, SLACK)).toBe(0);
   });
 
-  it("never falls back to a legacy connection made in another space", async () => {
+  it("never falls back to a legacy connection outside the personal space", async () => {
     const userId = await insertTestUser(db);
     const { connectionId } = await seedConnection(db, {
       userId,
@@ -86,7 +86,7 @@ describe.skipIf(!dockerAvailable)("the personal space reads only its own connect
     expect(await resolveServiceToken(db, userId, SLACK)).toBeNull();
   });
 
-  it("resolves neither the default nor a named account from another space", async () => {
+  it("resolves neither the default nor a named account outside the personal space", async () => {
     const { userId, org } = await userWithOnlyOrgRow();
     expect(await resolveServiceToken(db, userId, SLACK)).toBeNull();
     expect(await resolveServiceToken(db, userId, SLACK, `org-${userId}@example.com`)).toBeNull();
@@ -96,12 +96,12 @@ describe.skipIf(!dockerAvailable)("the personal space reads only its own connect
     expect(org.accessToken).not.toBe(personal.accessToken);
   });
 
-  it("offers no account from another space as one that grants a scope", async () => {
+  it("offers no account outside the personal space as one that grants a scope", async () => {
     const { userId } = await userWithOnlyOrgRow(NOTION, "granted");
     expect(await accountsGrantingScope(db, userId, NOTION, "any-scope")).toEqual([]);
   });
 
-  it("makes a first personal connection the default whatever another space holds", async () => {
+  it("makes a first personal connection the default whatever rows outside the personal space hold", async () => {
     const { userId } = await userWithOnlyOrgRow();
     await upsertServiceAccount(db, userId, SLACK, `me-${userId}@example.com`, { access_token: "a" }, null, null);
     const rows = await listConnectedAccounts(db, userId);
@@ -114,7 +114,7 @@ describe.skipIf(!dockerAvailable)("the personal space reads only its own connect
     expect(written.org).toBeNull();
   });
 
-  it("moves the personal default without touching another space's default", async () => {
+  it("moves the personal default without touching a default outside the personal space", async () => {
     const { userId, org } = await userWithOnlyOrgRow();
     await seedConnection(db, { userId, service: SLACK, email: `a-${userId}@example.com`, isDefault: true });
     const b = await seedConnection(db, { userId, service: SLACK, email: `b-${userId}@example.com`, isDefault: false });
@@ -139,7 +139,7 @@ describe.skipIf(!dockerAvailable)("the personal space reads only its own connect
     expect(left.map((r) => r.id)).toEqual([org.connectionId]);
   });
 
-  it("counts another user's row in any space before revoking upstream", async () => {
+  it("counts another user's row, inside or outside the personal space, before revoking upstream", async () => {
     const holder = await insertTestUser(db);
     const me = await insertTestUser(db);
     const shared = `shared-${me}@example.com`;
@@ -152,13 +152,14 @@ describe.skipIf(!dockerAvailable)("the personal space reads only its own connect
     expect(revokeUpstream).not.toHaveBeenCalled();
   });
 
-  it("counts the caller's own row in another space, and never only their personal rows", async () => {
+  it("counts the caller's own row outside the personal space, and never only their personal rows", async () => {
     const me = await insertTestUser(db);
     const mine = `mine-${me}@example.com`;
     await seedConnection(db, { userId: me, service: SLACK, email: mine });
     expect(await heldByAnotherUser(db, me, SLACK, mine, null)).toBe(false);
-    // The unique key does not name the space yet, so one login cannot hold
-    // one account in two spaces; set it aside to plant that row.
+    // The unique key does not include organization_id, so one login cannot
+    // hold one account both inside and outside the personal space; set it
+    // aside to plant that row.
     await db.execute(sql`ALTER TABLE connected_accounts DROP CONSTRAINT uq_user_connector_email_external`);
     try {
       const org = await seedConnection(db, { userId: me, service: SLACK, email: mine, organizationId: orgId, isDefault: false });
