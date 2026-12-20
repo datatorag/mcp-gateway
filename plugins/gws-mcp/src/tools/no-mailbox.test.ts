@@ -78,10 +78,25 @@ describe("a Google account with no Gmail (SCRUM-536)", () => {
     );
   });
 
-  it("is still Google's 400 refusal in _meta, so the gateway reads it as the request's own failure", async () => {
+  // Ruled by HQ: the account can never serve the call, so the gateway does
+  // not meter it. _meta keeps Google's 400 and its reason, and names the
+  // fault, which the gateway reads from its own closed list.
+  it("is Google's 400 in _meta with the fault no_mailbox beside Google's reason", async () => {
     google();
     const res = await call("gmail_search", { query: "x" });
-    expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "http", status: 400, reason: "failedPrecondition" });
+    expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "http", status: 400, reason: "failedPrecondition", fault: "no_mailbox" });
+  });
+
+  it("names the fault on gws_run's Gmail call too, and on no other failedPrecondition", async () => {
+    google();
+    const run = await call("gws_run", { service: "gmail", resource: "users.labels", method: "list", params: { userId: "me" } });
+    expect(run._meta?.[ERROR_META_KEY]).toEqual({ kind: "http", status: 400, reason: "failedPrecondition", fault: "no_mailbox" });
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      json({ error: { code: 400, message: "Precondition check failed.", errors: [{ message: "Precondition check failed.", domain: "global", reason: "failedPrecondition" }], status: "FAILED_PRECONDITION" } }, 400)
+    );
+    const other = await call("gmail_list", {});
+    expect(other._meta?.[ERROR_META_KEY]).toEqual({ kind: "http", status: 400, reason: "failedPrecondition" });
   });
 
   it("covers gws_run on Gmail too, because it is keyed on the request's service", async () => {

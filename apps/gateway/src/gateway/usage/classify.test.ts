@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { classifyOutcome, FAILURE_REASONS, failureReasonOf, pluginFailureOf, PLUGIN_ERROR_META_KEY, type ClassifyInput, type PluginFailure } from "./classify";
+import { classifyOutcome, FAILURE_REASONS, failureReasonOf, pluginFailureOf, PLUGIN_ERROR_META_KEY, USER_FAULTS, type ClassifyInput, type PluginFailure } from "./classify";
 
 describe("classifyOutcome", () => {
   it("classifies successful tool call as success + metered", () => {
@@ -244,5 +244,62 @@ describe("failureReasonOf", () => {
   it("changes nothing about status or metering", () => {
     const input: ClassifyInput = { thrown: false, isError: true, source: "mcp", toolName: "gws-mcp__drive_read_file", failure: { kind: "crash", reason: "unsupported_type" } };
     expect(classifyOutcome(input)).toEqual({ status: "server_error", meter: false });
+  });
+});
+
+/* SCRUM-536, ruled by HQ: a refusal that names the user's account as unable
+ * to serve the call at all (a Google account with no Gmail) is in the class
+ * of not-connected: a user error, never metered, and the event says why with
+ * its own code. The plugin states it as `fault` on its http failure, beside
+ * the provider's own reason; the gateway reads it from a closed list. A
+ * plugin that sends no fault, or one this gateway does not know, is
+ * classified exactly as before. */
+describe("a user fault the plugin names (SCRUM-536)", () => {
+  const withMeta = (value: unknown) => ({ content: [], isError: true, _meta: { [PLUGIN_ERROR_META_KEY]: value } });
+  const failed = (failure: PluginFailure | null) =>
+    classifyOutcome({ thrown: false, isError: true, source: "mcp", toolName: "gws-mcp__gmail_search", failure });
+
+  it("is a closed list with no_mailbox on it", () => {
+    expect(USER_FAULTS).toEqual(["no_mailbox"]);
+  });
+
+  it("is read beside the provider's own reason", () => {
+    expect(pluginFailureOf(withMeta({ kind: "http", status: 400, reason: "failedPrecondition", fault: "no_mailbox" }))).toEqual({
+      kind: "http",
+      status: 400,
+      reason: "failedPrecondition",
+      fault: "no_mailbox",
+    });
+  });
+
+  it("no_mailbox is a user error that is not metered, and the event carries it", () => {
+    const failure = pluginFailureOf(withMeta({ kind: "http", status: 400, reason: "failedPrecondition", fault: "no_mailbox" }));
+    expect(failed(failure)).toEqual({ status: "user_error", meter: false });
+    expect(failureReasonOf(failure)).toBe("no_mailbox");
+  });
+
+  it("a fault this gateway does not know is dropped, and the call is metered as before", () => {
+    const failure = pluginFailureOf(withMeta({ kind: "http", status: 400, reason: "failedPrecondition", fault: "something_new" }));
+    expect(failure).toEqual({ kind: "http", status: 400, reason: "failedPrecondition" });
+    expect(failed(failure)).toEqual({ status: "user_error", meter: true });
+    expect(failureReasonOf(failure)).toBeNull();
+    expect(pluginFailureOf(withMeta({ kind: "http", status: 400, fault: "constructor" }))).toEqual({ kind: "http", status: 400 });
+  });
+
+  it("an older plugin's statement, with no fault, is classified as before", () => {
+    expect(failed({ kind: "http", status: 400, reason: "failedPrecondition" })).toEqual({ status: "user_error", meter: true });
+  });
+
+  it("is read only on an http failure: a fault on another kind changes nothing", () => {
+    expect(failed({ kind: "refused", fault: "no_mailbox" })).toEqual({ status: "user_error", meter: true });
+    expect(failureReasonOf({ kind: "refused", fault: "no_mailbox" })).toBeNull();
+    expect(failed({ kind: "crash", fault: "no_mailbox" })).toEqual({ status: "server_error", meter: false });
+    expect(failureReasonOf({ kind: "crash", fault: "no_mailbox" })).toBeNull();
+  });
+
+  it("does not make a user fault metered on a tool that never meters", () => {
+    expect(
+      classifyOutcome({ thrown: false, isError: true, source: "mcp", builtin: true, failure: { kind: "http", status: 400, fault: "no_mailbox" } })
+    ).toEqual({ status: "user_error", meter: false });
   });
 });

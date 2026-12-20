@@ -250,6 +250,18 @@ describe("tool_call carries failure_reason", () => {
     expect(insertValues).not.toHaveBeenCalled();
   });
 
+  // SCRUM-536: a Google account with no Gmail is the user's, never metered,
+  // and the event says so; nothing billing reads is touched.
+  it("no_mailbox reaches the event as a user error, unmetered, with no usage row and no counter", async () => {
+    await trackToolCall(dbMock, failedWith({ kind: "http", status: 400, reason: "failedPrecondition", fault: "no_mailbox" }));
+    const [event] = toolCallCaptures();
+    expect(event.properties.failure_reason).toBe("no_mailbox");
+    expect(event.properties.status).toBe("user_error");
+    expect(event.properties.metered).toBe(false);
+    expect(insertValues).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it("is null on a success and on a failure with no reason from the list", async () => {
     await trackToolCall(dbMock, pluginProps());
     await trackToolCall(dbMock, failedWith({ kind: "http", status: 403, reason: "insufficientPermissions" }));

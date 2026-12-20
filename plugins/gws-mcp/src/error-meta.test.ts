@@ -3,7 +3,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "./create-server.js";
 import { GwsClient } from "./gws-client.js";
-import { ConnectorFaultError, ERROR_META_KEY, FAILURE_REASONS, errorMetaFor } from "./error-meta.js";
+import { ConnectorFaultError, ERROR_META_KEY, FAILURE_REASONS, USER_FAULTS, errorMetaFor } from "./error-meta.js";
+import { GwsApiError } from "./google-api/errors.js";
 import { retryClock } from "./google-api/rate-limit-retry.js";
 
 /* What a failed call says about whose failure it was (SCRUM-154), through the
@@ -142,5 +143,40 @@ describe("errorMetaFor", () => {
 
   it("a plain Error is the plugin's own refusal", () => {
     expect(errorMetaFor(new Error("Validation error: missing required path parameter"))).toEqual({ kind: "refused" });
+  });
+});
+
+/* SCRUM-536: a refusal naming the user's account as unable to serve the call
+ * carries a `fault` from a closed list beside Google's own reason. The
+ * gateway holds the same list (`USER_FAULTS` in usage/classify.ts) and does
+ * not meter it. */
+describe("a user fault in _meta", () => {
+  const request = (service: string) => ({ service, resource: "users.messages", pathParams: {} });
+  const noMail = 'API error: {"error":{"code":400,"message":"Mail service not enabled","reason":"failedPrecondition"}}';
+
+  it("is a closed list with no_mailbox on it", () => {
+    expect(USER_FAULTS).toEqual(["no_mailbox"]);
+  });
+
+  it("names no_mailbox for Gmail's no-mailbox refusal", () => {
+    expect(errorMetaFor(new GwsApiError(noMail, 400, "failedPrecondition", request("gmail")))).toEqual({
+      kind: "http",
+      status: 400,
+      reason: "failedPrecondition",
+      fault: "no_mailbox",
+    });
+  });
+
+  it("names nothing for the same words from another service, or another Gmail refusal", () => {
+    expect(errorMetaFor(new GwsApiError(noMail, 400, "failedPrecondition", request("drive")))).toEqual({
+      kind: "http",
+      status: 400,
+      reason: "failedPrecondition",
+    });
+    expect(errorMetaFor(new GwsApiError("API error: x", 400, "failedPrecondition", request("gmail")))).toEqual({
+      kind: "http",
+      status: 400,
+      reason: "failedPrecondition",
+    });
   });
 });

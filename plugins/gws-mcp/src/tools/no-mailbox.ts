@@ -16,15 +16,28 @@ import { googleTail } from "./google-tail.js";
  * other refusals too ("Precondition check failed."). No call is made: the
  * account is the one the gateway named for this session, and a Gmail lookup
  * of it would be refused the same way.
+ *
+ * The same test decides the `fault` `error-meta.ts` writes (`no_mailbox`):
+ * the gateway does not meter it, because the call can never succeed on that
+ * account (ruled by HQ, the class of not-connected).
  */
 
 const NO_MAILBOX_REASON = "failedPrecondition";
 const NO_MAILBOX_MESSAGE = '"Mail service not enabled"';
 
+/** Gmail's refusal for a Google account with no Gmail. */
+export function isNoMailbox(err: unknown): err is GwsApiError {
+  return (
+    err instanceof GwsApiError &&
+    err.status === 400 &&
+    err.request?.service === "gmail" &&
+    err.reason === NO_MAILBOX_REASON &&
+    err.message.includes(NO_MAILBOX_MESSAGE)
+  );
+}
+
 export function noMailboxAnswer(err: unknown, context: CallContext): string | null {
-  if (!(err instanceof GwsApiError)) return null;
-  if (err.status !== 400 || err.request?.service !== "gmail" || err.reason !== NO_MAILBOX_REASON) return null;
-  if (!err.message.includes(NO_MAILBOX_MESSAGE)) return null;
+  if (!isNoMailbox(err)) return null;
   const who = context.account ?? "This Google account";
   return (
     `${who} has no Gmail: Google answered that the mail service is not enabled for this account. ` +

@@ -47,11 +47,28 @@ export const PLUGIN_ERROR_META_KEY = "datatorag.com/error";
 
 const FAILURE_KINDS = ["http", "transient", "unreachable", "crash", "refused", "unknown_tool"] as const;
 
+/** A refusal the plugin can name as the user's account being unable to serve
+ * the call at all, in the class of not-connected (SCRUM-536, ruled by HQ):
+ * a user error that is never metered, which the `tool_call` event names as
+ * its `failure_reason`. A closed list, because the value goes to PostHog: a
+ * code we chose, never provider text. A plugin writes it as `fault` beside
+ * the provider's own reason on an http failure; a fault this list does not
+ * hold is dropped, so the call is classified as it was before. gws-mcp's
+ * `error-meta.ts` holds the same list.
+ *
+ *   no_mailbox   a Google account with no Gmail (Gmail's 400
+ *                failedPrecondition "Mail service not enabled")
+ */
+export const USER_FAULTS = ["no_mailbox"] as const;
+export type UserFault = (typeof USER_FAULTS)[number];
+
 /** Mirrors `ErrorMeta` in each plugin's `error-meta.ts`. */
 export type PluginFailure = {
   kind: (typeof FAILURE_KINDS)[number];
   status?: number;
   reason?: string;
+  /** Read only on an http failure; see `USER_FAULTS`. */
+  fault?: UserFault;
 };
 
 /** The plugin's statement about a failed result, or null when it made none
@@ -66,6 +83,9 @@ export function pluginFailureOf(result: unknown): PluginFailure | null {
     kind,
     ...(Number.isInteger(raw.status) ? { status: raw.status as number } : {}),
     ...(typeof raw.reason === "string" ? { reason: raw.reason } : {}),
+    ...(typeof raw.fault === "string" && (USER_FAULTS as readonly string[]).includes(raw.fault)
+      ? { fault: raw.fault as UserFault }
+      : {}),
   };
 }
 
@@ -79,15 +99,24 @@ export function pluginFailureOf(result: unknown): PluginFailure | null {
 export const FAILURE_REASONS = ["unsupported_type", "response_too_large"] as const;
 export type FailureReason = (typeof FAILURE_REASONS)[number];
 
-/** The failure's reason when it is a crash carrying a code from
- * `FAILURE_REASONS`, else null. Only a crash: an http failure's reason is
- * the provider's own words (Google's `insufficientPermissions`), never a code
- * of ours. It changes nothing about status or metering. There is no
- * usage_events column for it: these failures are never metered, and an
- * unmetered call writes no usage row, so the event is its only home. */
-export function failureReasonOf(failure: PluginFailure | null | undefined): FailureReason | null {
+/** The code the `tool_call` event carries as `failure_reason`: an http
+ * failure's `fault` from `USER_FAULTS` (SCRUM-536), or a crash's reason from
+ * `FAILURE_REASONS`, else null. Never an http failure's `reason`, which is the
+ * provider's own words (Google's `insufficientPermissions`), not a code of
+ * ours. There is no usage_events column for it: these failures are never
+ * metered, and an unmetered call writes no usage row, so the event is its
+ * only home. */
+export function failureReasonOf(failure: PluginFailure | null | undefined): FailureReason | UserFault | null {
+  const fault = userFaultOf(failure);
+  if (fault) return fault;
   if (failure?.kind !== "crash" || typeof failure.reason !== "string") return null;
   return (FAILURE_REASONS as readonly string[]).includes(failure.reason) ? (failure.reason as FailureReason) : null;
+}
+
+/** The user fault an http failure names, when it is on `USER_FAULTS`. */
+function userFaultOf(failure: PluginFailure | null | undefined): UserFault | null {
+  if (failure?.kind !== "http" || typeof failure.fault !== "string") return null;
+  return (USER_FAULTS as readonly string[]).includes(failure.fault) ? failure.fault : null;
 }
 
 /** Google's reasons for a token that lacks the scope a call needs, as its two
@@ -149,6 +178,8 @@ export function classifyOutcome(input: ClassifyInput): ClassifyResult {
   if (input.isError) {
     if (ourFailure(input)) return { status: "server_error", meter: false };
     if (input.notConnected) return { status: "user_error", meter: false };
+    // SCRUM-536: the account can never serve the call, the not-connected class.
+    if (userFaultOf(input.failure)) return { status: "user_error", meter: false };
     return {
       status: "user_error",
       meter: meterable,

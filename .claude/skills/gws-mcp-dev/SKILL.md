@@ -271,7 +271,15 @@ gateway deploy carries it. What goes with it:
   `crash` with that `reason`, the gateway does not meter it, and the reason
   reaches the `tool_call` event as `failure_reason`. A new reason goes in
   both lists, the plugin's and `FAILURE_REASONS` in the gateway's
-  `usage/classify.ts`, and is never words from Google.
+  `usage/classify.ts`, and is never words from Google. A refusal that
+  names the user's account as unable to serve the call at all is the other
+  kind of code (SCRUM-536): `fault` on the `http` meta, beside Google's
+  own `reason`, from the closed list `USER_FAULTS` in `error-meta.ts`
+  (`no_mailbox`, set when `isNoMailbox` in `src/tools/no-mailbox.ts`
+  matches). The gateway's `USER_FAULTS` holds the same list; it classifies
+  such a call as an unmetered user error, the not-connected class, and puts
+  the code on the event as `failure_reason`. A fault the gateway does not
+  know is dropped, so a new one goes in both lists.
 - **The plugin is told the account the gateway resolved** (GWS step 1).
   `pluginContextHeaders` sends gws-mcp `X-DataToRAG-Account` (the resolved
   row's address, percent-encoded) on every call, and
@@ -506,7 +514,8 @@ gateway deploy carries it. What goes with it:
   ours and `_meta` unchanged. A Google account with no Gmail (Gmail's 400
   `failedPrecondition` "Mail service not enabled", `noMailboxAnswer` in
   `src/tools/no-mailbox.ts`) names the account from the gateway's
-  `X-DataToRAG-Account` header and makes no call. A Docs batchUpdate field
+  `X-DataToRAG-Account` header and makes no call; its `_meta` adds the
+  fault `no_mailbox`, which the gateway does not meter. A Docs batchUpdate field
   one level too high keeps Google's message and gains one line per field
   from `MISPLACED_FIELDS` in `src/tools/misplaced-field.ts`, a small map
   checked against the Docs Discovery document (the plugin has no request

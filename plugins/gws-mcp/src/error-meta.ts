@@ -1,5 +1,6 @@
 import { GwsApiError, GwsUnreachableError, TransientGwsError } from "./google-api/errors.js";
 import { ConnectorFaultError, type FailureReason } from "./connector-fault.js";
+import { isNoMailbox } from "./tools/no-mailbox.js";
 
 export { ConnectorFaultError, FAILURE_REASONS, type FailureReason } from "./connector-fault.js";
 
@@ -16,9 +17,22 @@ export { ConnectorFaultError, FAILURE_REASONS, type FailureReason } from "./conn
  */
 export const ERROR_META_KEY = "datatorag.com/error";
 
+/** A refusal that names the user's account as unable to serve the call at
+ * all, in the class of not-connected (SCRUM-536, ruled by HQ): the gateway
+ * does not meter it and puts the code on the `tool_call` event as its
+ * `failure_reason`. A closed list, held the same in the gateway
+ * (`USER_FAULTS` in `apps/gateway/src/gateway/usage/classify.ts`), which
+ * drops a fault it does not know.
+ *
+ *   no_mailbox   a Google account with no Gmail (`isNoMailbox`)
+ */
+export const USER_FAULTS = ["no_mailbox"] as const;
+export type UserFault = (typeof USER_FAULTS)[number];
+
 export type ErrorMeta =
-  /** The provider answered with an HTTP error. */
-  | { kind: "http"; status: number; reason?: string }
+  /** The provider answered with an HTTP error. `reason` is the provider's
+   * own; `fault`, when present, is ours. */
+  | { kind: "http"; status: number; reason?: string; fault?: UserFault }
   /** A failure known to pass on a retry: the provider's 5xx or rate refusal,
    * or the path to it. */
   | { kind: "transient"; status?: number }
@@ -39,7 +53,12 @@ const CRASH_TYPES = [TypeError, ReferenceError, RangeError, SyntaxError, EvalErr
 export function errorMetaFor(err: unknown): ErrorMeta {
   if (err instanceof ConnectorFaultError) return { kind: "crash", reason: err.reason };
   if (err instanceof GwsApiError) {
-    return { kind: "http", status: err.status, ...(err.reason ? { reason: err.reason } : {}) };
+    return {
+      kind: "http",
+      status: err.status,
+      ...(err.reason ? { reason: err.reason } : {}),
+      ...(isNoMailbox(err) ? { fault: "no_mailbox" as const } : {}),
+    };
   }
   if (err instanceof TransientGwsError) {
     return { kind: "transient", ...(err.status !== undefined ? { status: err.status } : {}) };
