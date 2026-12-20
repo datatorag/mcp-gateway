@@ -59,7 +59,7 @@ const { CONNECTOR_TOKENS } = await import("../connectors/token-calls");
 const { recordRefreshFailure } = await import("../refresh-failure");
 // Today's entries with the audience keys they had before visibility replaced
 // audience, which the oracle reads.
-const { BUILT_IN_TOOLS, CONNECTABLE_SERVICES, PUBLIC_SERVICE_IDS } = await import("./access-parity.main-shapes");
+const { BUILT_IN_TOOLS, CONNECTABLE_SERVICES, PUBLIC_SERVICE_IDS } = await import("./before-access-view-shapes");
 const { REGISTRY_CLASSIFICATION } = await import("../playground/registry-snapshot");
 // The oracle's deciding rules: the code before the access view, kept in one
 // module that the production zero-diff command reads too.
@@ -67,8 +67,8 @@ const {
   listConnectedServiceIds,
   listUserToolRows,
   visibleBuiltins,
-  findVisibleBuiltin,
   offeredServiceIdsFor,
+  sessionEntries: sessionBuiltins,
   gateOutcome,
   GATE_PASSED,
 } = await import("./before-access-view");
@@ -323,10 +323,8 @@ const dockerAvailable = isDockerAvailable();
 const poolMock = { acquire: vi.fn(), release: vi.fn() } as unknown as ConnectionPool;
 
 /** The built-ins a signed-in /mcp session has, as createMcpServer filters
- * them: its surface, and those available in this process. */
-const sessionEntries = BUILT_IN_TOOLS.filter(
-  (t) => (!t.surfaces || t.surfaces.includes("mcp")) && (!t.available || t.available())
-);
+ * them. */
+const sessionEntries = sessionBuiltins(BUILT_IN_TOOLS);
 
 const ADMIN_SERVICE_IDS = CONNECTABLE_SERVICES.filter((s) => s.audience === "admin").map((s) => s.id);
 

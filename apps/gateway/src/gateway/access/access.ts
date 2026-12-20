@@ -1,6 +1,6 @@
 import type { Database } from "@datatorag-mcp/db";
 import { isAdmin } from "../admin";
-import { onEnvAllowlist } from "../gws-run-access";
+import { gwsRunAllowedFor, onEnvAllowlist } from "../gws-run-access";
 import { timed, type PhaseTimings } from "../mcp-timings";
 import { launchedServiceIds } from "../service-launch";
 import { getConnectableService } from "@/app/dashboard/connections/service-registry";
@@ -79,6 +79,11 @@ export type AccessOptions = {
    * `listConnectedServiceIds`). A restricted connector in it is held with no
    * read of the view's own; one not in it is looked up. */
   connected?: ReadonlySet<string>;
+  /** How the login email is read for the `env_allowlist` entitlement: the
+   * identity lookup by default. The zero-diff command hands in a plain read
+   * that throws on failure, so a failed read stops its run instead of being
+   * logged. */
+  email?: () => Promise<string | null>;
 };
 
 const ALLOWED: ToolDecision = { state: "allowed" };
@@ -94,7 +99,7 @@ function once<T>(read: () => Promise<T>, record?: (ms: number) => void): () => P
 }
 
 export function accessFor(db: Database, userId: string, opts: AccessOptions = {}): AccessView {
-  const { builtins = [], timing, connected } = opts;
+  const { builtins = [], timing, connected, email } = opts;
   const staff = once(
     () => isAdmin(db, userId),
     timing &&
@@ -109,7 +114,7 @@ export function accessFor(db: Database, userId: string, opts: AccessOptions = {}
         timing.launchMs = ms;
       })
   );
-  const allowlisted = once(() => onEnvAllowlist(db, userId));
+  const allowlisted = once(async () => (email ? gwsRunAllowedFor(await email()) : onEnvAllowlist(db, userId)));
   const heldRestricted = once(() => listHeldServiceIds(db, userId, RESTRICTED_CONNECTOR_IDS));
   const holdsConnector = async (id: string) => connected?.has(id) || (await heldRestricted()).has(id);
   const holds: Record<Entitlement, () => Promise<boolean>> = { staff, env_allowlist: allowlisted };

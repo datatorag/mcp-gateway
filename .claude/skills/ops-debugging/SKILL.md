@@ -203,9 +203,11 @@ the same rules the parity test's oracle reads): the listed tool names
 offered services, and the access gate's outcome for every registry tool,
 built-in and vendor connector.
 
-It is read only: each user is read in a READ ONLY transaction, no token is
-resolved or refreshed, and no vendor or plugin is called. It prints counts
-only, never a user id, email or token. HQ runs it; a child session does not.
+It is read only: the tools registry is read once for the run, each user in
+a READ ONLY transaction; no token is resolved or refreshed, and no vendor or
+plugin is called. It prints counts only, never a user id, email or token:
+emails are read by a plain select, not the identity lookup that logs a
+failure with the user's id, so a failed read stops the run with one line. HQ runs it; a child session does not.
 
 Run it from the image the gateway is serving, with the host's rendered env
 file (placeholders; live values come from private memory and the deploy

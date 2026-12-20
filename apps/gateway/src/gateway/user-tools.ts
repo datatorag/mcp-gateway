@@ -14,7 +14,7 @@ import {
 } from "./upstream-tools";
 import { listConnectedServiceIds } from "./connected-services";
 import { publiclyListedTool } from "./gws-run-access";
-import { accessFor } from "./access/access";
+import { accessFor, type AccessView } from "./access/access";
 import { envValue } from "@datatorag-mcp/config";
 
 /**
@@ -51,6 +51,49 @@ export type UserToolRow = {
   destructiveHint: boolean | null;
 };
 
+/** One connector's vendor tools for this user. */
+export type VendorRows = (db: Database, userId: string, connector: VendorConnector) => Promise<UserToolRow[]>;
+
+/** A row of the active tools registry, as the listing reads it. */
+export type RegistryToolRow = {
+  namespacedName: string;
+  description: string | null;
+  inputSchemaJson: unknown;
+  readOnlyHint: boolean | null;
+  destructiveHint: boolean | null;
+  serverSlug: string;
+};
+
+/** Every enabled tool on an active server. */
+export function readActiveRegistry(db: Database): Promise<RegistryToolRow[]> {
+  return db
+    .select({
+      namespacedName: tools.namespacedName,
+      description: tools.description,
+      inputSchemaJson: tools.inputSchemaJson,
+      readOnlyHint: tools.readOnlyHint,
+      destructiveHint: tools.destructiveHint,
+      serverSlug: mcpServers.slug,
+    })
+    .from(tools)
+    .innerJoin(mcpServers, eq(tools.mcpServerId, mcpServers.id))
+    .where(and(eq(mcpServers.status, "active"), eq(tools.enabled, true)));
+}
+
+/** What a caller may hand the listing instead of what it reads itself. A
+ * request reads everything itself; the zero-diff command hands in one
+ * registry read for the whole run, its own access view, and a vendor
+ * listing that asks nobody. */
+export type ListToolOptions = {
+  /** How each vendor connector's tools are found: by asking the vendor with
+   * the user's token, by default. */
+  vendorRows?: VendorRows;
+  /** The active registry, already read. */
+  registry?: readonly RegistryToolRow[];
+  /** The access view to decide with. */
+  view?: AccessView;
+};
+
 /**
  * All tools from active servers whose required service the user has
  * connected. The connected set comes from connectedAccounts.connectorType
@@ -62,34 +105,21 @@ export type UserToolRow = {
 export async function listUserToolRows(
   db: Database,
   userId: string,
-  /** How one vendor connector's tools are found: by asking the vendor with
-   * the user's token, unless the caller hands in another way (the zero-diff
-   * command asks nobody). */
-  vendorRows: (db: Database, userId: string, connector: VendorConnector) => Promise<UserToolRow[]> = upstreamToolRows
+  opts: ListToolOptions = {}
 ): Promise<UserToolRow[]> {
+  const { vendorRows = upstreamToolRows } = opts;
   // Run user-specific and global queries in parallel. The connected set is
   // the shared definition in connected-services.ts (SCRUM-224), so the tool
   // list and the skills catalogue answer "what does this user have" the
   // same way.
   const [connectedServices, registeredTools] = await Promise.all([
     listConnectedServiceIds(db, userId),
-    db
-      .select({
-        namespacedName: tools.namespacedName,
-        description: tools.description,
-        inputSchemaJson: tools.inputSchemaJson,
-        readOnlyHint: tools.readOnlyHint,
-        destructiveHint: tools.destructiveHint,
-        serverSlug: mcpServers.slug,
-      })
-      .from(tools)
-      .innerJoin(mcpServers, eq(tools.mcpServerId, mcpServers.id))
-      .where(and(eq(mcpServers.status, "active"), eq(tools.enabled, true))),
+    opts.registry ?? readActiveRegistry(db),
   ]);
 
   // The view takes the connections read above, so a restricted connector's
   // tools cost one role read, and only for a user who holds one.
-  const view = accessFor(db, userId, { connected: connectedServices });
+  const view = opts.view ?? accessFor(db, userId, { connected: connectedServices });
   const result: UserToolRow[] = [];
   for (const t of registeredTools) {
     // SCRUM-511: a plugin whose connector the vendor's own server serves

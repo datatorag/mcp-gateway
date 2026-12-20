@@ -1,44 +1,55 @@
 /**
- * THE RULES OF THE CODE BEFORE THE ACCESS VIEW, kept as they stood so that
- * today's answers can be compared with them. Nothing in the product reads
- * this module: two readers do, and only to compare.
+ * The rules of the code before the access view, kept as they stood so that
+ * today's answers can be compared with them. They decide nothing in the
+ * product. Two readers compare against them:
  *
- * - `access-parity.test.ts`, whose oracle these rules are, against a real
- *   Postgres;
- * - the production zero-diff command (`zero-diff.ts`), against every user in
- *   the database.
+ * - `access-parity.test.ts`, whose oracle they are, against a real Postgres;
+ * - the zero-diff command (`zero-diff.ts`), against every user in the
+ *   database.
  *
- * Each function is the deciding code as it was before the access view and
- * the personal-space filter, with only these changes: `export` added, the
- * vendor's listing handed in by the caller (`vendorRows`), and the gws_run
- * allowlist read through `gwsRunAllowedFor` (`gws-run-access.ts`, which the
- * access view did not change) rather than a copy of it. The registries it
- * reads are today's entries carrying the `audience` key they had then
- * (`access-parity.main-shapes.ts`).
+ * Each rule is the deciding code as it was before the access view and the
+ * personal-space filter, with these changes only: exported where a reader
+ * needs it; the vendor listing handed in (`vendorRows`), and optionally the
+ * active registry already read and a plain login email read (`BeforeReads`);
+ * the registry read through `readActiveRegistry` (`user-tools.ts`, the same
+ * query the listing always made); and the gws_run allowlist matched by
+ * `gwsRunAllowedFor`
+ * (`gws-run-access.ts`, which the access view did not change) rather than a
+ * copy of it. The registries are today's entries carrying the `audience` key
+ * they had then (`before-access-view-shapes.ts`).
  *
  * Do not edit these rules to follow a change in the product: a difference
  * between them and today's code is what both readers exist to find.
  */
 
-import { and, eq } from "drizzle-orm";
-import { connectedAccounts, mcpServers, serviceConnections, tools, type Database } from "@datatorag-mcp/db";
+import { eq } from "drizzle-orm";
+import { connectedAccounts, serviceConnections, type Database } from "@datatorag-mcp/db";
 import { isAdmin } from "../admin";
 import { gwsRunAllowedFor, GWS_RUN_REFUSAL } from "../gws-run-access";
 import { launchedServiceIds } from "../service-launch";
 import { PLUGIN_SERVICE_MAP } from "../service-token";
-import { supersededPlugin, vendorConnectors, type VendorConnector } from "../upstream-tools";
+import { supersededPlugin, vendorConnectors } from "../upstream-tools";
 import { resolveUserEmail } from "../user-email";
 import { timed, type PhaseTimings } from "../mcp-timings";
-import type { UserToolRow } from "../user-tools";
+import { readActiveRegistry, type RegistryToolRow, type UserToolRow, type VendorRows } from "../user-tools";
 import { GWS_RUN_TOOL } from "./restricted-tools";
-import { BUILT_IN_TOOLS, CONNECTABLE_SERVICES } from "./access-parity.main-shapes";
+import { BUILT_IN_TOOLS, CONNECTABLE_SERVICES } from "./before-access-view-shapes";
 
 export type BeforeBuiltins = typeof BUILT_IN_TOOLS;
 
-/** One vendor connector's listed tools for this user. The caller decides
- * how they are found: the parity oracle asks a stubbed vendor, the zero-diff
- * command asks nobody. */
-export type VendorRows = (db: Database, userId: string, connector: VendorConnector) => Promise<UserToolRow[]>;
+/** What a caller may hand the rules instead of what they read themselves:
+ * the oracle hands in nothing; the zero-diff command hands in one registry
+ * read for its whole run and a plain email read that throws on failure. */
+export type BeforeReads = {
+  registry?: readonly RegistryToolRow[];
+  email?: (db: Database, userId: string) => Promise<string | null>;
+};
+
+/** The built-ins a signed-in `/mcp` session is built with: those for its
+ * surface, and those available in this process. */
+export function sessionEntries<T extends { surfaces?: readonly string[]; available?: () => boolean }>(entries: readonly T[]): T[] {
+  return entries.filter((t) => (!t.surfaces || t.surfaces.includes("mcp")) && (!t.available || t.available()));
+}
 
 export async function listConnectedServiceIds(db: Database, userId: string): Promise<Set<string>> {
   const accountRows = await db
@@ -57,21 +68,15 @@ export async function listConnectedServiceIds(db: Database, userId: string): Pro
   return connected;
 }
 
-export async function listUserToolRows(db: Database, userId: string, vendorRows: VendorRows): Promise<UserToolRow[]> {
+export async function listUserToolRows(
+  db: Database,
+  userId: string,
+  vendorRows: VendorRows,
+  reads: BeforeReads = {}
+): Promise<UserToolRow[]> {
   const [connectedServices, registeredTools] = await Promise.all([
     listConnectedServiceIds(db, userId),
-    db
-      .select({
-        namespacedName: tools.namespacedName,
-        description: tools.description,
-        inputSchemaJson: tools.inputSchemaJson,
-        readOnlyHint: tools.readOnlyHint,
-        destructiveHint: tools.destructiveHint,
-        serverSlug: mcpServers.slug,
-      })
-      .from(tools)
-      .innerJoin(mcpServers, eq(tools.mcpServerId, mcpServers.id))
-      .where(and(eq(mcpServers.status, "active"), eq(tools.enabled, true))),
+    reads.registry ?? readActiveRegistry(db),
   ]);
 
   const result: UserToolRow[] = [];
@@ -79,7 +84,7 @@ export async function listUserToolRows(db: Database, userId: string, vendorRows:
     if (supersededPlugin(t.serverSlug)) continue;
     const requiredService = PLUGIN_SERVICE_MAP[t.serverSlug];
     if (requiredService && !connectedServices.has(requiredService)) continue;
-    if (await gwsRunHiddenFrom(db, userId, t.namespacedName)) continue;
+    if (await gwsRunHiddenFrom(db, userId, t.namespacedName, reads)) continue;
     result.push({
       namespacedName: t.namespacedName,
       description: t.description ?? "",
@@ -120,7 +125,7 @@ export async function visibleBuiltins(
   return entries.filter((t) => !t.audience || admin);
 }
 
-export async function findVisibleBuiltin(
+async function findVisibleBuiltin(
   db: Database,
   userId: string,
   name: string,
@@ -164,9 +169,9 @@ export async function offeredServiceIdsFor(
   return launched;
 }
 
-export async function gwsRunHiddenFrom(db: Database, userId: string, namespacedName: string): Promise<boolean> {
+async function gwsRunHiddenFrom(db: Database, userId: string, namespacedName: string, reads: BeforeReads = {}): Promise<boolean> {
   if (namespacedName !== GWS_RUN_TOOL) return false;
-  return !gwsRunAllowedFor(await resolveUserEmail(db, userId));
+  return !gwsRunAllowedFor(await (reads.email ?? resolveUserEmail)(db, userId));
 }
 
 /** What a call's gate gave when it stopped at neither the built-in lookup
@@ -177,8 +182,14 @@ export const BUILTIN_RUNS = "built-in runs";
 /** The access gate of a call, in the dispatch's order then: a built-in the
  * user may call runs, gws_run is refused to an account not on its list, and
  * every other name passes on to the allowance. */
-export async function gateOutcome(db: Database, userId: string, name: string, entries: BeforeBuiltins): Promise<string> {
+export async function gateOutcome(
+  db: Database,
+  userId: string,
+  name: string,
+  entries: BeforeBuiltins,
+  reads: BeforeReads = {}
+): Promise<string> {
   if (await findVisibleBuiltin(db, userId, name, entries)) return BUILTIN_RUNS;
-  if (await gwsRunHiddenFrom(db, userId, name)) return GWS_RUN_REFUSAL;
+  if (await gwsRunHiddenFrom(db, userId, name, reads)) return GWS_RUN_REFUSAL;
   return GATE_PASSED;
 }

@@ -1,14 +1,16 @@
 import { asc, eq } from "drizzle-orm";
-import { mcpServers, tools, users, type Database } from "@datatorag-mcp/db";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { tools, users, type Database } from "@datatorag-mcp/db";
 import { isAdmin } from "../admin";
 import { listHeldServiceIds } from "../connected-services";
-import { accessGateRefusal, BUILT_IN_TOOLS, findVisibleBuiltin, visibleBuiltins } from "../mcp-server";
+import { accessGateRefusal, BUILT_IN_TOOLS, findVisibleBuiltin, unknownToolResult, visibleBuiltins } from "../mcp-server";
 import { NAMESPACE_SEPARATOR } from "../plugin-manager";
 import { offeredServiceIdsFor } from "../service-launch";
 import { vendorConnectors, type VendorConnector } from "../upstream-tools";
-import { listUserToolRows, type UserToolRow } from "../user-tools";
+import { listUserToolRows, readActiveRegistry, type RegistryToolRow, type VendorRows } from "../user-tools";
+import { accessFor } from "./access";
 import * as before from "./before-access-view";
-import { BUILT_IN_TOOLS as BEFORE_BUILT_IN_TOOLS } from "./access-parity.main-shapes";
+import { BUILT_IN_TOOLS as BEFORE_BUILT_IN_TOOLS } from "./before-access-view-shapes";
 import { RESTRICTED_CONNECTOR_IDS, restrictedConnectorBySlug } from "./restricted-tools";
 
 /**
@@ -29,9 +31,13 @@ import { RESTRICTED_CONNECTOR_IDS, restrictedConnectorBySlug } from "./restricte
  * tools are not listed to, and are refused to, a holder who is not staff.
  * Every other difference is unexpected and fails the run.
  *
- * Read only: each user is read inside a READ ONLY transaction, no token is
- * resolved or refreshed, and no vendor or plugin is called. The summary is
- * counts only; no user id, email, or token is ever printed.
+ * Read only: the registry, the gate's names and the user ids are read once,
+ * then each user inside a READ ONLY transaction; no token is resolved or
+ * refreshed, and no vendor or plugin is called. The login email is read by a
+ * plain select that throws on failure, never by the identity lookup, which
+ * logs a failure with the user's id. The summary is counts only; no user id,
+ * email, or token is ever printed, and a failed run prints one line naming
+ * only the error's class.
  */
 
 export const DIFFERENCE_KINDS = ["listed_before_only", "listed_now_only", "offered_services", "gate_outcome"] as const;
@@ -48,47 +54,64 @@ export type ZeroDiffSummary = {
 
 type Decisions = { listed: Set<string>; offered: string[]; gates: Map<string, string> };
 
+/** What the run reads once and hands every user's comparison. */
+type RunReads = { gateNames: readonly string[]; registry: readonly RegistryToolRow[] };
+
 /** The name standing for a vendor connector's tools: the listing would ask
  * that vendor for them, and this run asks nobody. */
 const vendorName = (c: VendorConnector) => `${c.upstream.slug}${NAMESPACE_SEPARATOR}*`;
 
-async function vendorNamed(_db: Database, _userId: string, c: VendorConnector): Promise<UserToolRow[]> {
-  return [
-    { namespacedName: vendorName(c), description: "", schema: {}, requiredService: c.id, readOnlyHint: false, destructiveHint: true },
-  ];
+const vendorNamed: VendorRows = async (_db, _userId, c) => [
+  { namespacedName: vendorName(c), description: "", schema: {}, requiredService: c.id, readOnlyHint: false, destructiveHint: true },
+];
+
+/** The user's login email by a plain read, once. Not the identity lookup,
+ * which logs a failure with the user's id and carries on: here a failed
+ * read throws, and the run stops with its own line. */
+function emailReader(db: Database, userId: string): () => Promise<string | null> {
+  let pending: Promise<string | null> | undefined;
+  return () =>
+    (pending ??= db
+      .select({ email: users.email })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1)
+      .then(([row]) => row?.email ?? null));
 }
 
-/** The built-ins a signed-in `/mcp` session is built with. */
-function sessionEntries<T extends { surfaces?: readonly string[]; available?: () => boolean }>(entries: readonly T[]): T[] {
-  return entries.filter((t) => (!t.surfaces || t.surfaces.includes("mcp")) && (!t.available || t.available()));
-}
+const textOf = (r: CallToolResult) => (r.content[0]?.type === "text" ? r.content[0].text : "refused");
 
-async function decisionsNow(db: Database, userId: string, gateNames: readonly string[]): Promise<Decisions> {
-  const entries = sessionEntries(BUILT_IN_TOOLS);
-  const rows = await listUserToolRows(db, userId, vendorNamed);
-  const builtins = await visibleBuiltins(db, userId, entries);
+async function decisionsNow(db: Database, userId: string, run: RunReads, email: () => Promise<string | null>): Promise<Decisions> {
+  const entries = before.sessionEntries(BUILT_IN_TOOLS);
+  // Two views, as the product builds them: the listing, the gate and the
+  // offer decide with no built-ins; the built-in listing and lookup with
+  // the session's own.
+  const view = accessFor(db, userId, { email });
+  const builtinView = accessFor(db, userId, { builtins: entries, email });
+  const rows = await listUserToolRows(db, userId, { vendorRows: vendorNamed, registry: run.registry, view });
+  const builtins = await visibleBuiltins(db, userId, entries, undefined, builtinView);
   const gates = new Map<string, string>();
-  for (const name of gateNames) {
-    if (await findVisibleBuiltin(db, userId, name, entries)) gates.set(name, before.BUILTIN_RUNS);
+  for (const name of run.gateNames) {
+    if (await findVisibleBuiltin(db, userId, name, entries, builtinView)) gates.set(name, before.BUILTIN_RUNS);
     else {
-      const refused = await accessGateRefusal(db, userId, name);
-      const text = refused?.content[0]?.type === "text" ? refused.content[0].text : undefined;
-      gates.set(name, refused ? (text ?? "refused") : before.GATE_PASSED);
+      const refused = await accessGateRefusal(db, userId, name, view);
+      gates.set(name, refused ? textOf(refused) : before.GATE_PASSED);
     }
   }
   return {
     listed: new Set([...rows.map((r) => r.namespacedName), ...builtins.map((t) => t.definition.name)]),
-    offered: [...(await offeredServiceIdsFor(db, userId))],
+    offered: [...(await offeredServiceIdsFor(db, userId, undefined, view))],
     gates,
   };
 }
 
-async function decisionsBefore(db: Database, userId: string, gateNames: readonly string[]): Promise<Decisions> {
-  const entries = sessionEntries(BEFORE_BUILT_IN_TOOLS);
-  const rows = await before.listUserToolRows(db, userId, vendorNamed);
+async function decisionsBefore(db: Database, userId: string, run: RunReads, email: () => Promise<string | null>): Promise<Decisions> {
+  const entries = before.sessionEntries(BEFORE_BUILT_IN_TOOLS);
+  const reads: before.BeforeReads = { registry: run.registry, email };
+  const rows = await before.listUserToolRows(db, userId, vendorNamed, reads);
   const builtins = await before.visibleBuiltins(db, userId, entries);
   const gates = new Map<string, string>();
-  for (const name of gateNames) gates.set(name, await before.gateOutcome(db, userId, name, entries));
+  for (const name of run.gateNames) gates.set(name, await before.gateOutcome(db, userId, name, entries, reads));
   return {
     listed: new Set([...rows.map((r) => r.namespacedName), ...builtins.map((t) => t.definition.name)]),
     offered: [...(await before.offeredServiceIdsFor(db, userId))],
@@ -98,13 +121,14 @@ async function decisionsBefore(db: Database, userId: string, gateNames: readonly
 
 /** The differences for one user: unexpected ones by kind, and the count of
  * approved items. */
-export async function compareUser(
+async function compareUser(
   db: Database,
   userId: string,
-  gateNames: readonly string[]
+  run: RunReads
 ): Promise<{ unexpected: Record<DifferenceKind, number>; approved: number }> {
-  const was = await decisionsBefore(db, userId, gateNames);
-  const now = await decisionsNow(db, userId, gateNames);
+  const email = emailReader(db, userId);
+  const was = await decisionsBefore(db, userId, run, email);
+  const now = await decisionsNow(db, userId, run, email);
 
   // The approved change applies to a holder, as token resolution holds a
   // connector, who is not staff.
@@ -127,11 +151,11 @@ export async function compareUser(
   }
   for (const name of now.listed) if (!was.listed.has(name)) unexpected.listed_now_only += 1;
   if (JSON.stringify(was.offered) !== JSON.stringify(now.offered)) unexpected.offered_services += 1;
-  for (const name of gateNames) {
+  for (const name of run.gateNames) {
     const a = was.gates.get(name);
     const b = now.gates.get(name);
     if (a === b) continue;
-    if (a === before.GATE_PASSED && b?.startsWith("Unknown tool: ") && (await approvedHidden(name))) approved += 1;
+    if (a === before.GATE_PASSED && b === textOf(unknownToolResult(name)) && (await approvedHidden(name))) approved += 1;
     else unexpected.gate_outcome += 1;
   }
   return { unexpected, approved };
@@ -140,11 +164,7 @@ export async function compareUser(
 /** Every tool name the gate is asked about: each registry row, each
  * built-in, and each vendor connector's name. */
 async function gateNamesIn(db: Database): Promise<string[]> {
-  const rows = await db
-    .selectDistinct({ name: tools.namespacedName })
-    .from(tools)
-    .innerJoin(mcpServers, eq(tools.mcpServerId, mcpServers.id))
-    .orderBy(asc(tools.namespacedName));
+  const rows = await db.selectDistinct({ name: tools.namespacedName }).from(tools).orderBy(asc(tools.namespacedName));
   return [
     ...new Set([
       ...rows.map((r) => r.name),
@@ -155,8 +175,18 @@ async function gateNamesIn(db: Database): Promise<string[]> {
 }
 
 export async function runZeroDiff(db: Database): Promise<ZeroDiffSummary> {
-  const gateNames = await gateNamesIn(db);
-  const ids = await db.select({ id: users.id }).from(users).orderBy(asc(users.id));
+  // Read once for the whole run: the gate's names, the active registry
+  // (both listings take it rather than reading it per user), and the users.
+  const { run, ids } = await db.transaction(
+    async (tx) => {
+      const t = tx as unknown as Database;
+      return {
+        run: { gateNames: await gateNamesIn(t), registry: await readActiveRegistry(t) } satisfies RunReads,
+        ids: await t.select({ id: users.id }).from(users).orderBy(asc(users.id)),
+      };
+    },
+    { accessMode: "read only" }
+  );
   const summary: ZeroDiffSummary = {
     usersChecked: 0,
     usersDiffering: 0,
@@ -164,7 +194,7 @@ export async function runZeroDiff(db: Database): Promise<ZeroDiffSummary> {
     approved: { users: 0, items: 0 },
   };
   for (const { id } of ids) {
-    const result = await db.transaction((tx) => compareUser(tx as unknown as Database, id, gateNames), {
+    const result = await db.transaction((tx) => compareUser(tx as unknown as Database, id, run), {
       accessMode: "read only",
     });
     summary.usersChecked += 1;
@@ -196,9 +226,26 @@ export function formatSummary(s: ZeroDiffSummary): string[] {
 /** 0 when no user differs unexpectedly, 1 otherwise. */
 export const exitCodeOf = (s: ZeroDiffSummary) => (s.usersDiffering === 0 ? 0 : 1);
 
-/** The command: run, print the summary, and answer the exit code. */
-export async function zeroDiffCommand(db: Database, log: (line: string) => void = console.log): Promise<number> {
-  const summary = await runZeroDiff(db);
-  for (const line of formatSummary(summary)) log(line);
+/** Where the command writes: the summary to `log`, a failed run's one line
+ * to `error`. */
+export type CommandOutput = { log: (line: string) => void; error: (line: string) => void };
+
+/**
+ * The command: run, print the summary, and answer the exit code; 2 when the
+ * run itself fails, with one line naming only the error's class (a driver
+ * message can quote a statement).
+ */
+export async function zeroDiffCommand(
+  db: Database,
+  out: CommandOutput = { log: (l) => console.log(l), error: (l) => console.error(l) }
+): Promise<number> {
+  let summary: ZeroDiffSummary;
+  try {
+    summary = await runZeroDiff(db);
+  } catch (e) {
+    out.error(`access zero-diff: failed (${e instanceof Error ? e.name : "unknown"})`);
+    return 2;
+  }
+  for (const line of formatSummary(summary)) out.log(line);
   return exitCodeOf(summary);
 }

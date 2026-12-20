@@ -10,11 +10,4 @@
 import { getDb } from "@/lib/db";
 import { zeroDiffCommand } from "./zero-diff";
 
-zeroDiffCommand(getDb()).then(
-  (code) => process.exit(code),
-  (e: unknown) => {
-    // The error's name alone: a driver message can quote a statement.
-    console.error(`access zero-diff: failed (${e instanceof Error ? e.name : "unknown"})`);
-    process.exit(2);
-  }
-);
+void zeroDiffCommand(getDb()).then((code) => process.exit(code));

@@ -13,7 +13,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { mcpServers, tools, users, type Database } from "@datatorag-mcp/db";
 import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb } from "../../test-utils/db";
 import { seedConnection, seedOrganization } from "../../test-utils/seed-connection";
@@ -38,10 +38,25 @@ vi.mock("../service-token", async (orig) => {
   };
 });
 
+// The identity lookup logs a failed read with the user's id; the command
+// must never reach it, on either side.
+const resolveUserEmail = vi.fn();
+vi.mock("../user-email", async (orig) => {
+  const actual = await orig<typeof import("../user-email")>();
+  return {
+    ...actual,
+    resolveUserEmail: (...a: Parameters<typeof actual.resolveUserEmail>) => {
+      resolveUserEmail(...a);
+      return actual.resolveUserEmail(...a);
+    },
+  };
+});
+
 const { zeroDiffCommand } = await import("./zero-diff");
 const { REGISTRY_CLASSIFICATION } = await import("../playground/registry-snapshot");
 const { CONNECTOR_REGISTRY } = await import("../connectors/registry");
 const { NAMESPACE_SEPARATOR } = await import("../plugin-manager");
+const { clearUserIdentityCache } = await import("../user-email");
 
 const PUBLIC = ["google-workspace", "atlassian", "notion"] as const;
 
@@ -78,11 +93,63 @@ async function connect(db: Database, userId: string, services: readonly string[]
   }
 }
 
+/** Runs the command and captures everything it, or anything under it,
+ * writes: its own lines, the console, and both process streams. */
 async function run(db: Database) {
   const lines: string[] = [];
-  const code = await zeroDiffCommand(db, (line) => lines.push(line));
-  return { code, lines, text: lines.join("\n") };
+  const written: string[] = [];
+  const capture = (...a: unknown[]) => {
+    written.push(a.map((v) => (v instanceof Error ? `${v.name} ${v.message} ${v.stack}` : String(v))).join(" "));
+  };
+  const spies = [
+    vi.spyOn(console, "log").mockImplementation(capture),
+    vi.spyOn(console, "info").mockImplementation(capture),
+    vi.spyOn(console, "warn").mockImplementation(capture),
+    vi.spyOn(console, "error").mockImplementation(capture),
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => (capture(chunk), true)),
+    vi.spyOn(process.stderr, "write").mockImplementation((chunk) => (capture(chunk), true)),
+  ];
+  try {
+    const code = await zeroDiffCommand(db, { log: (line) => lines.push(line), error: (line) => lines.push(line) });
+    return { code, lines, text: [...lines, ...written].join("\n") };
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
 }
+
+/** The database, counting every read of the tools table, inside the run's
+ * transactions too. */
+function countingToolReads(db: Database) {
+  const reads = { tools: 0 };
+  const wrap = (target: Database): Database =>
+    new Proxy(target, {
+      get(t, prop, receiver) {
+        if (prop === "transaction") {
+          return (fn: (tx: Database) => unknown, config?: unknown) =>
+            (t.transaction as (f: (tx: unknown) => unknown, c?: unknown) => unknown)((tx) => fn(wrap(tx as Database)), config);
+        }
+        if (prop === "select" || prop === "selectDistinct") {
+          return (...a: unknown[]) => {
+            const builder = (t[prop] as (...x: unknown[]) => object)(...a);
+            return new Proxy(builder, {
+              get(b, p) {
+                const value = Reflect.get(b, p, b);
+                if (p !== "from") return typeof value === "function" ? value.bind(b) : value;
+                return (table: unknown, ...rest: unknown[]) => {
+                  if (table === tools) reads.tools += 1;
+                  return (value as (...x: unknown[]) => unknown).call(b, table, ...rest);
+                };
+              },
+            });
+          };
+        }
+        return Reflect.get(t, prop, receiver);
+      },
+    });
+  return { db: wrap(db), reads };
+}
+
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 const SLACK_TOOLS = REGISTRY_CLASSIFICATION.filter(([n]) => n.startsWith(`slack-mcp${NAMESPACE_SEPARATOR}`)).length;
 
@@ -120,7 +187,11 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
 
   it("counts only the approved change on today's world, and passes", async () => {
     expect(SLACK_TOOLS).toBeGreaterThan(0);
-    const { code, lines } = await run(db);
+    const counted = countingToolReads(db);
+    const { code, lines } = await run(counted.db);
+    // The tools table is read twice for the whole run (the gate's names and
+    // the active registry), never per user.
+    expect(counted.reads.tools).toBe(2);
     expect(lines).toEqual([
       "access zero-diff: users checked 4",
       "access zero-diff: users differing 0",
@@ -136,6 +207,7 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
     expect(code).toBe(0);
     expect(listUpstreamTools).not.toHaveBeenCalled();
     expect(resolveServiceToken).not.toHaveBeenCalled();
+    expect(resolveUserEmail).not.toHaveBeenCalled();
   });
 
   it("fails on a difference nobody approved, still naming no one", async () => {
@@ -154,6 +226,25 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
 
     for (const value of named) expect(text).not.toContain(value);
     expect(text).not.toContain("@");
-    expect(text).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+    expect(text).not.toMatch(UUID);
+  });
+
+  it("stops with one line and exit 2 when an email read fails, printing no user", async () => {
+    // A failure of the email read alone, as a database blip mid-run would
+    // be: every other read still answers.
+    // A fresh process: nothing remembered from the runs above.
+    clearUserIdentityCache();
+    await db.execute(sql`ALTER TABLE users RENAME COLUMN email TO email_unreadable`);
+    try {
+      const { code, lines, text } = await run(db);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/^access zero-diff: failed \([A-Za-z]+\)$/);
+      expect(code).toBe(2);
+      expect(text).not.toMatch(UUID);
+      expect(text).not.toContain("user=");
+      for (const value of named) expect(text).not.toContain(value);
+    } finally {
+      await db.execute(sql`ALTER TABLE users RENAME COLUMN email_unreadable TO email`);
+    }
   });
 });

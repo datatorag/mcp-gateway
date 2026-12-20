@@ -64,7 +64,7 @@ import { trackMcpToolsListed } from "./mcp-analytics";
 import { msSince, poolStats, timed, timingProps, type PhaseTimings } from "./mcp-timings";
 import { checkCallAllowance } from "./billing/enforce";
 import { GWS_RUN_REFUSAL } from "./gws-run-access";
-import { accessFor } from "./access/access";
+import { accessFor, type AccessView } from "./access/access";
 import { GWS_RUN_TOOL } from "./access/restricted-tools";
 import { isRestricted, type VisibilityDecl } from "./access/visibility";
 import {
@@ -957,9 +957,11 @@ export async function visibleBuiltins(
   db: Database,
   userId: string,
   entries: typeof BUILT_IN_TOOLS = BUILT_IN_TOOLS,
-  timing?: Pick<PhaseTimings, "adminMs">
+  timing?: Pick<PhaseTimings, "adminMs">,
+  /** A view already built with `entries` as its built-ins. */
+  given?: AccessView
 ): Promise<typeof BUILT_IN_TOOLS> {
-  const view = accessFor(db, userId, { builtins: entries, timing });
+  const view = given ?? accessFor(db, userId, { builtins: entries, timing });
   const decisions = await Promise.all(entries.map((t) => view.tool(t.definition.name)));
   const kept = entries.filter((_, i) => decisions[i].state !== "off");
   // The list itself when nothing was switched off, as it always was.
@@ -982,18 +984,20 @@ export async function findVisibleBuiltin(
   db: Database,
   userId: string,
   name: string,
-  entries: typeof BUILT_IN_TOOLS = BUILT_IN_TOOLS
+  entries: typeof BUILT_IN_TOOLS = BUILT_IN_TOOLS,
+  /** A view already built with `entries` as its built-ins. */
+  given?: AccessView
 ): Promise<(typeof BUILT_IN_TOOLS)[number] | undefined> {
   const entry = entries.find((t) => t.definition.name === name);
   if (!entry) return undefined;
-  const decision = await accessFor(db, userId, { builtins: entries }).tool(name);
+  const decision = await (given ?? accessFor(db, userId, { builtins: entries })).tool(name);
   return decision.state === "off" ? undefined : entry;
 }
 
 /** The answer to a call naming a tool this caller has no such tool by: a
  * name nobody registered, a superseded plugin's tool, or one the access view
  * switches off. Untracked and unmetered wherever it is returned. */
-function unknownToolResult(name: string): CallToolResult {
+export function unknownToolResult(name: string): CallToolResult {
   return { content: [{ type: "text" as const, text: `Unknown tool: ${JSON.stringify(echoName(name))}` }], isError: true };
 }
 
@@ -1001,8 +1005,14 @@ function unknownToolResult(name: string): CallToolResult {
  * the access view switches off for this caller, or null when the call goes
  * on. gws_run has its own words (SCRUM-419); every other name gets the
  * unknown-tool answer. */
-export async function accessGateRefusal(db: Database, userId: string, name: string): Promise<CallToolResult | null> {
-  if ((await accessFor(db, userId).tool(name)).state !== "off") return null;
+export async function accessGateRefusal(
+  db: Database,
+  userId: string,
+  name: string,
+  /** A view built with no built-ins, as the dispatch decides a name here. */
+  given?: AccessView
+): Promise<CallToolResult | null> {
+  if ((await (given ?? accessFor(db, userId)).tool(name)).state !== "off") return null;
   if (name === GWS_RUN_TOOL) return { content: [{ type: "text" as const, text: GWS_RUN_REFUSAL }], isError: true };
   return unknownToolResult(name);
 }
