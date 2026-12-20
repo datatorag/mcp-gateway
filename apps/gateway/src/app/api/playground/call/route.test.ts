@@ -9,9 +9,11 @@
  * says what changed and checks the old record still says what it did.
  *
  * The route now calls the tool through an in-process client of the gateway's
- * own MCP server, so the real CallTool dispatch runs here. Mocked are the
- * edges only: the session, the database, the plugin call, token resolution,
- * the allowance, and tracking.
+ * own MCP server, built unmetered, so the real CallTool dispatch runs here
+ * with every check and no tracking. Mocked are the edges only: the session,
+ * the database, the plugin call, token resolution, the allowance, and
+ * `trackToolCall`, the dispatch's one door to the counter, the usage row, the
+ * `tool_call` event, and the `first_tool_call` claim.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -101,10 +103,6 @@ const errorResult = (text: string): Shape => ({
   body: { result: { content: [{ type: "text", text }], isError: true } },
 });
 
-const trackedCall = () => trackToolCall.mock.calls[0]?.[1] as Record<string, unknown> & {
-  outcome: Record<string, unknown>;
-};
-
 beforeEach(() => {
   vi.clearAllMocks();
   process.env.GWS_RUN_ALLOWED_ACCOUNTS = "listed@example.com";
@@ -131,6 +129,17 @@ describe("POST /api/playground/call matches the old route", () => {
       ],
     });
     expect(await call({ tool: "gws-mcp__gmail_search", arguments: { query: "from:me" } })).toEqual(OLD.success);
+  });
+
+  it("success: a valid single-block call answers exactly the old shape", async () => {
+    callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: '{"messages":[]}' }] });
+    expect(await call({ tool: "gws-mcp__gmail_search", arguments: { query: "from:me", max_results: 5 } })).toEqual({
+      status: 200,
+      body: { result: { content: [{ type: "text", text: '{"messages":[]}' }], isError: false } },
+    });
+    // The same keys and types the old route answered a success with.
+    expect(Object.keys(OLD.success.body as object)).toEqual(["result"]);
+    expect(Object.keys((OLD.success.body as { result: object }).result)).toEqual(["content", "isError"]);
   });
 
   it("success: an `account` argument is still dropped, so the default account answers", async () => {
@@ -193,7 +202,7 @@ describe("POST /api/playground/call: what changed in shape, each against the old
     expect(await call({ tool: "gws-mcp__gmail_search", arguments: { query: "x" } })).toEqual(
       errorResult("Error calling gws-mcp/gmail_search: connect ECONNREFUSED 127.0.0.1:40000")
     );
-    expect(trackedCall().outcome).toMatchObject({ thrown: true });
+    expect(trackToolCall).not.toHaveBeenCalled();
   });
 
   it("not connected: the dispatch's sentence naming the service page, a 200 with isError (was a 403); never metered", async () => {
@@ -205,7 +214,7 @@ describe("POST /api/playground/call: what changed in shape, each against the old
       )
     );
     expect(callPluginToolOnce).not.toHaveBeenCalled();
-    expect(trackedCall().outcome).toMatchObject({ notConnected: true });
+    expect(trackToolCall).not.toHaveBeenCalled();
   });
 
   it("a request the MCP protocol refuses is still the generic 500, and nothing is dispatched", async () => {
@@ -219,20 +228,34 @@ describe("POST /api/playground/call: what changed in shape, each against the old
   });
 });
 
-describe("POST /api/playground/call: the checks every other call gets, which the old route skipped", () => {
-  it("is tracked and metered like any other call, under the tool tester's client name", async () => {
+describe("POST /api/playground/call: the checks every other call gets, which the old route skipped, without metering", () => {
+  it("runs every check, is never metered or tracked, and never sets first_tool_call", async () => {
     callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
-    await call({ tool: "gws-mcp__gmail_search", arguments: { query: "x" } });
-    expect(trackToolCall).toHaveBeenCalledTimes(1);
-    expect(trackedCall()).toMatchObject({
-      userId: "user-1",
-      toolName: "gws-mcp__gmail_search",
-      connectorType: "google-workspace",
-      accountEmail: "me@example.com",
-      clientId: "web",
-      clientName: TOOL_TESTER_CLIENT_NAME,
-      outcome: { thrown: false, isError: false, source: "mcp" },
-    });
+    const got = await call({ tool: "gws-mcp__gmail_search", arguments: { query: "x" } });
+    expect(got.status).toBe(200);
+    // The checks ran: the carried-link check, the allowance read, the token
+    // and account resolution, and the plugin call with the resolved token.
+    expect(revokeCarriedLinks).toHaveBeenCalledWith("user-1", expect.any(Function));
+    expect(checkCallAllowance).toHaveBeenCalledWith(expect.anything(), "user-1");
+    expect(resolveServiceToken).toHaveBeenCalledWith(expect.anything(), "user-1", "google-workspace", undefined);
+    expect(callPluginToolOnce).toHaveBeenCalledWith(expect.objectContaining({ userToken: "token-fixture" }));
+    // Nothing reached the tracking door, behind which sit the counter, the
+    // usage row, the tool_call event, and the first_tool_call claim.
+    expect(trackToolCall).not.toHaveBeenCalled();
+  });
+
+  it("an over-cap user is refused with the same words, and nothing is written", async () => {
+    const words =
+      "Monthly free-plan limit reached (250 tool calls). Your allowance resets at the start of your next period, or upgrade to Pro from the dashboard for a higher allowance.";
+    checkCallAllowance.mockResolvedValue({ allowed: false, message: words });
+    expect(await call({ tool: "gws-mcp__gmail_search", arguments: { query: "x" } })).toEqual(errorResult(words));
+    expect(checkCallAllowance).toHaveBeenCalledWith(expect.anything(), "user-1");
+    expect(resolveServiceToken).not.toHaveBeenCalled();
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
+    expect(trackToolCall).not.toHaveBeenCalled();
+  });
+
+  it("introduces itself as the tool tester", () => {
     expect(TOOL_TESTER_CLIENT_NAME).toBe("datatorag-tool-tester");
   });
 
@@ -244,22 +267,13 @@ describe("POST /api/playground/call: the checks every other call gets, which the
     expect(text).toContain("query");
     expect(callPluginToolOnce).not.toHaveBeenCalled();
     expect(resolveServiceToken).not.toHaveBeenCalled();
+    expect(trackToolCall).not.toHaveBeenCalled();
   });
 
   it("argument validation: an argument the tool does not take is refused", async () => {
     const got = await call({ tool: "gws-mcp__gmail_search", arguments: { query: "x", label: "INBOX" } });
     expect(JSON.stringify(got.body)).toContain('unknown argument \\"label\\"');
     expect(callPluginToolOnce).not.toHaveBeenCalled();
-  });
-
-  it("the allowance: an over-cap user is refused before dispatch and nothing is metered", async () => {
-    checkCallAllowance.mockResolvedValue({ allowed: false, message: "Monthly free-plan limit reached (250 tool calls)." });
-    expect(await call({ tool: "gws-mcp__gmail_search", arguments: { query: "x" } })).toEqual(
-      errorResult("Monthly free-plan limit reached (250 tool calls).")
-    );
-    expect(checkCallAllowance).toHaveBeenCalledWith(expect.anything(), "user-1");
-    expect(callPluginToolOnce).not.toHaveBeenCalled();
-    expect(trackToolCall).not.toHaveBeenCalled();
   });
 
   it("the scope pre-check: a Google grant without Gmail is refused before dispatch", async () => {
@@ -272,7 +286,7 @@ describe("POST /api/playground/call: the checks every other call gets, which the
     expect(JSON.stringify(got.body)).toContain('"isError":true');
     expect(JSON.stringify(got.body)).toContain("Gmail");
     expect(callPluginToolOnce).not.toHaveBeenCalled();
-    expect(trackedCall().outcome).toMatchObject({ notConnected: true });
+    expect(trackToolCall).not.toHaveBeenCalled();
   });
 
   it("the carried-link check: arguments holding a live link are refused before anything runs", async () => {

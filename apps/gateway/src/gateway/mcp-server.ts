@@ -1116,6 +1116,13 @@ export function createMcpServer(
     /** Nobody is in the conversation (a skill run). Built-ins that declare
      * `attended` are neither listed nor callable. */
     unattended?: boolean;
+    /** Set only by the tool tester's in-process construction
+     * (`playground/tool-tester.ts`), and a test holds it there. Every check
+     * still runs, the allowance read included, so a user over the cap is
+     * refused as on any other path; but no call is tracked: nothing is
+     * counted against the cap, no usage row is written, no `tool_call` is
+     * sent, and `first_tool_call` is never claimed. */
+    unmetered?: boolean;
     /** The origin download links are made on, when it is not `baseUrl`.
      * The agent's in-process server passes this and no `baseUrl`, so the
      * relative links its other messages rely on stay as they were. */
@@ -1131,6 +1138,7 @@ export function createMcpServer(
   const clientId = opts?.clientId ?? null;
   const protocolVersion = opts?.protocolVersion;
   const testRunId = opts?.testRunId ?? null;
+  const unmetered = opts?.unmetered === true;
   const baseUrl = opts?.downloadBaseUrl ?? opts?.baseUrl ?? "";
   /** The built-ins this session has at all. The listing filter and the call
    * lookup below both read this one list, so the two cannot disagree. */
@@ -1260,15 +1268,20 @@ export function createMcpServer(
     // consumes `account`. Every tracked path below goes through `track`, the
     // one place this handler calls trackToolCall, so each carries them.
     const names = argumentNames(rawArgs);
-    const track = (props: TrackedCall) =>
-      trackToolCall(db, {
-        ...props,
-        userId,
-        clientId,
-        clientName: clientName(),
-        testRunId,
-        argumentNames: names,
-      });
+    // An unmetered server (the tool tester) tracks nothing: `trackToolCall`
+    // is the one door to the counter, the usage row, the tool_call event,
+    // and the first_tool_call claim.
+    const track = (props: TrackedCall): Promise<void> =>
+      unmetered
+        ? Promise.resolve()
+        : trackToolCall(db, {
+            ...props,
+            userId,
+            clientId,
+            clientName: clientName(),
+            testRunId,
+            argumentNames: names,
+          });
 
     // SCRUM-420: the gateway does not carry its own download link. Before
     // any tool, built-in or plugin: arguments that hold a live link of this
