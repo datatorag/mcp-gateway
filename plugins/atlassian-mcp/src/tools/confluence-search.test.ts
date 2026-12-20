@@ -140,4 +140,19 @@ describe("confluence_search refusals, by Atlassian's own answer (SCRUM-536)", ()
       `Error: Confluence v1 GET /search?cql=${encodeURIComponent(CQL)}&limit=25&expand=content.version failed (403): {"message":"forbidden"}`
     );
   });
+
+  // The site lookup (accessible-resources) is not the search: its failure is
+  // answered exactly as before, and nothing else is asked.
+  it.each([400, 404])("leaves a site lookup %i as it was, and makes no other request", async (status) => {
+    const sent: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      sent.push(String(input));
+      return new Response("{}", { status, statusText: status === 400 ? "Bad Request" : "Not Found" });
+    });
+    const res = await search(CQL);
+    expect(res.content[0].text).toBe(
+      `Error: Failed to resolve Atlassian cloud ID: ${status} ${status === 400 ? "Bad Request" : "Not Found"}`
+    );
+    expect(sent).toEqual(["https://api.atlassian.com/oauth/token/accessible-resources"]);
+  });
 });

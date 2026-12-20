@@ -649,7 +649,12 @@ export async function handleConfluence(
       const cql = args.cql as string;
       const limit = (args.limit as number | undefined) ?? 25;
 
-      // SCRUM-536: a refusal is told apart by Atlassian's own answer.
+      // The site lookup runs first, outside the rewrite below, so its own
+      // failure is answered as it always was. It is cached, so the search
+      // that follows makes no second lookup.
+      await client.getSiteUrl();
+      // SCRUM-536: a refusal of the search itself is told apart by
+      // Atlassian's own answer.
       const data = (await client
         .confluenceV1Get(`/search?cql=${encodeURIComponent(cql)}&limit=${limit}&expand=content.version`)
         .catch(async (err: unknown) => {
