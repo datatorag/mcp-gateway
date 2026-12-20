@@ -9,9 +9,9 @@ import { connectedAccounts, serviceConnections } from "@datatorag-mcp/db";
  * connection made in another space. Writes leave the column unset, which is
  * the personal space.
  *
- * The one read that must NOT be narrowed is "does someone else still hold
- * this provider account" before an upstream revoke (`heldByAnotherUser`):
- * it counts every space.
+ * The one read that must NOT be narrowed is the check before an upstream
+ * revoke (`heldByAnotherUser`): it counts every row of the provider account
+ * except the caller's own personal-space rows.
  */
 export function personalAccountsOf(userId: string) {
   return and(eq(connectedAccounts.userId, userId), isNull(connectedAccounts.organizationId))!;

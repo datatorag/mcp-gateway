@@ -2,14 +2,15 @@
  * The personal space on a real Postgres: every read, update, and delete of a
  * user's connections at plain `/mcp` sees only rows whose organization_id is
  * null, and a row planted in an organization's space is never read, moved, or
- * removed from there. The one exception is the check that another user still
- * holds a provider account before an upstream revoke, which counts every
- * space so a disconnect never revokes a grant another space uses.
+ * removed from there. The one exception is the check before an upstream
+ * revoke, which counts every row of the account except the caller's own
+ * personal-space rows, so a disconnect never revokes a grant another space
+ * uses.
  */
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
-import { connectedAccounts, serviceConnections, type Database } from "@datatorag-mcp/db";
+import { eq, sql } from "drizzle-orm";
+import { connectedAccounts, mcpSessionStarts, serviceConnections, type Database } from "@datatorag-mcp/db";
 import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb } from "../../test-utils/db";
 import { seedConnection, seedOrganization } from "../../test-utils/seed-connection";
 
@@ -22,6 +23,7 @@ vi.mock("../service-token", async (orig) => ({
 }));
 
 const { listConnectedServiceIds } = await import("../connected-services");
+const { recordSessionStart } = await import("../session-starts");
 const { countServiceAccounts, resolveServiceToken } = await import("../service-token");
 const {
   accountsGrantingScope,
@@ -148,5 +150,38 @@ describe.skipIf(!dockerAvailable)("the personal space reads only its own connect
     const result = await disconnectService(db, me, SLACK, "dashboard_button");
     expect(result.note).toBeDefined();
     expect(revokeUpstream).not.toHaveBeenCalled();
+  });
+
+  it("counts the caller's own row in another space, and never only their personal rows", async () => {
+    const me = await insertTestUser(db);
+    const mine = `mine-${me}@example.com`;
+    await seedConnection(db, { userId: me, service: SLACK, email: mine });
+    expect(await heldByAnotherUser(db, me, SLACK, mine, null)).toBe(false);
+    // The unique key does not name the space yet, so one login cannot hold
+    // one account in two spaces; set it aside to plant that row.
+    await db.execute(sql`ALTER TABLE connected_accounts DROP CONSTRAINT uq_user_connector_email_external`);
+    try {
+      const org = await seedConnection(db, { userId: me, service: SLACK, email: mine, organizationId: orgId, isDefault: false });
+      expect(await heldByAnotherUser(db, me, SLACK, mine, null)).toBe(true);
+      revokeUpstream.mockClear();
+      expect((await disconnectService(db, me, SLACK, "dashboard_button")).note).toBeDefined();
+      expect(revokeUpstream).not.toHaveBeenCalled();
+      await db.delete(serviceConnections).where(eq(serviceConnections.id, org.connectionId));
+    } finally {
+      await db.execute(
+        sql`ALTER TABLE connected_accounts ADD CONSTRAINT uq_user_connector_email_external UNIQUE NULLS NOT DISTINCT (user_id, connector_type, account_email, external_account_id)`
+      );
+    }
+  });
+
+  it("records a session start against the personal space's default accounts only", async () => {
+    const { userId } = await userWithOnlyOrgRow();
+    const personal = await seedConnection(db, { userId, service: NOTION, email: `me-${userId}@example.com` });
+    await recordSessionStart(db, userId, "parity-client");
+    const rows = await db
+      .select({ account: mcpSessionStarts.connectedAccountId })
+      .from(mcpSessionStarts)
+      .where(eq(mcpSessionStarts.userId, userId));
+    expect(rows.map((r) => r.account)).toEqual([personal.accountId]);
   });
 });

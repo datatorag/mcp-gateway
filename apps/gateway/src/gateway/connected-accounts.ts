@@ -1,5 +1,5 @@
 import { dropLinksForUser } from "./file-download";
-import { eq, and, ne, sql, desc, gte } from "drizzle-orm";
+import { eq, and, ne, or, isNotNull, sql, desc, gte } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { connectedAccounts, serviceConnections, usageEvents, users } from "@datatorag-mcp/db";
 import { randomUUID } from "node:crypto";
@@ -75,14 +75,15 @@ export function keptForOthersNote(service: string): string {
   return `Disconnected here. Another DataToRAG user still holds this account, so its ${name} access was not revoked.`;
 }
 
-/** Whether a DataToRAG user other than `userId` holds this provider account
- * (SCRUM-180). A disconnect then leaves the provider's grant alone: both
- * users' tokens can be one grant, and revoking it would break the other
- * user's calls while every row of theirs still looked connected.
+/** Whether this provider account is held anywhere other than `userId`'s own
+ * personal space (SCRUM-180): by another user in any space, or by `userId`
+ * in an organization's space. A personal disconnect then leaves the
+ * provider's grant alone: those rows' tokens can be one grant with the rows
+ * being removed, and revoking it would break their calls while every one of
+ * them still looked connected.
  *
- * Counts rows in every space, not only the personal one: a grant held in an
- * organization's space is one grant all the same, and an upstream revoke
- * from here would end it there too. */
+ * Counts every row of the account except the caller's personal-space rows
+ * (`user_id <> userId OR organization_id IS NOT NULL`). */
 export async function heldByAnotherUser(
   db: Database,
   userId: string,
@@ -93,7 +94,12 @@ export async function heldByAnotherUser(
   const [other] = await db
     .select({ id: connectedAccounts.id })
     .from(connectedAccounts)
-    .where(and(sameProviderAccount(connectorType, accountEmail, externalAccountId), ne(connectedAccounts.userId, userId)))
+    .where(
+      and(
+        sameProviderAccount(connectorType, accountEmail, externalAccountId),
+        or(ne(connectedAccounts.userId, userId), isNotNull(connectedAccounts.organizationId))
+      )
+    )
     .limit(1);
   return other !== undefined;
 }
@@ -125,7 +131,7 @@ export async function connectedElsewhere(
     .where(and(sameAccount, personalAccountsOf(userId)))
     .limit(1);
   if (mine) return null;
-  // Another user in any space, like `heldByAnotherUser`.
+  // Other users only, in any space.
   const [other] = await db
     .select({ email: users.email })
     .from(connectedAccounts)

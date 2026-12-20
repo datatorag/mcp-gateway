@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { withRoute } from "@/lib/with-route";
 import { tools, mcpServers } from "@datatorag-mcp/db";
 import { SERVICE_PLUGIN_MAP } from "@/gateway/service-token";
-import { gwsRunHiddenFrom } from "@/gateway/gws-run-access";
+import { accessFor } from "@/gateway/access/access";
 
 // GET /api/playground/tools?service=google-workspace
 export const GET = withRoute(async (userId, request) => {
@@ -38,9 +38,10 @@ export const GET = withRoute(async (userId, request) => {
 
   // SCRUM-419: the tool tester lists gws_run only for the allowlist, as the
   // MCP listing does.
+  const view = accessFor(db, userId);
   const visible = [];
   for (const row of rows) {
-    if (!(await gwsRunHiddenFrom(db, userId, row.namespacedName))) visible.push(row);
+    if ((await view.tool(row.namespacedName)).state !== "off") visible.push(row);
   }
   return NextResponse.json({ tools: visible });
 });

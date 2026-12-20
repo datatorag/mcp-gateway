@@ -6,7 +6,8 @@ import { PLUGIN_SERVICE_MAP, getServiceToken } from "../service-token";
 import { buildPluginServerUrl, callPluginToolOnce } from "../user-tools";
 import { callUpstreamTool } from "../upstream-call";
 import { supersededPlugin, vendorServed } from "../upstream-tools";
-import { GWS_RUN_REFUSAL, gwsRunHiddenFrom } from "../gws-run-access";
+import { GWS_RUN_REFUSAL } from "../gws-run-access";
+import { accessFor } from "../access/access";
 
 /**
  * Two things live here, and they are no longer one feature.
@@ -316,7 +317,7 @@ export async function executeUserTool(
 
   // SCRUM-419: gws_run is refused here for an account not on its allowlist,
   // as on the MCP path; this route does not consult the listing.
-  if (await gwsRunHiddenFrom(db, userId, namespacedName)) {
+  if ((await accessFor(db, userId).tool(namespacedName)).state === "off") {
     throw new ToolCallError(GWS_RUN_REFUSAL, 403);
   }
 
