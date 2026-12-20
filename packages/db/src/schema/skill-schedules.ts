@@ -9,6 +9,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { users } from "./users";
+import { spaceOrganizationId } from "./organizations";
 
 export const SCHEDULE_CADENCES = ["daily", "weekdays", "weekly"] as const;
 export type ScheduleCadence = (typeof SCHEDULE_CADENCES)[number];
@@ -34,6 +35,7 @@ export const skillSchedules = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    organizationId: spaceOrganizationId("cascade"),
     skillSlug: text("skill_slug").notNull(),
     cadence: text("cadence").$type<ScheduleCadence>().notNull(),
     /** 0-23, in `timezone`. */

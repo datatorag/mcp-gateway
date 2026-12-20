@@ -9,6 +9,7 @@ import {
   primaryKey,
 } from "drizzle-orm/pg-core";
 import { users } from "./users";
+import { spaceOrganizationId } from "./organizations";
 
 export const usageEvents = pgTable(
   "usage_events",
@@ -17,6 +18,9 @@ export const usageEvents = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    // NO ACTION: history must not be erased or relabelled as personal, so an
+    // organization with these rows cannot be deleted.
+    organizationId: spaceOrganizationId("no action"),
     toolName: text("tool_name").notNull(),
     connector: text("connector"),
     accountEmail: text("account_email"),

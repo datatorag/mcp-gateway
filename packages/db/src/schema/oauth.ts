@@ -1,6 +1,7 @@
 import { pgTable, text, timestamp, uuid, jsonb, index, unique } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { users } from "./users";
+import { spaceOrganizationId } from "./organizations";
 
 // Dynamic client registration (RFC 7591)
 export const oauthClients = pgTable("oauth_clients", {
@@ -29,6 +30,7 @@ export const oauthAuthorizationCodes = pgTable("oauth_authorization_codes", {
   userId: uuid("user_id")
     .notNull()
     .references(() => users.id, { onDelete: "cascade" }),
+  organizationId: spaceOrganizationId("cascade"),
   redirectUri: text("redirect_uri").notNull(),
   codeChallenge: text("code_challenge").notNull(),
   codeChallengeMethod: text("code_challenge_method").notNull().default("S256"),
@@ -51,6 +53,7 @@ export const oauthAccessTokens = pgTable("oauth_access_tokens", {
   userId: uuid("user_id")
     .notNull()
     .references(() => users.id, { onDelete: "cascade" }),
+  organizationId: spaceOrganizationId("cascade"),
   scope: text("scope"),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
@@ -71,6 +74,7 @@ export const oauthRefreshTokens = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    organizationId: spaceOrganizationId("cascade"),
     scope: text("scope"),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
@@ -100,6 +104,7 @@ export const oauthConsents = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    organizationId: spaceOrganizationId("cascade"),
     clientId: text("client_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()

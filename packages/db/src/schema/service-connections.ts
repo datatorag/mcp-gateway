@@ -1,5 +1,6 @@
 import { index, integer, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { users } from "./users";
+import { spaceOrganizationId } from "./organizations";
 
 export const serviceConnections = pgTable(
   "service_connections",
@@ -8,6 +9,7 @@ export const serviceConnections = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    organizationId: spaceOrganizationId("cascade"),
     service: text("service").notNull(), // e.g. "google-workspace"
     // SCRUM-442: the tokens, sealed (apps/gateway token-crypto.ts). The only
     // copy there is: the plain columns were dropped (SCRUM-505).

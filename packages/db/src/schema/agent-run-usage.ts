@@ -1,5 +1,6 @@
 import { index, integer, numeric, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { users } from "./users";
+import { spaceOrganizationId } from "./organizations";
 
 /**
  * What one agent run cost (SCRUM-257): the token buckets, the step count and
@@ -20,6 +21,9 @@ export const agentRunUsage = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    // NO ACTION: history must not be erased or relabelled as personal, so an
+    // organization with these rows cannot be deleted.
+    organizationId: spaceOrganizationId("no action"),
     /** The playground thread the run wrote to. */
     threadId: text("thread_id").notNull(),
     /** The skill slug for a skill-seeded run, null for an ordinary turn. */

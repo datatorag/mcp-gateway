@@ -1,5 +1,6 @@
 import { index, integer, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { users } from "./users";
+import { spaceOrganizationId } from "./organizations";
 import { skillSchedules } from "./skill-schedules";
 
 export const RUN_STATUSES = ["running", "succeeded", "refused", "reconnect", "failed"] as const;
@@ -26,6 +27,9 @@ export const skillRuns = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    // NO ACTION: history must not be erased or relabelled as personal, so an
+    // organization with these rows cannot be deleted.
+    organizationId: spaceOrganizationId("no action"),
     skillSlug: text("skill_slug").notNull(),
     trigger: text("trigger").notNull().default("scheduled"),
     status: text("status").$type<RunStatus>().notNull(),

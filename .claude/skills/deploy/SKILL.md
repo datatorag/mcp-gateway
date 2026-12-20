@@ -294,6 +294,7 @@ command; a connection-string URL or a `$DATABASE_URL` reference in a command
 is blocked by the same hook. So a production migration is run by a human with
 the environment already set, and verified through the Neon MCP by reading
 `drizzle.__drizzle_migrations`.
+Apply a migration before starting the image that needs it: the gateway checks at boot that its build's newest migration has a row there, and if not it logs `[db] migration <tag> is not applied to this database` and exits before listening, so the health wait fails and the deploy rolls back (a check that cannot reach the database only warns).
 
 ## Plugin Repos
 

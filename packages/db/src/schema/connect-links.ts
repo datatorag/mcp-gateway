@@ -1,5 +1,6 @@
 import { pgTable, text, timestamp, uuid, index } from "drizzle-orm/pg-core";
 import { users } from "./users";
+import { spaceOrganizationId } from "./organizations";
 
 // One-click connect links handed out in a conversation (SCRUM-466). The link
 // is a credential: only sha256(token) as hex is stored, and a link is spent
@@ -12,6 +13,7 @@ export const connectLinks = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    organizationId: spaceOrganizationId("cascade"),
     // The connector id: google-workspace, atlassian or notion.
     provider: text("provider").notNull(),
     // What issued it: tool_result or elicitation.

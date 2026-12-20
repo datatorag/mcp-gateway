@@ -36,3 +36,25 @@ export type { TestEnvironment, TestRunTrigger, TestRunStatus, TestRunScope, Test
 export { testResults, TEST_RESULT_KINDS, TEST_RESULT_STATUSES, TEST_CLEANUPS } from "./test-results";
 export type { TestResultKind, TestResultStatus, TestCleanup } from "./test-results";
 export { scrapeRuns } from "./scrape-runs";
+export { organizations, ORGANIZATION_KINDS, type OrganizationKind } from "./organizations";
+export { organizationMembers, ORGANIZATION_ROLES, type OrganizationRole } from "./organization-members";
+export {
+  connectorEntitlements,
+  ENTITLEMENT_SUBJECT_KINDS,
+  type EntitlementSubjectKind,
+} from "./connector-entitlements";
+export {
+  accessRules,
+  ACCESS_RULE_SUBJECT_KINDS,
+  ACCESS_RULE_TARGET_KINDS,
+  ACCESS_RULE_STATES,
+  type AccessRuleSubjectKind,
+  type AccessRuleTargetKind,
+  type AccessRuleState,
+} from "./access-rules";
+export { accessRuleEvents, ACCESS_RULE_ACTIONS, type AccessRuleAction } from "./access-rule-events";
+export {
+  organizationMemberEvents,
+  ORGANIZATION_MEMBER_ACTIONS,
+  type OrganizationMemberAction,
+} from "./organization-member-events";
