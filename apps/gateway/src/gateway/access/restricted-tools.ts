@@ -64,11 +64,6 @@ const RESTRICTED_CONNECTOR_BY_SLUG: ReadonlyMap<string, RestrictedConnector> = n
  * vendor slugs, in registry order. */
 export const RESTRICTED_CONNECTOR_SLUGS: readonly string[] = [...RESTRICTED_CONNECTOR_BY_SLUG.keys()];
 
-/** The service ids of the restricted connectors. */
-export const RESTRICTED_CONNECTOR_IDS: readonly string[] = [
-  ...new Set([...RESTRICTED_CONNECTOR_BY_SLUG.values()].map((c) => c.id)),
-];
-
 /** The restricted connector whose tools are named with this server slug,
  * matched exactly, or undefined for any other slug. */
 export function restrictedConnectorBySlug(slug: string): RestrictedConnector | undefined {

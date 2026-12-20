@@ -11,6 +11,7 @@ import {
 } from "@datatorag-mcp/db";
 import { getAllSkills, getSkillBySlug, servicesFor } from "@/lib/skills";
 import { listConnectedServiceIds } from "../connected-services";
+import { accessFor, usableServices } from "../access/access";
 import { isValidTimezone, nextRunAt } from "./schedule-time";
 
 /**
@@ -175,7 +176,9 @@ export async function createSchedule(
 ): Promise<CreateResult> {
   const skill = await getSkillBySlug(input.slug, userId);
   if (!skill) return { ok: false, reason: "unknown_skill" };
-  const connected = await listConnectedServiceIds(db, userId);
+  // A restricted service counts as connected only for a user entitled to
+  // it: the run would not be handed its tools.
+  const connected = await usableServices(await listConnectedServiceIds(db, userId), accessFor(db, userId));
   const missing = servicesFor(skill).filter((s) => !connected.has(s));
   if (missing.length > 0) return { ok: false, reason: "not_connected", missing };
 

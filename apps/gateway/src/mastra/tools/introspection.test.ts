@@ -9,6 +9,7 @@ const trackConnectCardShown = vi.fn();
 vi.mock("@/gateway/track", () => ({ trackConnectCardShown }));
 
 const { buildIntrospectionTools, INTROSPECTION_TOOL_NAMES } = await import("./introspection");
+const { PUBLIC_SERVICE_IDS } = await import("@/app/dashboard/connections/service-registry");
 
 /** A db stub that records which user id every query was scoped to. The
  * assertions are on WHAT WAS ASKED OF THE DATABASE, not on what the tool
@@ -244,6 +245,18 @@ describe("request_connection (SCRUM-78)", () => {
     const out = await requestConnection(db)({ service: "google-workspace" }, {});
 
     expect(out).toMatchObject({ alreadyConnected: false, controlShown: false });
+  });
+
+  it("refuses a restricted service the offered set leaves out, as one the registry does not know, writing nothing", async () => {
+    const { db, writer, written } = connectStub([]);
+    // What offeredServiceIdsFor hands a user who is not staff: no restricted service.
+    const tools = buildIntrospectionTools({ db, userId: "user-1", launchedServices: PUBLIC_SERVICE_IDS });
+    const execute = tools.request_connection.execute as unknown as RequestConnectionExecute;
+    for (const service of ["slack", "brevo", "posthog"]) {
+      const out = await execute({ service }, { writer });
+      expect(out.error, service).toBeTruthy();
+    }
+    expect(written).toEqual([]);
   });
 
   it("refuses a service the registry does not know", async () => {

@@ -64,7 +64,7 @@ import { trackMcpToolsListed } from "./mcp-analytics";
 import { msSince, poolStats, timed, timingProps, type PhaseTimings } from "./mcp-timings";
 import { checkCallAllowance } from "./billing/enforce";
 import { GWS_RUN_REFUSAL } from "./gws-run-access";
-import { accessFor } from "./access/access";
+import { accessFor, usableServices, type AccessView } from "./access/access";
 import { GWS_RUN_TOOL } from "./access/restricted-tools";
 import { isRestricted, type VisibilityDecl } from "./access/visibility";
 import {
@@ -520,7 +520,9 @@ export const BUILT_IN_TOOLS: (VisibilityDecl & {
       const query = typeof args?.query === "string" ? args.query : null;
       const [matches, connected] = await Promise.all([
         searchSkills(userId, query),
-        listConnectedServiceIds(db, userId),
+        // A restricted service counts as connected only for a user entitled
+        // to it, as the tool list does.
+        listConnectedServiceIds(db, userId).then((ids) => usableServices(ids, accessFor(db, userId))),
       ]);
       // Search text is user content: the event carries its length, the
       // result count and the top result's kind, never the string.
@@ -921,7 +923,9 @@ async function applySkillFor(
 ): Promise<{ text: string; runnable: boolean }> {
   const skill = (await findSkill(userId, slug))!;
   const [connected, accounts] = await Promise.all([
-    listConnectedServiceIds(db, userId),
+    // A restricted service counts as connected only for a user entitled to
+    // it, as the tool list does.
+    listConnectedServiceIds(db, userId).then((ids) => usableServices(ids, accessFor(db, userId))),
     listConnectedAccounts(db, userId),
   ]);
   const summary = skillSummary(skill, connected);
@@ -951,15 +955,17 @@ async function applySkillFor(
  * than after them.
  *
  * `timing` (tools/list only) receives how long the role read took,
- * and stays without `adminMs` when there was none.
+ * and stays without `adminMs` when there was none. `view` is the request's
+ * own when it decides more than the built-ins (tools/list hands the tool
+ * rows the same one), so the role is read once per request.
  */
 export async function visibleBuiltins(
   db: Database,
   userId: string,
   entries: typeof BUILT_IN_TOOLS = BUILT_IN_TOOLS,
-  timing?: Pick<PhaseTimings, "adminMs">
+  timing?: Pick<PhaseTimings, "adminMs">,
+  view: AccessView = accessFor(db, userId, { builtins: entries, timing })
 ): Promise<typeof BUILT_IN_TOOLS> {
-  const view = accessFor(db, userId, { builtins: entries, timing });
   const decisions = await Promise.all(entries.map((t) => view.tool(t.definition.name)));
   const kept = entries.filter((_, i) => decisions[i].state !== "off");
   // The list itself when nothing was switched off, as it always was.
@@ -991,8 +997,8 @@ export async function findVisibleBuiltin(
 }
 
 /** The answer to a call naming a tool this caller has no such tool by: a
- * name nobody registered, a superseded plugin's tool, or one the access view
- * switches off. Untracked and unmetered wherever it is returned. */
+ * name with no server part, or a superseded plugin's tool. Untracked and
+ * unmetered wherever it is returned. */
 function unknownToolResult(name: string): CallToolResult {
   return { content: [{ type: "text" as const, text: `Unknown tool: ${JSON.stringify(echoName(name))}` }], isError: true };
 }
@@ -1298,17 +1304,19 @@ function buildMcpServer(
     // shapes the rows for MCP: inject the `account` param on service-backed
     // tools and append the built-in tools.
     // Independent reads, issued together: the role read behind
-    // `visibleBuiltins` would otherwise wait for the tool rows.
+    // `visibleBuiltins` would otherwise wait for the tool rows. One access
+    // view for both, so the role is read once.
+    const view = accessFor(db, userId, { builtins: builtinEntries, timing: phases });
     const [rows, builtins] = await Promise.all([
       // Two queries in parallel: the connected services and the tool rows.
       timed(
-        () => listUserToolRows(db, userId),
+        () => listUserToolRows(db, userId, view),
         (ms) => {
           phases.toolsRowsMs = ms;
         },
         2
       ),
-      visibleBuiltins(db, userId, builtinEntries, phases),
+      visibleBuiltins(db, userId, builtinEntries, phases, view),
     ]);
 
     const toolList = listedTools(rows, builtins);
@@ -1452,23 +1460,22 @@ function buildMcpServer(
       }
     }
 
-    // A plugin tool the access view switches off for this caller is refused
-    // here, before the allowance gate, so it is never metered or tracked: to
-    // this account the tool does not exist, and an unknown tool is not
-    // metered either. Charging a call to a tool we took off someone's list
-    // would bill them for our change.
+    // What the access view switches off for this caller. gws_run is refused
+    // here, before the allowance gate, in its own words (SCRUM-419), which
+    // name the dedicated tools to use instead; never metered, because
+    // charging a call to a tool we took off someone's list would bill them
+    // for our change.
     //
-    // A restricted connector's tool, for a holder who is not entitled to the
-    // connector, gets the unknown-tool answer, the same bytes a name nobody
-    // registered gets. gws_run has its own words (SCRUM-419), which name the
-    // dedicated tools to use instead. A built-in this caller may not see has
-    // already fallen through the lookup above; the view decides its name as a
-    // plugin tool here, and it reaches the unknown-tool answer further down.
-    if ((await accessFor(db, userId).tool(name)).state === "off") {
-      if (name === GWS_RUN_TOOL) {
-        return { content: [{ type: "text" as const, text: GWS_RUN_REFUSAL }], isError: true };
-      }
-      return unknownToolResult(name);
+    // Any other switched-off tool (a restricted connector's, for a user who
+    // is not entitled to it) answers exactly as a name with no registered
+    // server does, at the same point: past the allowance gate, at the server
+    // lookup below, untracked, with no token resolved and no plugin or
+    // vendor reached. A built-in this caller may not see has already fallen
+    // through the lookup above; the view decides its name as a plugin tool
+    // here, and it reaches the unknown-tool answer further down.
+    const hidden = (await accessFor(db, userId).tool(name)).state === "off";
+    if (hidden && name === GWS_RUN_TOOL) {
+      return { content: [{ type: "text" as const, text: GWS_RUN_REFUSAL }], isError: true };
     }
 
     // Allowance gate, BEFORE any dispatch work. Built-ins are above this line
@@ -1518,7 +1525,7 @@ function buildMcpServer(
       .where(eq(mcpServers.slug, vendor ? vendor.pluginSlug : serverSlug))
       .limit(1);
 
-    if (!mcpServer) {
+    if (!mcpServer || hidden) {
       return {
         content: [
           {

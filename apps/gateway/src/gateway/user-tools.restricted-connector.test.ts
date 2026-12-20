@@ -1,8 +1,9 @@
 /**
  * The shared listing (MCP tools/list, the agent, a skill run, the runner)
- * leaves out a restricted connector's tools for a holder who is not entitled
- * to it, plugin rows and the vendor's own tools alike. Staff holders see
- * them, and a user who holds no such connection reads nothing more.
+ * leaves out a restricted connector's tools for every user who is not
+ * entitled to it, plugin rows and the vendor's own tools alike, and never
+ * asks the vendor for them. Staff holders see them, and a user who holds no
+ * such connection reads no role.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -11,10 +12,8 @@ import type { Database } from "@datatorag-mcp/db";
 const isAdmin = vi.fn();
 vi.mock("./admin", () => ({ isAdmin: (...args: unknown[]) => isAdmin(...args) }));
 const listConnectedServiceIds = vi.fn();
-const listHeldServiceIds = vi.fn();
 vi.mock("./connected-services", () => ({
   listConnectedServiceIds: (...args: unknown[]) => listConnectedServiceIds(...args),
-  listHeldServiceIds: (...args: unknown[]) => listHeldServiceIds(...args),
 }));
 const resolveServiceToken = vi.fn();
 vi.mock("./service-token", async (orig) => ({
@@ -48,7 +47,6 @@ describe("listUserToolRows and a restricted connector", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     isAdmin.mockResolvedValue(false);
-    listHeldServiceIds.mockResolvedValue(new Set());
     resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com" });
     listUpstreamTools.mockResolvedValue([{ name: "exec", description: "A vendor tool.", inputSchema: { type: "object" } }]);
   });
@@ -82,6 +80,19 @@ describe("listUserToolRows and a restricted connector", () => {
     expect(await names()).toEqual(["gws-mcp__gmail_search"]);
     expect(isAdmin).not.toHaveBeenCalled();
     expect(listConnectedServiceIds).toHaveBeenCalledTimes(1);
-    expect(listHeldServiceIds).not.toHaveBeenCalled();
+  });
+});
+
+describe("listUserToolRows with the request's view", () => {
+  it("reads the role once when the view is shared with the built-ins", async () => {
+    vi.clearAllMocks();
+    isAdmin.mockResolvedValue(false);
+    listConnectedServiceIds.mockResolvedValue(new Set(["slack", "posthog"]));
+    const { accessFor } = await import("./access/access");
+    const view = accessFor(db, "user-1", {
+      builtins: [{ definition: { name: "tests_run" }, visibility: "restricted", entitledTo: ["staff"] }],
+    });
+    await Promise.all([listUserToolRows(db, "user-1", view), view.tool("tests_run")]);
+    expect(isAdmin).toHaveBeenCalledTimes(1);
   });
 });

@@ -36,7 +36,7 @@ import type { ConnectionPool } from "../pool";
 import { PARITY_ALLOWANCE } from "./parity-capture-stubs";
 
 export const CAPTURED_FROM =
-  "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts, with the scrape settings on (PARITY_SCRAPE_ENV) and the allowance open for the two users who call restricted tools by name (PARITY_OPEN_ALLOWANCE_USERS); compared byte for byte by access/parity-captured.test.ts.";
+  "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts, with the scrape settings on (PARITY_SCRAPE_ENV) and the allowance open for the two users who call restricted tools by name (PARITY_OPEN_ALLOWANCE_USERS); compared byte for byte by access/parity-captured.test.ts. Recaptured from this branch for one approved change: a restricted connector's tools are unknown to every user who is not entitled to it, so a user who is not staff is listed none of them, and a call to one by name past the allowance answers as a name with no registered server does. Every other entry is as captured.";
 
 
 const PUBLIC_SERVICES = ["google-workspace", "atlassian", "notion"] as const;

@@ -14,7 +14,7 @@ import {
 } from "./upstream-tools";
 import { listConnectedServiceIds } from "./connected-services";
 import { publiclyListedTool } from "./gws-run-access";
-import { accessFor } from "./access/access";
+import { accessFor, type AccessView } from "./access/access";
 import { envValue } from "@datatorag-mcp/config";
 
 /**
@@ -58,10 +58,13 @@ export type UserToolRow = {
  * connectedAccounts set is empty. Tools are filtered to
  * mcpServers.status = "active" AND tools.enabled = true, and a tool the
  * access view switches off for this user is dropped (access/access.ts).
+ * `view` is the request's own when it decides more than these rows
+ * (tools/list hands the built-ins the same one), so the role is read once.
  */
 export async function listUserToolRows(
   db: Database,
-  userId: string
+  userId: string,
+  view: AccessView = accessFor(db, userId)
 ): Promise<UserToolRow[]> {
   // Run user-specific and global queries in parallel. The connected set is
   // the shared definition in connected-services.ts (SCRUM-224), so the tool
@@ -83,9 +86,6 @@ export async function listUserToolRows(
       .where(and(eq(mcpServers.status, "active"), eq(tools.enabled, true))),
   ]);
 
-  // The view takes the connections read above, so a restricted connector's
-  // tools cost one role read, and only for a user who holds one.
-  const view = accessFor(db, userId, { connected: connectedServices });
   const result: UserToolRow[] = [];
   for (const t of registeredTools) {
     // SCRUM-511: a plugin whose connector the vendor's own server serves
@@ -98,7 +98,7 @@ export async function listUserToolRows(
 
     // What the access view switches off is not listed (SCRUM-419: gws_run
     // for every account not on its allowlist; a restricted connector's tools
-    // for a holder who is not entitled to it). The dispatch paths refuse it
+    // for every user who is not entitled to it). The dispatch paths refuse it
     // too, so leaving it off the list is not the only gate.
     if ((await view.tool(t.namespacedName)).state === "off") continue;
 
