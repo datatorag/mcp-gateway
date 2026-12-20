@@ -16,7 +16,9 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { mcpServers, tools, users, type Database } from "@datatorag-mcp/db";
-import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb } from "../../test-utils/db";
+import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb, testDbUrl } from "../../test-utils/db";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
 import { seedConnection, seedOrganization } from "../../test-utils/seed-connection";
 
 vi.mock("../../lib/posthog-server", () => ({ getPosthog: () => null, shutdownPosthog: vi.fn() }));
@@ -53,7 +55,7 @@ vi.mock("../user-email", async (orig) => {
   };
 });
 
-const { zeroDiffCommand } = await import("./zero-diff");
+const { zeroDiffCommand, readOnlyTransaction, STATEMENT_TIMEOUT, LOCK_TIMEOUT } = await import("./zero-diff");
 const { REGISTRY_CLASSIFICATION } = await import("../playground/registry-snapshot");
 const { CONNECTOR_REGISTRY } = await import("../connectors/registry");
 const { NAMESPACE_SEPARATOR } = await import("../plugin-manager");
@@ -233,6 +235,60 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
     expect(listUpstreamTools).not.toHaveBeenCalled();
     expect(resolveServiceToken).not.toHaveBeenCalled();
     expect(resolveUserEmail).not.toHaveBeenCalled();
+  });
+
+  it("runs from its entry with DATABASE_URL alone, reading no other configuration", { timeout: 120_000 }, () => {
+    // As the host runs it: the database URL and nothing else (PATH only so
+    // the child can be found); no CONNECTION_TOKEN_KEYS, no other setting.
+    const child = spawnSync(process.execPath, ["--import", "tsx/esm", join("src", "gateway", "access", "zero-diff-cli.ts")], {
+      cwd: join(__dirname, "..", "..", ".."),
+      env: { DATABASE_URL: testDbUrl(), PATH: process.env.PATH ?? "" } as unknown as NodeJS.ProcessEnv,
+      encoding: "utf8",
+      timeout: 110_000,
+    });
+    expect(child.stderr).toBe("");
+    expect(child.stdout.split("\n")[0]).toBe("access zero-diff: users checked 4");
+    expect(child.stdout.trimEnd().split("\n").at(-1)).toBe("access zero-diff: PASS");
+    expect(child.status).toBe(0);
+  });
+
+  it("runs every transaction read only, with the statement and lock limits set inside it", async () => {
+    const settings = await readOnlyTransaction(db, async (tx) => {
+      const show = async (name: string) =>
+        ((await tx.execute(sql.raw(`SHOW ${name}`))) as unknown as Record<string, string>[])[0][name];
+      return {
+        statement: await show("statement_timeout"),
+        lock: await show("lock_timeout"),
+        readOnly: await show("transaction_read_only"),
+      };
+    });
+    expect(settings).toEqual({ statement: STATEMENT_TIMEOUT, lock: LOCK_TIMEOUT, readOnly: "on" });
+    // Local to the transaction: the connection is back to its own settings.
+    const after = (await db.execute(sql.raw("SHOW lock_timeout"))) as unknown as Record<string, string>[];
+    expect(after[0].lock_timeout).not.toBe(LOCK_TIMEOUT);
+  });
+
+  it("stops with exit 2 when a read waits past the lock limit", { timeout: 60_000 }, async () => {
+    let release!: () => void;
+    const released = new Promise<void>((r) => (release = r));
+    let locked!: () => void;
+    const isLocked = new Promise<void>((r) => (locked = r));
+    const holder = db.transaction(async (tx) => {
+      await tx.execute(sql`LOCK TABLE tools IN ACCESS EXCLUSIVE MODE`);
+      locked();
+      await released;
+    });
+    await isLocked;
+    try {
+      const started = Date.now();
+      const { code, lines } = await run(db);
+      expect(lines).toEqual(["access zero-diff: failed (PostgresError)"]);
+      expect(code).toBe(2);
+      expect(Date.now() - started).toBeLessThan(20_000);
+    } finally {
+      release();
+      await holder;
+    }
   });
 
   it("fails on a difference nobody approved, still naming no one", async () => {

@@ -204,8 +204,10 @@ offered services, and the access gate's outcome for every registry tool,
 built-in and vendor connector.
 
 It is read only: the tools registry is read once for the run by each side's
-own query, each user in
-a READ ONLY transaction; no token is resolved or refreshed, and no vendor or
+own query, each user in a READ ONLY transaction, and every transaction sets
+`statement_timeout` to 30s and `lock_timeout` to 5s itself (`SET LOCAL`; the
+driver ignores PGOPTIONS), so a slow statement or a held lock stops the run
+with exit 2; no token is resolved or refreshed, and no vendor or
 plugin is called. It prints counts only, never a user id, email or token:
 emails are read by a plain select, not the identity lookup that logs a
 failure with the user's id, so a failed read stops the run with one line.
@@ -220,7 +222,10 @@ ssh -i <key> <user>@<gateway host> \
   "docker run --rm --env-file /opt/datatorag-deploy/env/gateway.env <gateway image> node dist/access-zero-diff.js --expect-users-at-least <N>"
 ```
 
-`<N>` is a user count the database is known to hold at least (digits only;
+The container needs `DATABASE_URL` and nothing else: the command reads no
+other configuration (no `CONNECTION_TOKEN_KEYS`). It builds no scrape
+built-ins without the scrape settings, on either side, so those two are not
+compared in such a run. `<N>` is a user count the database is known to hold at least (digits only;
 anything else is refused with exit 2). Without the flag the least is 1.
 
 `<gateway image>` is the image of the running gateway container

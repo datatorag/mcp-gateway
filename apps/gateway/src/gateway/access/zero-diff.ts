@@ -1,4 +1,4 @@
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { tools, users, type Database } from "@datatorag-mcp/db";
 import { accessGate, BUILT_IN_TOOLS, findVisibleBuiltin, unknownServerResult, visibleBuiltins } from "../mcp-server";
@@ -220,27 +220,43 @@ function gateNamesFrom(registryNames: readonly string[]): string[] {
   ];
 }
 
+/** The run's limits, set by the command itself inside each transaction:
+ * the driver ignores PGOPTIONS, and SET LOCAL holds through a
+ * transaction-pooling endpoint, where a startup parameter may not. A
+ * statement or lock wait past its limit raises an error, which stops the
+ * run with its one failed line. */
+export const STATEMENT_TIMEOUT = "30s";
+export const LOCK_TIMEOUT = "5s";
+
+/** One READ ONLY transaction carrying the run's statement and lock limits. */
+export function readOnlyTransaction<T>(db: Database, fn: (tx: Database) => Promise<T>): Promise<T> {
+  return db.transaction(
+    async (tx) => {
+      await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${STATEMENT_TIMEOUT}'`));
+      await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`));
+      return fn(tx as unknown as Database);
+    },
+    { accessMode: "read only" }
+  );
+}
+
 export async function runZeroDiff(db: Database): Promise<ZeroDiffSummary> {
   // Read once for the whole run: the registry's names, the active registry
   // by each side's own query (each listing takes its side's read rather than
   // reading it per user), the gws_run allowlist, and the users.
-  const { run, registryNames, ids } = await db.transaction(
-    async (tx) => {
-      const t = tx as unknown as Database;
-      const names = await registryNamesIn(t);
-      return {
-        registryNames: names,
-        run: {
-          gateNames: gateNamesFrom(names),
-          registry: await readActiveRegistry(t),
-          beforeRegistry: await before.readBeforeRegistry(t),
-          allowlist: gwsRunAllowlistValue(),
-        } satisfies RunReads,
-        ids: await t.select({ id: users.id }).from(users).orderBy(asc(users.id)),
-      };
-    },
-    { accessMode: "read only" }
-  );
+  const { run, registryNames, ids } = await readOnlyTransaction(db, async (t) => {
+    const names = await registryNamesIn(t);
+    return {
+      registryNames: names,
+      run: {
+        gateNames: gateNamesFrom(names),
+        registry: await readActiveRegistry(t),
+        beforeRegistry: await before.readBeforeRegistry(t),
+        allowlist: gwsRunAllowlistValue(),
+      } satisfies RunReads,
+      ids: await t.select({ id: users.id }).from(users).orderBy(asc(users.id)),
+    };
+  });
   const summary: ZeroDiffSummary = {
     usersChecked: 0,
     registryToolsChecked: run.registry.length,
@@ -254,9 +270,7 @@ export async function runZeroDiff(db: Database): Promise<ZeroDiffSummary> {
     approved: { users: 0, items: 0 },
   };
   for (const { id } of ids) {
-    const result = await db.transaction((tx) => compareUser(tx as unknown as Database, id, run), {
-      accessMode: "read only",
-    });
+    const result = await readOnlyTransaction(db, (t) => compareUser(t, id, run));
     summary.usersChecked += 1;
     let differing = false;
     for (const k of DIFFERENCE_KINDS) {

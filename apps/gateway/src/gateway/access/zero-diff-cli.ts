@@ -34,18 +34,22 @@ process.on("uncaughtException", failed);
 process.on("unhandledRejection", failed);
 
 async function main(): Promise<number> {
+  let url = "";
   try {
     // No fallback: an unset URL is refused, never filled in from PG*
-    // variables or a local default. The schema's own check, so a value that
-    // is no URL never reaches the driver.
-    if (envValue("DATABASE_URL").trim() === "") throw new Error("empty");
+    // variables or a local default. The schema's check for this one key, so
+    // a value that is no URL never reaches the driver, and nothing else in
+    // the configuration is read: the command is given DATABASE_URL and
+    // PGOPTIONS only.
+    url = envValue("DATABASE_URL");
+    if (url.trim() === "") throw new Error("empty");
   } catch {
     stop("access zero-diff: DATABASE_URL is not set to a URL");
   }
-  // `getDb` builds the client from the same variable just checked.
-  const { getDb } = await import("@/lib/db");
+  const { createDb } = await import("@datatorag-mcp/db");
   const { zeroDiffCommand } = await import("./zero-diff");
-  return zeroDiffCommand(getDb(), process.argv.slice(2), {
+  const db = createDb(url);
+  return zeroDiffCommand(db, process.argv.slice(2), {
     log: (line) => write(1, line),
     error: (line) => write(2, line),
   });
