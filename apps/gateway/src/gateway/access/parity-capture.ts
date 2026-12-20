@@ -12,8 +12,9 @@
  * every input is fixed (user ids, emails, registry rows, connections), so the
  * same code gives the same bytes.
  *
- * The caller mocks analytics, the plan allowance (refusing every plugin call
- * with `PARITY_ALLOWANCE`), and the vendor's listing (`PARITY_VENDOR_TOOLS`),
+ * The caller mocks analytics, the plan allowance (`parityAllowance`: refusing
+ * every plugin call with `PARITY_ALLOWANCE`, except for the users in
+ * `PARITY_OPEN_ALLOWANCE_USERS`), and the vendor's listing (`PARITY_VENDOR_TOOLS`),
  * and sets the placeholder scrape settings (`PARITY_SCRAPE_ENV`) so the
  * scrape built-ins are available, all from `parity-capture-stubs.ts`,
  * exactly as `parity-captured.test.ts` does.
@@ -35,7 +36,7 @@ import type { ConnectionPool } from "../pool";
 import { PARITY_ALLOWANCE } from "./parity-capture-stubs";
 
 export const CAPTURED_FROM =
-  "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts, with the scrape settings on (PARITY_SCRAPE_ENV); compared byte for byte by access/parity-captured.test.ts. Recaptured for one approved change: a restricted connector's plugin tools are hidden from, and refused to, a holder who is not entitled to it, so the non-staff Slack holder is listed no Slack tools and a call to one gets the unknown-tool answer. Every other user's entries are as captured.";
+  "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts, with the scrape settings on (PARITY_SCRAPE_ENV) and the allowance open for the two users who call restricted tools by name (PARITY_OPEN_ALLOWANCE_USERS); compared byte for byte by access/parity-captured.test.ts.";
 
 
 const PUBLIC_SERVICES = ["google-workspace", "atlassian", "notion"] as const;
@@ -47,12 +48,31 @@ type CaptureFixture = {
   staff: boolean;
   onGwsList: boolean;
   services: readonly string[];
+  /** When set, the only names this user calls, past an open allowance
+   * (`PARITY_OPEN_ALLOWANCE_USERS`); otherwise every registry-snapshot tool
+   * and built-in, stopped at a refusing allowance. */
+  calls?: readonly string[];
 };
+
+/** What the users past an open allowance call: restricted connectors' tools
+ * (a registered one with a schema, so a holder's call stops at argument
+ * validation and reaches no plugin; one the registry does not have; a
+ * superseded plugin's; a vendor's), then names with no registered server and
+ * no server part, to compare against. */
+const BY_NAME_CALLS = [
+  "brevo-mcp__lists_get",
+  "slack-mcp__slack_users_lookup",
+  "slack-mcp__no_such_tool",
+  "posthog-mcp__posthog_project_get",
+  "posthog__exec",
+  "foo__x",
+  "no_such_tool",
+] as const;
 
 const userIdFor = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
 const emailFor = (n: number) => `parity-${n}@example.com`;
 
-/** The parity test's six users, with fixed ids and literal service lists, so
+/** The parity test's users, with fixed ids and literal service lists, so
  * nothing about the inputs depends on the code under test. */
 export const CAPTURE_FIXTURES: readonly CaptureFixture[] = [
   { key: "plain, no connections", userId: userIdFor(1), staff: false, onGwsList: false, services: [] },
@@ -67,6 +87,22 @@ export const CAPTURE_FIXTURES: readonly CaptureFixture[] = [
     services: [...PUBLIC_SERVICES, ...STAFF_SERVICES],
   },
   { key: "not staff, holding a Slack connection", userId: userIdFor(6), staff: false, onGwsList: false, services: ["slack"] },
+  {
+    key: "not staff, no connections, calling restricted tools by name past the allowance",
+    userId: userIdFor(7),
+    staff: false,
+    onGwsList: false,
+    services: [],
+    calls: BY_NAME_CALLS,
+  },
+  {
+    key: "not staff, holding Brevo and PostHog, calling restricted tools by name past the allowance",
+    userId: userIdFor(8),
+    staff: false,
+    onGwsList: false,
+    services: ["brevo", "posthog"],
+    calls: BY_NAME_CALLS,
+  },
 ];
 
 /** The value GWS_RUN_ALLOWED_ACCOUNTS takes for the capture. */
@@ -161,6 +197,12 @@ async function connect(db: Database, userId: string) {
   return { client, ct };
 }
 
+/** A connect link's token is random per call; the capture keeps the link's
+ * place and drops the token, so two captures of one world are equal. */
+function withoutLinkToken(text: string): string {
+  return text.replace(/\/connect\/[A-Za-z0-9_-]{20,}/g, "/connect/<token>");
+}
+
 /** The capture of one seeded world, as the file holds it. */
 export async function captureWorld(db: Database): Promise<string> {
   const entries = sessionEntries();
@@ -178,7 +220,7 @@ export async function captureWorld(db: Database): Promise<string> {
     const answer = seen.find((m) => "result" in m && m.result && "tools" in m.result) as { result: unknown } | undefined;
     const offered = [...(await offeredServiceIdsFor(db, f.userId))];
     const gate: Record<string, string> = {};
-    for (const name of names) {
+    for (const name of f.calls ?? names) {
       // A built-in this user is served runs (its handler is not called
       // here); any other name is called, and its answer is either the
       // stand-in allowance's refusal, meaning it passed the access gate, or
@@ -189,7 +231,7 @@ export async function captureWorld(db: Database): Promise<string> {
       }
       const result = (await client.callTool({ name, arguments: {} })) as { content?: { text?: string }[] };
       const text = result.content?.[0]?.text ?? null;
-      gate[name] = text === PARITY_ALLOWANCE ? "reached the allowance" : String(text);
+      gate[name] = text === PARITY_ALLOWANCE ? "reached the allowance" : withoutLinkToken(String(text));
     }
     await client.close();
     captured[f.key] = { toolsList: answer?.result ?? null, offered, instructions: serverInstructions(offered), gate };

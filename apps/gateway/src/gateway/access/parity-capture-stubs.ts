@@ -18,3 +18,17 @@ export const PARITY_SCRAPE_ENV = {
   APIFY_API_TOKEN: "parity-capture-placeholder-not-a-token",
   SCRAPE_HOST_HASH_KEY: "parity-capture-placeholder-host-hash-key",
 } as const;
+
+/** The capture users whose plugin calls pass the allowance, so their calls
+ * by name show what the dispatch answers past it (the connect link, the
+ * unknown-server answer). Fixed ids, matching `CAPTURE_FIXTURES`. */
+export const PARITY_OPEN_ALLOWANCE_USERS: readonly string[] = [
+  "00000000-0000-4000-8000-000000000007",
+  "00000000-0000-4000-8000-000000000008",
+];
+
+/** The stand-in for the plan allowance: open for the users above, refusing
+ * every other plugin call with `PARITY_ALLOWANCE`. */
+export function parityAllowance(_db: unknown, userId: string): { allowed: true } | { allowed: false; message: string } {
+  return PARITY_OPEN_ALLOWANCE_USERS.includes(userId) ? { allowed: true } : { allowed: false, message: PARITY_ALLOWANCE };
+}
