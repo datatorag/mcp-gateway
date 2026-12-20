@@ -16,8 +16,8 @@ import { MISPLACED_FIELDS, misplacedFieldLines } from "./misplaced-field.js";
  * the field but not where it goes. Google's message is kept as it is, and one
  * line follows naming the field's place, when the pair is in the plugin's
  * explicit map of known misplacements. The body is the entry in
- * provider-refusals.fixtures.json, which says what was observed and what was
- * written from Google's format. */
+ * provider-refusals.fixtures.json, which says what was recorded from Google and
+ * what was written from its documentation. */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 type Fixture = { status: number; body: unknown };

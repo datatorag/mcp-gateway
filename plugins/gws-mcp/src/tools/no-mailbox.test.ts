@@ -17,7 +17,8 @@ import type { CallContext } from "../call-context.js";
  * argument and list_connected_accounts; Google's own error follows. Through
  * the MCP server the way the gateway calls it, against a stubbed fetch that
  * answers with the body in provider-refusals.fixtures.json (whose entry says
- * which parts were observed and which were written from Google's format). */
+ * which parts were recorded from Google and which were written from its
+ * documentation). */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 type Fixture = { status: number; body: unknown };

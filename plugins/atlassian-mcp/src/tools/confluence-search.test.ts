@@ -65,7 +65,7 @@ describe("confluence_search refusals, by Atlassian's own answer (SCRUM-536)", ()
     expect(sent).toHaveLength(2);
   });
 
-  // Three 400s observed live, for three different causes. Atlassian's
+  // Three 400s recorded from Atlassian, for three different causes. Atlassian's
   // message names the cause, so ours says only that the query was rejected.
   it.each([
     ["cql_400", "Missing closing parenthesis near field (()"],
