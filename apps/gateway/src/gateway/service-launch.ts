@@ -1,13 +1,17 @@
 import { and, eq, inArray } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { mcpServers } from "@datatorag-mcp/db";
-import { isAdmin } from "./admin";
-import { timed, type PhaseTimings } from "./mcp-timings";
+import type { PhaseTimings } from "./mcp-timings";
+import { accessFor } from "./access/access";
 import {
   ALWAYS_OFFERED_SERVICE_IDS,
   CONNECTABLE_SERVICES,
   getConnectableService,
 } from "@/app/dashboard/connections/service-registry";
+
+/** The services whose launch waits on their plugin's registry row, in
+ * registry order. */
+const LAUNCH_GATED = CONNECTABLE_SERVICES.filter((s) => s.launchPluginSlug);
 
 /**
  * Which connectable services may be offered right now (SCRUM-366).
@@ -29,8 +33,7 @@ import {
  */
 export async function launchedServiceIds(db: Database): Promise<Set<string>> {
   const launched = new Set(ALWAYS_OFFERED_SERVICE_IDS);
-  const gated = CONNECTABLE_SERVICES.filter((s) => s.launchPluginSlug);
-  if (gated.length === 0) return launched;
+  if (LAUNCH_GATED.length === 0) return launched;
   try {
     const rows = await db
       .select({ slug: mcpServers.slug })
@@ -40,12 +43,12 @@ export async function launchedServiceIds(db: Database): Promise<Set<string>> {
           eq(mcpServers.status, "active"),
           inArray(
             mcpServers.slug,
-            gated.map((s) => s.launchPluginSlug!)
+            LAUNCH_GATED.map((s) => s.launchPluginSlug!)
           )
         )
       );
     const active = new Set(rows.map((r) => r.slug));
-    for (const s of gated) {
+    for (const s of LAUNCH_GATED) {
       if (active.has(s.launchPluginSlug!)) launched.add(s.id);
     }
   } catch (err) {
@@ -69,12 +72,19 @@ export async function isServiceLaunched(
   return (await launchedServiceIds(db)).has(serviceId);
 }
 
+/** Every connectable service, in the order `launchedServiceIds` adds them. */
+const LAUNCH_ORDER: readonly string[] = [...ALWAYS_OFFERED_SERVICE_IDS, ...LAUNCH_GATED.map((s) => s.id)];
+
 /**
  * The launched services this user may be offered (SCRUM-468): the launch gate
- * above, and each service's `audience`. Every surface that offers a connect to
- * a known user reads this, and the connect routes read `serviceOfferedTo`, so
- * the listing and the route cannot disagree. Fails closed like the gate: a
- * role that cannot be read is not an admin.
+ * above, and each service's `audience`, as the access view decides
+ * (access/access.ts). Every surface that offers a connect to a known user
+ * reads this, and the connect routes read `serviceOfferedTo`, so the listing
+ * and the route cannot disagree. Fails closed like the gate: a role that
+ * cannot be read is not an admin.
+ *
+ * In the launch set's order: the always-offered services, then the gated
+ * ones in registry order.
  *
  * `timing` (the /mcp initialize only) receives how long the launch read
  * took and, when the role was read, how long that took; the answer is the
@@ -85,34 +95,15 @@ export async function offeredServiceIdsFor(
   userId: string,
   timing?: Pick<PhaseTimings, "launchMs" | "adminMs">
 ): Promise<Set<string>> {
-  const launched = timing
-    ? await timed(
-        () => launchedServiceIds(db),
-        (ms) => {
-          timing.launchMs = ms;
-        }
-      )
-    : await launchedServiceIds(db);
-  const gated = CONNECTABLE_SERVICES.filter((s) => s.audience === "admin" && launched.has(s.id));
-  if (gated.length === 0) return launched;
-  let admin = false;
-  try {
-    admin = timing
-      ? await timed(
-          () => isAdmin(db, userId),
-          (ms) => {
-            timing.adminMs = ms;
-          }
-        )
-      : await isAdmin(db, userId);
-  } catch {
-    admin = false;
+  const view = accessFor(db, userId, { timing });
+  const offered = new Set<string>();
+  for (const id of LAUNCH_ORDER) {
+    if ((await view.connector(id)).offered) offered.add(id);
   }
-  if (!admin) for (const s of gated) launched.delete(s.id);
-  return launched;
+  return offered;
 }
 
 /** Whether one service may be offered to, and connected by, this user. */
 export async function serviceOfferedTo(db: Database, serviceId: string, userId: string): Promise<boolean> {
-  return (await offeredServiceIdsFor(db, userId)).has(serviceId);
+  return (await accessFor(db, userId).connector(serviceId)).offered;
 }

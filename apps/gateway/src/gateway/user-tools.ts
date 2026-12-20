@@ -13,7 +13,8 @@ import {
   type VendorConnector,
 } from "./upstream-tools";
 import { listConnectedServiceIds } from "./connected-services";
-import { gwsRunHiddenFrom, publiclyListedTool } from "./gws-run-access";
+import { publiclyListedTool } from "./gws-run-access";
+import { accessFor } from "./access/access";
 import { envValue } from "@datatorag-mcp/config";
 
 /**
@@ -55,8 +56,8 @@ export type UserToolRow = {
  * connected. The connected set comes from connectedAccounts.connectorType
  * PRIMARILY, falling back to un-migrated serviceConnections ONLY when the
  * connectedAccounts set is empty. Tools are filtered to
- * mcpServers.status = "active" AND tools.enabled = true, and gws_run is
- * dropped for every account not on its allowlist (gws-run-access.ts).
+ * mcpServers.status = "active" AND tools.enabled = true, and a tool the
+ * access view switches off for this user is dropped (access/access.ts).
  */
 export async function listUserToolRows(
   db: Database,
@@ -82,6 +83,7 @@ export async function listUserToolRows(
       .where(and(eq(mcpServers.status, "active"), eq(tools.enabled, true))),
   ]);
 
+  const view = accessFor(db, userId);
   const result: UserToolRow[] = [];
   for (const t of registeredTools) {
     // SCRUM-511: a plugin whose connector the vendor's own server serves
@@ -92,9 +94,10 @@ export async function listUserToolRows(
     // Skip tools for services the user hasn't connected.
     if (requiredService && !connectedServices.has(requiredService)) continue;
 
-    // SCRUM-419: gws_run only for the allowlisted accounts. The dispatch
-    // paths refuse it too, so leaving it off the list is not the only gate.
-    if (await gwsRunHiddenFrom(db, userId, t.namespacedName)) continue;
+    // What the access view switches off is not listed (SCRUM-419: gws_run
+    // for every account not on its allowlist). The dispatch paths refuse it
+    // too, so leaving it off the list is not the only gate.
+    if ((await view.tool(t.namespacedName)).state === "off") continue;
 
     result.push({
       namespacedName: t.namespacedName,

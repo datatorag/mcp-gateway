@@ -4,6 +4,7 @@ import type { Database } from "@datatorag-mcp/db";
 import { connectedAccounts, serviceConnections, users } from "@datatorag-mcp/db";
 import { and, eq } from "drizzle-orm";
 import { disconnectService } from "@/gateway/connected-accounts";
+import { personalAccountsOf } from "@/gateway/access/space";
 import { scopeDelta } from "@/gateway/scope-grant";
 import { trackConnectCardShown } from "@/gateway/track";
 import {
@@ -174,7 +175,7 @@ export function buildIntrospectionTools({
           .from(connectedAccounts)
           .where(
             and(
-              eq(connectedAccounts.userId, userId),
+              personalAccountsOf(userId),
               eq(connectedAccounts.connectorType, service)
             )
           )
@@ -194,7 +195,7 @@ export function buildIntrospectionTools({
             )
             .where(
               and(
-                eq(connectedAccounts.userId, userId),
+                personalAccountsOf(userId),
                 eq(connectedAccounts.connectorType, service),
                 eq(connectedAccounts.isDefault, true)
               )

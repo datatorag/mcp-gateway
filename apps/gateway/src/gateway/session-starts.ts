@@ -5,8 +5,9 @@ import { cleanClientName } from "./untrusted-text";
 /**
  * Record an MCP session start against the accounts it would use (SCRUM-164).
  *
- * ONE statement per session: a row for each service's default account, which
- * is the account every call without an `account` argument resolves to. A user
+ * ONE statement per session: a row for each service's default account in the
+ * personal space (`organization_id IS NULL`, as `personalAccountsOf` reads),
+ * which is the account every call without an `account` argument resolves to. A user
  * with no connection writes no row. Called fire-and-forget from initialize;
  * never throws, so a failed insert never delays or fails the handshake.
  */
@@ -20,7 +21,7 @@ export async function recordSessionStart(
       INSERT INTO mcp_session_starts (user_id, connected_account_id, client_name)
       SELECT user_id, id, ${cleanClientName(clientName)}
       FROM connected_accounts
-      WHERE user_id = ${userId} AND is_default
+      WHERE user_id = ${userId} AND organization_id IS NULL AND is_default
     `);
   } catch (err) {
     console.warn(`[session-starts] record failed for user=${userId}`, err);

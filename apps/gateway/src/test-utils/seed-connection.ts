@@ -1,0 +1,62 @@
+import { randomUUID } from "node:crypto";
+import { connectedAccounts, organizations, serviceConnections, type Database } from "@datatorag-mcp/db";
+import { sealedColumns } from "../gateway/token-crypto";
+
+/**
+ * One connected account as a test plants it: a `service_connections` row
+ * with its tokens sealed to the row, and the `connected_accounts` row that
+ * points at it. Written directly, not through `upsertServiceAccount`, so a
+ * suite comparing that code's reads has rows no code under test wrote.
+ * `organizationId` names a space other than the personal one.
+ */
+export async function seedConnection(
+  db: Database,
+  opts: {
+    userId: string;
+    service: string;
+    email: string;
+    isDefault?: boolean;
+    scopes?: string | null;
+    externalAccountId?: string | null;
+    label?: string | null;
+    organizationId?: string | null;
+    expiresAt?: Date | null;
+  }
+): Promise<{ connectionId: string; accountId: string; accessToken: string }> {
+  const connectionId = randomUUID();
+  const accessToken = `access-${connectionId}`;
+  await db.insert(serviceConnections).values({
+    id: connectionId,
+    userId: opts.userId,
+    service: opts.service,
+    ...sealedColumns(
+      "service_connections",
+      { userId: opts.userId, rowId: connectionId },
+      { accessToken, refreshToken: `refresh-${connectionId}` }
+    ),
+    scopes: opts.scopes ?? null,
+    tokenExpiresAt: opts.expiresAt ?? null,
+    organizationId: opts.organizationId ?? null,
+  });
+  const [account] = await db
+    .insert(connectedAccounts)
+    .values({
+      userId: opts.userId,
+      connectorType: opts.service,
+      accountEmail: opts.email,
+      externalAccountId: opts.externalAccountId ?? null,
+      label: opts.label ?? null,
+      serviceConnectionId: connectionId,
+      isDefault: opts.isDefault ?? true,
+      organizationId: opts.organizationId ?? null,
+    })
+    .returning({ id: connectedAccounts.id });
+  return { connectionId, accountId: account.id, accessToken };
+}
+
+/** An organization to plant rows in. */
+export async function seedOrganization(db: Database): Promise<string> {
+  const id = randomUUID();
+  await db.insert(organizations).values({ id, kind: "company", name: "Fixture org", slug: `fixture-${id}` });
+  return id;
+}
