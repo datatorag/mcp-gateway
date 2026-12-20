@@ -77,6 +77,11 @@ describe("confluence_search refusals, by Atlassian's own answer (SCRUM-536)", ()
       "Error: Confluence could not parse the CQL query, so nothing was searched: Atlassian answers 400 to a query it cannot parse. " +
         raw(400, F.cql_400.body)
     );
+    // The body observed live: Atlassian's own message follows our sentence.
+    const ours = res.content[0].text.indexOf("Confluence could not parse the CQL query");
+    const theirs = res.content[0].text.indexOf("BadRequestException: Missing closing parenthesis near field (()");
+    expect(ours).toBeGreaterThan(-1);
+    expect(theirs).toBeGreaterThan(ours);
     expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "http", status: 400 });
   });
 
