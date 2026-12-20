@@ -5,6 +5,7 @@ import { buildPluginRequestContext, SKILL_RUN_CONTEXT_KEY } from "@/mastra/mcp/c
 import { runAccountsFrom, skillRunMessage } from "@/lib/skills";
 import { SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import { listConnectedAccounts } from "../connected-accounts";
+import { accessFor, usableAccounts } from "../access/access";
 import { setThreadTitleIfEmpty } from "../playground/threads";
 import { trackAgentRun } from "../track";
 import type { EngineToolCall, RunEngine } from "./run";
@@ -65,7 +66,7 @@ export function mastraEngine(db: Database): RunEngine {
     const agent = getMastra().getAgent(DATATORAG_AGENT_ID);
     const partial: EngineToolCall[] = [];
     try {
-      const accounts = runAccountsFrom(await listConnectedAccounts(db, userId));
+      const accounts = runAccountsFrom(await usableAccounts(await listConnectedAccounts(db, userId), accessFor(db, userId)));
       // The clock ends the message (SCRUM-242): the runner's time, the
       // schedule's zone, so "today" is the user's today and never a guess.
       const clock = { now: new Date(), zone: timezone ?? null };

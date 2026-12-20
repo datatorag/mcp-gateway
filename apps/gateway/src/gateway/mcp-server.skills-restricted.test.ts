@@ -91,9 +91,12 @@ describe("the skills' connected set and a restricted service", () => {
     const viaPrompt = (await client.getPrompt({ name: "slack-digest" })).messages[0].content;
     expect((viaPrompt as { text: string }).text).toBe(viaTool);
     expect(viaTool).toContain("This skill needs Slack, which is not connected.");
+    // No account of the restricted service is named, under accounts or anywhere.
+    expect(viaTool).not.toContain("me@example.com");
 
     isAdmin.mockResolvedValue(true);
     const staffText = textOf(await (await connectedClient()).callTool({ name: "skills_get", arguments: { slug: "slack-digest" } }));
     expect(staffText).toContain("Slack is connected.");
+    expect(staffText).toContain("me@example.com");
   });
 });

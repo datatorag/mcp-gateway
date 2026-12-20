@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { getSessionUserId } from "@/lib/session";
 import { getAllSkills, servicesFor } from "@/lib/skills";
 import { loadConnectionsView } from "@/gateway/connections-view";
+import { accessFor, usableServices } from "@/gateway/access/access";
 import { listSchedulesForUser } from "@/gateway/skills/schedules";
 import { SCHEDULING_UI } from "./scheduling-flag";
 import { SkillsClient } from "./skills-client";
@@ -27,9 +28,11 @@ export default async function DashboardSkillsPage() {
   if (!userId) redirect("/auth/login");
 
   const connections = await loadConnectionsView(db, userId);
-  const connected = new Set<string>();
-  for (const a of connections.accounts) connected.add(a.connectorType);
-  for (const c of connections.connections) connected.add(c.service);
+  const held = new Set<string>();
+  for (const a of connections.accounts) held.add(a.connectorType);
+  for (const c of connections.connections) held.add(c.service);
+  // A restricted service counts as connected only for a user entitled to it.
+  const connected = await usableServices(held, accessFor(db, userId));
 
   const skills = (await getAllSkills(userId)).map((skill) => ({
     slug: skill.slug,

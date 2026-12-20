@@ -32,3 +32,11 @@ export const PARITY_OPEN_ALLOWANCE_USERS: readonly string[] = [
 export function parityAllowance(_db: unknown, userId: string): { allowed: true } | { allowed: false; message: string } {
   return PARITY_OPEN_ALLOWANCE_USERS.includes(userId) ? { allowed: true } : { allowed: false, message: PARITY_ALLOWANCE };
 }
+
+/** A connect link's token is random per call; the capture keeps the link's
+ * place and drops the token, everything after `/connect/` up to the next
+ * whitespace, quote, or the end, whatever its length, so two captures of
+ * one world are equal. */
+export function withoutLinkToken(text: string): string {
+  return text.replace(/\/connect\/[^\s"']+/g, "/connect/<token>");
+}

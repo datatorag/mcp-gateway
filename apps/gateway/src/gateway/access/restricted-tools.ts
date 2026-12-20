@@ -51,7 +51,7 @@ export type RestrictedConnector = { id: string } & VisibilityDecl;
  * the vendor's own server serves its tools (SCRUM-511), the vendor's slug.
  * The one derivation of those slugs: `RESTRICTED_PLUGIN_SLUGS`, the list the
  * public surfaces leave out, is its keys, so the public surfaces and the
- * access view's holder rule read the same slugs. A Map, so a slug named like
+ * access view's rule for a user who is not entitled read the same slugs. A Map, so a slug named like
  * an Object property is never found. */
 const RESTRICTED_CONNECTOR_BY_SLUG: ReadonlyMap<string, RestrictedConnector> = new Map(
   (CONNECTOR_REGISTRY as readonly ConnectorRecord[]).filter(isRestricted).flatMap((c) => {

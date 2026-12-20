@@ -1,5 +1,5 @@
 /**
- * What the captured parity pin reads, for six fixed users: the whole
+ * What the captured parity pin reads, for eight fixed users: the whole
  * tools/list answer, the offered services and the initialize instructions,
  * and the gate outcome of a call to every registry-snapshot tool and every
  * built-in: "built-in runs" for a built-in the user is served, "reached the
@@ -33,10 +33,10 @@ import { NAMESPACE_SEPARATOR } from "../plugin-manager";
 import { REGISTRY_CLASSIFICATION } from "../playground/registry-snapshot";
 import { CONNECTOR_REGISTRY } from "../connectors/registry";
 import type { ConnectionPool } from "../pool";
-import { PARITY_ALLOWANCE } from "./parity-capture-stubs";
+import { PARITY_ALLOWANCE, withoutLinkToken } from "./parity-capture-stubs";
 
 export const CAPTURED_FROM =
-  "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts, with the scrape settings on (PARITY_SCRAPE_ENV) and the allowance open for the two users who call restricted tools by name (PARITY_OPEN_ALLOWANCE_USERS); compared byte for byte by access/parity-captured.test.ts. Recaptured from this branch for one approved change: a restricted connector's tools are unknown to every user who is not entitled to it, so a user who is not staff is listed none of them, and a call to one by name past the allowance answers as a name with no registered server does. Every other entry is as captured.";
+  "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts, with the scrape settings on (PARITY_SCRAPE_ENV) and the allowance open for the two users who call restricted tools by name (PARITY_OPEN_ALLOWANCE_USERS); compared byte for byte by access/parity-captured.test.ts. Recaptured for one approved change, restricted connectors hidden from users who are not entitled: a restricted connector's tools are unknown to every user who is not entitled to it, so a user who is not staff is listed none of them, and a call to one by name past the allowance answers as a name with no registered server does. Every other entry is as captured.";
 
 
 const PUBLIC_SERVICES = ["google-workspace", "atlassian", "notion"] as const;
@@ -137,7 +137,7 @@ async function seedConnection(db: Database, userId: string, service: string, ema
 
 /** Seeds a fresh database: one active server per snapshot plugin and per
  * connector plugin (so every launch gate is open), one row per snapshot tool
- * with its hints, and the six users with their connections. */
+ * with its hints, and the eight users with their connections. */
 export async function seedCaptureWorld(db: Database): Promise<void> {
   const slugs = new Set<string>(REGISTRY_CLASSIFICATION.map(([name]) => name.slice(0, name.indexOf(NAMESPACE_SEPARATOR))));
   for (const c of CONNECTOR_REGISTRY) slugs.add(c.pluginSlug);
@@ -195,12 +195,6 @@ async function connect(db: Database, userId: string) {
   await server.connect(st);
   await client.connect(ct);
   return { client, ct };
-}
-
-/** A connect link's token is random per call; the capture keeps the link's
- * place and drops the token, so two captures of one world are equal. */
-function withoutLinkToken(text: string): string {
-  return text.replace(/\/connect\/[A-Za-z0-9_-]{20,}/g, "/connect/<token>");
 }
 
 /** The capture of one seeded world, as the file holds it. */

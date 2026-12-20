@@ -20,7 +20,6 @@ import {
   echoName,
   topResultKind,
 } from "./skills-catalogue";
-import { listConnectedServiceIds } from "./connected-services";
 import { trackConnectLinkEvent, trackSkillApplied, trackSkillEvent, trackSkillSearched } from "./track";
 import { gwsRunFields } from "./usage/gws-run-fields";
 import { argumentNames } from "./usage/argument-names";
@@ -64,7 +63,7 @@ import { trackMcpToolsListed } from "./mcp-analytics";
 import { msSince, poolStats, timed, timingProps, type PhaseTimings } from "./mcp-timings";
 import { checkCallAllowance } from "./billing/enforce";
 import { GWS_RUN_REFUSAL } from "./gws-run-access";
-import { accessFor, usableServices, type AccessView } from "./access/access";
+import { accessFor, listUsableServiceIds, usableAccounts, type AccessView } from "./access/access";
 import { GWS_RUN_TOOL } from "./access/restricted-tools";
 import { isRestricted, type VisibilityDecl } from "./access/visibility";
 import {
@@ -520,9 +519,7 @@ export const BUILT_IN_TOOLS: (VisibilityDecl & {
       const query = typeof args?.query === "string" ? args.query : null;
       const [matches, connected] = await Promise.all([
         searchSkills(userId, query),
-        // A restricted service counts as connected only for a user entitled
-        // to it, as the tool list does.
-        listConnectedServiceIds(db, userId).then((ids) => usableServices(ids, accessFor(db, userId))),
+        listUsableServiceIds(db, userId),
       ]);
       // Search text is user content: the event carries its length, the
       // result count and the top result's kind, never the string.
@@ -922,11 +919,10 @@ async function applySkillFor(
   connectionsUrl: string
 ): Promise<{ text: string; runnable: boolean }> {
   const skill = (await findSkill(userId, slug))!;
+  const view = accessFor(db, userId);
   const [connected, accounts] = await Promise.all([
-    // A restricted service counts as connected only for a user entitled to
-    // it, as the tool list does.
-    listConnectedServiceIds(db, userId).then((ids) => usableServices(ids, accessFor(db, userId))),
-    listConnectedAccounts(db, userId),
+    listUsableServiceIds(db, userId, view),
+    listConnectedAccounts(db, userId).then((rows) => usableAccounts(rows, view)),
   ]);
   const summary = skillSummary(skill, connected);
   const text = skillApplyText(skill, {

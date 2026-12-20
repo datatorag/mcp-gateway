@@ -4,6 +4,7 @@ import { onEnvAllowlist } from "../gws-run-access";
 import { timed, type PhaseTimings } from "../mcp-timings";
 import { launchedServiceIds } from "../service-launch";
 import { getConnectableService } from "@/app/dashboard/connections/service-registry";
+import { listConnectedServiceIds } from "../connected-services";
 import { pluginToolVisibility, restrictedConnectorBySlug } from "./restricted-tools";
 import { isRestricted, type Entitlement, type VisibilityDecl } from "./visibility";
 
@@ -122,7 +123,7 @@ export function accessFor(db: Database, userId: string, opts: AccessOptions = {}
 
   async function service(id: string): Promise<ToolDecision> {
     const entry = getConnectableService(id);
-    // A failed read fails the decision, as the listing always has.
+    // A failed read fails the decision.
     return !entry || (await entitled(entry)) ? ALLOWED : OFF;
   }
 
@@ -158,11 +159,36 @@ export function accessFor(db: Database, userId: string, opts: AccessOptions = {}
 }
 
 /** The services in `connected` whose tools are this user's: a restricted
- * one only for a user entitled to it. What the skills answer as connected,
- * so a skill is never reported runnable, or scheduled, on a service whose
- * tools the run would not be handed. */
+ * one only for a user entitled to it. */
 export async function usableServices(connected: ReadonlySet<string>, view: Pick<AccessView, "service">): Promise<Set<string>> {
   const usable = new Set<string>();
   for (const id of connected) if ((await view.service(id)).state !== "off") usable.add(id);
   return usable;
+}
+
+/**
+ * The services this user has connected whose tools are theirs: what every
+ * surface that says "connected" outside the tool list answers with (the
+ * skills, the skills page, a schedule), so a user who is not entitled to a
+ * restricted service is never told it is connected, or that a skill needing
+ * it is runnable, when the run would not be handed its tools. Pass the
+ * request's view when it decides anything else, so the role is read once.
+ */
+export async function listUsableServiceIds(
+  db: Database,
+  userId: string,
+  view: Pick<AccessView, "service"> = accessFor(db, userId)
+): Promise<Set<string>> {
+  return usableServices(await listConnectedServiceIds(db, userId), view);
+}
+
+/** The accounts in `accounts` whose service's tools are this user's, for the
+ * same reason: a run's account list and a skill's preface never name an
+ * account of a restricted service to a user who is not entitled to it. */
+export async function usableAccounts<T extends { connectorType: string }>(
+  accounts: readonly T[],
+  view: Pick<AccessView, "service">
+): Promise<T[]> {
+  const usable = await usableServices(new Set(accounts.map((a) => a.connectorType)), view);
+  return accounts.filter((a) => usable.has(a.connectorType));
 }
