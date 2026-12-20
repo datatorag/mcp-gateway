@@ -1,0 +1,43 @@
+{
+  "_about": "Google's error bodies for SCRUM-536. Each entry says which parts were recorded from Google and which were written from Google's documentation. No entry carries an account, an id, or any other personal data.",
+  "gmail_mail_service_not_enabled": {
+    "provenance": "The code, message, and reason were recorded from Google (the plugin keeps exactly those three fields in its error text). The envelope around them (errors[], status) is written from Google's documented JSON error format, not recorded.",
+    "status": 400,
+    "body": {
+      "error": {
+        "code": 400,
+        "message": "Mail service not enabled",
+        "errors": [
+          {
+            "message": "Mail service not enabled",
+            "domain": "global",
+            "reason": "failedPrecondition"
+          }
+        ],
+        "status": "FAILED_PRECONDITION"
+      }
+    }
+  },
+  "docs_batch_update_unknown_field": {
+    "provenance": "The message was recorded from Google. The envelope (status, details[].fieldViolations) is written from Google's documented BadRequest error format, not recorded.",
+    "status": 400,
+    "body": {
+      "error": {
+        "code": 400,
+        "message": "Invalid JSON payload received. Unknown name \"matchCase\" at 'requests[0].replace_all_text': Cannot find field.",
+        "status": "INVALID_ARGUMENT",
+        "details": [
+          {
+            "@type": "type.googleapis.com/google.rpc.BadRequest",
+            "fieldViolations": [
+              {
+                "field": "requests[0].replace_all_text",
+                "description": "Invalid JSON payload received. Unknown name \"matchCase\" at 'requests[0].replace_all_text': Cannot find field."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
