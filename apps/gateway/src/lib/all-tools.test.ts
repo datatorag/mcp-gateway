@@ -1,9 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Database } from "@datatorag-mcp/db";
 import { BUILT_IN_TOOLS, listedTools } from "@/gateway/mcp-server";
-import { ADMIN_ONLY_BUILTINS } from "@/gateway/admin-builtins";
-import { PUBLICLY_UNLISTED_TOOLS } from "@/gateway/gws-run-access";
-import { ADMIN_AUDIENCE_PLUGIN_SLUGS } from "@/app/dashboard/connections/service-registry";
+import { RESTRICTED_BUILTINS, RESTRICTED_PLUGIN_TOOL_NAMES } from "@/gateway/access/restricted-tools";
+import { RESTRICTED_PLUGIN_SLUGS } from "@/app/dashboard/connections/service-registry";
 import { BUILT_IN_GROUP_KEY, groupServedTools, loadAllTools, servedBuiltins, toolSummary } from "./all-tools";
 
 /* The all-tools page lists what an ordinary signed-in user is served once
@@ -40,13 +39,13 @@ describe("the all-tools list", () => {
 
   it("never lists an admin-only connector's tool or an unlisted tool, even when handed its row", () => {
     // Guards the guard: the lists this test leans on are not empty.
-    expect(ADMIN_AUDIENCE_PLUGIN_SLUGS).toEqual(expect.arrayContaining(["slack-mcp", "brevo-mcp"]));
-    expect(PUBLICLY_UNLISTED_TOOLS).toContain("gws-mcp__gws_run");
+    expect(RESTRICTED_PLUGIN_SLUGS).toEqual(expect.arrayContaining(["slack-mcp", "brevo-mcp"]));
+    expect(RESTRICTED_PLUGIN_TOOL_NAMES).toContain("gws-mcp__gws_run");
 
     const leaked = [
       ...PUBLIC_ROWS,
-      ...ADMIN_AUDIENCE_PLUGIN_SLUGS.map((slug) => row(`${slug}__some_tool`)),
-      ...PUBLICLY_UNLISTED_TOOLS.map((name) => row(name)),
+      ...RESTRICTED_PLUGIN_SLUGS.map((slug) => row(`${slug}__some_tool`)),
+      ...RESTRICTED_PLUGIN_TOOL_NAMES.map((name) => row(name)),
     ];
     const groups = groupServedTools(leaked, BUILT_IN_TOOLS);
     const listed = names(groups);
@@ -54,12 +53,12 @@ describe("the all-tools list", () => {
     expect([...listed].sort()).toEqual(
       [...PUBLIC_ROWS.map((r) => r.namespacedName), ...servedBuiltins().map((t) => t.definition.name)].sort()
     );
-    for (const slug of ADMIN_AUDIENCE_PLUGIN_SLUGS) {
+    for (const slug of RESTRICTED_PLUGIN_SLUGS) {
       expect(groups.map((g) => g.key)).not.toContain(slug);
       expect(listed.filter((n) => n.startsWith(`${slug}__`))).toEqual([]);
     }
     expect(listed).not.toContain("gws-mcp__gws_run");
-    for (const name of ADMIN_ONLY_BUILTINS) expect(listed).not.toContain(name);
+    for (const name of RESTRICTED_BUILTINS) expect(listed).not.toContain(name);
   });
 
   it("groups by connector in the registry's order, names each group, and puts the built-ins last", () => {
@@ -80,12 +79,12 @@ describe("the all-tools list", () => {
     expect(groups.find((g) => g.key === BUILT_IN_GROUP_KEY)).toBeUndefined();
   });
 
-  it("serves the built-ins a signed-out tools/list is given: no audience, on the MCP surface", () => {
+  it("serves the built-ins a signed-out tools/list is given: not restricted, on the MCP surface", () => {
     const served = servedBuiltins().map((t) => t.definition.name);
     expect(served).toEqual(expect.arrayContaining(["connect", "list_connected_accounts", "skills_search"]));
     const entries = [
       { definition: { name: "open", description: "", inputSchema: {} } },
-      { definition: { name: "admin", description: "", inputSchema: {} }, audience: "admin" as const },
+      { definition: { name: "admin", description: "", inputSchema: {} }, visibility: "restricted" as const, entitledTo: ["staff" as const] },
       { definition: { name: "agent_only", description: "", inputSchema: {} }, surfaces: ["agent" as const] },
       { definition: { name: "mcp_only", description: "", inputSchema: {} }, surfaces: ["mcp" as const] },
     ];

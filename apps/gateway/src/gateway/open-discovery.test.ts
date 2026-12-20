@@ -41,6 +41,7 @@ import {
 import { discoveryId } from "./auth-failure-context";
 import type { McpDiscovery } from "./mcp-analytics";
 import type { ConnectionPool } from "./pool";
+import { isRestricted } from "./access/visibility";
 
 const BASE = "https://gateway.example";
 const URLS = { resourceMetadataUrl: `${BASE}/.well-known/oauth-protected-resource`, baseUrl: BASE };
@@ -56,7 +57,7 @@ const ROWS = [
     destructiveHint: null,
   },
 ];
-const PUBLIC_BUILTINS = BUILT_IN_TOOLS.filter((t) => !t.audience && (!t.surfaces || t.surfaces.includes("mcp")));
+const PUBLIC_BUILTINS = BUILT_IN_TOOLS.filter((t) => !isRestricted(t) && (!t.surfaces || t.surfaces.includes("mcp")));
 
 let now = 1_800_000_000_000;
 let listFails = false;
@@ -177,7 +178,7 @@ describe("the open methods answer without a bearer", () => {
     expect(gmail.inputSchema.properties.account).toBeDefined();
     expect(gmail.annotations).toEqual({ readOnlyHint: true });
     // No admin-only built-in reaches the open list.
-    for (const t of BUILT_IN_TOOLS.filter((b) => b.audience)) expect(names).not.toContain(t.definition.name);
+    for (const t of BUILT_IN_TOOLS.filter((b) => isRestricted(b))) expect(names).not.toContain(t.definition.name);
   });
 
   it("a failed read answers in fixed words, never the database's", async () => {

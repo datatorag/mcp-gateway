@@ -11,8 +11,9 @@ import { users } from "@datatorag-mcp/db";
  * says, at length, that it must never decide whether a caller may act on
  * someone else's data. This module is the thing that comment asked for.
  *
- * What the role grants: the admin pages, the admin JSON routes, and built-in
- * tools that declare `audience: "admin"`. Nothing else. It does not lift the
+ * What the role grants: the admin pages, the admin JSON routes, and the
+ * `staff` entitlement, which opens the built-ins and connectors declared
+ * restricted to staff (`access/visibility.ts`). Nothing else. It does not lift the
  * call cap, the agent-run allowance or any rate limit, and a test pins that.
  *
  * This module holds ONLY the read, and imports only drizzle and the schema.

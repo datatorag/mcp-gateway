@@ -6,8 +6,8 @@ import { connectedAccounts, serviceConnections } from "@datatorag-mcp/db";
  * `organization_id` is null. Every read, update, and delete of
  * `connected_accounts` or `service_connections` by user goes through one of
  * these two conditions, so plain `/mcp` never reads, moves, or removes a
- * connection made in another space. Writes leave the column unset, which is
- * the personal space.
+ * row whose `organization_id` is set. Writes leave the column unset, which
+ * keeps the row in the personal space.
  *
  * The one read that must NOT be narrowed is the check before an upstream
  * revoke (`heldByAnotherUser`): it counts every row of the provider account

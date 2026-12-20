@@ -58,8 +58,8 @@ vi.mock("./billing/enforce", () => ({
 // iterates the whole registry and calls every handler. So it runs as an
 // admin, and the runner is stubbed: the point here is the metering shape of
 // a built-in call, and actually starting a test run from this suite would be
-// a side effect nobody asked for. The audience filter itself has its own
-// suite (mcp-server.admin-audience.test.ts).
+// a side effect nobody asked for. The visibility filter itself has its own
+// suite (mcp-server.visibility.test.ts).
 vi.mock("./admin", () => ({ isAdmin: vi.fn().mockResolvedValue(true) }));
 vi.mock("./tests/execute", () => ({
   startTestRun: vi.fn().mockResolvedValue({ ok: true, runId: "11111111-2222-4333-8444-555555555555", cases: 0 }),

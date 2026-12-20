@@ -5,6 +5,7 @@ import { connectedAccounts, serviceConnections, users } from "@datatorag-mcp/db"
 import { and, eq } from "drizzle-orm";
 import { disconnectService } from "@/gateway/connected-accounts";
 import { personalAccountsOf } from "@/gateway/access/space";
+import { isRestricted } from "@/gateway/access/visibility";
 import { scopeDelta } from "@/gateway/scope-grant";
 import { trackConnectCardShown } from "@/gateway/track";
 import {
@@ -313,13 +314,13 @@ export function buildIntrospectionTools({
           // above, so a third connector is disconnectable the moment it is
           // connectable rather than rejected here by a stale hardcoded list.
           // Not limited to the launched set: a connection made before its
-          // plugin was paused must still be removable. An audience-gated
+          // plugin was paused must still be removable. A restricted
           // service (SCRUM-454) is named only when the launched set holds
           // it: the caller passes offeredServiceIdsFor, which applied the
-          // role.
+          // entitlements.
           .enum(
             CONNECTABLE_SERVICES.filter(
-              (s) => !s.audience || launched.has(s.id)
+              (s) => !isRestricted(s) || launched.has(s.id)
             ).map((s) => s.id) as [string, ...string[]]
           )
           .describe("Which connected service to disconnect."),

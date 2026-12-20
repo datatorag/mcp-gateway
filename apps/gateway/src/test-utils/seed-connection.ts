@@ -7,7 +7,8 @@ import { sealedColumns } from "../gateway/token-crypto";
  * with its tokens sealed to the row, and the `connected_accounts` row that
  * points at it. Written directly, not through `upsertServiceAccount`, so a
  * suite comparing that code's reads has rows no code under test wrote.
- * `organizationId` names a space other than the personal one.
+ * `organizationId` sets the row's organization_id, which puts it outside
+ * the personal space.
  */
 export async function seedConnection(
   db: Database,
@@ -54,7 +55,7 @@ export async function seedConnection(
   return { connectionId, accountId: account.id, accessToken };
 }
 
-/** An organization to plant rows in. */
+/** An organizations row, for a test that sets organization_id. */
 export async function seedOrganization(db: Database): Promise<string> {
   const id = randomUUID();
   await db.insert(organizations).values({ id, kind: "company", name: "Fixture org", slug: `fixture-${id}` });

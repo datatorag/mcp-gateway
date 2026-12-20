@@ -3,15 +3,15 @@ import { CASES } from "@/gateway/tests/cases";
 import { FIXTURE_KEYS } from "@/gateway/tests/types";
 import { PUBLIC_TITLES } from "./public-titles";
 import { GATE_CASE_ID } from "./read-model";
-import { ADMIN_AUDIENCE_PLUGIN_SLUGS } from "@/app/dashboard/connections/service-registry";
+import { RESTRICTED_PLUGIN_SLUGS } from "@/app/dashboard/connections/service-registry";
 
 /** A case about an admin-only service (Brevo, SCRUM-468; Slack, SCRUM-454)
  * exercises only that plugin's tools. The status page never shows it, so it
- * needs no public title. Brevo's carry approved ones for when its audience
+ * needs no public title. Brevo's carry approved ones for when its restriction
  * lifts; Slack's carry none: public copy nobody reads is copy nobody
  * reviewed. */
 const adminOnlyCase = (covers: string[]) =>
-  covers.length > 0 && covers.every((t) => ADMIN_AUDIENCE_PLUGIN_SLUGS.some((slug) => t.startsWith(`${slug}__`)));
+  covers.length > 0 && covers.every((t) => RESTRICTED_PLUGIN_SLUGS.some((slug) => t.startsWith(`${slug}__`)));
 
 /** Public titles are public copy (SCRUM-431): every case has one, and none
  * carries anything a status page must not say. */

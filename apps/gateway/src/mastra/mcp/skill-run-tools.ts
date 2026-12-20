@@ -1,6 +1,7 @@
 import type { ToolsInput } from "@mastra/core/agent";
 import { BUILT_IN_TOOLS } from "@/gateway/mcp-server";
 import { NAMESPACE_SEPARATOR } from "@/gateway/plugin-manager";
+import { isRestricted, type VisibilityDecl } from "@/gateway/access/visibility";
 
 /**
  * What a skill run is handed (SCRUM-376).
@@ -10,17 +11,16 @@ import { NAMESPACE_SEPARATOR } from "@/gateway/plugin-manager";
  * what each tool declares, never a list of names to keep out:
  *
  * - connector tools: only the ones the skill names (SCRUM-238);
- * - gateway built-ins: only those that declare `approval: "read"` and no
- *   `audience`, so the skill-editing tools, file links, admin tools and the
- *   test runner are out, and a built-in added later as a write or for admins
- *   is out without anyone remembering to exclude it;
+ * - gateway built-ins: only those that declare `approval: "read"` and are
+ *   public, so the skill-editing tools, file links, admin tools and the
+ *   test runner are out, and a built-in added later as a write or as
+ *   restricted is out without anyone remembering to exclude it;
  * - introspection tools: only those that declare `requireApproval: false`.
  */
 
-type BuiltinDecl = {
+type BuiltinDecl = VisibilityDecl & {
   definition: { name: string };
   approval: "read" | "write";
-  audience?: string;
 };
 
 /** Whether a gateway built-in may be offered to a skill run: declared a read,
@@ -30,7 +30,7 @@ export function skillRunMayUseBuiltin(
   builtins: readonly BuiltinDecl[] = BUILT_IN_TOOLS
 ): boolean {
   const entry = builtins.find((b) => b.definition.name === name);
-  return entry !== undefined && entry.approval === "read" && entry.audience === undefined;
+  return entry !== undefined && entry.approval === "read" && !isRestricted(entry);
 }
 
 /** The MCP tools a skill run may see: the connector tools its skill names

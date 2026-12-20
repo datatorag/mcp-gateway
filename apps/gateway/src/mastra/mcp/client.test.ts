@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "@datatorag-mcp/db";
+import { isRestricted } from "@/gateway/access/visibility";
 
 /**
  * The SCRUM-188 boundary suite: the agent resolves its tools as an ordinary
@@ -261,7 +262,7 @@ describe("a skill run sees its own tools (SCRUM-238)", () => {
     // SCRUM-376: the built-ins that declare a read for everyone, and none of
     // the rest, even though this suite resolves as an admin.
     for (const b of BUILT_IN_TOOLS) {
-      const allowed = b.approval === "read" && !b.audience && !b.attended && (!b.surfaces || b.surfaces.includes("agent"));
+      const allowed = b.approval === "read" && !isRestricted(b) && !b.attended && (!b.surfaces || b.surfaces.includes("agent"));
       expect(names.includes(b.definition.name), b.definition.name).toBe(allowed);
     }
     expect(names).not.toContain("disconnect_service");
@@ -286,7 +287,7 @@ describe("a skill run sees its own tools (SCRUM-238)", () => {
 
   it("does not offer the admin-only built-ins to a non-admin", async () => {
     // The agent is an in-process client of the same server, so it inherits
-    // the audience filter rather than having one of its own. Proven by
+    // the visibility filter rather than having one of its own. Proven by
     // flipping the role for one resolve, since the suite otherwise runs as
     // an admin to cover every entry.
     const { isAdmin } = await import("@/gateway/admin");
@@ -303,7 +304,7 @@ describe("a skill run sees its own tools (SCRUM-238)", () => {
     const names = Object.keys(tools);
     expect(names.filter((n) => n.includes("__"))).toEqual([]);
     for (const b of BUILT_IN_TOOLS) {
-      const allowed = b.approval === "read" && !b.audience && !b.attended && (!b.surfaces || b.surfaces.includes("agent"));
+      const allowed = b.approval === "read" && !isRestricted(b) && !b.attended && (!b.surfaces || b.surfaces.includes("agent"));
       expect(names.includes(b.definition.name), b.definition.name).toBe(allowed);
     }
   });

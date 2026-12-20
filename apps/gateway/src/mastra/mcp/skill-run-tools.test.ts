@@ -4,7 +4,7 @@
  * A skill run prompts for nothing, so what it can call is the whole of its
  * safety. The rule is an allowlist by family, decided from what each tool
  * DECLARES, never a list of names to keep out: connector tools the skill
- * names, built-ins that declare a read and no admin audience, introspection
+ * names, built-ins that declare a read and are public, introspection
  * tools that declare no approval. A built-in added tomorrow as a write or for
  * admins is excluded without anyone remembering to exclude it.
  */
@@ -50,7 +50,7 @@ describe("a skill run's tool list", () => {
   });
 
   it("excludes a NEW built-in by default unless it declares a read for everyone", () => {
-    expect(skillRunMayUseBuiltin("future_admin_read", [{ definition: { name: "future_admin_read" }, approval: "read", audience: "admin" }])).toBe(false);
+    expect(skillRunMayUseBuiltin("future_admin_read", [{ definition: { name: "future_admin_read" }, approval: "read", visibility: "restricted", entitledTo: ["staff"] }])).toBe(false);
     expect(skillRunMayUseBuiltin("future_write", [{ definition: { name: "future_write" }, approval: "write" }])).toBe(false);
     expect(skillRunMayUseBuiltin("future_read", [{ definition: { name: "future_read" }, approval: "read" }])).toBe(true);
     // A name the registry does not hold at all is not a built-in it can trust.

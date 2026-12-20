@@ -27,7 +27,6 @@ vi.mock("./connected-accounts", () => ({
 }));
 const serviceOfferedTo = vi.fn();
 vi.mock("./service-launch", () => ({
-  isServiceLaunched: vi.fn(async () => true),
   serviceOfferedTo: (...a: unknown[]) => serviceOfferedTo(...a),
 }));
 const liveWebSessionUserId = vi.fn();

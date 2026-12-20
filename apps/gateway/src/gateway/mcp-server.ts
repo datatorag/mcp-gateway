@@ -64,6 +64,7 @@ import { msSince, poolStats, timed, timingProps, type PhaseTimings } from "./mcp
 import { checkCallAllowance } from "./billing/enforce";
 import { GWS_RUN_REFUSAL } from "./gws-run-access";
 import { accessFor } from "./access/access";
+import { isRestricted, type VisibilityDecl } from "./access/visibility";
 import {
   checkScopeForTool,
   missingScopeMessage,
@@ -243,11 +244,11 @@ function missingRunId(value: unknown, tool: string): BuiltinResult | null {
   };
 }
 
-/** Whether a built-in is one an ordinary user's MCP client is served: it
- * declares no audience and is not kept off the MCP surface. The open tool
- * list and the docs' all-tools page both ask this, so they cannot differ. */
-export function isPublicBuiltin(t: { audience?: unknown; surfaces?: readonly string[] }): boolean {
-  return !t.audience && (!t.surfaces || t.surfaces.includes("mcp"));
+/** Whether a built-in is one an ordinary user's MCP client is served: it is
+ * not restricted and not kept off the MCP surface. The open tool list and
+ * the docs' all-tools page both ask this, so they cannot differ. */
+export function isPublicBuiltin(t: VisibilityDecl & { surfaces?: readonly string[] }): boolean {
+  return !isRestricted(t) && (!t.surfaces || t.surfaces.includes("mcp"));
 }
 
 /**
@@ -263,8 +264,16 @@ export function isPublicBuiltin(t: { audience?: unknown; surfaces?: readonly str
  * default. An entry added here inherits emission and non-metering by
  * construction, and mcp-server.builtins.test.ts iterates the registry, so a
  * new entry is covered without anyone remembering to cover it.
- */
-export const BUILT_IN_TOOLS: {
+ *
+ * `visibility` and `entitledTo` (from `VisibilityDecl`, `access/visibility.ts`)
+ * are who the tool is for. Absent is public, for everyone. `"restricted"`
+ * serves it only to users who match one of `entitledTo`; the runner and
+ * scrape tools are restricted to `staff`, `users.role = 'admin'`
+ * (SCRUM-302). Enforced in BOTH directions by `visibleBuiltins` and
+ * `findVisibleBuiltin` below: the listing filter is presentation, the call
+ * lookup is the guard, and a guard that lives only in the listing is not
+ * one. */
+export const BUILT_IN_TOOLS: (VisibilityDecl & {
   definition: {
     name: string;
     description: string;
@@ -278,12 +287,6 @@ export const BUILT_IN_TOOLS: {
    * test asserts every entry declares one. "read" runs unprompted; anything
    * that changes state declares "write" and gets the confirm card. */
   approval: "read" | "write";
-  /** Restricts the tool to `users.role = 'admin'` (SCRUM-302). Absent means
-   * everyone, which is every entry today. Enforced in BOTH directions by
-   * `visibleBuiltins` and `findVisibleBuiltin` below: the listing filter is
-   * presentation, the call lookup is the guard, and a guard that lives only
-   * in the listing is not one. */
-  audience?: "admin";
   /** Counted as one call, like a plugin tool (SCRUM-420). Absent on every
    * entry but the one that moves a file through the gateway's memory. The
    * dispatch also reports a metered entry's own `isError`, so a refusal is
@@ -326,7 +329,7 @@ export const BUILT_IN_TOOLS: {
       connectLink: (service: string, prompt?: boolean) => Promise<string | null>;
     }
   ) => Promise<BuiltinResult>;
-}[] = [
+})[] = [
   /* THE TEST RUNNER, AS THREE TOOLS (SCRUM-303). Admin-only: they are
    * filtered out of tools/list for everyone else AND refused by the call
    * lookup, so a non-admin naming one gets the answer a name nobody ever
@@ -363,7 +366,8 @@ export const BUILT_IN_TOOLS: {
     /* WRITE, not read: a run sends mail and creates files. The send guard
      * bounds where that mail goes; it does not make the run read-only. */
     approval: "write",
-    audience: "admin",
+    visibility: "restricted",
+    entitledTo: ["staff"],
     handler: async (args, { db, userId, pool }) => {
       /* ONE PARSER, SHARED WITH THE ADMIN ROUTE. This path is driven by a
        * model, so the ordinary emissions are the ones that used to widen:
@@ -422,7 +426,8 @@ export const BUILT_IN_TOOLS: {
       },
     },
     approval: "read",
-    audience: "admin",
+    visibility: "restricted",
+    entitledTo: ["staff"],
     handler: async (args, { db }) => {
       const invalid = missingRunId(args?.run_id, "tests_status");
       if (invalid) return invalid;
@@ -458,7 +463,8 @@ export const BUILT_IN_TOOLS: {
       },
     },
     approval: "read",
-    audience: "admin",
+    visibility: "restricted",
+    entitledTo: ["staff"],
     handler: async (args, { db }) => {
       const invalid = missingRunId(args?.run_id, "tests_results");
       if (invalid) return invalid;
@@ -697,7 +703,7 @@ export const BUILT_IN_TOOLS: {
         properties: {
           service: {
             type: "string",
-            // Never an audience-gated service (SCRUM-454): this schema is
+            // Never a restricted service (SCRUM-454): this schema is
             // served to every client, so it names only what anyone may
             // connect. An admin still gets such a service in the report,
             // which reads offeredServiceIdsFor.
@@ -830,7 +836,8 @@ export const BUILT_IN_TOOLS: {
    * kept out of unattended skill runs. Served only when configured. */
   ...SCRAPE_TOOLS.map((record) => ({
     approval: "write" as const,
-    audience: "admin" as const,
+    visibility: "restricted" as const,
+    entitledTo: ["staff" as const],
     metered: true as const,
     attended: true as const,
     available: () => scrapeConfig() !== null,
@@ -844,7 +851,8 @@ export const BUILT_IN_TOOLS: {
    * A read, unmetered: the scrape was counted when it started. */
   {
     approval: "read",
-    audience: "admin",
+    visibility: "restricted",
+    entitledTo: ["staff"],
     attended: true,
     available: () => scrapeConfig() !== null,
     definition: {
@@ -931,12 +939,12 @@ async function applySkillFor(
 }
 
 /**
- * The built-ins this user may SEE. Everything without an `audience`, plus the
- * admin-only ones when the user is an admin, as the access view decides
+ * The built-ins this user may SEE. Every public entry, plus each restricted
+ * one whose entitlement this user holds, as the access view decides
  * (access/access.ts).
  *
- * The role read happens only if some entry actually declares an audience.
- * The three runner tools do (SCRUM-303), so every tools/list pays one role
+ * The role read happens only if some entry is restricted to `staff`. The
+ * three runner tools are (SCRUM-303), so every tools/list pays one role
  * read, which is why the handler issues it alongside the tool rows rather
  * than after them.
  *
@@ -957,15 +965,16 @@ export async function visibleBuiltins(
 }
 
 /**
- * The built-in this user may CALL, by name. Undefined for a non-admin naming
- * an admin tool, which is the point: the caller then falls through to the
- * dispatch's existing unknown-tool branch and gets the answer a name nobody
- * has ever registered gets. The refusal is not written twice and cannot drift
- * from the real thing, because it IS the real thing.
+ * The built-in this user may CALL, by name. Undefined for a user naming a
+ * restricted tool they are not entitled to, which is the point: the caller
+ * then falls through to the dispatch's existing unknown-tool branch and gets
+ * the answer a name nobody has ever registered gets. The refusal is not
+ * written twice and cannot drift from the real thing, because it IS the real
+ * thing.
  *
  * The access view decides (access/access.ts). The role read happens only
- * when the named tool is admin-only, so an ordinary call pays nothing for
- * this.
+ * when the named tool is restricted to staff, so an ordinary call pays
+ * nothing for this.
  */
 export async function findVisibleBuiltin(
   db: Database,

@@ -55,9 +55,10 @@ vi.mock("./billing/enforce", () => ({
 }));
 
 import { createMcpServer, BUILT_IN_TOOLS } from "./mcp-server";
+import { isRestricted } from "./access/visibility";
 
-/** What a NON-admin is served: everything without an audience. */
-const PUBLIC_BUILTINS = BUILT_IN_TOOLS.filter((t) => !t.audience).length;
+/** What a NON-admin is served: everything not restricted. */
+const PUBLIC_BUILTINS = BUILT_IN_TOOLS.filter((t) => !isRestricted(t)).length;
 import type { ConnectionPool } from "./pool";
 
 const dbMock = {

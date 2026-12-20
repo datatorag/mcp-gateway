@@ -32,7 +32,7 @@ vi.mock("./connected-accounts", () => ({
   upsertServiceAccount: (...args: unknown[]) => upsertServiceAccount(...args),
   connectedElsewhere: async () => null,
 }));
-vi.mock("./service-launch", () => ({ isServiceLaunched: async () => true }));
+vi.mock("./service-launch", () => ({ serviceOfferedTo: async () => true }));
 const liveWebSessionUserId = vi.fn(async (..._args: unknown[]): Promise<string | null> => null);
 vi.mock("../lib/web-session", () => ({
   WEB_SESSION_CLIENT_ID: "web",

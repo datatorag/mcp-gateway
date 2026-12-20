@@ -13,8 +13,8 @@
  * matching either against a literal, so the day that wording changes they
  * still hold.
  *
- * No built-in declares an audience yet (SCRUM-303 registers the first three),
- * so the entry is injected into the real registry for the duration of a test.
+ * The entry is a built-in restricted to staff, injected into the real
+ * registry for the duration of a test (SCRUM-303 registers three of its own).
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -58,6 +58,7 @@ import {
   findVisibleBuiltin,
 } from "./mcp-server";
 import type { ConnectionPool } from "./pool";
+import { isRestricted } from "./access/visibility";
 
 const dbMock = {} as unknown as Database;
 const poolMock = {
@@ -71,11 +72,12 @@ const MADE_UP = "zz_never_registered_probe";
 const adminEntry: (typeof BUILT_IN_TOOLS)[number] = {
   definition: {
     name: ADMIN_TOOL,
-    description: "Injected by the SCRUM-302 audience suite.",
+    description: "Injected by the SCRUM-302 staff-only suite.",
     inputSchema: { type: "object", properties: {} },
   },
   approval: "read",
-  audience: "admin",
+  visibility: "restricted",
+  entitledTo: ["staff"],
   handler: async () => ({
     content: [{ type: "text" as const, text: "admin handler ran" }],
   }),
@@ -106,17 +108,17 @@ describe("the injected entry is really in the registry", () => {
     // The injected one plus the three the runner registers (SCRUM-303).
     // Asserted as "the injected one is among them" rather than a count, so
     // registering a fourth admin tool does not fail this for no reason.
-    const adminNames = BUILT_IN_TOOLS.filter((t) => t.audience === "admin").map((t) => t.definition.name);
+    const adminNames = BUILT_IN_TOOLS.filter((t) => isRestricted(t) && t.entitledTo?.includes("staff")).map((t) => t.definition.name);
     expect(adminNames).toContain(ADMIN_TOOL);
     expect(adminNames).toEqual(expect.arrayContaining(["tests_run", "tests_status", "tests_results"]));
   });
 });
 
 describe("the helpers", () => {
-  it("do not read the role at all when no entry declares an audience", async () => {
+  it("do not read the role at all when no entry is restricted", async () => {
     // The ordinary path, which is every call today. A role read per tool call
     // would be a cost paid by everyone for a feature nobody is using yet.
-    const plain = BUILT_IN_TOOLS.filter((t) => !t.audience);
+    const plain = BUILT_IN_TOOLS.filter((t) => !isRestricted(t));
     expect(await visibleBuiltins(dbMock, "u", plain)).toBe(plain);
     expect(await findVisibleBuiltin(dbMock, "u", plain[0].definition.name, plain)).toBe(plain[0]);
     expect(isAdmin).not.toHaveBeenCalled();

@@ -470,7 +470,7 @@ describe("request_connection and the launch gate (SCRUM-366)", () => {
  * sees never names it. Every other service stays disconnectable whether or
  * not it is launched now, so a connection made before a plugin was paused
  * can still be removed. */
-describe("disconnect_service and the admin audience (SCRUM-454)", () => {
+describe("disconnect_service and the staff-only services (SCRUM-454)", () => {
   const build = (launchedServices?: string[]) =>
     (buildIntrospectionTools({
       db: {} as never,

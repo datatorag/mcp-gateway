@@ -56,9 +56,11 @@ vi.mock("./connected-accounts", () => ({
 
 // SCRUM-366: the Notion connect route asks the launch gate first. Launched by
 // default here; the gate's own describe block below turns it off.
-const isServiceLaunched = vi.fn(async (..._args: unknown[]) => true);
+// The connect flow asks the access view through serviceOfferedTo, which
+// answers the launch gate for a public connector such as Notion.
+const serviceOfferedTo = vi.fn(async (..._args: unknown[]) => true);
 vi.mock("./service-launch", () => ({
-  isServiceLaunched: (...args: unknown[]) => isServiceLaunched(...args),
+  serviceOfferedTo: (...args: unknown[]) => serviceOfferedTo(...args),
 }));
 
 import { createAuthRouter } from "./auth";
@@ -108,7 +110,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  isServiceLaunched.mockResolvedValue(true);
+  serviceOfferedTo.mockResolvedValue(true);
   notionTokenBody = NOTION_TOKENS;
   // The session row the callback resolves the user from.
   selectLimit.mockResolvedValue([{ userId: "user-1" }]);
@@ -532,20 +534,20 @@ describe("Notion: GET /auth/notion/connect/callback", () => {
  * code: no nonce, no parked next, no trip to Notion. */
 describe("Notion: the launch gate on GET /auth/notion/connect", () => {
   it("refuses with service_not_available while Notion has not launched, before any cookie or redirect to Notion", async () => {
-    isServiceLaunched.mockResolvedValue(false);
+    serviceOfferedTo.mockResolvedValue(false);
     const res = await rawGet("/auth/notion/connect", SESSION);
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe(
       "/dashboard/connections?error=service_not_available"
     );
-    expect(isServiceLaunched).toHaveBeenCalledWith(dbMock, "notion");
+    expect(serviceOfferedTo).toHaveBeenCalledWith(dbMock, "notion", expect.any(String));
     expect(res.headers.get("set-cookie") ?? "").not.toContain("notion_connect_nonce=");
     expect(res.headers.get("set-cookie") ?? "").not.toContain("dtr_connect_next=");
     expect(outbound).not.toHaveBeenCalled();
   });
 
   it("carries a validated next on the refusal, so the agent page shows it", async () => {
-    isServiceLaunched.mockResolvedValue(false);
+    serviceOfferedTo.mockResolvedValue(false);
     const res = await rawGet(
       `/auth/notion/connect?next=${encodeURIComponent("/dashboard/agent?thread=t1")}`,
       SESSION
@@ -556,24 +558,24 @@ describe("Notion: the launch gate on GET /auth/notion/connect", () => {
   });
 
   it("still sends an unauthenticated visitor to login first", async () => {
-    isServiceLaunched.mockResolvedValue(false);
+    serviceOfferedTo.mockResolvedValue(false);
     const res = await rawGet("/auth/notion/connect");
     expect(res.headers.get("location")).toBe("/auth/login");
   });
 
   it("goes to Notion once launched", async () => {
-    isServiceLaunched.mockResolvedValue(true);
+    serviceOfferedTo.mockResolvedValue(true);
     const res = await rawGet("/auth/notion/connect", SESSION);
     expect(new URL(res.headers.get("location") ?? "").hostname).toBe("api.notion.com");
   });
 
   it("leaves Google and Atlassian connects untouched", async () => {
-    isServiceLaunched.mockResolvedValue(false);
+    serviceOfferedTo.mockResolvedValue(false);
     const google = await rawGet("/auth/google/connect?proceed=1", SESSION);
     expect(new URL(google.headers.get("location") ?? "").hostname).toBe("accounts.google.com");
     const atlassian = await rawGet("/auth/atlassian/connect", SESSION);
     expect(new URL(atlassian.headers.get("location") ?? "").hostname).toBe("auth.atlassian.com");
-    expect(isServiceLaunched).not.toHaveBeenCalled();
+    expect(serviceOfferedTo).not.toHaveBeenCalled();
   });
 });
 

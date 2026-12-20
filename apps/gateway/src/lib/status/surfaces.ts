@@ -1,6 +1,5 @@
-import { ADMIN_ONLY_BUILTINS } from "@/gateway/admin-builtins";
-import { PUBLICLY_UNLISTED_TOOLS } from "@/gateway/gws-run-access";
-import { ADMIN_AUDIENCE_PLUGIN_SLUGS } from "@/app/dashboard/connections/service-registry";
+import { RESTRICTED_BUILTINS, RESTRICTED_PLUGIN_TOOL_NAMES } from "@/gateway/access/restricted-tools";
+import { RESTRICTED_PLUGIN_SLUGS } from "@/app/dashboard/connections/service-registry";
 
 /**
  * The surfaces of the public status page (SCRUM-431), in the order it shows
@@ -62,13 +61,14 @@ export function surfaceOfTool(name: string): SurfaceKey {
 /**
  * Whether a member of the public is offered this tool. A run lists tools as
  * the admin who started it, so what it was served includes the runner's own
- * admin-only built-ins, `gws_run`, which is never listed in public, and the
- * tools of a service whose registry entry declares an `audience` (Brevo,
- * SCRUM-468; Slack, SCRUM-454). The page shows none of them.
+ * restricted built-ins, `gws_run`, a restricted plugin tool, and the tools
+ * of a service whose registry entry is restricted (Brevo, SCRUM-468; Slack,
+ * SCRUM-454). The page shows none of them: it reads each item's visibility,
+ * never a user.
  */
 export function isPublicTool(name: string): boolean {
-  if (ADMIN_ONLY_BUILTINS.includes(name)) return false;
-  if (PUBLICLY_UNLISTED_TOOLS.includes(name)) return false;
-  if (ADMIN_AUDIENCE_PLUGIN_SLUGS.includes(name.split("__")[0])) return false;
+  if (RESTRICTED_BUILTINS.includes(name)) return false;
+  if (RESTRICTED_PLUGIN_TOOL_NAMES.includes(name)) return false;
+  if (RESTRICTED_PLUGIN_SLUGS.includes(name.split("__")[0])) return false;
   return true;
 }

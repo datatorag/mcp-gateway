@@ -2,7 +2,8 @@ import { and, notInArray, sql } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { tools } from "@datatorag-mcp/db";
 import { resolveUserEmail } from "./user-email";
-import { ADMIN_AUDIENCE_PLUGIN_SLUGS } from "@/app/dashboard/connections/service-registry";
+import { RESTRICTED_PLUGIN_SLUGS } from "@/app/dashboard/connections/service-registry";
+import { RESTRICTED_PLUGIN_TOOL_NAMES } from "./access/restricted-tools";
 
 /**
  * Who may see and call gws_run (SCRUM-419, part 3).
@@ -15,6 +16,10 @@ import { ADMIN_AUDIENCE_PLUGIN_SLUGS } from "@/app/dashboard/connections/service
  * registry row stays: the tool exists for those accounts and for the smoke
  * suite, which runs as the admin who triggers it.
  *
+ * gws_run's row in the restricted plugin tool table
+ * (`access/restricted-tools.ts`) declares it restricted to `env_allowlist`,
+ * and the access view resolves that entitlement with `onEnvAllowlist`.
+ *
  * The emails live in the environment only, never in this repository.
  *
  * Read from process.env at call time rather than through getEnv(), whose
@@ -22,31 +27,27 @@ import { ADMIN_AUDIENCE_PLUGIN_SLUGS } from "@/app/dashboard/connections/service
  * on the next container start either way, and the tests can set it per case.
  */
 
-export const GWS_RUN_TOOL = "gws-mcp__gws_run";
-
 /** The answer to a direct call from an account that is not listed. Fixed
  * text: it names the dedicated tool families and nothing about the list. */
 export const GWS_RUN_REFUSAL =
   "gws_run is not available on this account; use the gmail_, calendar_, drive_, sheets_, docs_ or tasks_ tools.";
 
-/** Registry rows that exist but are never advertised on a public page or in
- * a public count. gws_run is one, for everyone, allowlisted or not: the
- * public surface describes what a new user gets. */
-export const PUBLICLY_UNLISTED_TOOLS: readonly string[] = [GWS_RUN_TOOL];
-
 /** The where-clause every public read of the tools table carries: the home
- * and pricing counts, /tools/<slug> and the servers listing. A filter here
- * rather than a mark on the row, because the only mark the row has is
- * `enabled`, and clearing it would hide the tool from the allowlist too.
+ * and pricing counts, /tools/<slug> and the servers listing. It leaves out
+ * every restricted plugin tool (`RESTRICTED_PLUGIN_TOOL_NAMES`, gws_run),
+ * entitled or not: the public surface describes what a new user gets. A
+ * filter here rather than a mark on the row, because the only mark the row
+ * has is `enabled`, and clearing it would hide the tool from the allowlist
+ * too.
  *
- * It also leaves out every tool of a plugin whose service only admins are
- * offered (SCRUM-454, `ADMIN_AUDIENCE_PLUGIN_SLUGS`): a public count must not
- * grow by tools nobody outside the company can connect. `starts_with`, not
+ * It also leaves out every tool of a plugin whose connector is restricted
+ * (SCRUM-454, `RESTRICTED_PLUGIN_SLUGS`): a public count must not grow by
+ * tools nobody outside the company can connect. `starts_with`, not
  * LIKE, because `_` in the separator is a LIKE wildcard. */
 export const publiclyListedTool = () =>
   and(
-    notInArray(tools.namespacedName, [...PUBLICLY_UNLISTED_TOOLS]),
-    ...ADMIN_AUDIENCE_PLUGIN_SLUGS.map(
+    notInArray(tools.namespacedName, [...RESTRICTED_PLUGIN_TOOL_NAMES]),
+    ...RESTRICTED_PLUGIN_SLUGS.map(
       (slug) => sql`not starts_with(${tools.namespacedName}, ${`${slug}__`})`
     )
   )!;
@@ -67,13 +68,8 @@ export function gwsRunAllowedFor(email: string | null | undefined): boolean {
   return allowedAccounts().has(email.trim().toLowerCase());
 }
 
-/** True when this tool is gws_run and this user may not have it. The email
- * lookup only runs for gws_run, so every other tool pays nothing. */
-export async function gwsRunHiddenFrom(
-  db: Database,
-  userId: string,
-  namespacedName: string
-): Promise<boolean> {
-  if (namespacedName !== GWS_RUN_TOOL) return false;
-  return !gwsRunAllowedFor(await resolveUserEmail(db, userId));
+/** The `env_allowlist` entitlement: whether this user's login email is on
+ * the list. One email read. */
+export async function onEnvAllowlist(db: Database, userId: string): Promise<boolean> {
+  return gwsRunAllowedFor(await resolveUserEmail(db, userId));
 }

@@ -35,7 +35,7 @@ vi.mock("./connected-accounts", () => ({
   upsertServiceAccount: (...args: unknown[]) => upsertServiceAccount(...args),
   connectedElsewhere: (...args: unknown[]) => connectedElsewhere(...args),
 }));
-vi.mock("./service-launch", () => ({ isServiceLaunched: vi.fn(async () => true) }));
+vi.mock("./service-launch", () => ({ serviceOfferedTo: vi.fn(async () => true) }));
 
 import { createAuthRouter } from "./auth";
 

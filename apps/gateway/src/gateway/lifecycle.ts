@@ -127,8 +127,8 @@ export function followupBranch(
 }
 
 /** Connection rows for the run's candidates, grouped by user. One read for
- * the whole run rather than one per user. Every space, not only the personal
- * one: the follow-up email is about the person. */
+ * the whole run rather than one per user. Every row, not only the personal
+ * space's: the follow-up email is about the person. */
 async function connectionsByUser(
   db: Database,
   userIds: string[]

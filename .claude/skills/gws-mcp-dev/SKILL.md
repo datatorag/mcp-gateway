@@ -112,8 +112,9 @@ REQUIRED expected target (`expected_channel_name`, `expected_user_email`,
 first and sends nothing unless it matches, because a post notifies people
 and deleting it does not undo that. Reads retry rate refusals by the tool's
 read-only hint (`src/rate-limit-retry.ts`); a write is never retried and a
-write with no answer says it may have landed. Its service is admin-only
-(`audience: "admin"` on the registry entry, see `gateway-dev`), so it has no
+write with no answer says it may have landed. Its service is restricted to
+staff (`visibility: "restricted"` and `entitledTo: ["staff"]` on the registry
+entry, see `gateway-dev`), so it has no
 public docs page, no changelog entry and no public `/tools` page; its
 Docker account is uid and gid 905 (904 is held for another plugin).
 

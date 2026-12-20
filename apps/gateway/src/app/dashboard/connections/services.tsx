@@ -141,8 +141,8 @@ const SERVICE_PRESENTATION: Record<
       </svg>
     ),
   },
-  // SCRUM-454: admins only (audience "admin" on the registry entry), so this
-  // card renders only for an admin.
+  // SCRUM-454: staff only (restricted to staff on the registry entry), so
+  // this card renders only for an admin.
   slack: {
     description: "Channels, messages, threads, and people",
     capabilities: [

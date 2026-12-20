@@ -76,11 +76,11 @@ export function keptForOthersNote(service: string): string {
 }
 
 /** Whether this provider account is held anywhere other than `userId`'s own
- * personal space (SCRUM-180): by another user in any space, or by `userId`
- * in an organization's space. A personal disconnect then leaves the
- * provider's grant alone: those rows' tokens can be one grant with the rows
- * being removed, and revoking it would break their calls while every one of
- * them still looked connected.
+ * personal space (SCRUM-180): by another user, whatever the row's
+ * organization_id, or by `userId` on a row with organization_id set. A
+ * personal disconnect then leaves the provider's grant alone: those rows'
+ * tokens can be one grant with the rows being removed, and revoking it would
+ * break their calls while every one of them still looked connected.
  *
  * Counts every row of the account except the caller's personal-space rows
  * (`user_id <> userId OR organization_id IS NOT NULL`). */
@@ -131,7 +131,7 @@ export async function connectedElsewhere(
     .where(and(sameAccount, personalAccountsOf(userId)))
     .limit(1);
   if (mine) return null;
-  // Other users only, in any space.
+  // Other users only, whatever the row's organization_id.
   const [other] = await db
     .select({ email: users.email })
     .from(connectedAccounts)

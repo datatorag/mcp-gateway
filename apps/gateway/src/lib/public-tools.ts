@@ -2,19 +2,19 @@ import { and, eq, sql } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { mcpServers, tools } from "@datatorag-mcp/db";
 import { publiclyListedTool } from "@/gateway/gws-run-access";
-import { ADMIN_AUDIENCE_PLUGIN_SLUGS } from "@/app/dashboard/connections/service-registry";
+import { RESTRICTED_PLUGIN_SLUGS } from "@/app/dashboard/connections/service-registry";
 
 /**
  * The public pages' reads of the tools table, in one place so each carries
- * the same filter: a tool on PUBLICLY_UNLISTED_TOOLS (gws_run, SCRUM-419)
+ * the same filter: a restricted tool on RESTRICTED_PLUGIN_TOOL_NAMES (gws_run, SCRUM-419)
  * exists in the registry but is never advertised or counted in public.
  */
 
 /** Whether a plugin may have a public page (`/tools/<slug>`, the sitemap).
- * Not one whose service only admins are offered (SCRUM-454): its row is
- * active so admins can use it, and that alone must not advertise it. */
+ * Not one whose service is restricted (SCRUM-454): its row is active so
+ * entitled users can use it, and that alone must not advertise it. */
 export function isPublicServerSlug(slug: string): boolean {
-  return !ADMIN_AUDIENCE_PLUGIN_SLUGS.includes(slug);
+  return !RESTRICTED_PLUGIN_SLUGS.includes(slug);
 }
 
 /** Tools on active servers, as the home and pricing pages state the count. */

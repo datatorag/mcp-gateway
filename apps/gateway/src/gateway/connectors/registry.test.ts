@@ -119,9 +119,9 @@ describe("what the registry derives, against the literals it replaced", () => {
       { id: "google-workspace", name: "Google Workspace", connectUrl: "/auth/google/connect" },
       { id: "atlassian", name: "Atlassian", connectUrl: "/auth/atlassian/connect" },
       { id: "notion", name: "Notion", connectUrl: "/auth/notion/connect", launchPluginSlug: "notion-mcp" },
-      { id: "brevo", name: "Brevo", connectUrl: "/auth/brevo/connect", launchPluginSlug: "brevo-mcp", audience: "admin" },
-      { id: "slack", name: "Slack", connectUrl: "/auth/slack/connect", launchPluginSlug: "slack-mcp", audience: "admin" },
-      { id: "posthog", name: "PostHog", connectUrl: "/auth/posthog/connect", launchPluginSlug: "posthog-mcp", audience: "admin" },
+      { id: "brevo", name: "Brevo", connectUrl: "/auth/brevo/connect", launchPluginSlug: "brevo-mcp", visibility: "restricted", entitledTo: ["staff"] },
+      { id: "slack", name: "Slack", connectUrl: "/auth/slack/connect", launchPluginSlug: "slack-mcp", visibility: "restricted", entitledTo: ["staff"] },
+      { id: "posthog", name: "PostHog", connectUrl: "/auth/posthog/connect", launchPluginSlug: "posthog-mcp", visibility: "restricted", entitledTo: ["staff"] },
     ]);
   });
 });

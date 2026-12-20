@@ -3,6 +3,7 @@ import { BUILT_IN_TOOLS, isPublicBuiltin } from "@/gateway/mcp-server";
 import { listPublicToolRows } from "@/gateway/user-tools";
 import { NAMESPACE_SEPARATOR } from "@/gateway/plugin-manager";
 import { CONNECTOR_REGISTRY } from "@/gateway/connectors/registry";
+import type { VisibilityDecl } from "@/gateway/access/visibility";
 import { isPublicTool } from "@/lib/status/surfaces";
 import { getConnector } from "./docs-connectors";
 
@@ -39,15 +40,14 @@ export interface ToolGroup {
 export const BUILT_IN_GROUP_KEY = "built-in";
 const BUILT_IN_GROUP_TITLE = "Built-in tools";
 
-type BuiltinEntry = {
+type BuiltinEntry = VisibilityDecl & {
   definition: { name: string; description: string };
-  audience?: "admin";
   surfaces?: readonly ("mcp" | "agent")[];
 };
 
 /**
- * The built-ins an ordinary user's MCP client is served: none that declares
- * an audience, none kept off the MCP surface. The open tool list in
+ * The built-ins an ordinary user's MCP client is served: none restricted,
+ * none kept off the MCP surface. The open tool list in
  * `server.ts` asks the same question of the same registry.
  */
 export function servedBuiltins<T extends BuiltinEntry>(entries: readonly T[] = BUILT_IN_TOOLS as unknown as readonly T[]): T[] {

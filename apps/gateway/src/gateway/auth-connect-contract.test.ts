@@ -43,9 +43,7 @@ vi.mock("./connected-accounts", () => ({
   connectedElsewhere: (...a: unknown[]) => connectedElsewhere(...a),
 }));
 const serviceOfferedTo = vi.fn(async (..._a: unknown[]) => true);
-const isServiceLaunched = vi.fn(async (..._a: unknown[]) => true);
 vi.mock("./service-launch", () => ({
-  isServiceLaunched: (...a: unknown[]) => isServiceLaunched(...a),
   serviceOfferedTo: (...a: unknown[]) => serviceOfferedTo(...a),
 }));
 const liveWebSessionUserId = vi.fn(async (..._a: unknown[]): Promise<string | null> => "user-1");
@@ -314,7 +312,6 @@ beforeEach(() => {
   liveWebSessionUserId.mockResolvedValue("user-1");
   spentConnectLink.mockResolvedValue(null);
   serviceOfferedTo.mockResolvedValue(true);
-  isServiceLaunched.mockResolvedValue(true);
   connectedElsewhere.mockResolvedValue(null);
   signInEmail.mockResolvedValue([{ email: EMAIL }]);
   vi.stubGlobal(
@@ -373,7 +370,6 @@ describe.each(ROWS)("the $provider connect callback", (r) => {
 
   it("handles a service no longer offered to the user as its row says", async () => {
     serviceOfferedTo.mockResolvedValue(false);
-    isServiceLaunched.mockResolvedValue(false);
     const res = await callback();
     if (r.notOffered === "redirect") {
       expect(location(res)).toBe(postConnectDestination({ error: CONNECT_ERROR_NOT_LAUNCHED }));

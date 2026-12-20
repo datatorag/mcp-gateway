@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import matter from "gray-matter";
 import { describe, expect, it } from "vitest";
-import { ADMIN_AUDIENCE_PLUGIN_SLUGS } from "@/app/dashboard/connections/service-registry";
+import { RESTRICTED_PLUGIN_SLUGS } from "@/app/dashboard/connections/service-registry";
 import { REGISTRY_CLASSIFICATION } from "@/gateway/playground/registry-snapshot";
 import { readSkillFiles } from "./skills";
 import {
@@ -65,7 +65,7 @@ describe("the honesty rules", () => {
     for (const step of useCase.steps) {
       expect(SERVED.has(step.tool), `${step.tool} is not a tool in the registry`).toBe(true);
       const server = step.tool.slice(0, step.tool.indexOf("__"));
-      expect(ADMIN_AUDIENCE_PLUGIN_SLUGS.includes(server), `${step.tool} is an admin-only service's tool`).toBe(false);
+      expect(RESTRICTED_PLUGIN_SLUGS.includes(server), `${step.tool} is an admin-only service's tool`).toBe(false);
       expect(shortTool(step.tool), `${step.tool} is not offered to everyone`).not.toBe("gws_run");
     }
   });
@@ -73,9 +73,9 @@ describe("the honesty rules", () => {
   it("the tool check can fail: a made-up tool and an admin-only one are not in what an ordinary user is served", () => {
     expect(SERVED.has("gws-mcp__gmail_teleport")).toBe(false);
     expect(SERVED.has("gws-mcp__gmail_search")).toBe(true);
-    expect(ADMIN_AUDIENCE_PLUGIN_SLUGS).toContain("slack-mcp");
-    expect(ADMIN_AUDIENCE_PLUGIN_SLUGS).toContain("brevo-mcp");
-    expect(ADMIN_AUDIENCE_PLUGIN_SLUGS).toContain("posthog-mcp");
+    expect(RESTRICTED_PLUGIN_SLUGS).toContain("slack-mcp");
+    expect(RESTRICTED_PLUGIN_SLUGS).toContain("brevo-mcp");
+    expect(RESTRICTED_PLUGIN_SLUGS).toContain("posthog-mcp");
   });
 
   it.each(useCases.map((u) => [u.slug, u] as const))("%s names a skill and docs pages that exist", (_slug, useCase) => {

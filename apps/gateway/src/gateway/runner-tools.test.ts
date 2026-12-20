@@ -2,9 +2,9 @@
  * The three runner tools are admin-only, and the registry they live in is
  * not the plugin registry (SCRUM-303).
  *
- * Both halves matter for a different reason. The audience is a security
- * property, checked here by NAME so that registering a fourth tool without
- * an audience fails. The registry half is about the tool COUNTS we publish
+ * Both halves matter for a different reason. The staff restriction is a
+ * security property, checked here by NAME so that registering a fourth tool
+ * without it fails. The registry half is about the tool COUNTS we publish
  * and the playground's classification snapshot: a built-in has no row in the
  * `tools` table by design, and the snapshot must never grow one.
  */
@@ -20,7 +20,8 @@ describe("the runner's tools", () => {
   it.each(RUNNER_TOOLS)("%s is registered and admin-only", (name) => {
     const entry = BUILT_IN_TOOLS.find((t) => t.definition.name === name);
     expect(entry, `${name} is not registered`).toBeDefined();
-    expect(entry!.audience).toBe("admin");
+    expect(entry!.visibility).toBe("restricted");
+    expect(entry!.entitledTo).toEqual(["staff"]);
   });
 
   it("tests_run declares write, because a run sends mail and creates files", () => {
