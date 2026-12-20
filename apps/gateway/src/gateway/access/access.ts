@@ -16,8 +16,10 @@ import { isRestricted, type Entitlement, type VisibilityDecl } from "./visibilit
  * (`visibleBuiltins`, `findVisibleBuiltin`), the gate before a plugin tool's
  * allowance in the CallTool dispatch (which the tool tester's call goes
  * through), the tool tester's listing, the suggestions' direct read
- * (`executeUserTool`), and the connect surfaces (`offeredServiceIdsFor`, `serviceOfferedTo`, the
- * connect routes and the agent's `request_connection`, which read those two).
+ * (`executeUserTool`), the connect surfaces (`offeredServiceIdsFor`, `serviceOfferedTo`, the
+ * connect routes and the agent's `request_connection`, which read those two),
+ * and the source of a file reference (`sourceResolversFor`, which asks for
+ * the source's read tool).
  *
  * Every item declares its visibility in code (`visibility.ts`): a connector
  * in the connector registry, a built-in in its own entry, a plugin tool in

@@ -170,7 +170,7 @@ describe("a tool that takes a file", () => {
     });
     const opts = crossFile.mock.calls[0][0] as CrossFileOptions;
     resolveServiceToken.mockClear();
-    await opts.resolveToken("google-workspace", "mail@example.com");
+    await opts.resolveToken("google-workspace", "mail@example.com", "gws-mcp__gmail_export_message");
     expect(resolveServiceToken).toHaveBeenCalledWith(dbMock, "user-1", "google-workspace", "mail@example.com");
   });
 

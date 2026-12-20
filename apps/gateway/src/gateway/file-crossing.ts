@@ -23,6 +23,7 @@ import type { ResolvedServiceToken } from "./service-token";
 import { checkScopeForTool, type Surface } from "./scope-grant";
 import { echoName } from "./skills-catalogue";
 import { resolveContent, resolveUpload } from "./file-inbound";
+import { NAMESPACE_SEPARATOR } from "./plugin-manager";
 
 /** Tools that take a file reference, by namespaced name, and the argument
  * that carries it. */
@@ -40,7 +41,9 @@ export const FILE_CONSUMING_TOOLS: Readonly<Record<string, { fileArg: string }>>
 /** Reference types: the plugin that can answer the bytes, the service whose
  * token that takes, the fields a reference of the type must carry, and a tool
  * of the same family whose scope the read needs (the scope pre-check judges
- * by tool name). */
+ * by tool name). That tool, on that plugin, is also the source's read tool
+ * (`sourceReadTool`): a caller whose access view switches it off is answered
+ * as if the source were not connected. */
 export const FILE_REFERENCE_TYPES: Readonly<
   Record<
     string,
@@ -179,8 +182,10 @@ export type CrossFileOptions = {
   destinationUrl: string;
   destinationToken: string | null;
   /** Resolves a service token for THE SESSION USER; the caller binds the
-   * user, so this module cannot ask for anyone else's. */
-  resolveToken: (service: string, account?: string) => Promise<ResolvedServiceToken | null>;
+   * user, so this module cannot ask for anyone else's. `readTool` is the
+   * source's read tool (`sourceReadTool`); null when the source cannot be
+   * used, as when it is not connected. */
+  resolveToken: (service: string, account: string | undefined, readTool: string) => Promise<ResolvedServiceToken | null>;
   /** The MCP URL of an installed plugin by slug, or null. */
   resolvePluginUrl: (pluginSlug: string) => Promise<string | null>;
   surface: Surface;
@@ -189,6 +194,14 @@ export type CrossFileOptions = {
   fetchFn?: typeof fetch;
   timeoutMs?: number;
 };
+
+/** The read tool of a reference type's source, by its namespaced name: the
+ * tool the caller's access view must not switch off for the source to be
+ * read. */
+export function sourceReadTool(type: string): string {
+  const t = FILE_REFERENCE_TYPES[type];
+  return `${t.plugin}${NAMESPACE_SEPARATOR}${t.scopeTool}`;
+}
 
 export function fileCrossingFor(tool: string): { fileArg: string } | null {
   return Object.hasOwn(FILE_CONSUMING_TOOLS, tool) ? FILE_CONSUMING_TOOLS[tool] : null;
@@ -372,7 +385,7 @@ async function resolveSource(
   const refType = FILE_REFERENCE_TYPES[ref.type];
   // The source side, for the session's user. No connection, no bytes.
   const serviceUrl = `${opts.connectionsUrl}/${refType.service}`;
-  const source = await opts.resolveToken(refType.service, ref.account);
+  const source = await opts.resolveToken(refType.service, ref.account, sourceReadTool(ref.type));
   if (!source?.token) {
     return {
       ok: false,
