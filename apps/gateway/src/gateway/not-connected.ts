@@ -87,7 +87,9 @@ const SERVICE_ID = /^[a-z0-9-]+$/;
 export function notConnectedServiceOf(result: unknown): string | null {
   if (!result || typeof result !== "object") return null;
   const meta = (result as ToolResultLike)._meta;
-  if (!meta || typeof meta !== "object") return null;
+  // An own key only, as the strip checks: an inherited mark is not one the
+  // gateway wrote.
+  if (!meta || typeof meta !== "object" || !Object.hasOwn(meta, NOT_CONNECTED_META_KEY)) return null;
   const mark = (meta as Record<string, unknown>)[NOT_CONNECTED_META_KEY];
   const service = mark && typeof mark === "object" ? (mark as { service?: unknown }).service : undefined;
   return typeof service === "string" && SERVICE_ID.test(service) ? service : null;
