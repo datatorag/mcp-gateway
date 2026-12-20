@@ -4,8 +4,8 @@ import { onEnvAllowlist } from "../gws-run-access";
 import { timed, type PhaseTimings } from "../mcp-timings";
 import { launchedServiceIds } from "../service-launch";
 import { getConnectableService } from "@/app/dashboard/connections/service-registry";
-import { listConnectedServiceIds } from "../connected-services";
-import { pluginToolVisibility, restrictedConnectorOf } from "./restricted-tools";
+import { listHeldServiceIds } from "../connected-services";
+import { pluginToolVisibility, RESTRICTED_CONNECTOR_IDS, restrictedConnectorBySlug } from "./restricted-tools";
 import { isRestricted, type Entitlement, type VisibilityDecl } from "./visibility";
 
 /**
@@ -26,21 +26,23 @@ import { isRestricted, type Entitlement, type VisibilityDecl } from "./visibilit
  * of its `entitledTo` entries matches this user, and to nobody when it names
  * none. No entitlement is read from the database's entitlement rows.
  *
- * A plugin tool of a restricted connector (by its plugin's slug, or the
- * vendor's slug where the vendor's own server serves the tools) is off for a
- * user who holds a connection to that connector and is not entitled to it,
- * with the connector decision's own entitlement resolution. A user who holds
- * no such connection is decided as before: the dispatch answers that the
- * service is not connected.
+ * A server slug of a restricted connector (its plugin's slug, or the
+ * vendor's slug where the vendor's own server serves the tools) is off, and
+ * so is every tool named with it, for a user who holds that connector and is
+ * not entitled to it, with the connector decision's own entitlement
+ * resolution. Holding means what token resolution means: a token row for the
+ * service in `connected_accounts` or in `service_connections`. For a user who
+ * holds no such connector the slug is not off, and the dispatch answers that
+ * the service is not connected.
  *
  * It reads four facts: the `staff` entitlement is `users.role` through
  * `isAdmin`, the `env_allowlist` entitlement is the login email against the
  * environment through `gws-run-access.ts`, a connector's launch is its
- * `mcp_servers` row, and the connections held are `listConnectedServiceIds`
- * (or the set the caller already read). Each read happens only when an
- * answer needs it, at most once per view, and a view lives for one request:
- * nothing is cached across requests, because a cached role is a revocation
- * that does not take effect.
+ * `mcp_servers` row, and the restricted connectors held are
+ * `listHeldServiceIds`, one query for those connectors only. Each read
+ * happens only when an answer needs it, at most once per view, and a view
+ * lives for one request: nothing is cached across requests, because a cached
+ * role is a revocation that does not take effect.
  */
 
 export type ToolDecision = { state: "allowed" } | { state: "off" };
@@ -55,6 +57,10 @@ export type BuiltinAccess = { definition: { name: string } } & VisibilityDecl;
 export interface AccessView {
   /** Whether a connectable service is offered to this user. */
   connector(id: string): Promise<ConnectorDecision>;
+  /** Whether the tools named with this server slug may be listed and called:
+   * off for a restricted connector's slug when this user holds it and is
+   * not entitled to it, allowed for every other slug. Reads no launch row. */
+  server(slug: string): Promise<ToolDecision>;
   /** A plugin tool by its namespaced name, or a built-in named in `builtins`. */
   tool(namespacedName: string): Promise<ToolDecision>;
 }
@@ -67,9 +73,9 @@ export type AccessOptions = {
    * happen (the /mcp initialize and tools/list). The answers are the same
    * with or without it. */
   timing?: Pick<PhaseTimings, "adminMs" | "launchMs">;
-  /** The services this user holds, when the caller has already read them
-   * (the listing). Otherwise read on first need: only when a restricted
-   * connector's tool is decided. */
+  /** The services the caller already read as connected (the listing's
+   * `listConnectedServiceIds`). A restricted connector in it is held with no
+   * read of the view's own; one not in it is looked up. */
   connected?: ReadonlySet<string>;
 };
 
@@ -102,7 +108,8 @@ export function accessFor(db: Database, userId: string, opts: AccessOptions = {}
       })
   );
   const allowlisted = once(() => onEnvAllowlist(db, userId));
-  const held = once(async (): Promise<ReadonlySet<string>> => connected ?? listConnectedServiceIds(db, userId));
+  const heldRestricted = once(() => listHeldServiceIds(db, userId, RESTRICTED_CONNECTOR_IDS));
+  const holdsConnector = async (id: string) => connected?.has(id) || (await heldRestricted()).has(id);
   const holds: Record<Entitlement, () => Promise<boolean>> = { staff, env_allowlist: allowlisted };
 
   /** Whether this user may have the item: public, or one of its
@@ -114,7 +121,17 @@ export function accessFor(db: Database, userId: string, opts: AccessOptions = {}
     return false;
   }
 
+  async function server(slug: string): Promise<ToolDecision> {
+    const connector = restrictedConnectorBySlug(slug);
+    // The role is read only for a holder, so a user who holds no such
+    // connector pays the held read and nothing more.
+    if (connector && (await holdsConnector(connector.id)) && !(await entitled(connector))) return OFF;
+    return ALLOWED;
+  }
+
   return {
+    server,
+
     async connector(id) {
       const entry = getConnectableService(id);
       if (!entry) return NOT_OFFERED;
@@ -128,11 +145,10 @@ export function accessFor(db: Database, userId: string, opts: AccessOptions = {}
       // A failed read fails the decision, as the listing always has.
       const builtin = builtins.find((t) => t.definition.name === namespacedName);
       if (builtin) return (await entitled(builtin)) ? ALLOWED : OFF;
-      // A restricted connector's tool, for a holder: the connector decides.
-      // The role is read only for a holder, so a user who holds no such
-      // connection pays the connections read and nothing more.
-      const connector = restrictedConnectorOf(namespacedName);
-      if (connector && (await held()).has(connector.id) && !(await entitled(connector))) return OFF;
+      // A plugin tool is off when its server slug, the text before the first
+      // `__`, is off.
+      const at = namespacedName.indexOf("__");
+      if (at !== -1 && (await server(namespacedName.slice(0, at))).state === "off") return OFF;
       return (await entitled(pluginToolVisibility(namespacedName))) ? ALLOWED : OFF;
     },
   };

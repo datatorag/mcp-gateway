@@ -44,12 +44,24 @@ vi.mock("./service-token", () => ({
 }));
 const isAdmin = vi.fn();
 vi.mock("./admin", () => ({ isAdmin: (...args: unknown[]) => isAdmin(...args) }));
-const listConnectedServiceIds = vi.fn();
+const listHeldServiceIds = vi.fn();
 vi.mock("./connected-services", () => ({
-  listConnectedServiceIds: (...args: unknown[]) => listConnectedServiceIds(...args),
+  listHeldServiceIds: (...args: unknown[]) => listHeldServiceIds(...args),
+}));
+
+const callUpstreamTool = vi.fn();
+vi.mock("./upstream-call", async (orig) => ({
+  ...(await orig<typeof import("./upstream-call")>()),
+  callUpstreamTool: (...args: unknown[]) => callUpstreamTool(...args),
+}));
+const listUpstreamTools = vi.fn();
+vi.mock("./upstream-tools", async (orig) => ({
+  ...(await orig<typeof import("./upstream-tools")>()),
+  listUpstreamTools: (...args: unknown[]) => listUpstreamTools(...args),
 }));
 
 import { createMcpServer } from "./mcp-server";
+import { resolveServiceToken } from "./service-token";
 import type { ConnectionPool } from "./pool";
 
 const selectLimit = vi.fn();
@@ -72,7 +84,7 @@ const SLACK = { name: "slack-mcp__slack_channels_list", arguments: { limit: 5 } 
 beforeEach(() => {
   vi.clearAllMocks();
   isAdmin.mockResolvedValue(false);
-  listConnectedServiceIds.mockResolvedValue(new Set(["slack"]));
+  listHeldServiceIds.mockResolvedValue(new Set(["slack"]));
   selectLimit.mockResolvedValue([{ id: "srv-1", slug: "slack-mcp", containerPort: 40000, githubRepoUrl: null }]);
   checkCallAllowance.mockResolvedValue({ allowed: true });
   callPluginToolOnce.mockResolvedValue({ isError: false, content: [{ type: "text", text: "{}" }] });
@@ -105,6 +117,20 @@ describe("a restricted connector's tool at dispatch", () => {
     expect(callPluginToolOnce).not.toHaveBeenCalled();
   });
 
+  it("answers a vendor-served tool the same way, with no token resolved and no call to the vendor", async () => {
+    listHeldServiceIds.mockResolvedValue(new Set(["posthog"]));
+    selectLimit.mockResolvedValue([{ id: "srv-3", slug: "posthog-mcp", containerPort: 40002, githubRepoUrl: null }]);
+    const result = await (await connectedClient()).callTool({ name: "posthog__exec", arguments: { command: "x", context: "y" } });
+    expect(JSON.stringify(result)).toBe(
+      JSON.stringify({ content: [{ type: "text", text: 'Unknown tool: "posthog__exec"' }], isError: true })
+    );
+    expect(checkCallAllowance).not.toHaveBeenCalled();
+    expect(trackToolCall).not.toHaveBeenCalled();
+    expect(resolveServiceToken).not.toHaveBeenCalled();
+    expect(listUpstreamTools).not.toHaveBeenCalled();
+    expect(callUpstreamTool).not.toHaveBeenCalled();
+  });
+
   it("lets a staff holder call it", async () => {
     isAdmin.mockResolvedValue(true);
     const result = await (await connectedClient()).callTool(SLACK);
@@ -113,7 +139,7 @@ describe("a restricted connector's tool at dispatch", () => {
   });
 
   it("leaves a user who holds no such connection on today's path, past the gate", async () => {
-    listConnectedServiceIds.mockResolvedValue(new Set());
+    listHeldServiceIds.mockResolvedValue(new Set());
     await (await connectedClient()).callTool(SLACK);
     expect(checkCallAllowance).toHaveBeenCalledTimes(1);
     expect(isAdmin).not.toHaveBeenCalled();
@@ -123,7 +149,7 @@ describe("a restricted connector's tool at dispatch", () => {
     selectLimit.mockResolvedValue([{ id: "srv-2", slug: "gws-mcp", containerPort: 40001, githubRepoUrl: null }]);
     const result = await (await connectedClient()).callTool({ name: "gws-mcp__gmail_search", arguments: { query: "x" } });
     expect(result.isError).toBeFalsy();
-    expect(listConnectedServiceIds).not.toHaveBeenCalled();
+    expect(listHeldServiceIds).not.toHaveBeenCalled();
     expect(isAdmin).not.toHaveBeenCalled();
   });
 });

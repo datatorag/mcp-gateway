@@ -119,15 +119,15 @@ export async function listUserToolRows(
   // each such connector they have connected. Read with their token, cached,
   // and in the vendor's words; a vendor that cannot be reached lists
   // nothing here and holds nothing else up.
-  const vendorRows = await Promise.all(
-    vendorConnectors()
-      .filter((c) => connectedServices.has(c.id))
-      .map((c) => upstreamToolRows(db, userId, c))
-  );
-  // The same view decides a vendor's tools.
-  for (const row of vendorRows.flat()) {
-    if ((await view.tool(row.namespacedName)).state !== "off") result.push(row);
+  // A vendor connector whose server the access view switches off for this
+  // user is not asked at all: no token is resolved or refreshed for it and
+  // the vendor hears nothing.
+  const vendors: VendorConnector[] = [];
+  for (const c of vendorConnectors()) {
+    if (connectedServices.has(c.id) && (await view.server(c.upstream.slug)).state !== "off") vendors.push(c);
   }
+  const vendorRows = await Promise.all(vendors.map((c) => upstreamToolRows(db, userId, c)));
+  result.push(...vendorRows.flat());
 
   return result;
 }

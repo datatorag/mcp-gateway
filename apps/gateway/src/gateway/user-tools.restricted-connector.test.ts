@@ -11,16 +11,20 @@ import type { Database } from "@datatorag-mcp/db";
 const isAdmin = vi.fn();
 vi.mock("./admin", () => ({ isAdmin: (...args: unknown[]) => isAdmin(...args) }));
 const listConnectedServiceIds = vi.fn();
+const listHeldServiceIds = vi.fn();
 vi.mock("./connected-services", () => ({
   listConnectedServiceIds: (...args: unknown[]) => listConnectedServiceIds(...args),
+  listHeldServiceIds: (...args: unknown[]) => listHeldServiceIds(...args),
 }));
+const resolveServiceToken = vi.fn();
 vi.mock("./service-token", async (orig) => ({
   ...(await orig<typeof import("./service-token")>()),
-  resolveServiceToken: vi.fn().mockResolvedValue({ token: "tok", accountEmail: "a@example.com" }),
+  resolveServiceToken: (...args: unknown[]) => resolveServiceToken(...args),
 }));
+const listUpstreamTools = vi.fn();
 vi.mock("./upstream-tools", async (orig) => ({
   ...(await orig<typeof import("./upstream-tools")>()),
-  listUpstreamTools: vi.fn(async () => [{ name: "exec", description: "A vendor tool.", inputSchema: { type: "object" } }]),
+  listUpstreamTools: (...args: unknown[]) => listUpstreamTools(...args),
 }));
 
 import { listUserToolRows } from "./user-tools";
@@ -44,6 +48,16 @@ describe("listUserToolRows and a restricted connector", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     isAdmin.mockResolvedValue(false);
+    listHeldServiceIds.mockResolvedValue(new Set());
+    resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com" });
+    listUpstreamTools.mockResolvedValue([{ name: "exec", description: "A vendor tool.", inputSchema: { type: "object" } }]);
+  });
+
+  it("a PostHog holder who is not staff costs no token resolution and no call to PostHog", async () => {
+    listConnectedServiceIds.mockResolvedValue(new Set(["google-workspace", "posthog"]));
+    expect(await names()).toEqual(["gws-mcp__gmail_search"]);
+    expect(resolveServiceToken).not.toHaveBeenCalled();
+    expect(listUpstreamTools).not.toHaveBeenCalled();
   });
 
   it("a holder who is not staff is listed none of its tools, plugin or vendor", async () => {
@@ -63,10 +77,11 @@ describe("listUserToolRows and a restricted connector", () => {
     ]);
   });
 
-  it("a user who holds no such connection is listed as before, with no role read", async () => {
+  it("a user who holds no such connection is listed every tool of what they hold, with no role read", async () => {
     listConnectedServiceIds.mockResolvedValue(new Set(["google-workspace"]));
     expect(await names()).toEqual(["gws-mcp__gmail_search"]);
     expect(isAdmin).not.toHaveBeenCalled();
     expect(listConnectedServiceIds).toHaveBeenCalledTimes(1);
+    expect(listHeldServiceIds).not.toHaveBeenCalled();
   });
 });

@@ -1401,11 +1401,11 @@ export function createMcpServer(
     // would bill them for our change.
     //
     // A restricted connector's tool, for a holder who is not entitled to the
-    // connector, gets the unknown-tool answer below, the same bytes a name
-    // nobody registered gets. gws_run keeps its own words (SCRUM-419), which
-    // name the dedicated tools to use instead. A built-in this caller may not
-    // see has already fallen through the lookup above and is decided here as
-    // a plugin tool, so it goes on to the unknown-tool answer as before.
+    // connector, gets the unknown-tool answer, the same bytes a name nobody
+    // registered gets. gws_run has its own words (SCRUM-419), which name the
+    // dedicated tools to use instead. A built-in this caller may not see has
+    // already fallen through the lookup above; the view decides its name as a
+    // plugin tool here, and it reaches the unknown-tool answer further down.
     if ((await accessFor(db, userId).tool(name)).state === "off") {
       if (name === GWS_RUN_TOOL) {
         return { content: [{ type: "text" as const, text: GWS_RUN_REFUSAL }], isError: true };

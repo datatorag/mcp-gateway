@@ -322,12 +322,10 @@ export async function executeUserTool(
   const { serverSlug, toolName } = parseNamespacedName(namespacedName);
 
   // What the access view switches off is refused here, as on the MCP path;
-  // this read does not consult the listing. gws_run keeps its own words
-  // (SCRUM-419); anything else answers as an unknown server, below.
-  if ((await accessFor(db, userId).tool(namespacedName)).state === "off") {
-    if (namespacedName === GWS_RUN_TOOL) throw new ToolCallError(GWS_RUN_REFUSAL, 403);
-    throw new ToolCallError(`Unknown server: ${serverSlug}`, 400);
-  }
+  // this read does not consult the listing. gws_run has its own words
+  // (SCRUM-419); anything else switched off answers as an unknown server.
+  const off = (await accessFor(db, userId).tool(namespacedName)).state === "off";
+  if (off && namespacedName === GWS_RUN_TOOL) throw new ToolCallError(GWS_RUN_REFUSAL, 403);
 
   const vendor = vendorServed(serverSlug);
   const [mcpServer] = await db
@@ -342,7 +340,7 @@ export async function executeUserTool(
     .where(eq(mcpServers.slug, vendor ? vendor.pluginSlug : serverSlug))
     .limit(1);
 
-  if (!mcpServer || supersededPlugin(serverSlug)) {
+  if (off || !mcpServer || supersededPlugin(serverSlug)) {
     throw new ToolCallError(`Unknown server: ${serverSlug}`, 400);
   }
 
