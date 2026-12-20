@@ -1,14 +1,14 @@
 import type { Database } from "@datatorag-mcp/db";
-import { createMcpServer } from "../mcp-server";
+import { createToolTesterServer } from "../mcp-server";
 import { connectInProcess } from "../in-process-client";
 import { TRANSFER_TIMEOUT_MS } from "../file-crossing";
-import { ConnectionPool } from "../pool";
 import { WEB_SESSION_CLIENT_ID } from "@/lib/web-session";
 
 /**
  * The connections page's tool tester (POST /api/playground/call): one
- * CallTool dispatch on an in-process server built `unmetered`. What that
- * option does and does not skip is on `createMcpServer`'s `unmetered`.
+ * CallTool dispatch on an in-process server from `createToolTesterServer`.
+ * What it does and does not skip is on `ToolTesterServerOptions` and
+ * `TesterDispatch` in mcp-server.ts.
  */
 
 /** How the tester introduces itself at initialize. */
@@ -26,10 +26,6 @@ export const PRE_TRANSFER_MARGIN_MS = 30_000;
  * upload is still going, which a retry would duplicate. */
 export const TOOL_TESTER_CALL_TIMEOUT_MS = TRANSFER_TIMEOUT_MS + PRE_TRANSFER_MARGIN_MS;
 
-/** Credential free by invariant, like the agent's: per-user tokens take the
- * one-shot path inside the server. Only a plugin with no service uses it. */
-const testerPool = new ConnectionPool();
-
 export type ToolTesterResult = {
   content?: Array<{ type: string; text?: string }>;
   isError?: boolean;
@@ -44,7 +40,7 @@ export async function callAsToolTester(
   name: string,
   args: Record<string, unknown>
 ): Promise<ToolTesterResult> {
-  const server = createMcpServer(userId, db, testerPool, {
+  const server = createToolTesterServer(userId, db, {
     surface: "mcp",
     // The dashboard session's own client id: nothing is minted for the
     // tester, as nothing is for the agent.

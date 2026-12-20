@@ -1,7 +1,8 @@
 /**
- * The `unmetered` construction option: a server built with it runs every
- * CallTool check and tracks nothing, and only the tool tester's in-process
- * construction sets it.
+ * The unmetered server: one built by `createToolTesterServer` runs every
+ * CallTool check and tracks nothing; `createMcpServer`, which the HTTP
+ * `/mcp` server, the agent and the test runner use, cannot build one; and
+ * only the tool tester's in-process construction asks for one.
  *
  * `trackToolCall` is the dispatch's one door to metering: the period counter,
  * the usage row, the `tool_call` event, and the `first_tool_call` claim all
@@ -44,7 +45,7 @@ vi.mock("./service-token", () => ({
   resolveServiceToken: (...args: unknown[]) => resolveServiceToken(...args),
 }));
 
-import { createMcpServer } from "./mcp-server";
+import { createMcpServer, createToolTesterServer } from "./mcp-server";
 import type { ConnectionPool } from "./pool";
 
 const selectLimit = vi.fn();
@@ -56,13 +57,20 @@ const poolMock = { acquire: vi.fn(), release: vi.fn() } as unknown as Connection
 const SERVER_ROW = { id: "srv-1", slug: "gws-mcp", containerPort: 40000, githubRepoUrl: null };
 const SCHEMA = { type: "object", properties: { query: { type: "string" } }, required: ["query"] };
 
-type Construction = { label: string; opts: Parameters<typeof createMcpServer>[3]; clientName: string };
+type Construction = {
+  label: string;
+  opts: { surface?: "mcp" | "agent"; clientId?: string; baseUrl?: string };
+  clientName: string;
+  tester?: true;
+};
 const MCP: Construction = { label: "an MCP client", opts: { baseUrl: "https://gw.example.test", clientId: "client-1" }, clientName: "some-client" };
 const AGENT: Construction = { label: "the agent", opts: { surface: "agent", clientId: "web" }, clientName: "datatorag-agent" };
-const TESTER: Construction = { label: "the tool tester", opts: { surface: "mcp", clientId: "web", unmetered: true }, clientName: "datatorag-tool-tester" };
+const TESTER: Construction = { label: "the tool tester", opts: { surface: "mcp", clientId: "web" }, clientName: "datatorag-tool-tester", tester: true };
 
 async function callAs(c: Construction, args: Record<string, unknown>) {
-  const server = createMcpServer("user-1", dbMock, poolMock, c.opts);
+  const server = c.tester
+    ? createToolTesterServer("user-1", dbMock, { surface: "mcp", clientId: "web", unmetered: true })
+    : createMcpServer("user-1", dbMock, poolMock, c.opts);
   const client = new Client({ name: c.clientName, version: "0.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
@@ -156,8 +164,48 @@ describe("only the tool tester's construction sets unmetered", () => {
 
   it("no other source file sets it", () => {
     const setters = [...sources(path.join(GATEWAY, "src")), path.join(GATEWAY, "server.ts")]
-      .filter((file) => /\bunmetered\s*:/.test(code(file)))
+      // A property set in an object literal; a type's `unmetered: true;`
+      // declares, and is not a setting.
+      .filter((file) => /\bunmetered\s*:(?![^\n]*;)/.test(code(file)))
       .map((file) => path.relative(GATEWAY, file));
     expect(setters).toEqual(["src/gateway/playground/tool-tester.ts"]);
+  });
+});
+
+describe("createMcpServer cannot build an unmetered server", () => {
+  it("does not take the option by type", () => {
+    // Compiled, never run: the line is a type error without the directive.
+    const build = () =>
+      // @ts-expect-error createMcpServer's options cannot carry unmetered
+      createMcpServer("user-1", dbMock, poolMock, { surface: "mcp", unmetered: true });
+    expect(build).toBeTypeOf("function");
+  });
+
+  it("refuses it at runtime, so options spread from request input cannot carry it", () => {
+    const fromInput = JSON.parse('{"surface":"mcp","unmetered":true}') as Record<string, never>;
+    expect(() => createMcpServer("user-1", dbMock, poolMock, { ...fromInput })).toThrow(
+      "createMcpServer takes no unmetered option"
+    );
+    expect(() => createMcpServer("user-1", dbMock, poolMock, { unmetered: undefined })).toThrow();
+  });
+
+  it("is what the HTTP server, the agent and the test runner call, and only the tool tester calls createToolTesterServer", () => {
+    const GATEWAY = path.resolve(__dirname, "../..");
+    const read = (rel: string) => readFileSync(path.join(GATEWAY, rel), "utf8");
+    for (const rel of ["server.ts", "src/mastra/mcp/client.ts", "src/gateway/tests/execute.ts"]) {
+      expect(read(rel)).toContain("createMcpServer(");
+      expect(read(rel)).not.toContain("createToolTesterServer");
+    }
+    const sources = (dir: string): string[] =>
+      readdirSync(dir).flatMap((name) => {
+        const full = path.join(dir, name);
+        if (statSync(full).isDirectory()) return sources(full);
+        return /\.(ts|tsx|mts)$/.test(name) && !/\.test\.(ts|tsx)$/.test(name) ? [full] : [];
+      });
+    const callers = sources(path.join(GATEWAY, "src"))
+      .filter((file) => /createToolTesterServer\(/.test(readFileSync(file, "utf8")))
+      .map((file) => path.relative(GATEWAY, file))
+      .sort();
+    expect(callers).toEqual(["src/gateway/mcp-server.ts", "src/gateway/playground/tool-tester.ts"]);
   });
 });

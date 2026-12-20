@@ -10,7 +10,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { Database } from "@datatorag-mcp/db";
 
-vi.mock("../mcp-server", () => ({ createMcpServer: vi.fn(() => ({ marker: "server" })) }));
+vi.mock("../mcp-server", () => ({ createToolTesterServer: vi.fn(() => ({ marker: "server" })) }));
 const callTool = vi.fn();
 const close = vi.fn().mockResolvedValue(undefined);
 const connectInProcess = vi.fn();

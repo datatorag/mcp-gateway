@@ -42,10 +42,11 @@ vi.mock("@/gateway/user-tools", () => ({
 }));
 
 const resolveServiceToken = vi.fn();
+const pluginContextHeaders = vi.fn();
 vi.mock("@/gateway/service-token", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/gateway/service-token")>()),
   resolveServiceToken: (...args: unknown[]) => resolveServiceToken(...args),
-  pluginContextHeaders: async () => ({}),
+  pluginContextHeaders: (...args: unknown[]) => pluginContextHeaders(...args),
 }));
 
 const trackToolCall = vi.fn().mockResolvedValue(undefined);
@@ -112,6 +113,7 @@ beforeEach(() => {
   resolveServiceToken.mockResolvedValue({ token: "token-fixture", accountEmail: "me@example.com", scopes: null });
   checkCallAllowance.mockResolvedValue({ allowed: true });
   revokeCarriedLinks.mockReturnValue(new Set());
+  pluginContextHeaders.mockResolvedValue({});
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   vi.spyOn(console, "log").mockImplementation(() => undefined);
 });
@@ -196,13 +198,38 @@ describe("POST /api/playground/call: what changed in shape, each against the old
     );
   });
 
-  it("plugin throw: the dispatch's error text, a 200 with isError (was a 500 with the generic message)", async () => {
+  it("plugin throw: the old generic sentence, now a 200 with isError (was a 500 under error), and no transport detail", async () => {
     callPluginToolOnce.mockRejectedValue(new Error("connect ECONNREFUSED 127.0.0.1:40000"));
-    expect(OLD["plugin throw"].status).toBe(500);
-    expect(await call({ tool: "gws-mcp__gmail_search", arguments: { query: "x" } })).toEqual(
-      errorResult("Error calling gws-mcp/gmail_search: connect ECONNREFUSED 127.0.0.1:40000")
-    );
+    const old = OLD["plugin throw"] as { status: number; body: { error: string } };
+    expect(old.status).toBe(500);
+    const got = await call({ tool: "gws-mcp__gmail_search", arguments: { query: "x" } });
+    expect(got).toEqual(errorResult(old.body.error));
+    const body = JSON.stringify(got.body);
+    for (const detail of ["ECONNREFUSED", "127.0.0.1", "40000", "Error calling", "gws-mcp/"]) {
+      expect(body).not.toContain(detail);
+    }
     expect(trackToolCall).not.toHaveBeenCalled();
+  });
+
+  it("plugin identity: the plugin is told the tester's old client name, and gets the account's context headers", async () => {
+    callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
+    pluginContextHeaders.mockResolvedValue({ "X-DataToRAG-Account": "me%40example.com" });
+    await call({ tool: "gws-mcp__gmail_search", arguments: { query: "x" } });
+    expect(callPluginToolOnce).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientName: "datatorag-playground",
+        contextHeaders: { "X-DataToRAG-Account": "me%40example.com" },
+      })
+    );
+  });
+
+  it("a plugin with no service is refused in the old words, and never called", async () => {
+    selectLimit.mockReset();
+    selectLimit.mockResolvedValueOnce([{ id: "srv-9", slug: "legacy-mcp", containerPort: 40009, githubRepoUrl: null }]);
+    expect(await call({ tool: "legacy-mcp__do_thing", arguments: {} })).toEqual(
+      errorResult("No service mapping for legacy-mcp")
+    );
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
   });
 
   it("not connected: the dispatch's sentence naming the service page, a 200 with isError (was a 403); never metered", async () => {
@@ -217,15 +244,22 @@ describe("POST /api/playground/call: what changed in shape, each against the old
     expect(trackToolCall).not.toHaveBeenCalled();
   });
 
-  it("a request the MCP protocol refuses is still the generic 500, and nothing is dispatched", async () => {
-    // Arguments that are not an object fail the protocol's own request
-    // validation, so the in-process call throws rather than answering.
-    expect(await call({ tool: "gws-mcp__gmail_search", arguments: "not an object" })).toEqual({
-      status: 500,
-      body: { error: "Something went wrong while processing your request." },
+  for (const [shape, value] of [
+    ["a string", "not an object"],
+    ["an array", [1, 2]],
+    ["a number", 7],
+    ["null", null],
+  ] as const) {
+    it(`arguments that are ${shape} are refused with a 400 in words, before any dispatch`, async () => {
+      expect(await call({ tool: "gws-mcp__gmail_search", arguments: value })).toEqual({
+        status: 400,
+        body: { error: "The arguments must be an object of named values." },
+      });
+      expect(selectLimit).not.toHaveBeenCalled();
+      expect(checkCallAllowance).not.toHaveBeenCalled();
+      expect(callPluginToolOnce).not.toHaveBeenCalled();
     });
-    expect(callPluginToolOnce).not.toHaveBeenCalled();
-  });
+  }
 });
 
 describe("POST /api/playground/call: the checks every other call gets, which the old route skipped, without metering", () => {
