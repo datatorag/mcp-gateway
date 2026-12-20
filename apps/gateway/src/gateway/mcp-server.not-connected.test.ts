@@ -50,7 +50,7 @@ vi.mock("./connect-links", async (orig) => ({
 }));
 
 import { connectionFailureService, createMcpServer } from "./mcp-server";
-import { classifyOutcome } from "./usage/classify";
+import { classifyOutcome, failureReasonOf } from "./usage/classify";
 import type { ConnectionPool } from "./pool";
 
 const BASE = "https://gw.example.test";
@@ -252,5 +252,26 @@ describe("a provider that refuses a token it issued", () => {
     const result = await client.callTool({ name: "notion-mcp__notion_search", arguments: { query: "q" } });
     expect(textOf(result)).toBe("Not found.");
     expect(issueConnectLink).not.toHaveBeenCalled();
+  });
+});
+
+describe("a plugin's own failure marker", () => {
+  // The vendor strip (upstream-call.ts) is for a vendor's result only: our
+  // plugins' markers reach classification as they always have.
+  it("gws-mcp's no_mailbox is still an unmetered user error, named as the failure_reason", async () => {
+    resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com", scopes: null });
+    callPluginToolOnce.mockResolvedValue({
+      content: [{ type: "text", text: "This Google account has no Gmail mailbox." }],
+      isError: true,
+      _meta: { "datatorag.com/error": { kind: "http", status: 400, reason: "failedPrecondition", fault: "no_mailbox" } },
+    });
+    const client = await connectedClient();
+    const result = await client.callTool({ name: "gws-mcp__gmail_list", arguments: {} });
+    expect(result._meta).toEqual({
+      "datatorag.com/error": { kind: "http", status: 400, reason: "failedPrecondition", fault: "no_mailbox" },
+    });
+    const [, props] = trackToolCall.mock.calls[0];
+    expect(classifyOutcome(props.outcome)).toEqual({ status: "user_error", meter: false });
+    expect(failureReasonOf(props.outcome.failure)).toBe("no_mailbox");
   });
 });
