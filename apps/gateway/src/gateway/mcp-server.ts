@@ -728,7 +728,9 @@ export const BUILT_IN_TOOLS: (VisibilityDecl & {
       },
     },
     handler: async (_args, { db, userId }) => {
-      const rows = await listConnectedAccounts(db, userId);
+      // A restricted service's accounts are not named to a user who is not
+      // entitled to it, as its tools are unknown to them.
+      const rows = await usableAccounts(await listConnectedAccounts(db, userId), accessFor(db, userId));
 
       if (rows.length === 0) {
         return {

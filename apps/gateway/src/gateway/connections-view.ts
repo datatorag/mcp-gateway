@@ -6,6 +6,7 @@ import { connectorGrantsScopes, scopeDelta, serviceGrantStates } from "./scope-g
 import { offeredServiceIdsFor } from "./service-launch";
 import { personalAccountsOf, personalConnectionsOf } from "./access/space";
 import { connectionDead } from "./refresh-failure";
+import { accessFor, usableAccounts, usableServices } from "./access/access";
 import type {
   ConnectedAccount,
   LegacyConnection,
@@ -72,7 +73,10 @@ export async function loadConnectionsView(
   // and the page's first byte pays for the slower one, not the sum. The
   // service-id column is NOT NULL, so NOT IN over the subquery is safe (a
   // NULL in a NOT IN list would empty the result).
-  const [rawAccounts, legacyConnections, launched] = await Promise.all([
+  // One view for the request: the role is read once, for the offer and for
+  // which rows may be named.
+  const view = accessFor(db, userId);
+  const [allAccounts, allLegacy, launched] = await Promise.all([
     listConnectedAccounts(db, userId),
     db
       .select({
@@ -98,8 +102,14 @@ export async function loadConnectionsView(
           )
         )
       ),
-    offeredServiceIdsFor(db, userId),
+    offeredServiceIdsFor(db, userId, undefined, view),
   ]);
+  // A restricted service's rows are not named to a user who is not entitled
+  // to it (its tools are unknown to them). The rows stay, and the DELETE
+  // route still removes them by account id or by service.
+  const rawAccounts = await usableAccounts(allAccounts, view);
+  const usableLegacy = await usableServices(new Set(allLegacy.map((c) => c.service)), view);
+  const legacyConnections = allLegacy.filter((c) => usableLegacy.has(c.service));
 
   // SCRUM-136 (the SCRUM-105 shape): callers get the finished DELTA, not a
   // scope array to re-derive "is this enough" from.
