@@ -7,9 +7,8 @@ import { offeredServiceIdsFor } from "../service-launch";
 import { supersededPlugin, vendorConnectors, type VendorConnector } from "../upstream-tools";
 import { listUserToolRows, readActiveRegistry, type RegistryToolRow, type VendorRows } from "../user-tools";
 import { isAdmin } from "../admin";
-import { gwsRunAllowedFor, gwsRunAllowlistValue } from "../gws-run-access";
+import { gwsRunAllowlistValue } from "../gws-run-access";
 import { accessFor, type AccessView } from "./access";
-import type { Entitlement } from "./visibility";
 import * as before from "./before-access-view";
 import { errorClass } from "./error-class";
 import { BUILT_IN_TOOLS as BEFORE_BUILT_IN_TOOLS } from "./before-access-view-shapes";
@@ -29,9 +28,9 @@ import { GWS_RUN_TOOL, restrictedConnectorBySlug } from "./restricted-tools";
  * - the access gate's outcome for every tool name in the registry, every
  *   built-in, and every vendor connector's name.
  *
- * One difference is approved and counted apart: a restricted connector's
- * tools (its plugin's and its vendor's stand-in) are unknown to every user
- * its entitlement does not admit (today, anyone not staff), holder or not:
+ * One difference is approved and counted apart: the tools of the slugs the
+ * before rules fix (`APPROVED_HIDDEN_SLUGS`: Brevo, Slack, and PostHog, plugin
+ * and vendor) are unknown to every user who is not staff, holder or not:
  * listed before and not now, or a call that passed the gate before and now
  * gets the unknown-server answer. Staff have no approved difference.
  * Every other difference is unexpected and fails the run.
@@ -163,26 +162,18 @@ async function compareUser(
   const was = await decisionsBefore(db, userId, run, email);
   const now = await decisionsNow(db, userId, run, email);
 
-  // The approved change: a restricted connector's tools are unknown to a
-  // user none of the connector's own entitlements admits (today, anyone who
-  // is not staff), holder or not. Judged from the connector's declaration
-  // with the facts read here, not by the view under comparison, so a staff
-  // user never has an approved difference.
-  const facts: Record<Entitlement, () => Promise<boolean>> = {
-    staff: () => isAdmin(db, userId),
-    env_allowlist: async () => gwsRunAllowedFor(await email()),
-  };
-  const notEntitled = new Map<string, boolean>();
+  // The approved change, as the before rules fix it: the tools of the slugs
+  // in APPROVED_HIDDEN_SLUGS are unknown to a user who is not staff, holder
+  // or not. The staff fact is read here, not taken from the view under
+  // comparison, so a staff user never has an approved difference, and the
+  // slugs are a fixed list, so a connector restricted later shows as
+  // unexpected.
+  let staff: boolean | undefined;
   const approvedHidden = async (name: string) => {
     const slug = slugOf(name);
-    const connector = slug === undefined ? undefined : restrictedConnectorBySlug(slug);
-    if (!connector) return false;
-    if (!notEntitled.has(connector.id)) {
-      let admitted = false;
-      for (const e of connector.entitledTo ?? []) if (await facts[e]()) admitted = true;
-      notEntitled.set(connector.id, !admitted);
-    }
-    return notEntitled.get(connector.id)!;
+    if (slug === undefined || !before.APPROVED_HIDDEN_SLUGS.has(slug)) return false;
+    staff ??= await isAdmin(db, userId);
+    return !staff;
   };
 
   const unexpected = Object.fromEntries(DIFFERENCE_KINDS.map((k) => [k, 0])) as Record<DifferenceKind, number>;

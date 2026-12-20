@@ -211,26 +211,24 @@ with exit 2; no token is resolved or refreshed, and no vendor or
 plugin is called. It prints counts only, never a user id, email or token:
 emails are read by a plain select, not the identity lookup that logs a
 failure with the user's id, so a failed read stops the run with one line.
-The release owner runs it via the release input.
 
-Run it from the image the gateway is serving, with the host's rendered env
-file (placeholders; live values come from private memory and the deploy
-skill):
+On production it runs only through the release input: the deploy workflow's
+`access_zero_diff` input, with `access_zero_diff_min_users` set to a user
+count the database is known to hold at least. The release owner runs it.
+Nothing here describes running it on the production host by hand.
+
+Against a dev or test database, pass `DATABASE_URL` and nothing else
+(placeholders):
 
 ```
-ssh -i <key> <user>@<gateway host> \
-  "docker run --rm --env-file /opt/datatorag-deploy/env/gateway.env <gateway image> node dist/access-zero-diff.js --expect-users-at-least <N>"
+DATABASE_URL=<dev database url> node apps/gateway/dist/access-zero-diff.js --expect-users-at-least 1
 ```
 
-The container needs `DATABASE_URL` and nothing else: the command reads no
-other configuration (no `CONNECTION_TOKEN_KEYS`). It builds no scrape
+The command reads no other configuration (no `CONNECTION_TOKEN_KEYS`), and
+it must never be handed a whole environment file. It builds no scrape
 built-ins without the scrape settings, on either side, so those two are not
-compared in such a run. `<N>` is a user count the database is known to hold at least (digits only;
-anything else is refused with exit 2). Without the flag the least is 1.
-
-`<gateway image>` is the image of the running gateway container
-(`docker inspect --format '{{.Config.Image}}' <gateway container>`). The
-working directory of the image is the gateway's, where `dist/` lives.
+compared. `--expect-users-at-least` takes digits only; anything else is
+refused with exit 2, and without the flag the least is 1.
 
 Reading the output, exactly these lines in this order:
 

@@ -223,6 +223,15 @@ async function gwsRunHiddenFrom(db: Database, userId: string, namespacedName: st
   return !gwsRunAllowedFor(await (reads.email ?? resolveUserEmail)(db, userId), reads.allowlist);
 }
 
+/**
+ * The one approved change, fixed: the server slugs whose tools became
+ * unknown to every user who is not staff when the access view shipped. The
+ * Brevo, Slack, and PostHog plugins, and PostHog's own vendor server. Written
+ * out by name, not derived from today's connector declarations: a connector
+ * restricted later must show as an unexpected difference, never as approved.
+ */
+export const APPROVED_HIDDEN_SLUGS: ReadonlySet<string> = new Set(["brevo-mcp", "slack-mcp", "posthog-mcp", "posthog"]);
+
 /** What a call's gate gave when it stopped at neither the built-in lookup
  * nor a refusal: it went on to the allowance. */
 export const GATE_PASSED = "passed the access gate";
