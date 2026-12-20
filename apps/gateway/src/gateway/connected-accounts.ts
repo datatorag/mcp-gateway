@@ -8,6 +8,7 @@ import type { AtlassianRevokeOutcome } from "./connectors/atlassian/tokens";
 import { trackAccountDisconnected, type DisconnectedConnection, type DisconnectTrigger } from "./track";
 import { getPosthog } from "../lib/posthog-server";
 import { sealedColumns } from "./token-crypto";
+import { personalAccountsOf, personalConnectionsOf } from "./access/space";
 import { grantedServiceCount, scopeDelta } from "./scope-grant";
 import { refreshClearedFields } from "./refresh-failure";
 import { getConnectableService } from "@/app/dashboard/connections/service-registry";
@@ -37,7 +38,7 @@ export async function listConnectedAccounts(db: Database, userId: string) {
       serviceConnections,
       eq(connectedAccounts.serviceConnectionId, serviceConnections.id)
     )
-    .where(eq(connectedAccounts.userId, userId));
+    .where(personalAccountsOf(userId));
 }
 
 /** What identifies one grant beyond its email, where one login can hold
@@ -77,7 +78,11 @@ export function keptForOthersNote(service: string): string {
 /** Whether a DataToRAG user other than `userId` holds this provider account
  * (SCRUM-180). A disconnect then leaves the provider's grant alone: both
  * users' tokens can be one grant, and revoking it would break the other
- * user's calls while every row of theirs still looked connected. */
+ * user's calls while every row of theirs still looked connected.
+ *
+ * Counts rows in every space, not only the personal one: a grant held in an
+ * organization's space is one grant all the same, and an upstream revoke
+ * from here would end it there too. */
 export async function heldByAnotherUser(
   db: Database,
   userId: string,
@@ -117,9 +122,10 @@ export async function connectedElsewhere(
   const [mine] = await db
     .select({ id: connectedAccounts.id })
     .from(connectedAccounts)
-    .where(and(sameAccount, eq(connectedAccounts.userId, userId)))
+    .where(and(sameAccount, personalAccountsOf(userId)))
     .limit(1);
   if (mine) return null;
+  // Another user in any space, like `heldByAnotherUser`.
   const [other] = await db
     .select({ email: users.email })
     .from(connectedAccounts)
@@ -163,7 +169,7 @@ export async function upsertServiceAccount(
     .from(connectedAccounts)
     .where(
       and(
-        eq(connectedAccounts.userId, userId),
+        personalAccountsOf(userId),
         eq(connectedAccounts.connectorType, connectorType),
         eq(connectedAccounts.accountEmail, accountEmail),
         sql`${connectedAccounts.externalAccountId} IS NOT DISTINCT FROM ${externalAccountId}`
@@ -215,7 +221,7 @@ export async function upsertServiceAccount(
       .from(connectedAccounts)
       .where(
         and(
-          eq(connectedAccounts.userId, userId),
+          personalAccountsOf(userId),
           eq(connectedAccounts.connectorType, connectorType)
         )
       )
@@ -278,7 +284,7 @@ export async function ensureUsableDefault(
     )
     .where(
       and(
-        eq(connectedAccounts.userId, userId),
+        personalAccountsOf(userId),
         eq(connectedAccounts.connectorType, connectorType)
       )
     );
@@ -331,7 +337,7 @@ export async function accountsGrantingScope(
     )
     .where(
       and(
-        eq(connectedAccounts.userId, userId),
+        personalAccountsOf(userId),
         eq(connectedAccounts.connectorType, connectorType)
       )
     );
@@ -372,7 +378,7 @@ export async function promoteNextDefault(
     )
     .where(
       and(
-        eq(connectedAccounts.userId, userId),
+        personalAccountsOf(userId),
         eq(connectedAccounts.connectorType, connectorType)
       )
     );
@@ -409,7 +415,7 @@ export async function setDefaultAccount(
       .set({ isDefault: false })
       .where(
         and(
-          eq(connectedAccounts.userId, userId),
+          personalAccountsOf(userId),
           eq(connectedAccounts.connectorType, connectorType),
           eq(connectedAccounts.isDefault, true)
         )
@@ -422,7 +428,7 @@ export async function setDefaultAccount(
       .where(
         and(
           eq(connectedAccounts.id, accountId),
-          eq(connectedAccounts.userId, userId)
+          personalAccountsOf(userId)
         )
       );
   });
@@ -454,7 +460,7 @@ export async function disconnectAccount(
     .where(
       and(
         eq(connectedAccounts.id, accountId),
-        eq(connectedAccounts.userId, userId)
+        personalAccountsOf(userId)
       )
     )
     .limit(1);
@@ -563,7 +569,7 @@ export async function disconnectService(
     .from(serviceConnections)
     .leftJoin(connectedAccounts, eq(connectedAccounts.serviceConnectionId, serviceConnections.id))
     .where(
-      and(eq(serviceConnections.userId, userId), eq(serviceConnections.service, service))
+      and(personalConnectionsOf(userId), eq(serviceConnections.service, service))
     );
   dropLinksForUser(userId);
   // Tell the provider before forgetting locally, unless another user holds
@@ -592,7 +598,7 @@ export async function disconnectService(
     .delete(connectedAccounts)
     .where(
       and(
-        eq(connectedAccounts.userId, userId),
+        personalAccountsOf(userId),
         eq(connectedAccounts.connectorType, service)
       )
     )
@@ -600,7 +606,7 @@ export async function disconnectService(
   await db
     .delete(serviceConnections)
     .where(
-      and(eq(serviceConnections.userId, userId), eq(serviceConnections.service, service))
+      and(personalConnectionsOf(userId), eq(serviceConnections.service, service))
     );
   await Promise.all(outcomes.map((o) => o.report()));
   return { disconnected: removed.length, ...(kept.some(Boolean) ? { note: keptForOthersNote(service) } : {}) };

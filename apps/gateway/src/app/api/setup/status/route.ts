@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { personalAccountsOf, personalConnectionsOf } from "@/gateway/access/space";
 import { withRoute } from "@/lib/with-route";
 import { liveTokenConditions } from "@/lib/token-liveness";
 import {
@@ -24,11 +25,11 @@ export const GET = withRoute(async (userId) => {
     db
       .select({ n: sql<number>`count(*)::int` })
       .from(connectedAccounts)
-      .where(eq(connectedAccounts.userId, userId)),
+      .where(personalAccountsOf(userId)),
     db
       .select({ n: sql<number>`count(*)::int` })
       .from(serviceConnections)
-      .where(eq(serviceConnections.userId, userId)),
+      .where(personalConnectionsOf(userId)),
     db
       .select({
         clientName: oauthClients.clientName,

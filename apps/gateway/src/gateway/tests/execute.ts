@@ -36,6 +36,7 @@ import { finishRun, recordResult, startRun } from "./store";
 import { missingCheckouts, pluginShasFor } from "./plugin-sha";
 import { mcpServers, serviceConnections } from "@datatorag-mcp/db";
 import { PLUGIN_SERVICE_MAP } from "../service-token";
+import { personalConnectionsOf } from "../access/space";
 import { CONNECTOR_REGISTRY } from "../connectors/registry";
 import { vendorConnectors } from "../upstream-tools";
 import { eq } from "drizzle-orm";
@@ -756,7 +757,7 @@ export async function unusablePlugins(
     const rows = await db
       .select({ service: serviceConnections.service })
       .from(serviceConnections)
-      .where(eq(serviceConnections.userId, userId));
+      .where(personalConnectionsOf(userId));
     connected = new Set(rows.map((r) => r.service));
   } catch {
     return out;

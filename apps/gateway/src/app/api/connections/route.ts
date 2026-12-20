@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { eq, and } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { personalAccountsOf } from "@/gateway/access/space";
 import { withRoute } from "@/lib/with-route";
 import { connectedAccounts } from "@datatorag-mcp/db";
 import {
@@ -68,7 +69,7 @@ export const PATCH = withRoute(async (userId, request) => {
     .where(
       and(
         eq(connectedAccounts.id, body.accountId),
-        eq(connectedAccounts.userId, userId)
+        personalAccountsOf(userId)
       )
     )
     .limit(1);

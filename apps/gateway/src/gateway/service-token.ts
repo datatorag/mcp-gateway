@@ -1,6 +1,7 @@
 import { eq, and, desc, sql } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { serviceConnections, connectedAccounts } from "@datatorag-mcp/db";
+import { personalAccountsOf, personalConnectionsOf } from "./access/space";
 import { CONNECTOR_TOKENS } from "./connectors/token-calls";
 import type { AtlassianRevokeOutcome } from "./connectors/atlassian/tokens";
 import { posthogHost } from "./connectors/posthog/oauth";
@@ -126,7 +127,7 @@ export async function countServiceAccounts(db: Database, userId: string, service
   const [row] = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(connectedAccounts)
-    .where(and(eq(connectedAccounts.userId, userId), eq(connectedAccounts.connectorType, service)));
+    .where(and(personalAccountsOf(userId), eq(connectedAccounts.connectorType, service)));
   return Number(row?.n ?? 0);
 }
 
@@ -433,10 +434,7 @@ export async function resolveServiceToken(
     accountEmail: connectedAccounts.accountEmail,
     externalAccountId: connectedAccounts.externalAccountId,
   };
-  const forUser = [
-    eq(connectedAccounts.userId, userId),
-    eq(connectedAccounts.connectorType, service),
-  ];
+  const forUser = [personalAccountsOf(userId), eq(connectedAccounts.connectorType, service)];
 
   let conn: ConnRow | undefined;
   if (accountEmail) {
@@ -494,10 +492,7 @@ export async function resolveServiceToken(
       })
       .from(serviceConnections)
       .where(
-        and(
-          eq(serviceConnections.userId, userId),
-          eq(serviceConnections.service, service)
-        )
+        and(personalConnectionsOf(userId), eq(serviceConnections.service, service))
       )
       // A token lookup must never depend on heap order (SCRUM-145): widest
       // grant first, then most recent, then id so the pick can never flap

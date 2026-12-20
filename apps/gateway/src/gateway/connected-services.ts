@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { connectedAccounts, serviceConnections } from "@datatorag-mcp/db";
+import { personalAccountsOf, personalConnectionsOf } from "./access/space";
 
 /**
  * Which services (connector ids) this user has connected.
@@ -19,14 +19,14 @@ export async function listConnectedServiceIds(
   const accountRows = await db
     .selectDistinct({ connectorType: connectedAccounts.connectorType })
     .from(connectedAccounts)
-    .where(eq(connectedAccounts.userId, userId));
+    .where(personalAccountsOf(userId));
   const connected = new Set<string>();
   for (const row of accountRows) connected.add(row.connectorType);
   if (connected.size === 0) {
     const legacyRows = await db
       .selectDistinct({ service: serviceConnections.service })
       .from(serviceConnections)
-      .where(eq(serviceConnections.userId, userId));
+      .where(personalConnectionsOf(userId));
     for (const row of legacyRows) connected.add(row.service);
   }
   return connected;

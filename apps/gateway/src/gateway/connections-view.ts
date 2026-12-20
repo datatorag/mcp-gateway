@@ -4,6 +4,7 @@ import { serviceConnections, connectedAccounts } from "@datatorag-mcp/db";
 import { listConnectedAccounts } from "./connected-accounts";
 import { connectorGrantsScopes, scopeDelta, serviceGrantStates } from "./scope-grant";
 import { offeredServiceIdsFor } from "./service-launch";
+import { personalAccountsOf, personalConnectionsOf } from "./access/space";
 import { connectionDead } from "./refresh-failure";
 import type {
   ConnectedAccount,
@@ -85,7 +86,7 @@ export async function loadConnectionsView(
       .from(serviceConnections)
       .where(
         and(
-          eq(serviceConnections.userId, userId),
+          personalConnectionsOf(userId),
           // Legacy: un-migrated service_connections (no connected_accounts
           // row pointing at them yet).
           notInArray(
@@ -93,7 +94,7 @@ export async function loadConnectionsView(
             db
               .select({ id: connectedAccounts.serviceConnectionId })
               .from(connectedAccounts)
-              .where(eq(connectedAccounts.userId, userId))
+              .where(personalAccountsOf(userId))
           )
         )
       ),
