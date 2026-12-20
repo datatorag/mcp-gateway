@@ -382,7 +382,8 @@ zd_verdict_shaped() {
 # (by the cap, or by the check dying mid-write), so it is dropped. Sets
 # ZD_LAST to the last whole line the check printed, before any filtering: the
 # verdict is that line or nothing, so a line printed after PASS, whatever it
-# is, means no PASS.
+# is, means no PASS. It writes nothing to the answer: zd_check relays the
+# verdict, and only when the exit agrees with it.
 zd_answer() { # <the check's stdout, its last newline kept>
   local line n=0 shape='^access zero-diff: [A-Za-z0-9 :()_.-]*$' whole
   whole=${1%"${1##*$'\n'}"}
@@ -396,7 +397,6 @@ zd_answer() { # <the check's stdout, its last newline kept>
     [ "$n" -le "$ZD_LINES_MAX" ] || break
     record "$line"
   done <<<"$whole"
-  if zd_verdict_shaped "$ZD_LAST"; then say "$ZD_LAST"; fi
 }
 # <file> <key>: the value of the key, from a plain unquoted KEY=value line as
 # render-env writes it, printed for the caller to keep in a variable. The
@@ -469,16 +469,17 @@ zd_check() {
   zd_answer "$ZD_OUT"
   ZD_OUT=""
   # An exit means what the check says only when the last line it printed
-  # agrees: PASS with 0, FAIL with 1, INCOMPLETE with 2. Node also exits 1
-  # when the file is missing or a promise is left unhandled, and 2 is also a
-  # refusal (one line on stderr, dropped). Anything else is a failed check.
-  # These lines hold no digit either.
+  # agrees: PASS with 0, FAIL with 1, INCOMPLETE with 2. Only then is that
+  # verdict line relayed. Node also exits 1 when the file is missing or a
+  # promise is left unhandled, and 2 is also a refusal (one line on stderr,
+  # dropped). Anything else is a failed check, said with the fixed line alone
+  # and no verdict. These lines hold no digit either.
   why="access zero-diff check failed; not deploying"
   case "$rc/$ZD_LAST" in
-    "0/access zero-diff: PASS") return 0 ;;
-    "1/access zero-diff: FAIL") why="access zero-diff found a difference; not deploying" ;;
+    "0/access zero-diff: PASS") say "$ZD_LAST"; return 0 ;;
+    "1/access zero-diff: FAIL") say "$ZD_LAST"; why="access zero-diff found a difference; not deploying" ;;
     "2/access zero-diff: INCOMPLETE ("*)
-      if zd_verdict_shaped "$ZD_LAST"; then why="access zero-diff incomplete; not deploying"; fi ;;
+      if zd_verdict_shaped "$ZD_LAST"; then say "$ZD_LAST"; why="access zero-diff incomplete; not deploying"; fi ;;
     124/*) why="access zero-diff check timed out; not deploying" ;;
   esac
   say "$why"
@@ -1369,7 +1370,7 @@ access zero-diff: approved restricted_connector_hidden users 44 items 55"
     printf '%s\n%s\n' "$zd_block" "access zero-diff: $last" >"$T/zd-out"
     : >"$T/record"
     zd_answer "$(cat "$T/zd-out")"$'\n' >"$T/zd-relayed"
-    is "ending $last: the answer is that line alone" "$(cat "$T/zd-relayed")" "host-deploy: access zero-diff: $last"
+    is "ending $last: the verdict is that line, and nothing is written yet" "$ZD_LAST/$(grep -c . "$T/zd-relayed")" "access zero-diff: $last/0"
     is "ending $last: the host's log has every line" "$(cat "$T/record")" "$(cat "$T/zd-out")"
   done
   local odd
@@ -1400,6 +1401,9 @@ access zero-diff: approved restricted_connector_hidden users 44 items 55"
     "incomplete|2|access zero-diff: INCOMPLETE (no gws_run row in the registry)|access zero-diff incomplete; not deploying" \
     "exit 2 without INCOMPLETE (a refusal)|2|access zero-diff: FAIL|$zd_failed" \
     "exit 2 with an INCOMPLETE that is no verdict|2|access zero-diff: INCOMPLETE (fewer than 5 users)|$zd_failed" \
+    "exit 2 ending in PASS|2|access zero-diff: PASS|$zd_failed" \
+    "exit 0 ending in INCOMPLETE|0|access zero-diff: INCOMPLETE (no user to check)|$zd_failed" \
+    "exit 1 ending in INCOMPLETE|1|access zero-diff: INCOMPLETE (no user to check)|$zd_failed" \
     "exit 0 with a line after PASS|0|access zero-diff: PASS"$'\n'"debug: done|$zd_failed" \
     "timeout|124|none|access zero-diff check timed out; not deploying" \
     "docker's own exit|125|none|$zd_failed" \
@@ -1440,6 +1444,15 @@ access zero-diff: approved restricted_connector_hidden users 44 items 55"
       cut:*) is "check $want_rc: the cut line is not relayed" "$(grep -c 'PASS' <<<"$out")" "0" ;;
     esac
     is "check $want_rc: the URL is never in the answer" "$(grep -c 'zd-marker-host' <<<"$out")" "0"
+    # A verdict is relayed only when the exit agrees with it, and then just
+    # before the line saying why; otherwise the fixed line stands alone.
+    local verdicts
+    verdicts=$(grep -c '^host-deploy: access zero-diff: \(PASS\|FAIL\|INCOMPLETE\)' <<<"$out" || true)
+    case "$want_text" in
+      *"found a difference"*) is "check $want_rc: FAIL is relayed just before the reason" "$verdicts/$(tail -2 <<<"$out" | head -1)" "1/host-deploy: access zero-diff: FAIL" ;;
+      *"incomplete;"*) is "check $want_rc: the INCOMPLETE verdict is relayed just before the reason" "$verdicts/$(tail -2 <<<"$out" | head -1)" "1/host-deploy: $clast" ;;
+      *) is "check $want_rc: no verdict line is relayed" "$verdicts" "0" ;;
+    esac
     is "check $want_rc: no digit in any zero-diff line of the answer" "$(grep 'zero-diff' <<<"$out" | grep -c '[0-9]')" "0"
     is "check $want_rc: the old image is still running" "$(running)" "$(dig_n 33)"
     is "check $want_rc: no compose up" "$(grep -c . "$T/ups")" "0"
@@ -1565,7 +1578,7 @@ dist/access-zero-diff.js"
   is "and removes the container" "$(cat "$T/zd-docker")" "docker rm --force dtr-access-zero-diff-$$"
   # What the cap leaves: a PASS that came first, and a cut last line.
   zd_answer "$out" >"$T/zd-relayed"
-  is "the line the cap cut is not relayed" "$(cat "$T/zd-relayed")" "host-deploy: access zero-diff: PASS"
+  is "the line the cap cut is not the verdict" "$ZD_LAST" "access zero-diff: PASS"
   unset -f timeout docker run_real
   if [ "$had_url" = yes ]; then export DATABASE_URL="$had_url_value"; fi
   if [ "$had_pgo" = yes ]; then export PGOPTIONS="$had_pgo_value"; fi

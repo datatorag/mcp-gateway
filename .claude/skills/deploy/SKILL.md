@@ -112,11 +112,13 @@ gh workflow run release.yml --ref main -f surface=gateway -f sha=<full-sha> -f a
   only on exit 0 with `access zero-diff: PASS` as that line; a line printed
   after PASS, whatever it is, means no PASS. Exit 1 with
   `access zero-diff: FAIL` last is a difference, and exit 2 with an
-  INCOMPLETE verdict last is an incomplete check. Every other outcome is a
-  failed check: node's own exit 1 (a missing file, an unhandled error), a
-  refusal, PASS cut short or not last, output over the cap, out of memory,
-  or docker's own failure. Each stops the deploy with exit 4 and one line,
-  none with a digit:
+  INCOMPLETE verdict last is an incomplete check. The verdict line is
+  relayed only in those three agreeing cases. Every other outcome is a
+  failed check, said with the fixed line alone and no verdict: node's own
+  exit 1 (a missing file, an unhandled error), a refusal, a verdict that does
+  not match the exit, PASS cut short or not last, output over the cap, out of
+  memory, or docker's own failure. Each stops the deploy with exit 4 and one
+  line, none with a digit:
   `access zero-diff found a difference; not deploying`,
   `access zero-diff incomplete; not deploying`,
   `access zero-diff check failed; not deploying`,
