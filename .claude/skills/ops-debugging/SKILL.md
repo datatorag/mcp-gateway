@@ -208,7 +208,8 @@ own query, each user in
 a READ ONLY transaction; no token is resolved or refreshed, and no vendor or
 plugin is called. It prints counts only, never a user id, email or token:
 emails are read by a plain select, not the identity lookup that logs a
-failure with the user's id, so a failed read stops the run with one line. HQ runs it; a child session does not.
+failure with the user's id, so a failed read stops the run with one line.
+The release owner runs it via the release input.
 
 Run it from the image the gateway is serving, with the host's rendered env
 file (placeholders; live values come from private memory and the deploy
