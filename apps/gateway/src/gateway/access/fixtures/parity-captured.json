@@ -1,5 +1,5 @@
 {
-  "_source": "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts; compared byte for byte by access/parity-captured.test.ts.",
+  "_source": "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts, with the scrape settings on (PARITY_SCRAPE_ENV); compared byte for byte by access/parity-captured.test.ts.",
   "users": {
     "plain, no connections": {
       "toolsList": {
@@ -823,6 +823,72 @@
             }
           },
           {
+            "name": "scrape_fetch",
+            "description": "Fetch one public web page and return its text. Works only for pages anyone can open without signing in. It does not sign in, fill in forms, or follow links. It can also return the page's links, and it can wait for a given text to appear before reading a page that draws itself slowly. The answer gives the page's title, final address, status, and text, cut at max_chars, with the links after the text when asked for. A page that takes longer than about 20 seconds answers with a handle instead; pass it to scrape_result for the page. You are responsible for whether a site allows automated reading and for any personal data on the page.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "description": "The page's public http or https address. No sign-in pages, private or internal addresses, or ports other than 80 and 443."
+                },
+                "max_chars": {
+                  "type": "integer",
+                  "minimum": 500,
+                  "maximum": 200000,
+                  "default": 20000,
+                  "description": "The most characters of the page's text to return. Optional; 20000 by default."
+                },
+                "render": {
+                  "type": "string",
+                  "enum": [
+                    "auto",
+                    "always",
+                    "never"
+                  ],
+                  "default": "auto",
+                  "description": "auto: draw the page in a browser only when the plain page comes back nearly empty of text. always: every time. never: plain fetch only. Optional; auto by default."
+                },
+                "links": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Also return the page's links, made absolute, each once, in page order, at most 100. Optional; false by default."
+                },
+                "wait_for": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "description": "A text to wait for: the page is drawn in a browser and read once this text appears, or as it stands when it does not appear in time. Optional. Cannot be used with render never."
+                }
+              },
+              "required": [
+                "url"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": false
+            }
+          },
+          {
+            "name": "scrape_result",
+            "description": "Read a scrape that was still going when its tool answered, by the handle that tool gave. Answers that it is still running, or the page once it has finished. Reads only scrapes you started.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "handle": {
+                  "type": "string",
+                  "description": "The handle a scrape tool answered with."
+                }
+              },
+              "required": [
+                "handle"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": true
+            }
+          },
+          {
             "name": "echo",
             "description": "Echo back the input message. A built-in test tool to verify the gateway is working.",
             "inputSchema": {
@@ -1043,8 +1109,8 @@
         "list_connected_accounts": "built-in runs",
         "file_download_link": "built-in runs",
         "file_upload_link": "built-in runs",
-        "scrape_fetch": "reached the allowance",
-        "scrape_result": "reached the allowance",
+        "scrape_fetch": "built-in runs",
+        "scrape_result": "built-in runs",
         "echo": "built-in runs"
       }
     },
@@ -11594,6 +11660,72 @@
             }
           },
           {
+            "name": "scrape_fetch",
+            "description": "Fetch one public web page and return its text. Works only for pages anyone can open without signing in. It does not sign in, fill in forms, or follow links. It can also return the page's links, and it can wait for a given text to appear before reading a page that draws itself slowly. The answer gives the page's title, final address, status, and text, cut at max_chars, with the links after the text when asked for. A page that takes longer than about 20 seconds answers with a handle instead; pass it to scrape_result for the page. You are responsible for whether a site allows automated reading and for any personal data on the page.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "description": "The page's public http or https address. No sign-in pages, private or internal addresses, or ports other than 80 and 443."
+                },
+                "max_chars": {
+                  "type": "integer",
+                  "minimum": 500,
+                  "maximum": 200000,
+                  "default": 20000,
+                  "description": "The most characters of the page's text to return. Optional; 20000 by default."
+                },
+                "render": {
+                  "type": "string",
+                  "enum": [
+                    "auto",
+                    "always",
+                    "never"
+                  ],
+                  "default": "auto",
+                  "description": "auto: draw the page in a browser only when the plain page comes back nearly empty of text. always: every time. never: plain fetch only. Optional; auto by default."
+                },
+                "links": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Also return the page's links, made absolute, each once, in page order, at most 100. Optional; false by default."
+                },
+                "wait_for": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "description": "A text to wait for: the page is drawn in a browser and read once this text appears, or as it stands when it does not appear in time. Optional. Cannot be used with render never."
+                }
+              },
+              "required": [
+                "url"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": false
+            }
+          },
+          {
+            "name": "scrape_result",
+            "description": "Read a scrape that was still going when its tool answered, by the handle that tool gave. Answers that it is still running, or the page once it has finished. Reads only scrapes you started.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "handle": {
+                  "type": "string",
+                  "description": "The handle a scrape tool answered with."
+                }
+              },
+              "required": [
+                "handle"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": true
+            }
+          },
+          {
             "name": "echo",
             "description": "Echo back the input message. A built-in test tool to verify the gateway is working.",
             "inputSchema": {
@@ -11814,8 +11946,8 @@
         "list_connected_accounts": "built-in runs",
         "file_download_link": "built-in runs",
         "file_upload_link": "built-in runs",
-        "scrape_fetch": "reached the allowance",
-        "scrape_result": "reached the allowance",
+        "scrape_fetch": "built-in runs",
+        "scrape_result": "built-in runs",
         "echo": "built-in runs"
       }
     },

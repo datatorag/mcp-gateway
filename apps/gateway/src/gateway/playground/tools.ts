@@ -19,18 +19,21 @@ import { accessFor } from "../access/access";
  * not depend on the runtime, which is why it outlived the hand-rolled loop
  * that used to be its only caller.
  *
- * `executeUserTool` and its helpers are the direct, non-agent tool call behind
- * POST /api/playground/call — the per-service tool tester on the connections
- * page. That path never went through the agent loop and is untouched by its
- * removal. The connected-service policy and plugin-invocation mechanics it
- * shares with the MCP front door live in ../user-tools.
+ * `executeUserTool` is a direct plugin read that neither counts nor meters a
+ * call. Its one caller is the agent's empty-state suggestions
+ * (`agent/suggestions.ts`), which read on the user's behalf without being
+ * asked to. Nothing a user asks for goes through it: the tool tester (POST
+ * /api/playground/call) is a CallTool dispatch like any other call
+ * (`tool-tester.ts`); it uses `parseNamespacedName`, `stripAccountArg` and
+ * `flattenToolResult` from here to keep its HTTP contract. The
+ * connected-service policy and plugin-invocation mechanics live in
+ * ../user-tools.
  */
 
-/** Thrown for pre-flight tool-call failures the route maps to a specific
- * HTTP status (mirrors what /api/playground/call returned before this
- * extraction). Genuine execution-time failures (network/connection errors
- * from the plugin call) propagate as plain Errors instead — the route maps
- * those to 500, same as before. */
+/** Thrown for pre-flight failures with an HTTP status: an invalid tool name
+ * (which the tool tester's route maps to a 400) and the pre-flight refusals
+ * of `executeUserTool`. Execution-time failures (network or connection errors
+ * from the plugin call) propagate as plain Errors instead. */
 export class ToolCallError extends Error {
   status: number;
   constructor(message: string, status: number) {
@@ -280,9 +283,10 @@ export function parseNamespacedName(namespacedName: string): {
   };
 }
 
-/** Flattens an MCP CallToolResult to the { text, isError } shape the
- * /api/playground/call route consumes: all `content[].text` blocks joined
- * with "\n"; isError only when the result explicitly says so. */
+/** Flattens an MCP CallToolResult to { text, isError }: all `content[].text`
+ * blocks joined with "\n"; isError only when the result explicitly says so.
+ * The tool tester's route answers in this shape, as do the suggestions'
+ * reads. */
 export function flattenToolResult(result: {
   content?: Array<{ type: string; text?: string }>;
   isError?: boolean;
@@ -295,17 +299,18 @@ export function flattenToolResult(result: {
 }
 
 /**
- * Executes one namespaced tool for POST /api/playground/call — the connections
- * page's tool tester (slug split, PLUGIN_SERVICE_MAP, getServiceToken,
- * one-shot client — see user-tools.ts). Strips any `account` key from args:
- * that surface always uses the user's default account for the service, and the
- * multi-account limitation is accepted for v1.
+ * Executes one namespaced plugin tool for the agent's empty-state suggestions
+ * (slug split, PLUGIN_SERVICE_MAP, getServiceToken, one-shot client; see
+ * user-tools.ts), with none of the CallTool dispatch's other checks: no
+ * allowance, no argument validation, no scope pre-check, nothing tracked or
+ * metered. Never use it for a call a user asked for; that is a CallTool
+ * dispatch (`tool-tester.ts`, or the agent's client). Strips any `account`
+ * key from args: it always reads the user's default account for the service.
  *
- * Throws a ToolCallError (with an HTTP status) for pre-flight failures
- * (bad name, unknown server, no service mapping, service not connected) so
- * the route can map them to the same status codes it always has. Plugin
- * connection/execution failures propagate as plain Errors — the route
- * maps those to 500, same as before.
+ * Throws a ToolCallError for pre-flight failures (bad name, gws_run off for
+ * this account, unknown server, no service mapping, service not connected).
+ * Plugin connection or execution failures propagate as plain Errors. The
+ * suggestions catch both and show fewer suggestions.
  */
 export async function executeUserTool(
   db: Database,
@@ -316,7 +321,7 @@ export async function executeUserTool(
   const { serverSlug, toolName } = parseNamespacedName(namespacedName);
 
   // SCRUM-419: gws_run is refused here for an account not on its allowlist,
-  // as on the MCP path; this route does not consult the listing.
+  // as on the MCP path; this read does not consult the listing.
   if ((await accessFor(db, userId).tool(namespacedName)).state === "off") {
     throw new ToolCallError(GWS_RUN_REFUSAL, 403);
   }

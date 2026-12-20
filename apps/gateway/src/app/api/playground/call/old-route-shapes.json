@@ -1,0 +1,66 @@
+{
+  "success": {
+    "status": 200,
+    "body": {
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "first block\nsecond block"
+          }
+        ],
+        "isError": false
+      }
+    }
+  },
+  "gws_run refusal": {
+    "status": 403,
+    "body": {
+      "error": "gws_run is not available on this account; use the gmail_, calendar_, drive_, sheets_, docs_ or tasks_ tools."
+    }
+  },
+  "unknown tool, no namespace": {
+    "status": 400,
+    "body": {
+      "error": "Invalid tool name: not_namespaced"
+    }
+  },
+  "unknown server": {
+    "status": 400,
+    "body": {
+      "error": "Unknown server: nope-mcp"
+    }
+  },
+  "missing tool": {
+    "status": 400,
+    "body": {
+      "error": "Missing tool parameter"
+    }
+  },
+  "plugin error result": {
+    "status": 200,
+    "body": {
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "Gmail API error 404: Requested entity was not found."
+          }
+        ],
+        "isError": true
+      }
+    }
+  },
+  "plugin throw": {
+    "status": 500,
+    "body": {
+      "error": "Something went wrong while processing your request."
+    }
+  },
+  "not connected": {
+    "status": 403,
+    "body": {
+      "error": "Service not connected. Please connect from the dashboard first."
+    }
+  }
+}

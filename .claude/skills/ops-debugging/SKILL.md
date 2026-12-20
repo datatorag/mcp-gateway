@@ -91,12 +91,17 @@ new description or the new name.
    tripping it. Generate the row with `pnpm registry:diff` rather than
    writing its columns by hand. (The retired wholesale script lived here until SCRUM-235; it is
    gone on purpose, and the unconditional DELETE it carried is the reason.)
-4. **No gateway restart is needed for the registry.** `listUserToolRows`
-   (`user-tools.ts`) queries `tools` on every ListTools request and caches
-   nothing, so new rows are live to the next request from any session, old or
-   new. An earlier version of this step prescribed a second restart "so
-   in-memory tool-list caches pick up the new rows" — there is no such cache.
-   That mattered: the restart is what made this procedure feel expensive enough
+4. **No gateway restart is needed for the registry.** The authenticated
+   tools/list reads `tools` on every request (`listUserToolRows` in
+   `user-tools.ts`, no cache), so new rows are live to the next request from
+   any signed-in session, old or new. The open discovery list a client gets
+   before sign-in, and its instructions, ARE cached, for 60 seconds per
+   process (`cachedFor(60_000)` in `server.ts`), so a check made without a
+   bearer can read the old list for up to a minute after a registry write;
+   wait it out, nothing needs restarting. A client's own cached list clears
+   when it reconnects. An earlier version of this step prescribed a second
+   restart "so in-memory tool-list caches pick up the new rows"; neither
+   cache needs one. That mattered: the restart is what made this procedure feel expensive enough
    to skip, and skipping it is how a tool ships into the container and never
    reaches the registry. (Step 2's restart is still required — that one is for
    the plugin child process to pick up new *code*.)
@@ -178,7 +183,8 @@ run it by hand and treat it as part of the rollout, not as debugging.
 
 After the registry agrees with the plugin, connect a **fresh** MCP session and
 confirm the new tool appears in `tools/list`. Fresh matters only for the
-client's own cached tool list — the gateway itself has no cache — but it is the
+client's own cached tool list (the signed-in list is read fresh on every
+request; only the pre-sign-in discovery list is cached, for 60 seconds), but it is the
 step that proves the whole chain end to end, from plugin to registry to a real
 client, and it is cheap.
 

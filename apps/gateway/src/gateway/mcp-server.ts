@@ -25,6 +25,7 @@ import { trackConnectLinkEvent, trackSkillApplied, trackSkillEvent, trackSkillSe
 import { gwsRunFields } from "./usage/gws-run-fields";
 import { argumentNames } from "./usage/argument-names";
 import { EVENTS } from "../lib/analytics";
+import { GENERIC_ERROR_MESSAGE } from "../lib/errors";
 import { createUserSkill, deleteUserSkill, forkSkill, updateUserSkill, type WriteResult } from "./skills/catalogue-store";
 import { eq, and } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
@@ -1075,16 +1076,9 @@ export function listedPrompts(skills: readonly { slug: string; title: string; si
 export const MCP_SERVER_INFO = { name: "datatorag-mcp", version: "0.1.0" };
 export const MCP_SERVER_CAPABILITIES = { tools: { listChanged: true }, prompts: {} };
 
-/**
- * Creates a new MCP Server instance for a client session.
- * Dynamically serves tools from the registry and routes calls to backend
- * processes (local plugins) or Docker containers.
- */
-export function createMcpServer(
-  userId: string,
-  db: Database,
-  pool: ConnectionPool,
-  opts?: {
+/** The options every client construction takes: the HTTP `/mcp` server, the
+ * dashboard agent and the test runner. */
+export type McpServerOptions = {
     /** Absolute origin for links in user-facing tool errors (SCRUM-136).
      * Optional so tests and legacy call sites fall back to a relative path. */
     baseUrl?: string;
@@ -1124,13 +1118,91 @@ export function createMcpServer(
      * which can wait on the registry for which providers have launched.
      * Sent on the MCP surface only. */
     instructions?: string;
+};
+
+/** The tool tester's construction, the only one that builds an unmetered
+ * server (`createToolTesterServer`). */
+export type ToolTesterServerOptions = Pick<McpServerOptions, "surface" | "clientId"> & {
+    /** Set only by the tool tester's in-process construction
+     * (`playground/tool-tester.ts`), and `mcp-server.unmetered.test.ts`
+     * holds it there, as `unattended` is set only by skill runs. Every
+     * CallTool check still runs: the carried-link check, the access view,
+     * argument validation, token and account resolution, the scope
+     * pre-check, the vendor's tool list, and file crossing. The allowance is
+     * still READ, so a user already over the cap is refused in the same
+     * words as on any other path and the tester is no way around an
+     * exhausted cap. But no call is tracked: nothing is counted against the
+     * cap, no usage row is written, no `tool_call` is sent, and
+     * `first_tool_call` is never claimed. Nothing replaces `tool_call` for
+     * these calls. */
+    unmetered: true;
+};
+
+/** What the tool tester's server does differently, beside not tracking: it
+ * names itself to plugins as before it went through this dispatch, a plugin
+ * call that throws answers a generic sentence instead of the transport
+ * error, and a plugin with no service is refused rather than called through
+ * the shared pool. */
+type TesterDispatch = {
+  pluginClientName: string;
+  thrownErrorText: string;
+};
+
+const TOOL_TESTER_DISPATCH: TesterDispatch = {
+  pluginClientName: "datatorag-playground",
+  thrownErrorText: GENERIC_ERROR_MESSAGE,
+};
+
+/** The tester's server never reaches a pool: every plugin it calls has a
+ * service, and the route refuses built-ins. */
+const NO_POOL = {
+  acquire: () => Promise.reject(new Error("the tool tester has no connection pool")),
+  release: () => undefined,
+} as unknown as ConnectionPool;
+
+/**
+ * Creates a new MCP Server instance for a client session.
+ * Dynamically serves tools from the registry and routes calls to backend
+ * processes (local plugins) or Docker containers.
+ *
+ * Takes no `unmetered` (the type has none, and it is refused at runtime too,
+ * so options spread from request input cannot carry it): only
+ * `createToolTesterServer` builds a server that tracks nothing.
+ */
+export function createMcpServer(
+  userId: string,
+  db: Database,
+  pool: ConnectionPool,
+  opts?: McpServerOptions & { unmetered?: never }
+): Server {
+  if (opts && "unmetered" in opts) {
+    throw new Error("createMcpServer takes no unmetered option; only createToolTesterServer builds an unmetered server");
   }
+  return buildMcpServer(userId, db, pool, opts, null);
+}
+
+/** The tool tester's server (`playground/tool-tester.ts`): unmetered, see
+ * {@link ToolTesterServerOptions}, with the dispatch differences in
+ * {@link TesterDispatch}. */
+export function createToolTesterServer(userId: string, db: Database, opts: ToolTesterServerOptions): Server {
+  return buildMcpServer(userId, db, NO_POOL, { surface: opts.surface, clientId: opts.clientId }, TOOL_TESTER_DISPATCH);
+}
+
+function buildMcpServer(
+  userId: string,
+  db: Database,
+  pool: ConnectionPool,
+  opts: McpServerOptions | undefined,
+  tester: TesterDispatch | null
 ): Server {
   const connectionsUrl = `${opts?.baseUrl ?? ""}/dashboard/connections`;
   const surface = opts?.surface ?? "mcp";
   const clientId = opts?.clientId ?? null;
   const protocolVersion = opts?.protocolVersion;
   const testRunId = opts?.testRunId ?? null;
+  // The tool tester's server tracks nothing; every other server tracks.
+  const unmetered = tester !== null;
+  const pluginClientName = tester?.pluginClientName ?? "datatorag-mcp";
   const baseUrl = opts?.downloadBaseUrl ?? opts?.baseUrl ?? "";
   /** The built-ins this session has at all. The listing filter and the call
    * lookup below both read this one list, so the two cannot disagree. */
@@ -1260,15 +1332,20 @@ export function createMcpServer(
     // consumes `account`. Every tracked path below goes through `track`, the
     // one place this handler calls trackToolCall, so each carries them.
     const names = argumentNames(rawArgs);
-    const track = (props: TrackedCall) =>
-      trackToolCall(db, {
-        ...props,
-        userId,
-        clientId,
-        clientName: clientName(),
-        testRunId,
-        argumentNames: names,
-      });
+    // An unmetered server (the tool tester) tracks nothing: `trackToolCall`
+    // is the one door to the counter, the usage row, the tool_call event,
+    // and the first_tool_call claim.
+    const track = (props: TrackedCall): Promise<void> =>
+      unmetered
+        ? Promise.resolve()
+        : trackToolCall(db, {
+            ...props,
+            userId,
+            clientId,
+            clientName: clientName(),
+            testRunId,
+            argumentNames: names,
+          });
 
     // SCRUM-420: the gateway does not carry its own download link. Before
     // any tool, built-in or plugin: arguments that hold a live link of this
@@ -1451,6 +1528,13 @@ export function createMcpServer(
         ],
         isError: true,
       };
+    }
+
+    // The tool tester calls only a plugin with a service, as it always
+    // did; a plugin without one would go through the shared pool, which
+    // the tester's server does not have.
+    if (tester && !vendor && !PLUGIN_SERVICE_MAP[mcpServer.slug]) {
+      return { content: [{ type: "text" as const, text: `No service mapping for ${echoName(serverSlug)}` }], isError: true };
     }
 
     const serverUrl = vendor ? vendor.upstream.url : buildPluginServerUrl(mcpServer);
@@ -1709,7 +1793,7 @@ export function createMcpServer(
           token: userToken,
           toolName,
           args: args as Record<string, unknown>,
-          clientName: "datatorag-mcp",
+          clientName: pluginClientName,
         });
       } else if (userToken) {
         result = await callPluginToolOnce({
@@ -1717,7 +1801,7 @@ export function createMcpServer(
           userToken,
           toolName,
           args: args as Record<string, unknown>,
-          clientName: "datatorag-mcp",
+          clientName: pluginClientName,
           contextHeaders,
         });
       } else {
@@ -1845,7 +1929,9 @@ export function createMcpServer(
         content: [
           {
             type: "text" as const,
-            text: `Error calling ${echoName(serverSlug)}/${echoName(toolName)}: ${message}`,
+            // The tool tester's page shows a person no transport detail
+            // (a host, a port, a path); the log line above keeps it.
+            text: tester ? tester.thrownErrorText : `Error calling ${echoName(serverSlug)}/${echoName(toolName)}: ${message}`,
           },
         ],
         isError: true,

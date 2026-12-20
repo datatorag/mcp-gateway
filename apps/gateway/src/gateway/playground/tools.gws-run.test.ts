@@ -1,7 +1,8 @@
 /**
- * SCRUM-419, part 3: the connections page's tool tester calls a plugin tool
- * directly, without the MCP listing, so it refuses gws_run itself for an
- * account that is not on the allowlist.
+ * SCRUM-419, part 3: `executeUserTool` (the suggestions' direct read) calls a
+ * plugin tool without the MCP listing, so it refuses gws_run itself for an
+ * account that is not on the allowlist. The tool tester's refusal is the
+ * CallTool dispatch's, pinned in `api/playground/call/route.test.ts`.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
