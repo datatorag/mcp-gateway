@@ -165,10 +165,13 @@ export function accessFor(db: Database, userId: string, opts: AccessOptions = {}
 }
 
 /** The services in `connected` whose tools are this user's: a restricted
- * one only for a user entitled to it. */
+ * one only for a user entitled to it. A display filter, so it fails closed:
+ * an entitlement that cannot be read hides that service and the rest still
+ * render. The dispatch's own decisions (`tool`, `server`, `service`) still
+ * rethrow. */
 export async function usableServices(connected: ReadonlySet<string>, view: Pick<AccessView, "service">): Promise<Set<string>> {
   const usable = new Set<string>();
-  for (const id of connected) if ((await view.service(id)).state !== "off") usable.add(id);
+  for (const id of connected) if ((await view.service(id).catch(() => OFF)).state !== "off") usable.add(id);
   return usable;
 }
 

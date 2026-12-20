@@ -200,6 +200,22 @@ describe("list_connected_accounts", () => {
     expect(JSON.stringify(accounts)).not.toContain("person-slack@example.com");
   });
 
+  it("leaves out the restricted account, and lists the rest, when the role cannot be read", async () => {
+    isAdmin.mockRejectedValue(new Error("role read failed"));
+    const result = await (await connectedClient()).call("list_connected_accounts");
+    expect(result.isError).toBeFalsy();
+    const accounts = JSON.parse((result.content as { text: string }[])[0].text) as Record<string, unknown>;
+    expect(Object.keys(accounts)).toEqual(["google-workspace"]);
+  });
+
+  it("still errors on a call to a restricted tool when the role cannot be read", async () => {
+    isAdmin.mockRejectedValue(new Error("role read failed"));
+    // The gate rethrows: the call fails as a protocol error, not as an
+    // unknown server, and nothing is reached.
+    await expect((await connectedClient()).call("slack-mcp__slack_channels_list")).rejects.toThrow("role read failed");
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
+  });
+
   it("names it to staff", async () => {
     isAdmin.mockResolvedValue(true);
     const accounts = await listed();
