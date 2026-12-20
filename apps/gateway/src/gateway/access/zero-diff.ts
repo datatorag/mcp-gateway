@@ -1,17 +1,18 @@
 import { asc, eq } from "drizzle-orm";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { tools, users, type Database } from "@datatorag-mcp/db";
-import { isAdmin } from "../admin";
-import { listHeldServiceIds } from "../connected-services";
-import { accessGateRefusal, BUILT_IN_TOOLS, findVisibleBuiltin, unknownToolResult, visibleBuiltins } from "../mcp-server";
+import { accessGate, BUILT_IN_TOOLS, findVisibleBuiltin, unknownServerResult, visibleBuiltins } from "../mcp-server";
 import { NAMESPACE_SEPARATOR } from "../plugin-manager";
 import { offeredServiceIdsFor } from "../service-launch";
-import { vendorConnectors, type VendorConnector } from "../upstream-tools";
+import { supersededPlugin, vendorConnectors, type VendorConnector } from "../upstream-tools";
 import { listUserToolRows, readActiveRegistry, type RegistryToolRow, type VendorRows } from "../user-tools";
-import { accessFor } from "./access";
+import { isAdmin } from "../admin";
+import { gwsRunAllowedFor } from "../gws-run-access";
+import { accessFor, type AccessView } from "./access";
+import type { Entitlement } from "./visibility";
 import * as before from "./before-access-view";
 import { BUILT_IN_TOOLS as BEFORE_BUILT_IN_TOOLS } from "./before-access-view-shapes";
-import { RESTRICTED_CONNECTOR_IDS, restrictedConnectorBySlug } from "./restricted-tools";
+import { restrictedConnectorBySlug } from "./restricted-tools";
 
 /**
  * The production zero-diff: for every user in the database, today's access
@@ -28,7 +29,10 @@ import { RESTRICTED_CONNECTOR_IDS, restrictedConnectorBySlug } from "./restricte
  *   built-in, and every vendor connector's name.
  *
  * One difference is approved and counted apart: a restricted connector's
- * tools are not listed to, and are refused to, a holder who is not staff.
+ * tools (its plugin's and its vendor's stand-in) are unknown to every user
+ * its entitlement does not admit (today, anyone not staff), holder or not:
+ * listed before and not now, or a call that passed the gate before and now
+ * gets the unknown-server answer. Staff have no approved difference.
  * Every other difference is unexpected and fails the run.
  *
  * Read only: the registry, the gate's names and the user ids are read once,
@@ -81,6 +85,26 @@ function emailReader(db: Database, userId: string): () => Promise<string | null>
 
 const textOf = (r: CallToolResult) => (r.content[0]?.type === "text" ? r.content[0].text : "refused");
 
+const slugOf = (name: string) => {
+  const at = name.indexOf(NAMESPACE_SEPARATOR);
+  return at === -1 ? undefined : name.slice(0, at);
+};
+
+/**
+ * The access gate's outcome for a name today, as the dispatch decides it:
+ * gws_run's refusal, or, for a tool hidden from this caller, the
+ * unknown-server answer the dispatch gives it at the server lookup. A hidden
+ * superseded plugin's tool answers as it does for everyone (the dispatch's
+ * superseded check comes first), so it passes the gate here as it did before.
+ */
+async function gateNow(db: Database, userId: string, name: string, view: AccessView): Promise<string> {
+  const gate = await accessGate(db, userId, name, view);
+  if ("refusal" in gate) return textOf(gate.refusal);
+  const slug = slugOf(name);
+  if (gate.hidden && slug !== undefined && !supersededPlugin(slug)) return textOf(unknownServerResult(slug));
+  return before.GATE_PASSED;
+}
+
 async function decisionsNow(db: Database, userId: string, run: RunReads, email: () => Promise<string | null>): Promise<Decisions> {
   const entries = before.sessionEntries(BUILT_IN_TOOLS);
   // Two views, as the product builds them: the listing, the gate and the
@@ -93,10 +117,7 @@ async function decisionsNow(db: Database, userId: string, run: RunReads, email: 
   const gates = new Map<string, string>();
   for (const name of run.gateNames) {
     if (await findVisibleBuiltin(db, userId, name, entries, builtinView)) gates.set(name, before.BUILTIN_RUNS);
-    else {
-      const refused = await accessGateRefusal(db, userId, name, view);
-      gates.set(name, refused ? textOf(refused) : before.GATE_PASSED);
-    }
+    else gates.set(name, await gateNow(db, userId, name, view));
   }
   return {
     listed: new Set([...rows.map((r) => r.namespacedName), ...builtins.map((t) => t.definition.name)]),
@@ -130,16 +151,26 @@ async function compareUser(
   const was = await decisionsBefore(db, userId, run, email);
   const now = await decisionsNow(db, userId, run, email);
 
-  // The approved change applies to a holder, as token resolution holds a
-  // connector, who is not staff.
-  const held = await listHeldServiceIds(db, userId, RESTRICTED_CONNECTOR_IDS);
-  let staff: boolean | undefined;
+  // The approved change: a restricted connector's tools are unknown to a
+  // user none of the connector's own entitlements admits (today, anyone who
+  // is not staff), holder or not. Judged from the connector's declaration
+  // with the facts read here, not by the view under comparison, so a staff
+  // user never has an approved difference.
+  const facts: Record<Entitlement, () => Promise<boolean>> = {
+    staff: () => isAdmin(db, userId),
+    env_allowlist: async () => gwsRunAllowedFor(await email()),
+  };
+  const notEntitled = new Map<string, boolean>();
   const approvedHidden = async (name: string) => {
-    const at = name.indexOf(NAMESPACE_SEPARATOR);
-    const connector = at === -1 ? undefined : restrictedConnectorBySlug(name.slice(0, at));
-    if (!connector || !held.has(connector.id)) return false;
-    staff ??= await isAdmin(db, userId);
-    return !staff;
+    const slug = slugOf(name);
+    const connector = slug === undefined ? undefined : restrictedConnectorBySlug(slug);
+    if (!connector) return false;
+    if (!notEntitled.has(connector.id)) {
+      let admitted = false;
+      for (const e of connector.entitledTo ?? []) if (await facts[e]()) admitted = true;
+      notEntitled.set(connector.id, !admitted);
+    }
+    return notEntitled.get(connector.id)!;
   };
 
   const unexpected = Object.fromEntries(DIFFERENCE_KINDS.map((k) => [k, 0])) as Record<DifferenceKind, number>;
@@ -155,7 +186,9 @@ async function compareUser(
     const a = was.gates.get(name);
     const b = now.gates.get(name);
     if (a === b) continue;
-    if (a === before.GATE_PASSED && b === textOf(unknownToolResult(name)) && (await approvedHidden(name))) approved += 1;
+    const slug = slugOf(name);
+    const unknownServer = slug === undefined ? undefined : textOf(unknownServerResult(slug));
+    if (a === before.GATE_PASSED && b === unknownServer && (await approvedHidden(name))) approved += 1;
     else unexpected.gate_outcome += 1;
   }
   return { unexpected, approved };

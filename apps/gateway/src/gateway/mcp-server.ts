@@ -20,7 +20,6 @@ import {
   echoName,
   topResultKind,
 } from "./skills-catalogue";
-import { listConnectedServiceIds } from "./connected-services";
 import { trackConnectLinkEvent, trackSkillApplied, trackSkillEvent, trackSkillSearched } from "./track";
 import { gwsRunFields } from "./usage/gws-run-fields";
 import { argumentNames } from "./usage/argument-names";
@@ -64,7 +63,7 @@ import { trackMcpToolsListed } from "./mcp-analytics";
 import { msSince, poolStats, timed, timingProps, type PhaseTimings } from "./mcp-timings";
 import { checkCallAllowance } from "./billing/enforce";
 import { GWS_RUN_REFUSAL } from "./gws-run-access";
-import { accessFor, type AccessView } from "./access/access";
+import { accessFor, listUsableServiceIds, usableAccounts, type AccessView } from "./access/access";
 import { GWS_RUN_TOOL } from "./access/restricted-tools";
 import { isRestricted, type VisibilityDecl } from "./access/visibility";
 import {
@@ -520,7 +519,7 @@ export const BUILT_IN_TOOLS: (VisibilityDecl & {
       const query = typeof args?.query === "string" ? args.query : null;
       const [matches, connected] = await Promise.all([
         searchSkills(userId, query),
-        listConnectedServiceIds(db, userId),
+        listUsableServiceIds(db, userId),
       ]);
       // Search text is user content: the event carries its length, the
       // result count and the top result's kind, never the string.
@@ -920,9 +919,10 @@ async function applySkillFor(
   connectionsUrl: string
 ): Promise<{ text: string; runnable: boolean }> {
   const skill = (await findSkill(userId, slug))!;
+  const view = accessFor(db, userId);
   const [connected, accounts] = await Promise.all([
-    listConnectedServiceIds(db, userId),
-    listConnectedAccounts(db, userId),
+    listUsableServiceIds(db, userId, view),
+    listConnectedAccounts(db, userId).then((rows) => usableAccounts(rows, view)),
   ]);
   const summary = skillSummary(skill, connected);
   const text = skillApplyText(skill, {
@@ -951,17 +951,17 @@ async function applySkillFor(
  * than after them.
  *
  * `timing` (tools/list only) receives how long the role read took,
- * and stays without `adminMs` when there was none.
+ * and stays without `adminMs` when there was none. `view` is the request's
+ * own when it decides more than the built-ins (tools/list hands the tool
+ * rows the same one), so the role is read once per request.
  */
 export async function visibleBuiltins(
   db: Database,
   userId: string,
   entries: typeof BUILT_IN_TOOLS = BUILT_IN_TOOLS,
   timing?: Pick<PhaseTimings, "adminMs">,
-  /** A view already built with `entries` as its built-ins. */
-  given?: AccessView
+  view: AccessView = accessFor(db, userId, { builtins: entries, timing })
 ): Promise<typeof BUILT_IN_TOOLS> {
-  const view = given ?? accessFor(db, userId, { builtins: entries, timing });
   const decisions = await Promise.all(entries.map((t) => view.tool(t.definition.name)));
   const kept = entries.filter((_, i) => decisions[i].state !== "off");
   // The list itself when nothing was switched off, as it always was.
@@ -995,26 +995,33 @@ export async function findVisibleBuiltin(
 }
 
 /** The answer to a call naming a tool this caller has no such tool by: a
- * name nobody registered, a superseded plugin's tool, or one the access view
- * switches off. Untracked and unmetered wherever it is returned. */
+ * name with no server part, or a superseded plugin's tool. Untracked and
+ * unmetered wherever it is returned. */
 export function unknownToolResult(name: string): CallToolResult {
   return { content: [{ type: "text" as const, text: `Unknown tool: ${JSON.stringify(echoName(name))}` }], isError: true };
 }
 
-/** The access gate before a plugin tool's allowance: the answer to a call
- * the access view switches off for this caller, or null when the call goes
- * on. gws_run has its own words (SCRUM-419); every other name gets the
- * unknown-tool answer. */
-export async function accessGateRefusal(
+/** What the access view's decision makes of a call to a plugin tool:
+ * gws_run's refusal, answered before the allowance in its own words
+ * (SCRUM-419), or whether the tool is hidden from this caller, which the
+ * dispatch answers at the server lookup as a server nobody registered
+ * (`unknownServerResult`). */
+export async function accessGate(
   db: Database,
   userId: string,
   name: string,
   /** A view built with no built-ins, as the dispatch decides a name here. */
   given?: AccessView
-): Promise<CallToolResult | null> {
-  if ((await (given ?? accessFor(db, userId)).tool(name)).state !== "off") return null;
-  if (name === GWS_RUN_TOOL) return { content: [{ type: "text" as const, text: GWS_RUN_REFUSAL }], isError: true };
-  return unknownToolResult(name);
+): Promise<{ refusal: CallToolResult } | { hidden: boolean }> {
+  const hidden = (await (given ?? accessFor(db, userId)).tool(name)).state === "off";
+  if (hidden && name === GWS_RUN_TOOL) return { refusal: { content: [{ type: "text" as const, text: GWS_RUN_REFUSAL }], isError: true } };
+  return { hidden };
+}
+
+/** The answer to a call whose server slug names no registered server, or a
+ * server hidden from this caller. Untracked and unmetered. */
+export function unknownServerResult(serverSlug: string): CallToolResult {
+  return { content: [{ type: "text" as const, text: `Unknown server: ${JSON.stringify(echoName(serverSlug))}` }], isError: true };
 }
 
 /** One tool as tools/list serves it. */
@@ -1318,17 +1325,19 @@ function buildMcpServer(
     // shapes the rows for MCP: inject the `account` param on service-backed
     // tools and append the built-in tools.
     // Independent reads, issued together: the role read behind
-    // `visibleBuiltins` would otherwise wait for the tool rows.
+    // `visibleBuiltins` would otherwise wait for the tool rows. One access
+    // view for both, so the role is read once.
+    const view = accessFor(db, userId, { builtins: builtinEntries, timing: phases });
     const [rows, builtins] = await Promise.all([
       // Two queries in parallel: the connected services and the tool rows.
       timed(
-        () => listUserToolRows(db, userId),
+        () => listUserToolRows(db, userId, { view }),
         (ms) => {
           phases.toolsRowsMs = ms;
         },
         2
       ),
-      visibleBuiltins(db, userId, builtinEntries, phases),
+      visibleBuiltins(db, userId, builtinEntries, phases, view),
     ]);
 
     const toolList = listedTools(rows, builtins);
@@ -1472,20 +1481,22 @@ function buildMcpServer(
       }
     }
 
-    // A plugin tool the access view switches off for this caller is refused
-    // here, before the allowance gate, so it is never metered or tracked: to
-    // this account the tool does not exist, and an unknown tool is not
-    // metered either. Charging a call to a tool we took off someone's list
-    // would bill them for our change.
+    // What the access view switches off for this caller. gws_run is refused
+    // here, before the allowance gate, in its own words (SCRUM-419), which
+    // name the dedicated tools to use instead; never metered, because
+    // charging a call to a tool we took off someone's list would bill them
+    // for our change.
     //
-    // A restricted connector's tool, for a holder who is not entitled to the
-    // connector, gets the unknown-tool answer, the same bytes a name nobody
-    // registered gets. gws_run has its own words (SCRUM-419), which name the
-    // dedicated tools to use instead. A built-in this caller may not see has
-    // already fallen through the lookup above; the view decides its name as a
-    // plugin tool here, and it reaches the unknown-tool answer further down.
-    const refused = await accessGateRefusal(db, userId, name);
-    if (refused) return refused;
+    // Any other switched-off tool (a restricted connector's, for a user who
+    // is not entitled to it) answers exactly as a name with no registered
+    // server does, at the same point: past the allowance gate, at the server
+    // lookup below, untracked, with no token resolved and no plugin or
+    // vendor reached. A built-in this caller may not see has already fallen
+    // through the lookup above; the view decides its name as a plugin tool
+    // here, and it reaches the unknown-tool answer further down.
+    const gate = await accessGate(db, userId, name);
+    if ("refusal" in gate) return gate.refusal;
+    const { hidden } = gate;
 
     // Allowance gate, BEFORE any dispatch work. Built-ins are above this line
     // on purpose — they are unmetered connectivity probes and must keep
@@ -1534,17 +1545,7 @@ function buildMcpServer(
       .where(eq(mcpServers.slug, vendor ? vendor.pluginSlug : serverSlug))
       .limit(1);
 
-    if (!mcpServer) {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `Unknown server: ${JSON.stringify(echoName(serverSlug))}`,
-          },
-        ],
-        isError: true,
-      };
-    }
+    if (!mcpServer || hidden) return unknownServerResult(serverSlug);
 
     // The tool tester calls only a plugin with a service, as it always
     // did; a plugin without one would go through the shared pool, which

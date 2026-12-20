@@ -90,7 +90,8 @@ export type ListToolOptions = {
   vendorRows?: VendorRows;
   /** The active registry, already read. */
   registry?: readonly RegistryToolRow[];
-  /** The access view to decide with. */
+  /** The access view to decide with: the request's, when it decides
+   * anything else, so the role is read once. */
   view?: AccessView;
 };
 
@@ -101,6 +102,8 @@ export type ListToolOptions = {
  * connectedAccounts set is empty. Tools are filtered to
  * mcpServers.status = "active" AND tools.enabled = true, and a tool the
  * access view switches off for this user is dropped (access/access.ts).
+ * `view` is the request's own when it decides more than these rows
+ * (tools/list hands the built-ins the same one), so the role is read once.
  */
 export async function listUserToolRows(
   db: Database,
@@ -117,9 +120,7 @@ export async function listUserToolRows(
     opts.registry ?? readActiveRegistry(db),
   ]);
 
-  // The view takes the connections read above, so a restricted connector's
-  // tools cost one role read, and only for a user who holds one.
-  const view = opts.view ?? accessFor(db, userId, { connected: connectedServices });
+  const view = opts.view ?? accessFor(db, userId);
   const result: UserToolRow[] = [];
   for (const t of registeredTools) {
     // SCRUM-511: a plugin whose connector the vendor's own server serves
@@ -132,7 +133,7 @@ export async function listUserToolRows(
 
     // What the access view switches off is not listed (SCRUM-419: gws_run
     // for every account not on its allowlist; a restricted connector's tools
-    // for a holder who is not entitled to it). The dispatch paths refuse it
+    // for every user who is not entitled to it). The dispatch paths refuse it
     // too, so leaving it off the list is not the only gate.
     if ((await view.tool(t.namespacedName)).state === "off") continue;
 

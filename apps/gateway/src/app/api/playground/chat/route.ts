@@ -11,6 +11,7 @@ import { getSkillBySlug, runAccountsFrom, runClockLine, skillContinueMessage, sk
 import { skillRunProviderOptions } from "@/mastra/run-effort";
 import { isValidTimezone } from "@/gateway/skills/schedule-time";
 import { listConnectedAccounts } from "@/gateway/connected-accounts";
+import { accessFor, usableAccounts } from "@/gateway/access/access";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import {
   deriveThreadId, findApprovalTargets, mintRunId, ownsRunId,
@@ -416,7 +417,7 @@ async function skillRunTurn(messages: unknown[], slug: unknown, viewer: string):
   // ordinary gated turn: the safe side. The continuation Continue sends
   // after a stop (SCRUM-234) is a skill run too: same slug, a fixed text, so
   // the resumed run keeps the no-gates policy under a fresh run id.
-  const accounts = runAccountsFrom(await listConnectedAccounts(db, viewer));
+  const accounts = runAccountsFrom(await usableAccounts(await listConnectedAccounts(db, viewer), accessFor(db, viewer)));
   const isRun = text === skillRunMessage(skill, accounts) || text === skillContinueMessage(skill.slug);
   return isRun ? skill : null;
 }

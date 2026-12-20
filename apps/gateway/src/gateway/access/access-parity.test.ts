@@ -72,6 +72,7 @@ const {
   gateOutcome,
   GATE_PASSED,
 } = await import("./before-access-view");
+const { RESTRICTED_PLUGIN_SLUGS } = await import("@/app/dashboard/connections/service-registry");
 
 type ConnectionPool = import("../pool").ConnectionPool;
 type UserToolRow = import("../user-tools").UserToolRow;
@@ -425,12 +426,14 @@ async function oracleGate(db: Database, userId: string, name: string): Promise<s
 }
 
 // The one approved change since the oracle was copied: a restricted
-// connector's plugin tools are hidden from, and refused to, a holder who is
-// not entitled to it. Only the non-staff Slack holder is such a user here: the
-// oracle's answer for them loses the Slack tools from the listing, and a call
-// to one gets the unknown-tool answer. Every other expectation is the oracle's.
+// connector's tools are unknown to every user who is not entitled to it. The
+// oracle's listing for a user who is not staff loses those tools (here, the
+// non-staff Slack holder's Slack tools). Its gate outcomes need no change: a
+// call to one answers past the allowance, as a name with no registered server
+// does, and the stand-in allowance stops both there. Every other expectation
+// is the oracle's.
 const approvedHidden = (f: Fixture, name: string) =>
-  f.name === "a non-staff user holding a Slack connection" && name.startsWith("slack-mcp__");
+  !f.staff && RESTRICTED_PLUGIN_SLUGS.includes(name.slice(0, name.indexOf("__")));
 
 async function nextGate(db: Database, userId: string, name: string, client: Client): Promise<string | null> {
   if (await nextFindVisibleBuiltin(db, userId, name, sessionEntries)) return "built-in runs";
@@ -522,9 +525,7 @@ describe.skipIf(!dockerAvailable)("personal space: today's product, byte for byt
       const names = [...REGISTRY_CLASSIFICATION.map(([n]) => n), ...BUILT_IN_TOOLS.map((t) => t.definition.name)];
       const outcomes = { oracle: [] as (string | null)[], next: [] as (string | null)[] };
       for (const name of names) {
-        outcomes.oracle.push(
-          `${name}: ${approvedHidden(f, name) ? `Unknown tool: ${JSON.stringify(name)}` : await oracleGate(db, user(), name)}`
-        );
+        outcomes.oracle.push(`${name}: ${await oracleGate(db, user(), name)}`);
         outcomes.next.push(`${name}: ${await nextGate(db, user(), name, client)}`);
       }
       expect(JSON.stringify(outcomes.next)).toBe(JSON.stringify(outcomes.oracle));

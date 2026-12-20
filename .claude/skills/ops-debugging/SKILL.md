@@ -229,8 +229,11 @@ Reading the output:
   `gate_outcome`, then `approved restricted_connector_hidden users N items N`,
   then `PASS` or `FAIL`.
 - The approved line is the one approved change: a restricted connector's
-  tools are not listed to, and are refused to, a holder who is not staff.
-  It never fails the run.
+  tools (plugin and vendor) are unknown to every user who is not staff,
+  holder or not, so they are no longer listed and a call gets the
+  unknown-server answer. It counts the users and items it touched and never
+  fails the run. Staff have no approved difference: any difference for them
+  is unexpected.
 - Exit 0: no unexpected difference. Exit 1: at least one user differs
   unexpectedly; report the counts, do not look users up from here. Exit 2:
   the run itself failed (the line names only the error's class).

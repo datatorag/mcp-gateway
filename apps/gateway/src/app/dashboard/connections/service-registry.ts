@@ -72,7 +72,7 @@ export const PUBLIC_SERVICE_IDS: readonly string[] = CONNECTABLE_SERVICES.filter
  *
  * It is the access view's own slug table (`RESTRICTED_CONNECTOR_SLUGS` in
  * `access/restricted-tools.ts`), so what the public surfaces leave out and
- * what the view hides from a holder who is not entitled are the same slugs. */
+ * what the view hides from a user who is not entitled are the same slugs. */
 export const RESTRICTED_PLUGIN_SLUGS: readonly string[] = RESTRICTED_CONNECTOR_SLUGS;
 
 /** The entries of `services` a surface may offer, given the launched ids

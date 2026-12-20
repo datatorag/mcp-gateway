@@ -2,8 +2,9 @@
  * The production zero-diff command against a real Postgres with seeded
  * users: a plain user, staff, a user on the gws_run allowlist, and a
  * non-staff Slack holder. Today's code and the rules before the access view
- * agree on all four except for the one approved change (the Slack holder's
- * Slack tools), which is counted apart and does not fail the run. A
+ * agree on all four except for the one approved change (a restricted
+ * connector's tools are unknown to every user who is not staff, holder or
+ * not; staff keep them), which is counted apart and does not fail the run. A
  * connection outside the personal space is a difference nobody approved,
  * and fails it.
  *
@@ -57,6 +58,8 @@ const { REGISTRY_CLASSIFICATION } = await import("../playground/registry-snapsho
 const { CONNECTOR_REGISTRY } = await import("../connectors/registry");
 const { NAMESPACE_SEPARATOR } = await import("../plugin-manager");
 const { clearUserIdentityCache } = await import("../user-email");
+const { RESTRICTED_CONNECTOR_SLUGS } = await import("./restricted-tools");
+const { supersededPlugin, vendorConnectors } = await import("../upstream-tools");
 
 const PUBLIC = ["google-workspace", "atlassian", "notion"] as const;
 
@@ -153,6 +156,17 @@ const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 const SLACK_TOOLS = REGISTRY_CLASSIFICATION.filter(([n]) => n.startsWith(`slack-mcp${NAMESPACE_SEPARATOR}`)).length;
 
+/** The tool names whose call outcome the rule changes for a user who is not
+ * staff: every restricted connector's registry tool and vendor stand-in,
+ * except a superseded plugin's, which answers as it always did. */
+const RESTRICTED_GATE_NAMES = [
+  ...REGISTRY_CLASSIFICATION.map(([n]) => n),
+  ...vendorConnectors().map((c) => `${c.upstream.slug}${NAMESPACE_SEPARATOR}*`),
+].filter((n) => {
+  const slug = n.slice(0, n.indexOf(NAMESPACE_SEPARATOR));
+  return RESTRICTED_CONNECTOR_SLUGS.includes(slug) && !supersededPlugin(slug);
+}).length;
+
 describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
   let db: Database;
   const named: string[] = [];
@@ -187,6 +201,7 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
 
   it("counts only the approved change on today's world, and passes", async () => {
     expect(SLACK_TOOLS).toBeGreaterThan(0);
+    expect(RESTRICTED_GATE_NAMES).toBeGreaterThan(SLACK_TOOLS);
     const counted = countingToolReads(db);
     const { code, lines } = await run(counted.db);
     // The tools table is read twice for the whole run (the gate's names and
@@ -199,9 +214,12 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
       "access zero-diff: unexpected listed_now_only 0",
       "access zero-diff: unexpected offered_services 0",
       "access zero-diff: unexpected gate_outcome 0",
-      // The Slack holder's Slack tools: each no longer listed, and each call
-      // refused as an unknown tool.
-      `access zero-diff: approved restricted_connector_hidden users 1 items ${2 * SLACK_TOOLS}`,
+      // The three users who are not staff (the plain user and the
+      // allowlisted user hold no restricted connection; the Slack holder
+      // does): each call to a restricted connector's tool now gets the
+      // unknown-server answer, and the Slack holder's Slack tools are no
+      // longer listed. Staff: nothing.
+      `access zero-diff: approved restricted_connector_hidden users 3 items ${3 * RESTRICTED_GATE_NAMES + SLACK_TOOLS}`,
       "access zero-diff: PASS",
     ]);
     expect(code).toBe(0);
