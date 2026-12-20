@@ -9,8 +9,9 @@ import type { ToolResult } from "./types";
  * Read from the result the case received, through the gateway's own
  * `pluginFailureOf`, `classifyOutcome` and `failureReasonOf`, the same three
  * functions the dispatch and `track.ts` call on the same result. The gateway
- * passes a plugin's `_meta` through to the client untouched, so a case that
- * reads it here reads what the dispatch read. It does not read the usage
+ * passes a plugin's error marker in `_meta` through to the client unchanged
+ * (it removes only the not-connected mark, which plugins may not set), so a
+ * case that reads it here reads what the dispatch read. It does not read the usage
  * table or the analytics event: a run writes neither where a case can see
  * them, and the runner has no other way to ask. What it cannot show is a
  * dispatch that classified on something other than this result; the dispatch

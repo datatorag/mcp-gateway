@@ -84,7 +84,13 @@ import { createDownloadLink, createUploadLink, DOWNLOAD_TOOL, revokeCarriedLinks
 import { downloadDepsFor } from "./file-download-route";
 import { sourceResolversFor } from "./file-source";
 import type { Surface } from "./scope-grant";
-import { NOT_CONNECTED_ERROR_MARKER, notConnectedResult, type NotConnectedReason } from "./not-connected";
+import {
+  markNotConnected,
+  NOT_CONNECTED_ERROR_MARKER,
+  notConnectedResult,
+  withoutNotConnectedMark,
+  type NotConnectedReason,
+} from "./not-connected";
 import { issueConnectLink, type ConnectLinkPath } from "./connect-links";
 import { isDuplicateProvider } from "./connect-duplicate";
 import { CONNECT_TOOL, CONNECT_TOOL_DESCRIPTION, connectToolResult } from "./connect-tool";
@@ -106,35 +112,10 @@ const ACCOUNT_PARAM_SCHEMA = {
     "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used.",
 } as const;
 
-/**
- * SCRUM-225: which service a tool answer says is not usable, or null.
- *
- * The scheduler reads a run's tool results through this so it can pause a
- * schedule with "reconnect needed" naming the service. It lives beside the
- * four sentences it recognises (the not-connected answer, the unknown-account
- * answer, the scope refusal and the dead-grant answer, all below) so the
- * wording and the recogniser change in one file. Every one of them carries the
- * connect URL with the service as its last segment, and that is what is read.
- *
- * The transient refresh answer is deliberately NOT recognised (SCRUM-190): a
- * provider that did not respond is a failed run, retried on the next tick,
- * never a pause.
- */
-export function connectionFailureService(text: string): string | null {
-  if (
-    !/ is not connected\. Please connect it/.test(text) &&
-    !text.startsWith("No connected account found for ") &&
-    !text.includes(MISSING_SCOPE_ERROR_MARKER) &&
-    !/ needs reconnecting: .+ no longer accepts the access it granted\. Reconnect it at /.test(text)
-  ) {
-    return null;
-  }
-  const m = /\/dashboard\/connections\/([a-z0-9-]+)/.exec(text);
-  return m?.[1] ?? "unknown";
-}
-
-/** The words for a failed refresh (SCRUM-190). The reconnect sentence is one
- * `connectionFailureService` recognises; the transient one is not. */
+/** The words for a failed refresh (SCRUM-190). The reconnect answer carries
+ * the not-connected mark that pauses a schedule; the transient one does not,
+ * because a provider that did not respond is a failed run, retried on the
+ * next tick, never a pause. */
 export function refreshFailedMessage(
   failed: { service: string; accountEmail: string | null; reconnectNeeded: boolean },
   connectUrl: string
@@ -1629,12 +1610,15 @@ function buildMcpServer(
       });
       // The answer goes out now, with the link; the prompt, if any, rides
       // beside it and is never waited on.
-      return notConnectedResult({
+      const refusal = notConnectedResult({
         service,
         reason,
         sentence,
         link: await offerConnectLink(service, extra),
       });
+      // SCRUM-225: the mark a scheduled run pauses on. A missing scope is not
+      // a missing connection: the account works for its other tools.
+      return reason === "missing_scope" ? refusal : markNotConnected(refusal, service, reason);
     };
     // Whether the account holds every scope we request (SCRUM-154): a scope
     // refusal on a complete grant is for a scope we never asked for.
@@ -1785,7 +1769,8 @@ function buildMcpServer(
 
     try {
       let result;
-      if (filePathsFor(name, (args ?? {}) as Record<string, unknown>)) {
+      const crossing = filePathsFor(name, (args ?? {}) as Record<string, unknown>);
+      if (crossing) {
         // SCRUM-384: a tool that takes a file reference. The crossing stands
         // exactly where the plugin call would, so the gates above and the
         // tracking below treat it as the one tool call it is. The source
@@ -1834,6 +1819,11 @@ function buildMcpServer(
           pool.release(mcpServer.id, pooledClient);
         }
       }
+      // SCRUM-225: the not-connected mark is the gateway's to write. A
+      // plugin's or a vendor's answer never carries it on; the crossing
+      // takes it out of its destination plugin's answer itself and keeps it
+      // on its own refusal.
+      if (!crossing) result = withoutNotConnectedMark(result);
 
       const responseText = JSON.stringify(result);
       const isError = !!(result as { isError?: boolean }).isError;
@@ -1888,15 +1878,19 @@ function buildMcpServer(
         if (check && "token" in check && check.token) {
           result = { content: [{ type: "text" as const, text: reissuedTokenMessage(requiredService, accountEmail ?? null) }], isError: true };
         } else {
-          const sentence =
-            check && "refreshFailed" in check && check.reconnectNeeded
-              ? refreshFailedMessage(check, grantFixUrl)
-              : refusedCredentialMessage(requiredService, accountEmail ?? null);
+          const refused = !!check && "refreshFailed" in check && check.reconnectNeeded;
+          const sentence = refused
+            ? refreshFailedMessage(check, grantFixUrl)
+            : refusedCredentialMessage(requiredService, accountEmail ?? null);
           const link = await offerConnectLink(requiredService, extra);
           result = {
             ...(result as Record<string, unknown>),
             ...notConnectedResult({ service: requiredService, reason: "reconnect", sentence, link }),
           };
+          // SCRUM-225: a refresh the provider refused for good is a dead
+          // connection and pauses a schedule; one that settled nothing is not
+          // known to be dead and does not.
+          if (refused) result = markNotConnected(result, requiredService, "reconnect");
         }
       }
       // Fire-and-forget: metering must never slow the tool response. Latency

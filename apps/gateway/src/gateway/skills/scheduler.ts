@@ -6,7 +6,6 @@ import { getSkillBySlug } from "@/lib/skills";
 import { hasBrevoKey, sendBrevoEmail } from "@/lib/brevo";
 import { planLimits } from "../billing/plans";
 import { capExempt, claimAgentRun } from "../usage/period";
-import { connectionFailureService } from "../mcp-server";
 import { trackSkillEvent } from "../track";
 import { mastraEngine } from "./engine";
 import { RUN_EMAIL_SENDER_NAME } from "./notify";
@@ -71,7 +70,6 @@ export function buildRunDeps(db: Database, over: Partial<RunDeps> = {}): RunDeps
     track: (event, userId, props) => {
       void trackSkillEvent(db, userId, event, props);
     },
-    connectionFailure: connectionFailureService,
     baseUrl: env.PUBLIC_APP_URL.replace(/\/$/, ""),
     now: () => new Date(),
     ...over,

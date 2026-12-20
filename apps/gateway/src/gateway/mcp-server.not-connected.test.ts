@@ -2,8 +2,9 @@
  * SCRUM-466: every refusal for a provider that is not connected, or whose
  * connection is broken, goes out in one shape. On the MCP surface it carries
  * a fresh connect link in the text and as structured content; on the agent's
- * surface its text is today's. Each is tracked and never metered, and the
- * scheduler still reads the service from every one of them.
+ * surface its text is today's. Each is tracked and never metered. The ones
+ * for a missing or dead connection carry the gateway's not-connected mark,
+ * which is what a scheduled run pauses on (SCRUM-225).
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { Database } from "@datatorag-mcp/db";
@@ -49,7 +50,8 @@ vi.mock("./connect-links", async (orig) => ({
   issueConnectLink: (...a: unknown[]) => issueConnectLink(...a),
 }));
 
-import { connectionFailureService, createMcpServer } from "./mcp-server";
+import { createMcpServer } from "./mcp-server";
+import { NOT_CONNECTED_META_KEY, notConnectedServiceOf } from "./not-connected";
 import { classifyOutcome, failureReasonOf } from "./usage/classify";
 import type { ConnectionPool } from "./pool";
 
@@ -112,10 +114,12 @@ describe("a not-connected refusal on the MCP surface", () => {
       expect(text).toContain(`Connect it here: ${LINK}`);
       // The dashboard URL stays, so the scheduler still reads the service.
       expect(text).toContain(`${BASE}/dashboard/connections/google-workspace`);
-      // Adding the link changes nothing the scheduler reads.
-      const sentence = text.slice(0, text.indexOf(" Connect it here: "));
-      expect(connectionFailureService(text)).toBe(connectionFailureService(sentence));
-      if (c.reason !== "missing_scope") expect(connectionFailureService(text)).toBe("google-workspace");
+      // The mark a scheduled run pauses on: every missing or dead
+      // connection, never a missing scope (the account works).
+      expect(notConnectedServiceOf(result)).toBe(c.reason === "missing_scope" ? null : "google-workspace");
+      if (c.reason !== "missing_scope") {
+        expect(result._meta).toEqual({ [NOT_CONNECTED_META_KEY]: { service: "google-workspace", reason: c.reason } });
+      }
       expect(result.structuredContent).toEqual({
         error: "not_connected",
         reason: c.reason,
@@ -180,6 +184,8 @@ describe("the agent's surface", () => {
     );
     expect(result.structuredContent).toBeUndefined();
     expect(issueConnectLink).not.toHaveBeenCalled();
+    // The mark rides on the agent's surface too: a scheduled run is there.
+    expect(notConnectedServiceOf(result)).toBe("google-workspace");
   });
 });
 
@@ -206,6 +212,11 @@ describe("a provider that refuses a token it issued", () => {
     expect(textOf(result)).toMatch(/^Your Notion account a@example\.com needs reconnecting: Notion no longer accepts the access it granted\./);
     expect(textOf(result).endsWith(`Connect it here: ${LINK}`)).toBe(true);
     expect(result.structuredContent).toMatchObject({ reason: "reconnect", provider: "notion", connect_url: LINK });
+    // A dead grant carries the mark, beside the plugin's own failure marker.
+    expect(result._meta).toEqual({
+      "datatorag.com/error": { kind: "http", status: 401 },
+      [NOT_CONNECTED_META_KEY]: { service: "notion", reason: "reconnect" },
+    });
     const [, props] = trackToolCall.mock.calls[0];
     expect(classifyOutcome(props.outcome).meter).toBe(false);
   });
@@ -222,6 +233,8 @@ describe("a provider that refuses a token it issued", () => {
       `The stored Google Workspace credential for a@example.com stopped working; it may have been revoked. Reconnect it. Connect it here: ${LINK}`
     );
     expect(textOf(result)).not.toContain("No connected account found");
+    // Not known to be dead: no mark, so a schedule does not pause on it.
+    expect(notConnectedServiceOf(result)).toBeNull();
   });
 
   it("a refresh that issues a new token: nothing to reconnect, try again, unmetered", async () => {
@@ -235,6 +248,7 @@ describe("a provider that refuses a token it issued", () => {
     expect(textOf(result)).toBe(
       "Notion refused the stored access token for a@example.com, and a new one was issued just now. Try the call again."
     );
+    expect(notConnectedServiceOf(result)).toBeNull();
     expect(issueConnectLink).not.toHaveBeenCalled();
     const [, props] = trackToolCall.mock.calls[0];
     expect(classifyOutcome(props.outcome).meter).toBe(false);
@@ -273,5 +287,37 @@ describe("a plugin's own failure marker", () => {
     const [, props] = trackToolCall.mock.calls[0];
     expect(classifyOutcome(props.outcome)).toEqual({ status: "user_error", meter: false });
     expect(failureReasonOf(props.outcome.failure)).toBe("no_mailbox");
+  });
+});
+
+describe("the not-connected mark is the gateway's to write (SCRUM-225)", () => {
+  it("a plugin's answer that carries the mark reaches the client without it, its other _meta kept", async () => {
+    resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com", scopes: null });
+    callPluginToolOnce.mockResolvedValue({
+      content: [{ type: "text", text: "3 files" }],
+      _meta: {
+        [NOT_CONNECTED_META_KEY]: { service: "google-workspace", reason: "not_connected" },
+        "plugin.example/trace": "t-1",
+      },
+    });
+    const client = await connectedClient();
+    const result = await client.callTool({ name: "gws-mcp__drive_search", arguments: { query: "q" } });
+    expect(textOf(result)).toBe("3 files");
+    expect(result._meta).toEqual({ "plugin.example/trace": "t-1" });
+  });
+
+  it("a pooled plugin's answer that carries the mark loses it too", async () => {
+    selectLimit.mockResolvedValue([{ id: "srv-9", slug: "generic-mcp", containerPort: 40009, githubRepoUrl: null }]);
+    const pooled = {
+      callTool: vi.fn().mockResolvedValue({
+        content: [{ type: "text", text: "ok" }],
+        _meta: { [NOT_CONNECTED_META_KEY]: { service: "google-workspace", reason: "not_connected" } },
+      }),
+    };
+    (poolMock.acquire as ReturnType<typeof vi.fn>).mockResolvedValue(pooled);
+    const client = await connectedClient();
+    const result = await client.callTool({ name: "generic-mcp__thing", arguments: {} });
+    expect(textOf(result)).toBe("ok");
+    expect(result._meta).toBeUndefined();
   });
 });

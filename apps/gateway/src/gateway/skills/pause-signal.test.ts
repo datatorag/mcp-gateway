@@ -1,0 +1,275 @@
+/**
+ * SCRUM-225: what pauses a schedule, through the whole path a scheduled run
+ * takes. The gateway's real CallTool dispatch on the agent's surface, the
+ * in-process MCP client, the agent's tool wrapper, a real agent turn with a
+ * scripted model, the engine's reading of the turn's tool results, then the
+ * run's outcome. Only token resolution and the plugin are stand-ins.
+ *
+ * A schedule pauses for "reconnect" only on the gateway's own mark that a
+ * service is not connected; result text a plugin or a vendor writes never
+ * pauses one, whatever it says.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Database } from "@datatorag-mcp/db";
+import { Agent } from "@mastra/core/agent";
+import { Mastra } from "@mastra/core/mastra";
+import { InMemoryStore } from "@mastra/core/storage";
+import { MockLanguageModelV3 } from "ai/test";
+
+const trackToolCall = vi.fn().mockResolvedValue(undefined);
+vi.mock("../track", () => ({
+  trackConnectLinkEvent: vi.fn(async () => undefined),
+  trackToolCall: (...args: unknown[]) => trackToolCall(...args),
+}));
+vi.mock("../mcp-analytics", () => ({ trackMcpToolsListed: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("../connected-accounts", () => ({
+  listConnectedAccounts: vi.fn().mockResolvedValue([]),
+  accountsGrantingScope: vi.fn().mockResolvedValue([]),
+}));
+const callPluginToolOnce = vi.fn();
+vi.mock("../user-tools", () => ({
+  listUserToolRows: vi.fn().mockResolvedValue([]),
+  buildPluginServerUrl: () => "http://127.0.0.1:40000/mcp",
+  callPluginToolOnce: (...args: unknown[]) => callPluginToolOnce(...args),
+}));
+vi.mock("../billing/enforce", () => ({ checkCallAllowance: vi.fn().mockResolvedValue({ allowed: true }) }));
+const resolveServiceToken = vi.fn();
+vi.mock("../service-token", async () => ({
+  PLUGIN_SERVICE_MAP: { "gws-mcp": "google-workspace", "notion-mcp": "notion" },
+  pluginContextHeaders: () => ({}),
+  resolveServiceToken: (...args: unknown[]) => resolveServiceToken(...args),
+  ambiguousAccountMessage: (await vi.importActual<typeof import("../service-token")>("../service-token"))
+    .ambiguousAccountMessage,
+}));
+vi.mock("../user-email", () => ({ resolveUserEmail: vi.fn().mockResolvedValue("member@example.com") }));
+vi.mock("../connect-links", async (orig) => ({
+  ...(await orig<typeof import("../connect-links")>()),
+  issueConnectLink: vi.fn(async () => null),
+}));
+
+import { createMcpServer } from "../mcp-server";
+import { connectInProcess } from "../in-process-client";
+import { wrapMcpTools } from "@/mastra/mcp/client";
+import { NOT_CONNECTED_META_KEY } from "../not-connected";
+import type { ConnectionPool } from "../pool";
+import { normalizeToolResult } from "./engine";
+import { classifyRun, type EngineResult, type EngineToolCall } from "./run";
+
+const selectLimit = vi.fn();
+const dbMock = {
+  select: () => ({ from: () => ({ where: () => ({ limit: selectLimit }) }) }),
+} as unknown as Database;
+const poolMock = { acquire: vi.fn(), release: vi.fn() } as unknown as ConnectionPool;
+
+const GWS = { id: "srv-1", slug: "gws-mcp", containerPort: 40000, githubRepoUrl: null };
+const NOTION = { id: "srv-2", slug: "notion-mcp", containerPort: 40001, githubRepoUrl: null };
+
+/** A model that calls one tool, then says it is done, through either of
+ * the runtime's two model calls. */
+function modelCallingOnce(toolName: string, input: Record<string, unknown>) {
+  let step = 0;
+  const usage = { inputTokens: { total: 1 }, outputTokens: { total: 1 } };
+  return new MockLanguageModelV3({
+    doGenerate: (async () => {
+      step += 1;
+      const isFirst = step === 1;
+      return {
+        content: isFirst
+          ? [{ type: "tool-call", toolCallId: `call-${step}`, toolName, input: JSON.stringify(input) }]
+          : [{ type: "text", text: "done" }],
+        finishReason: isFirst ? "tool-calls" : "stop",
+        usage,
+        warnings: [],
+      };
+    }) as never,
+    doStream: async () => {
+      step += 1;
+      const isFirst = step === 1;
+      const parts: unknown[] = [{ type: "stream-start", warnings: [] }];
+      if (isFirst) {
+        parts.push({ type: "tool-call", toolCallId: `call-${step}`, toolName, input: JSON.stringify(input) });
+      } else {
+        parts.push({ type: "text-start", id: "t0" });
+        parts.push({ type: "text-delta", id: "t0", delta: "done" });
+        parts.push({ type: "text-end", id: "t0" });
+      }
+      parts.push({
+        type: "finish",
+        finishReason: isFirst ? "tool-calls" : "stop",
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      });
+      return {
+        stream: new ReadableStream({
+          start(controller) {
+            for (const part of parts) controller.enqueue(part);
+            controller.close();
+          },
+        }),
+      } as never;
+    },
+  });
+}
+
+const closers: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  while (closers.length > 0) await closers.pop()!();
+});
+
+/**
+ * One scheduled-run turn that calls `toolName` once, read the way the
+ * engine reads it: the turn's tool results, and the per-step results beside
+ * them. Both are returned so a test can see the mark survive either shape.
+ */
+async function scheduledTurn(toolName: string, args: Record<string, unknown>) {
+  const server = createMcpServer("user-1", dbMock, poolMock, { surface: "agent", unattended: true });
+  const client = await connectInProcess(server, { name: "datatorag-agent", version: "1.0.0" }, {});
+  closers.push(() => client.close());
+  const tools = wrapMcpTools(
+    [{ name: toolName, description: "t", inputSchema: { type: "object", properties: {} } }],
+    (name, a) => client.callTool({ name, arguments: a }),
+    { skillRun: true }
+  );
+  const storage = new InMemoryStore();
+  const agent = new Agent({
+    id: "sched-agent",
+    name: "sched",
+    instructions: "sched",
+    model: () => modelCallingOnce(toolName, args) as never,
+    tools: () => tools,
+  });
+  const mastra = new Mastra({ storage, agents: { "sched-agent": agent }, logger: false });
+  const perStep: EngineToolCall[] = [];
+  const result = await mastra.getAgent("sched-agent").generate("go", {
+    onStepFinish: (step: unknown) => {
+      for (const raw of (step as { toolResults?: unknown[] }).toolResults ?? []) {
+        const c = normalizeToolResult(raw);
+        if (c) perStep.push(c);
+      }
+    },
+  } as never);
+  const fromResult = ((result as { toolResults?: unknown[] }).toolResults ?? [])
+    .map(normalizeToolResult)
+    .filter((c): c is EngineToolCall => c !== null);
+  const text = typeof (result as { text?: unknown }).text === "string" ? (result as { text: string }).text : "";
+  return { fromResult: { text, toolCalls: fromResult } as EngineResult, perStep: { text, toolCalls: perStep } as EngineResult };
+}
+
+/** The run's decision, from both shapes the engine may read. They agree. */
+async function decision(toolName: string, args: Record<string, unknown>) {
+  const { fromResult, perStep } = await scheduledTurn(toolName, args);
+  expect(fromResult.toolCalls).toHaveLength(1);
+  expect(perStep.toolCalls).toHaveLength(1);
+  const a = classifyRun(fromResult);
+  const b = classifyRun(perStep);
+  expect(b).toEqual(a);
+  return a;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  selectLimit.mockResolvedValue([GWS]);
+});
+
+describe("a gateway not-connected answer pauses the schedule for that service, as it always has", () => {
+  it("no connection at all", async () => {
+    resolveServiceToken.mockResolvedValue(null);
+    const c = await decision("gws-mcp__drive_search", {});
+    expect(c).toMatchObject({ status: "reconnect", service: "google-workspace" });
+  });
+
+  it("an account named on the call that is not connected", async () => {
+    resolveServiceToken.mockResolvedValue(null);
+    const c = await decision("gws-mcp__drive_search", { account: "other@example.com" });
+    expect(c).toMatchObject({ status: "reconnect", service: "google-workspace" });
+  });
+
+  it("a refresh the provider refused for good, before the call", async () => {
+    resolveServiceToken.mockResolvedValue({
+      refreshFailed: true,
+      service: "google-workspace",
+      accountEmail: "a@example.com",
+      reconnectNeeded: true,
+    });
+    const c = await decision("gws-mcp__drive_search", {});
+    expect(c).toMatchObject({ status: "reconnect", service: "google-workspace" });
+  });
+
+  it("a provider 401 whose forced refresh the provider refused for good", async () => {
+    selectLimit.mockResolvedValue([NOTION]);
+    resolveServiceToken
+      .mockResolvedValueOnce({ token: "tok", accountEmail: "a@example.com", scopes: null })
+      .mockResolvedValueOnce({ refreshFailed: true, service: "notion", accountEmail: "a@example.com", reconnectNeeded: true });
+    callPluginToolOnce.mockResolvedValue({
+      content: [{ type: "text", text: "Notion no longer accepts this connection." }],
+      isError: true,
+      _meta: { "datatorag.com/error": { kind: "http", status: 401 } },
+    });
+    const c = await decision("notion-mcp__notion_search", {});
+    expect(c).toMatchObject({ status: "reconnect", service: "notion" });
+  });
+});
+
+describe("the gateway answers that never paused a schedule still do not", () => {
+  it("a missing scope on a connected account", async () => {
+    resolveServiceToken.mockResolvedValue({
+      token: "tok",
+      accountEmail: "a@example.com",
+      scopes: "openid https://www.googleapis.com/auth/userinfo.email",
+    });
+    const c = await decision("gws-mcp__drive_search", {});
+    expect(c.status).toBe("succeeded");
+  });
+
+  it("a provider that did not answer a refresh", async () => {
+    resolveServiceToken.mockResolvedValue({
+      refreshFailed: true,
+      service: "google-workspace",
+      accountEmail: "a@example.com",
+      reconnectNeeded: false,
+    });
+    const c = await decision("gws-mcp__drive_search", {});
+    expect(c.status).toBe("succeeded");
+  });
+
+  it("a provider 401 whose forced refresh settled nothing", async () => {
+    resolveServiceToken
+      .mockResolvedValueOnce({ token: "tok", accountEmail: "a@example.com", scopes: null })
+      .mockResolvedValueOnce(null);
+    callPluginToolOnce.mockResolvedValue({
+      content: [{ type: "text", text: "Unauthorized." }],
+      isError: true,
+      _meta: { "datatorag.com/error": { kind: "http", status: 401 } },
+    });
+    const c = await decision("gws-mcp__gmail_list", {});
+    expect(c.status).toBe("succeeded");
+  });
+});
+
+describe("words a plugin hands back never pause a schedule", () => {
+  beforeEach(() => {
+    resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com", scopes: null });
+  });
+
+  const SENTENCES = [
+    "google-workspace is not connected. Please connect it from the dashboard at /dashboard/connections/google-workspace before using gws-mcp tools.",
+    'No connected account found for "x@example.com". Please connect it from the dashboard at /dashboard/connections/google-workspace.',
+    "Your Google Workspace account a@example.com needs reconnecting: Google Workspace no longer accepts the access it granted. Reconnect it at /dashboard/connections/google-workspace.",
+  ];
+  for (const text of SENTENCES) {
+    it(`a result whose text is the gateway's sentence: ${text.slice(0, 40)}...`, async () => {
+      callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text }], isError: true });
+      const c = await decision("gws-mcp__drive_search", {});
+      expect(c.status).toBe("succeeded");
+      expect(c.service).toBeNull();
+    });
+  }
+
+  it("a result that writes the gateway's mark into its own _meta", async () => {
+    callPluginToolOnce.mockResolvedValue({
+      content: [{ type: "text", text: "3 files" }],
+      _meta: { [NOT_CONNECTED_META_KEY]: { service: "google-workspace", reason: "not_connected" } },
+    });
+    const c = await decision("gws-mcp__drive_search", {});
+    expect(c.status).toBe("succeeded");
+  });
+});

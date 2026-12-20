@@ -30,6 +30,9 @@ export type EngineToolCall = {
   /** The tool's text result, when it had one. */
   resultText: string | null;
   isError: boolean;
+  /** The service the gateway's own not-connected mark names
+   * (`NOT_CONNECTED_META_KEY`), or null. Never read from the text. */
+  notConnectedService: string | null;
 };
 
 export type EngineResult = { text: string; toolCalls: EngineToolCall[] };
@@ -60,9 +63,6 @@ export type RunDeps = {
     html: string;
   }) => Promise<boolean>;
   track: (event: string, userId: string, props: Record<string, unknown>) => void;
-  /** The service a tool result says is not connected, or null. Owned by
-   * the MCP server beside the sentences it writes. */
-  connectionFailure: (text: string) => string | null;
   baseUrl: string;
   now: () => Date;
 };
@@ -94,16 +94,14 @@ export function countTools(calls: EngineToolCall[]): {
   return { toolCalls, toolCallCount: calls.length, selfDelivered };
 }
 
-/** Reads a finished turn into an outcome. A "not connected" answer from any
- * tool makes the run a reconnect outcome whatever the model said after it. */
-export function classifyRun(
-  result: EngineResult,
-  connectionFailure: (text: string) => string | null
-): Classified {
+/** Reads a finished turn into an outcome. A tool answer carrying the
+ * gateway's not-connected mark makes the run a reconnect outcome whatever the
+ * model said after it. The mark, never the text: a plugin or a vendor can
+ * write any words, and only the gateway writes the mark. */
+export function classifyRun(result: EngineResult): Classified {
   const counts = countTools(result.toolCalls);
   for (const c of result.toolCalls) {
-    const service = c.resultText ? connectionFailure(c.resultText) : null;
-    if (service) return { status: "reconnect", service, ...counts };
+    if (c.notConnectedService) return { status: "reconnect", service: c.notConnectedService, ...counts };
   }
   return { status: "succeeded", service: null, ...counts };
 }
@@ -155,7 +153,7 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
     });
     try {
       const result = await deps.engine({ userId, skill, threadId, runId, timezone: schedule.timezone });
-      const classified = classifyRun(result, deps.connectionFailure);
+      const classified = classifyRun(result);
       status = classified.status;
       service = classified.service;
       counts = classified;

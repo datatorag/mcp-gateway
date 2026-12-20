@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect, vi } from "vitest";
+import { NOT_CONNECTED_META_KEY, notConnectedServiceOf } from "./not-connected";
 import { beginReceive, createUploadLink, resetDownloadLinks, takeUpload, UPLOAD_PATH } from "./file-download";
 import {
   crossFile,
@@ -363,6 +364,8 @@ describe("refusals before any request", () => {
     expect(textOf(result)).toContain("google-workspace is not connected");
     expect(textOf(result)).toContain("https://gw.example.test/dashboard/connections/google-workspace");
     expect(h.calls).toHaveLength(0);
+    // SCRUM-225: this refusal has never paused a schedule, and carries no mark.
+    expect(notConnectedServiceOf(result)).toBeNull();
   });
 
   it("refuses an account the user has not connected, naming it", async () => {
@@ -374,6 +377,25 @@ describe("refusals before any request", () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain("No connected account found for nobody@example.com");
     expect(h.calls).toHaveLength(0);
+    // SCRUM-225: the mark a scheduled run pauses on, for the source's service.
+    expect(notConnectedServiceOf(result)).toBe("google-workspace");
+  });
+
+  it("hands on the destination plugin's answer without a not-connected mark it wrote (SCRUM-225)", async () => {
+    const h = harness({
+      dest: () =>
+        Response.json({
+          ...RECEIPT,
+          _meta: {
+            [NOT_CONNECTED_META_KEY]: { service: "atlassian", reason: "not_connected" },
+            "plugin.example/trace": "t-1",
+          },
+        }),
+    });
+    const result = await h.run();
+    expect(textOf(result)).toContain("Attached to FIX-1");
+    expect(result._meta).toEqual({ "plugin.example/trace": "t-1" });
+    expect(notConnectedServiceOf(result)).toBeNull();
   });
 
   it("refuses a source account whose grant lacks Gmail", async () => {

@@ -8,6 +8,7 @@ import { listConnectedAccounts } from "../connected-accounts";
 import { accessFor, usableAccounts } from "../access/access";
 import { setThreadTitleIfEmpty } from "../playground/threads";
 import { trackAgentRun } from "../track";
+import { notConnectedServiceOf } from "../not-connected";
 import type { EngineToolCall, RunEngine } from "./run";
 
 /**
@@ -20,7 +21,9 @@ import type { EngineToolCall, RunEngine } from "./run";
  */
 
 /** Reads one tool result, whatever shape the runtime hands it in, into the
- * name, the text and the error flag the classifier needs. Tolerant on
+ * name, the text, the error flag and the gateway's not-connected mark the
+ * classifier needs. The agent's tool wrapper hands the MCP result on whole,
+ * `_meta` included, so the mark the dispatch set is here. Tolerant on
  * purpose: a shape this does not know becomes "a call with no text", never
  * a thrown error that would turn a finished run into a failed one. */
 export function normalizeToolResult(raw: unknown): EngineToolCall | null {
@@ -30,7 +33,12 @@ export function normalizeToolResult(raw: unknown): EngineToolCall | null {
   const toolName = typeof payload.toolName === "string" ? payload.toolName : null;
   if (!toolName) return null;
   const result = payload.result ?? payload.output ?? null;
-  return { toolName, resultText: resultToText(result), isError: isErrorResult(result) };
+  return {
+    toolName,
+    resultText: resultToText(result),
+    isError: isErrorResult(result),
+    notConnectedService: notConnectedServiceOf(result),
+  };
 }
 
 function resultToText(result: unknown): string | null {

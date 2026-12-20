@@ -48,6 +48,7 @@ vi.mock("./file-crossing", async (importOriginal) => ({
 import { createMcpServer } from "./mcp-server";
 import type { ConnectionPool } from "./pool";
 import type { CrossFileOptions } from "./file-crossing";
+import { markNotConnected, notConnectedServiceOf } from "./not-connected";
 
 const selectLimit = vi.fn();
 const dbMock = {
@@ -261,5 +262,23 @@ describe("every other tool", () => {
       args: { issue_key: "FIX-1", body: "hello", file: FILE },
     });
     expect(trackToolCall).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the crossing's not-connected mark (SCRUM-225)", () => {
+  it("a crossing refusal for a source account that is not connected keeps the mark the crossing set", async () => {
+    crossFile.mockResolvedValue(
+      markNotConnected(
+        { content: [{ type: "text", text: "No connected account found for mail@example.com." }], isError: true },
+        "google-workspace",
+        "no_such_account"
+      )
+    );
+    const client = await connectedClient();
+    const result = await client.callTool({
+      name: "atlassian-mcp__jira_add_attachment",
+      arguments: { issue_key: "FIX-1", file: FILE, account: "jira@example.com" },
+    });
+    expect(notConnectedServiceOf(result)).toBe("google-workspace");
   });
 });

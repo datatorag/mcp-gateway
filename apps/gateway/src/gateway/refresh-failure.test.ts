@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { classifyRefreshFailure, connectionDead } from "./refresh-failure";
-import { connectionFailureService, refreshFailedMessage } from "./mcp-server";
+import { refreshFailedMessage } from "./mcp-server";
 
 /* SCRUM-190: a refused refresh becomes a classified fact, and only a reason
  * known to mean re-consent ever makes a connection dead. */
@@ -82,10 +82,13 @@ describe("connectionDead", () => {
   });
 });
 
-describe("the CallTool words, and what the scheduler pauses on", () => {
+describe("the CallTool words for a failed refresh", () => {
+  // What a scheduled run pauses on is the dispatch's not-connected mark,
+  // pinned through the dispatch in skills/pause-signal.test.ts; these are
+  // the words.
   const URL = "https://gw.example.test/dashboard/connections/google-workspace";
 
-  it("a dead grant names the account and the reconnect page, and is recognised", () => {
+  it("a dead grant names the account and the reconnect page", () => {
     const text = refreshFailedMessage(
       { service: "google-workspace", accountEmail: "person@example.com", reconnectNeeded: true },
       URL
@@ -93,21 +96,13 @@ describe("the CallTool words, and what the scheduler pauses on", () => {
     expect(text).toBe(
       `Your Google Workspace account person@example.com needs reconnecting: Google Workspace no longer accepts the access it granted. Reconnect it at ${URL}.`
     );
-    expect(connectionFailureService(text)).toBe("google-workspace");
   });
 
-  it("a transient failure says to try again, and is NOT recognised", () => {
+  it("a transient failure says to try again", () => {
     const text = refreshFailedMessage(
       { service: "atlassian", accountEmail: "person@example.com", reconnectNeeded: false },
       "https://gw.example.test/dashboard/connections/atlassian"
     );
     expect(text).toBe("Atlassian did not respond to a token refresh just now. Try the call again in a moment.");
-    expect(connectionFailureService(text)).toBeNull();
-  });
-
-  it("the existing sentences are still recognised", () => {
-    expect(
-      connectionFailureService(`google-workspace is not connected. Please connect it from the dashboard at ${URL} before using gws-mcp tools.`)
-    ).toBe("google-workspace");
   });
 });
