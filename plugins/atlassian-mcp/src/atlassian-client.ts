@@ -12,7 +12,9 @@
  * Jira REST v3:       https://api.atlassian.com/ex/jira/{cloudId}/rest/api/3/...
  * Confluence v2:      https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/...
  * Confluence v1:      https://api.atlassian.com/ex/confluence/{cloudId}/wiki/rest/api/...
- *   (v1 is deprecated; only retained here for CQL search, which has no v2 equivalent)
+ *   (used only for CQL search, which has no v2 equivalent; Atlassian has deprecated
+ *   other v1 operations, and its OpenAPI document does not mark GET /search
+ *   deprecated, checked 2026-12-20 for SCRUM-536)
  */
 
 export interface AtlassianClientOptions {
@@ -45,11 +47,19 @@ export async function successBody(res: Response): Promise<unknown> {
   return text.trim() === "" ? {} : JSON.parse(text);
 }
 
+/** One entry of accessible-resources: a site the token reaches and the
+ * scopes the grant holds there. */
+type AccessibleSite = { id: string; url: string; name: string; scopes?: unknown[] };
+
 export class AtlassianClient {
   private accessToken?: string;
   private cloudId?: string;
   private siteUrl?: string;
   private siteName?: string;
+  /** Every site accessible-resources listed, kept from the one call that
+   * resolves the tenant, so a refusal can be read against it with no
+   * further request (SCRUM-536). */
+  private sites?: AccessibleSite[];
   private spaceIdCache = new Map<string, string>();
 
   constructor(options?: AtlassianClientOptions) {
@@ -61,6 +71,7 @@ export class AtlassianClient {
     c.cloudId = this.cloudId;
     c.siteUrl = this.siteUrl;
     c.siteName = this.siteName;
+    c.sites = this.sites;
     c.spaceIdCache = this.spaceIdCache;
     return c;
   }
@@ -106,7 +117,7 @@ export class AtlassianClient {
       );
     }
 
-    const sites = (await res.json()) as Array<{ id: string; url: string; name: string }>;
+    const sites = (await res.json()) as AccessibleSite[];
     if (sites.length === 0) {
       throw new Error(
         "No Atlassian sites found for this account. Ensure your OAuth app has the correct scopes."
@@ -119,6 +130,7 @@ export class AtlassianClient {
     // a leading-slash path without producing a double slash.
     this.siteUrl = sites[0].url.replace(/\/+$/, "");
     this.siteName = sites[0].name ?? "";
+    this.sites = sites;
     return {
       cloudId: this.cloudId,
       siteUrl: this.siteUrl,
@@ -134,6 +146,39 @@ export class AtlassianClient {
    * Use it to build links a person can actually open. */
   async getSiteUrl(): Promise<string> {
     return (await this.ensureSite()).siteUrl;
+  }
+
+  /** Whether the grant reaches Confluence on the site every call lands on,
+   * read from the site list accessible-resources returned: Atlassian lists
+   * per site the scopes the grant holds there, and a site without Confluence
+   * carries no Confluence scope. A site may be listed once per product, so
+   * every entry with the site's id counts. `confluence` is null when the list
+   * carries no scopes to read. `others` are the other listed sites that do
+   * carry a Confluence scope. No request beyond the one that resolves the
+   * tenant. */
+  async confluenceAccess(): Promise<{
+    site: { name: string; url: string };
+    confluence: boolean | null;
+    others: Array<{ name: string; url: string }>;
+  }> {
+    const { cloudId, siteUrl, siteName } = await this.ensureSite();
+    const sites = this.sites ?? [];
+    const scopesOf = (id: string) =>
+      sites.filter((s) => s.id === id).flatMap((s) => (Array.isArray(s.scopes) ? s.scopes : []));
+    const hasConfluence = (id: string) => scopesOf(id).some((scope) => typeof scope === "string" && scope.includes("confluence"));
+    const listed = sites.some((s) => s.id === cloudId && Array.isArray(s.scopes));
+    const seen = new Set<string>([cloudId]);
+    const others: Array<{ name: string; url: string }> = [];
+    for (const s of sites) {
+      if (seen.has(s.id)) continue;
+      seen.add(s.id);
+      if (hasConfluence(s.id)) others.push({ name: s.name ?? "", url: (s.url ?? "").replace(/\/+$/, "") });
+    }
+    return {
+      site: { name: siteName, url: siteUrl },
+      confluence: listed ? hasConfluence(cloudId) : null,
+      others,
+    };
   }
 
   /** The site every call from this client lands on, by the name and URL a
