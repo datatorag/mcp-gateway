@@ -238,6 +238,7 @@ run_scripts() {
   bash scripts/gate.sh --self-test
   bash scripts/build-image.sh --self-test
   bash scripts/host-deploy.sh --self-test
+  bash scripts/release-request.test.sh
   bash scripts/published-digest.sh --self-test
   python3 -m unittest scripts/test_leak_scan.py
   node scripts/registry-diff.mjs --self-test
