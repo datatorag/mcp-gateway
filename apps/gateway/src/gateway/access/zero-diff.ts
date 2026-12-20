@@ -49,6 +49,10 @@ export type DifferenceKind = (typeof DIFFERENCE_KINDS)[number];
 
 export type ZeroDiffSummary = {
   usersChecked: number;
+  /** Users in the database when the run ended that it did not check (one
+   * added while it ran). Read in a READ ONLY transaction after the last
+   * user's comparison. */
+  usersNotChecked: number;
   /** The rows of the active tools registry both listings were given. */
   registryToolsChecked: number;
   /** Tool names in the registry, active or not, of a restricted connector. */
@@ -250,6 +254,7 @@ export async function runZeroDiff(db: Database): Promise<ZeroDiffSummary> {
   });
   const summary: ZeroDiffSummary = {
     usersChecked: 0,
+    usersNotChecked: 0,
     registryToolsChecked: run.registry.length,
     restrictedNamesFound: registryNames.filter((n) => {
       const slug = slugOf(n);
@@ -260,9 +265,11 @@ export async function runZeroDiff(db: Database): Promise<ZeroDiffSummary> {
     differences: Object.fromEntries(DIFFERENCE_KINDS.map((k) => [k, 0])) as Record<DifferenceKind, number>,
     approved: { users: 0, items: 0 },
   };
+  const checked = new Set<string>();
   for (const { id } of ids) {
     const result = await readOnlyTransaction(db, (t) => compareUser(t, id, run));
     summary.usersChecked += 1;
+    checked.add(id);
     let differing = false;
     for (const k of DIFFERENCE_KINDS) {
       summary.differences[k] += result.unexpected[k];
@@ -274,22 +281,29 @@ export async function runZeroDiff(db: Database): Promise<ZeroDiffSummary> {
       summary.approved.items += result.approved;
     }
   }
+  // Every user there now must have been checked: the count is the command's
+  // own, read after the last comparison, so no caller has to say how many
+  // users to expect.
+  const now = await readOnlyTransaction(db, (t) => t.select({ id: users.id }).from(users));
+  summary.usersNotChecked = now.filter(({ id }) => !checked.has(id)).length;
   return summary;
 }
 
-/** Why a run's PASS or FAIL cannot be trusted, or null when it can: fewer
- * users than the caller expected, or a registry with nothing restricted to
- * compare. */
-export function incompleteReason(s: ZeroDiffSummary, minUsers: number): string | null {
-  if (s.usersChecked < minUsers) return "fewer users than expected";
+/** Why a run's PASS or FAIL cannot be trusted, or null when it can: no user
+ * to check, a user it did not check, or a registry with nothing restricted
+ * to compare. The reasons hold no digits: the host relays this line to a
+ * public log. */
+export function incompleteReason(s: ZeroDiffSummary): string | null {
+  if (s.usersChecked === 0) return "no user to check";
+  if (s.usersNotChecked > 0) return "not every user was checked";
   if (s.restrictedNamesFound === 0) return "no restricted tool in the registry";
   if (!s.gwsRunFound) return "no gws_run row in the registry";
   return null;
 }
 
 /** The summary as printed: counts only, then PASS, FAIL, or INCOMPLETE. */
-export function formatSummary(s: ZeroDiffSummary, minUsers: number): string[] {
-  const reason = incompleteReason(s, minUsers);
+export function formatSummary(s: ZeroDiffSummary): string[] {
+  const reason = incompleteReason(s);
   return [
     `access zero-diff: users checked ${s.usersChecked}`,
     `access zero-diff: registry tools checked ${s.registryToolsChecked}`,
@@ -303,19 +317,11 @@ export function formatSummary(s: ZeroDiffSummary, minUsers: number): string[] {
 
 /** 2 when the run cannot be trusted, else 0 when no user differs
  * unexpectedly and 1 when one does. */
-export const exitCodeOf = (s: ZeroDiffSummary, minUsers: number) =>
-  incompleteReason(s, minUsers) ? 2 : s.usersDiffering === 0 ? 0 : 1;
+export const exitCodeOf = (s: ZeroDiffSummary) => (incompleteReason(s) ? 2 : s.usersDiffering === 0 ? 0 : 1);
 
-/** The command's arguments: nothing, or `--expect-users-at-least N` with N
- * in digits. The least it accepts is 1: a run that read no user proves
- * nothing. Null for anything else. */
-export function parseArgs(args: readonly string[]): { minUsers: number } | null {
-  if (args.length === 0) return { minUsers: 1 };
-  if (args.length === 2 && args[0] === "--expect-users-at-least" && /^\d{1,9}$/.test(args[1])) {
-    return { minUsers: Math.max(1, Number(args[1])) };
-  }
-  return null;
-}
+/** The command takes no arguments: what counts as complete is its own
+ * decision (`incompleteReason`), so nobody has to pass a user count. */
+export const argumentsAccepted = (args: readonly string[]) => args.length === 0;
 
 /** Where the command writes: the summary to `log`, a failed run's one line
  * to `error`. */
@@ -332,9 +338,8 @@ export async function zeroDiffCommand(
   args: readonly string[] = [],
   out: CommandOutput = { log: (l) => console.log(l), error: (l) => console.error(l) }
 ): Promise<number> {
-  const parsed = parseArgs(args);
-  if (!parsed) {
-    out.error("access zero-diff: bad arguments (use --expect-users-at-least <digits>)");
+  if (!argumentsAccepted(args)) {
+    out.error("access zero-diff: bad arguments (it takes none)");
     return 2;
   }
   let summary: ZeroDiffSummary;
@@ -344,6 +349,6 @@ export async function zeroDiffCommand(
     out.error(`access zero-diff: failed (${errorClass(e)})`);
     return 2;
   }
-  for (const line of formatSummary(summary, parsed.minUsers)) out.log(line);
-  return exitCodeOf(summary, parsed.minUsers);
+  for (const line of formatSummary(summary)) out.log(line);
+  return exitCodeOf(summary);
 }

@@ -213,22 +213,26 @@ emails are read by a plain select, not the identity lookup that logs a
 failure with the user's id, so a failed read stops the run with one line.
 
 On production it runs only through the release input: the deploy workflow's
-`access_zero_diff` input, with `access_zero_diff_min_users` set to a user
-count the database is known to hold at least. The release owner runs it.
-Nothing here describes running it on the production host by hand.
+`access_zero_diff` input, a boolean and nothing else. The release owner runs
+it. Nothing here describes running it on the production host by hand. The
+deploy's public log carries its verdict line alone; its count lines go to
+the host's own log (`logger -t host-deploy`, so `journalctl -t host-deploy`
+on the host).
 
 Against a dev or test database, pass `DATABASE_URL` and nothing else
 (placeholders):
 
 ```
-DATABASE_URL=<dev database url> node apps/gateway/dist/access-zero-diff.js --expect-users-at-least 1
+DATABASE_URL=<dev database url> node apps/gateway/dist/access-zero-diff.js
 ```
 
-The command reads no other configuration (no `CONNECTION_TOKEN_KEYS`), and
-it must never be handed a whole environment file. It builds no scrape
-built-ins without the scrape settings, on either side, so those two are not
-compared. `--expect-users-at-least` takes digits only; anything else is
-refused with exit 2, and without the flag the least is 1.
+The command takes no arguments and refuses any with exit 2. It decides on
+its own whether the run is complete: it checks every user it reads, and
+after the last one counts the users again inside a READ ONLY transaction;
+any user it did not check makes the run INCOMPLETE. It reads no other
+configuration (no `CONNECTION_TOKEN_KEYS`), and it must never be handed a
+whole environment file. It builds no scrape built-ins without the scrape
+settings, on either side, so those two are not compared.
 
 Reading the output, exactly these lines in this order:
 
@@ -254,13 +258,14 @@ access zero-diff: PASS | FAIL | INCOMPLETE (<reason>)
   unknown-server answer. It counts the users and items it touched and never
   fails the run. Staff have no approved difference: any difference for them
   is unexpected.
-- `INCOMPLETE` means the verdict cannot be trusted, with one of three
-  reasons: `fewer users than expected`, `no restricted tool in the
-  registry`, `no gws_run row in the registry`.
+- `INCOMPLETE` means the verdict cannot be trusted, with one of four
+  reasons, none with a digit: `no user to check`, `not every user was
+  checked`, `no restricted tool in the registry`, `no gws_run row in the
+  registry`.
 - Exit 0: `PASS`. Exit 1: `FAIL`, at least one user differs unexpectedly;
-  report the counts, do not look users up from here. Exit 2: `INCOMPLETE`;
-  or arguments it does not understand (`access zero-diff: bad arguments
-  (use --expect-users-at-least <digits>)`); or `DATABASE_URL` unset, empty
+  report the counts from the host's log, never into a public place, and do
+  not look users up from here. Exit 2: `INCOMPLETE`; or any argument
+  (`access zero-diff: bad arguments (it takes none)`); or `DATABASE_URL` unset, empty
   or not a URL (`access zero-diff: DATABASE_URL is not set to a URL`); or
   the run itself failed (`access zero-diff: failed (<error class>)`). No
   line ever carries the database URL or an error's text.
@@ -272,7 +277,7 @@ access zero-diff: PASS | FAIL | INCOMPLETE (<reason>)
 | GWS tool calls fail with generic "Error occurred during tool execution" | User's `service_connections` row missing, or token expired and refresh failed | → deploy skill Troubleshooting ("GWS MCP tools load but all API calls fail"); run the check via the db-query skill's service-connection recipe |
 | MCP tool calls fail right after a gateway restart/deploy | Sessions are in-memory only; restart drops all live MCP sessions | Expected — instruct the client to re-initialize; user re-auths on next use, no data lost |
 | Gateway container up but requests fail / healthcheck red | Boot-time `getEnv()` Zod validation can exit the process before the listener opens (commonly a malformed `DATABASE_URL`), or Postgres wasn't ready when a decoupled `gateway` service started | Check container logs first (see deploy skill); look for a Zod validation dump near the top of the log, not just the latest lines |
-| A gateway deploy stops with `host-deploy: access zero-diff found a difference; not deploying` (or `incomplete`, `check failed`, `check timed out`, or `no usable DATABASE_URL in the env file`), exit 4 | The deploy was dispatched with `access_zero_diff=true`, and the access check from the new image did not pass or could not run. The running gateway was not touched | Read the check's own `host-deploy: access zero-diff: ` lines in the run's summary. The check runs via the release input, never by hand on the host; to run it again, dispatch the deploy again with the input. See the `deploy` skill |
+| A gateway deploy stops with `host-deploy: access zero-diff found a difference; not deploying` (or `incomplete`, `check failed`, `check timed out`, or `no usable DATABASE_URL in the env file`), exit 4 | The deploy was dispatched with `access_zero_diff=true`, and the access check from the new image did not pass or could not run. The running gateway was not touched | The run's summary has the verdict line alone; the counts are in the host's own log (`journalctl -t host-deploy`), and stay out of any public place. The check runs via the release input, never by hand on the host; to run it again, dispatch the deploy again with the input. See the `deploy` skill |
 | A plugin is `down` in `/health` right after a deploy, with `no non-root account` in the logs | The image has a plugin directory with no `plugin-<slug>` account, or the account maps to root. The manager does not start it as the gateway's user | Add the account in the `Dockerfile` (the build's own check should have failed first) and deploy; the pipeline's rollback meanwhile |
 | One plugin's tools all fail with `fetch failed` while `/health` is ok | The plugin hit the restart limit (three restarts in sixty seconds) and the manager stopped starting it. `/health` shows it under `plugins` as `down`; the logs have `crashed again after 3 restarts ... not restarting` and the plugin's own last output above it | Fix the cause, then restart the gateway: a `down` plugin is not started again until then |
 | `GET /api/servers` returns `{"error":"Unauthorized"}` | Public plugin-management endpoints were removed (commit `7fb0356`) | Don't use it for status checks — query `mcp_servers`/`tools` directly via the db-query skill instead |

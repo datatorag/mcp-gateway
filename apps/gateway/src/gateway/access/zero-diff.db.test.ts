@@ -55,7 +55,7 @@ vi.mock("../user-email", async (orig) => {
   };
 });
 
-const { zeroDiffCommand, readOnlyTransaction, STATEMENT_TIMEOUT, LOCK_TIMEOUT } = await import("./zero-diff");
+const { zeroDiffCommand, readOnlyTransaction, formatSummary, exitCodeOf, STATEMENT_TIMEOUT, LOCK_TIMEOUT } = await import("./zero-diff");
 const { REGISTRY_CLASSIFICATION } = await import("../playground/registry-snapshot");
 const { CONNECTOR_REGISTRY } = await import("../connectors/registry");
 const { NAMESPACE_SEPARATOR } = await import("../plugin-manager");
@@ -173,6 +173,34 @@ const RESTRICTED_GATE_NAMES = [
   const slug = n.slice(0, n.indexOf(NAMESPACE_SEPARATOR));
   return RESTRICTED_CONNECTOR_SLUGS.includes(slug) && !supersededPlugin(slug);
 }).length;
+
+describe("the zero-diff verdict", () => {
+  const base = {
+    usersChecked: 3,
+    usersNotChecked: 0,
+    registryToolsChecked: 9,
+    restrictedNamesFound: 2,
+    gwsRunFound: true,
+    usersDiffering: 0,
+    differences: { listed_before_only: 0, listed_now_only: 0, offered_services: 0, gate_outcome: 0 },
+    approved: { users: 0, items: 0 },
+  };
+  it.each([
+    [{}, "access zero-diff: PASS", 0],
+    [{ usersDiffering: 1 }, "access zero-diff: FAIL", 1],
+    [{ usersChecked: 0 }, "access zero-diff: INCOMPLETE (no user to check)", 2],
+    [{ usersNotChecked: 1 }, "access zero-diff: INCOMPLETE (not every user was checked)", 2],
+    [{ restrictedNamesFound: 0 }, "access zero-diff: INCOMPLETE (no restricted tool in the registry)", 2],
+    [{ gwsRunFound: false }, "access zero-diff: INCOMPLETE (no gws_run row in the registry)", 2],
+  ])("%j ends with %s and exits %i", (change, last, code) => {
+    const s = { ...base, ...change };
+    const lines = formatSummary(s);
+    expect(lines.at(-1)).toBe(last);
+    expect(exitCodeOf(s)).toBe(code);
+    // The verdict is the one line the deploy relays to a public log: no digit.
+    expect(lines.at(-1)).not.toMatch(/[0-9]/);
+  });
+});
 
 describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
   let db: Database;
@@ -310,21 +338,41 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
     expect(text).not.toMatch(UUID);
   });
 
-  it("is INCOMPLETE, exit 2, when it read fewer users than expected", async () => {
-    const { code, lines } = await run(db, ["--expect-users-at-least", "6"]);
-    expect(lines[0]).toBe("access zero-diff: users checked 5");
-    expect(lines.at(-1)).toBe("access zero-diff: INCOMPLETE (fewer users than expected)");
-    expect(code).toBe(2);
-    // Met: the run's own verdict stands.
-    expect((await run(db, ["--expect-users-at-least", "5"])).lines.at(-1)).toBe("access zero-diff: FAIL");
+  it("is INCOMPLETE, exit 2, when a user appears that it did not check", async () => {
+    // A user added while the run is going: after the first user's
+    // comparison has started, before the run's own final count.
+    let transactions = 0;
+    let added: string | undefined;
+    const growing = new Proxy(db, {
+      get(t, prop, receiver) {
+        if (prop !== "transaction") return Reflect.get(t, prop, receiver);
+        return async (fn: (tx: Database) => unknown, config?: unknown) => {
+          transactions += 1;
+          if (transactions === 2) added = await insertTestUser(db);
+          return (t.transaction as (f: (tx: unknown) => unknown, c?: unknown) => unknown)(fn as (tx: unknown) => unknown, config);
+        };
+      },
+    });
+    try {
+      const { code, lines, text } = await run(growing);
+      expect(added).toBeDefined();
+      expect(lines[0]).toBe("access zero-diff: users checked 5");
+      expect(lines.at(-1)).toBe("access zero-diff: INCOMPLETE (not every user was checked)");
+      expect(code).toBe(2);
+      expect(text).not.toContain(added!);
+    } finally {
+      if (added) await db.delete(users).where(eq(users.id, added));
+    }
+    // Nobody added: the run's own verdict stands.
+    expect((await run(db)).lines.at(-1)).toBe("access zero-diff: FAIL");
   });
 
-  it.each([[["--expect-users-at-least", "five"]], [["--expect-users-at-least"]], [["--expect-users-at-least", "-1"]], [["--other"]]])(
-    "refuses arguments it does not understand (%j) with exit 2, before reading anything",
+  it.each([[["--expect-users-at-least", "5"]], [["--other"]], [[""]]])(
+    "refuses any argument (%j) with exit 2, before reading anything",
     async (args) => {
       const counted = countingToolReads(db);
       const { code, lines } = await run(counted.db, args);
-      expect(lines).toEqual(["access zero-diff: bad arguments (use --expect-users-at-least <digits>)"]);
+      expect(lines).toEqual(["access zero-diff: bad arguments (it takes none)"]);
       expect(code).toBe(2);
       expect(counted.reads.tools).toBe(0);
     }
