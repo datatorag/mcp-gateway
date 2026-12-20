@@ -364,8 +364,9 @@ describe("refusals before any request", () => {
     expect(textOf(result)).toContain("google-workspace is not connected");
     expect(textOf(result)).toContain("https://gw.example.test/dashboard/connections/google-workspace");
     expect(h.calls).toHaveLength(0);
-    // SCRUM-225: this refusal has never paused a schedule, and carries no mark.
-    expect(notConnectedServiceOf(result)).toBeNull();
+    // The gateway found no connection: the mark a scheduled run pauses on,
+    // with no account named as with one.
+    expect(result._meta).toEqual({ [NOT_CONNECTED_META_KEY]: { service: "google-workspace", reason: "not_connected" } });
   });
 
   it("refuses an account the user has not connected, naming it", async () => {

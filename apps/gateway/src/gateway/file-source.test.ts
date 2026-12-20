@@ -34,6 +34,7 @@ vi.mock("./access/access", async (orig) => {
 });
 
 const { sourceResolversFor } = await import("./file-source");
+const { notConnectedMarkOf } = await import("./not-connected");
 const { crossFile, FILE_REFERENCE_TYPES, sourceReadTool } = await import("./file-crossing");
 const { createDownloadLink, redeemDownloadLink, resetDownloadLinks, DOWNLOAD_PATH } = await import("./file-download");
 
@@ -95,12 +96,12 @@ beforeEach(() => {
   resolveServiceToken.mockResolvedValue({ token: "source-token-fixture", accountEmail: "a@example.com", scopes: GRANT });
 });
 
-function crossing(db: Database) {
+function crossing(db: Database, file: Record<string, unknown> = REF) {
   return crossFile({
     userId: USER,
     tool: "atlassian-mcp__jira_add_attachment",
     toolName: "jira_add_attachment",
-    args: { issue_key: "FIX-1", file: REF },
+    args: { issue_key: "FIX-1", file },
     destinationUrl: "http://localhost:40002/mcp",
     destinationToken: "destination-token-fixture",
     ...sourceResolversFor(db, USER),
@@ -137,7 +138,13 @@ describe("a source whose read tool is off for the caller", () => {
     vi.clearAllMocks();
     const seen = sourceToolOff();
     const off = await crossing(db);
-    expect(off).toEqual(notConnected);
+    // The same words. Only a source the gateway found not connected carries
+    // the mark a scheduled run pauses on; an access view switching the read
+    // tool off is not a missing connection.
+    expect(textOf(off)).toBe(textOf(notConnected));
+    expect(off.isError).toBe(true);
+    expect(notConnectedMarkOf(notConnected)).toEqual({ service: "google-workspace", reason: "not_connected" });
+    expect(notConnectedMarkOf(off)).toBeNull();
     expect(seen).toEqual([sourceReadTool("gmail_message")]);
     expect(resolveServiceToken).not.toHaveBeenCalled();
     expect(fetches).toEqual([]);
@@ -200,4 +207,60 @@ describe("the real access view", () => {
     const minted = await mint(db);
     expect(minted.isError).toBeUndefined();
   });
+});
+
+/*
+ * HQ ruling: the crossing pauses a scheduled run only on the gateway's own
+ * not-connected outcome for the source: no connection, an account that is
+ * not connected, or a grant the provider refused for good. Never for a
+ * refresh the provider did not answer, an access view that switches the read
+ * tool off, or an account value naming more than one account; those keep
+ * their words and carry no mark. With or without an account on the
+ * reference.
+ */
+describe("what the crossing's source refusal carries for a scheduled run", () => {
+  const NAMED = { ...REF, account: "other@example.com" };
+  const NOT_CONNECTED_WORDS = "google-workspace is not connected. The file is";
+  const NO_SUCH_ACCOUNT_WORDS = "No connected account found for other@example.com. The file is";
+  const dead = { refreshFailed: true, service: "google-workspace", accountEmail: "a@example.com", reconnectNeeded: true };
+  const transient = { ...dead, reconnectNeeded: false };
+  const ambiguous = {
+    ambiguous: true,
+    choices: [
+      { email: "other@example.com", workspace: "One" },
+      { email: "other@example.com", workspace: "Two" },
+    ],
+  };
+
+  const CASES: Array<{
+    name: string;
+    file: Record<string, unknown>;
+    resolution?: unknown;
+    off?: true;
+    words: string;
+    mark: { service: string; reason: string } | null;
+  }> = [
+    { name: "not connected, no account named", file: REF, resolution: null, words: NOT_CONNECTED_WORDS, mark: { service: "google-workspace", reason: "not_connected" } },
+    { name: "not connected, an account named", file: NAMED, resolution: null, words: NO_SUCH_ACCOUNT_WORDS, mark: { service: "google-workspace", reason: "no_such_account" } },
+    { name: "a dead grant, no account named", file: REF, resolution: dead, words: NOT_CONNECTED_WORDS, mark: { service: "google-workspace", reason: "reconnect" } },
+    { name: "a dead grant, an account named", file: NAMED, resolution: dead, words: NO_SUCH_ACCOUNT_WORDS, mark: { service: "google-workspace", reason: "reconnect" } },
+    { name: "a refresh the provider did not answer, no account named", file: REF, resolution: transient, words: NOT_CONNECTED_WORDS, mark: null },
+    { name: "a refresh the provider did not answer, an account named", file: NAMED, resolution: transient, words: NO_SUCH_ACCOUNT_WORDS, mark: null },
+    { name: "an ambiguous account", file: NAMED, resolution: ambiguous, words: NO_SUCH_ACCOUNT_WORDS, mark: null },
+    { name: "the read tool off, no account named", file: REF, off: true, words: NOT_CONNECTED_WORDS, mark: null },
+    { name: "the read tool off, an account named", file: NAMED, off: true, words: NO_SUCH_ACCOUNT_WORDS, mark: null },
+  ];
+
+  for (const c of CASES) {
+    it(`${c.name}: ${c.mark ? `marked ${c.mark.reason}` : "unmarked"}, today's words`, async () => {
+      const { db } = database();
+      if (c.off) sourceToolOff();
+      else resolveServiceToken.mockResolvedValueOnce(c.resolution);
+      const result = await crossing(db, c.file);
+      expect(result.isError).toBe(true);
+      expect(textOf(result).startsWith(c.words)).toBe(true);
+      expect(notConnectedMarkOf(result)).toEqual(c.mark);
+      expect(fetches).toEqual([]);
+    });
+  }
 });

@@ -86,6 +86,7 @@ import { sourceResolversFor } from "./file-source";
 import type { Surface } from "./scope-grant";
 import {
   markNotConnected,
+  notConnectedReasonFor,
   NOT_CONNECTED_ERROR_MARKER,
   notConnectedResult,
   withoutNotConnectedMark,
@@ -1662,10 +1663,11 @@ function buildMcpServer(
       if (resolution && "refreshFailed" in resolution) {
         const text = refreshFailedMessage(resolution, grantFixUrl);
         // A provider that did not answer is a retry, not a broken connection.
-        if (!resolution.reconnectNeeded) {
+        const reason = notConnectedReasonFor(resolution, Boolean(requestedAccount));
+        if (!reason) {
           return { content: [{ type: "text" as const, text }], isError: true };
         }
-        return refuseNotConnected(requiredService, "reconnect", text);
+        return refuseNotConnected(requiredService, reason, text);
       }
       const resolved = resolution;
       userToken = resolved?.token ?? null;
@@ -1692,7 +1694,11 @@ function buildMcpServer(
         const msg = requestedAccount
           ? `No connected account found for ${echoName(requestedAccount)}. Please connect it from the dashboard at ${grantFixUrl}.`
           : `${requiredService} is not connected. Please connect it from the dashboard at ${grantFixUrl} before using ${serverSlug} tools.`;
-        return refuseNotConnected(requiredService, requestedAccount ? "no_such_account" : "not_connected", msg);
+        return refuseNotConnected(
+          requiredService,
+          notConnectedReasonFor(resolved, Boolean(requestedAccount)) ?? "not_connected",
+          msg
+        );
       }
 
       // SCRUM-136/107: refuse BEFORE dispatch when the scope this tool needs

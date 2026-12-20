@@ -13,9 +13,31 @@
  * the gateway writes (SCRUM-225).
  */
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { AmbiguousAccount, RefreshFailed, ResolvedServiceToken } from "./service-token";
 
 export const NOT_CONNECTED_REASONS = ["not_connected", "no_such_account", "reconnect", "missing_scope"] as const;
 export type NotConnectedReason = (typeof NOT_CONNECTED_REASONS)[number];
+
+/**
+ * Whether a token resolution is the gateway's own "not connected" outcome,
+ * and which: no token for the service (`not_connected`, or
+ * `no_such_account` when the call named one), or a refresh the provider
+ * refused for good (`reconnect`). Null for everything else: a token, a
+ * value naming more than one account, and a refresh the provider did not
+ * answer, none of which says the connection is missing or dead.
+ *
+ * One decision for the CallTool dispatch and the file crossing's source, so
+ * the two cannot disagree about what pauses a schedule.
+ */
+export function notConnectedReasonFor(
+  resolution: ResolvedServiceToken | AmbiguousAccount | RefreshFailed | null | undefined,
+  accountNamed: boolean
+): Exclude<NotConnectedReason, "missing_scope"> | null {
+  if (resolution && "ambiguous" in resolution) return null;
+  if (resolution && "refreshFailed" in resolution) return resolution.reconnectNeeded ? "reconnect" : null;
+  if (resolution?.token) return null;
+  return accountNamed ? "no_such_account" : "not_connected";
+}
 
 /** The words before the link. */
 export const CONNECT_LINK_LEAD = "Connect it here:";
@@ -59,8 +81,10 @@ export function notConnectedResult(input: {
  * scope, which also names the access to grant (`access`, our own display
  * name for the scope). It is not set for a 401 whose refresh settled nothing
  * (the grant may be fine) or for a refresh the provider did not answer. The
- * file crossing sets it on its refusal for a reference naming an account
- * that is not connected. Every
+ * file crossing sets it on its source refusal when the gateway's resolution
+ * says the source account is not connected or its grant is dead
+ * (`notConnectedReasonFor`, the decision the dispatch makes too), with or
+ * without an account on the reference. Every
  * result that came from somewhere else has the key taken out before it is
  * handed on (`withoutNotConnectedMark`), so no plugin or vendor can set it.
  */

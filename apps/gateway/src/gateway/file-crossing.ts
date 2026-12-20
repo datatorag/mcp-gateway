@@ -19,12 +19,12 @@
  *   passed through; nothing here writes a log line.
  */
 
-import type { ResolvedServiceToken } from "./service-token";
+import type { AmbiguousAccount, RefreshFailed, ResolvedServiceToken } from "./service-token";
 import { checkScopeForTool, type Surface } from "./scope-grant";
 import { echoName } from "./skills-catalogue";
 import { resolveContent, resolveUpload } from "./file-inbound";
 import { NAMESPACE_SEPARATOR } from "./plugin-manager";
-import { markNotConnected, withoutNotConnectedMark } from "./not-connected";
+import { markNotConnected, notConnectedReasonFor, withoutNotConnectedMark } from "./not-connected";
 
 /** Tools that take a file reference, by namespaced name, and the argument
  * that carries it. */
@@ -183,6 +183,18 @@ export type CrossingResult = {
   [key: string]: unknown;
 };
 
+/** A source the caller's access view switches off: said like a source that
+ * is not connected, and never marked as one. */
+export const SOURCE_ACCESS_OFF = { accessOff: true } as const;
+
+/** What `resolveToken` answers. */
+export type SourceToken =
+  | ResolvedServiceToken
+  | AmbiguousAccount
+  | RefreshFailed
+  | typeof SOURCE_ACCESS_OFF
+  | null;
+
 export type CrossFileOptions = {
   /** The session's user. Both tokens are this user's and nobody else's. */
   userId: string;
@@ -198,9 +210,11 @@ export type CrossFileOptions = {
   destinationToken: string | null;
   /** Resolves a service token for THE SESSION USER; the caller binds the
    * user, so this module cannot ask for anyone else's. `readTool` is the
-   * source's read tool (`sourceReadTool`); null when the source cannot be
-   * used, as when it is not connected. */
-  resolveToken: (service: string, account: string | undefined, readTool: string) => Promise<ResolvedServiceToken | null>;
+   * source's read tool (`sourceReadTool`). The answer is the gateway's
+   * resolution as made (a token, null for no connection, a value naming more
+   * than one account, a failed refresh), or `SOURCE_ACCESS_OFF` when the
+   * caller's access view switches the read tool off. */
+  resolveToken: (service: string, account: string | undefined, readTool: string) => Promise<SourceToken>;
   /** The MCP URL of an installed plugin by slug, or null. */
   resolvePluginUrl: (pluginSlug: string) => Promise<string | null>;
   surface: Surface;
@@ -401,27 +415,20 @@ async function resolveSource(
   // The source side, for the session's user. No connection, no bytes.
   const serviceUrl = `${opts.connectionsUrl}/${refType.service}`;
   const source = await opts.resolveToken(refType.service, ref.account, sourceReadTool(ref.type));
-  if (!source?.token) {
-    if (ref.account) {
-      // SCRUM-225: a named account that is not connected carries the mark a
-      // scheduled run pauses on, for the source's service.
-      return {
-        ok: false,
-        result: markNotConnected(
-          refuse(
-            `No connected account found for ${echoName(ref.account)}. The file is ${refType.describes}: connect that account at ${serviceUrl}, then try again.`
-          ),
-          refType.service,
-          "no_such_account"
-        ),
-      };
-    }
-    return {
-      ok: false,
-      result: refuse(
-        `${refType.service} is not connected. The file is ${refType.describes}: connect the account that holds it at ${serviceUrl}, then try again.`
-      ),
-    };
+  if (!source || !("token" in source) || !source.token) {
+    const refusal = refuse(
+      ref.account
+        ? `No connected account found for ${echoName(ref.account)}. The file is ${refType.describes}: connect that account at ${serviceUrl}, then try again.`
+        : `${refType.service} is not connected. The file is ${refType.describes}: connect the account that holds it at ${serviceUrl}, then try again.`
+    );
+    // SCRUM-225: the mark a scheduled run pauses on, for the source's
+    // service, only when the gateway's own resolution says the source is not
+    // connected or its grant is dead: the decision the dispatch makes. A
+    // refresh the provider did not answer, an ambiguous account and a read
+    // tool switched off keep the same words and carry no mark.
+    const reason =
+      source && "accessOff" in source ? null : notConnectedReasonFor(source, Boolean(ref.account));
+    return { ok: false, result: reason ? markNotConnected(refusal, refType.service, reason) : refusal };
   }
   // Same pre-check, same module and same fail-open rule as every other call:
   // a grant known to lack the scope is refused in words; one that cannot be
