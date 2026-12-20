@@ -22,10 +22,6 @@ vi.mock("./connected-accounts", () => ({
   accountsGrantingScope: vi.fn().mockResolvedValue([]),
 }));
 vi.mock("./connected-services", () => ({ listConnectedServiceIds: vi.fn(async () => new Set(["posthog", "google-workspace"])) }));
-vi.mock("./gws-run-access", async (orig) => ({
-  ...(await orig<typeof import("./gws-run-access")>()),
-  gwsRunHiddenFrom: vi.fn(async () => false),
-}));
 vi.mock("./billing/enforce", () => ({ checkCallAllowance: vi.fn().mockResolvedValue({ allowed: true }) }));
 const resolveServiceToken = vi.fn();
 vi.mock("./service-token", async (orig) => ({

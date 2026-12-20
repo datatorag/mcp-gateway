@@ -77,14 +77,3 @@ export function gwsRunAllowedFor(email: string | null | undefined): boolean {
 export async function onEnvAllowlist(db: Database, userId: string): Promise<boolean> {
   return gwsRunAllowedFor(await resolveUserEmail(db, userId));
 }
-
-/** True when this tool is gws_run and this user may not have it. The email
- * lookup only runs for gws_run, so every other tool pays nothing. */
-export async function gwsRunHiddenFrom(
-  db: Database,
-  userId: string,
-  namespacedName: string
-): Promise<boolean> {
-  if (namespacedName !== GWS_RUN_TOOL) return false;
-  return !(await onEnvAllowlist(db, userId));
-}

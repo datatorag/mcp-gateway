@@ -11,9 +11,10 @@ import {
   GWS_RUN_REFUSAL,
   GWS_RUN_TOOL,
   gwsRunAllowedFor,
-  gwsRunHiddenFrom,
+  onEnvAllowlist,
   publiclyListedTool,
 } from "./gws-run-access";
+import { accessFor } from "./access/access";
 
 const db = {} as Database;
 
@@ -57,18 +58,21 @@ describe("gws_run allowlist", () => {
   it("hides gws_run from an account that is not listed, and only gws_run", async () => {
     process.env.GWS_RUN_ALLOWED_ACCOUNTS = "one@example.com";
     resolveUserEmail.mockResolvedValue("other@example.com");
-    expect(await gwsRunHiddenFrom(db, "u", GWS_RUN_TOOL)).toBe(true);
-    expect(await gwsRunHiddenFrom(db, "u", "gws-mcp__gmail_search")).toBe(false);
+    expect(await onEnvAllowlist(db, "u")).toBe(false);
+    expect(await accessFor(db, "u").tool(GWS_RUN_TOOL)).toEqual({ state: "off" });
+    expect(await accessFor(db, "u").tool("gws-mcp__gmail_search")).toEqual({ state: "allowed" });
 
     resolveUserEmail.mockResolvedValue("one@example.com");
-    expect(await gwsRunHiddenFrom(db, "u", GWS_RUN_TOOL)).toBe(false);
+    expect(await onEnvAllowlist(db, "u")).toBe(true);
+    expect(await accessFor(db, "u").tool(GWS_RUN_TOOL)).toEqual({ state: "allowed" });
 
     resolveUserEmail.mockResolvedValue(null);
-    expect(await gwsRunHiddenFrom(db, "u", GWS_RUN_TOOL)).toBe(true);
+    expect(await onEnvAllowlist(db, "u")).toBe(false);
+    expect(await accessFor(db, "u").tool(GWS_RUN_TOOL)).toEqual({ state: "off" });
   });
 
   it("looks up no email for any other tool", async () => {
-    await gwsRunHiddenFrom(db, "u", "gws-mcp__drive_search");
+    await accessFor(db, "u").tool("gws-mcp__drive_search");
     expect(resolveUserEmail).not.toHaveBeenCalled();
   });
 
