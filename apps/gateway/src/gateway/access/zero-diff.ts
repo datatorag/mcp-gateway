@@ -11,6 +11,7 @@ import { gwsRunAllowedFor } from "../gws-run-access";
 import { accessFor, type AccessView } from "./access";
 import type { Entitlement } from "./visibility";
 import * as before from "./before-access-view";
+import { errorClass } from "./error-class";
 import { BUILT_IN_TOOLS as BEFORE_BUILT_IN_TOOLS } from "./before-access-view-shapes";
 import { restrictedConnectorBySlug } from "./restricted-tools";
 
@@ -276,7 +277,7 @@ export async function zeroDiffCommand(
   try {
     summary = await runZeroDiff(db);
   } catch (e) {
-    out.error(`access zero-diff: failed (${e instanceof Error ? e.name : "unknown"})`);
+    out.error(`access zero-diff: failed (${errorClass(e)})`);
     return 2;
   }
   for (const line of formatSummary(summary)) out.log(line);

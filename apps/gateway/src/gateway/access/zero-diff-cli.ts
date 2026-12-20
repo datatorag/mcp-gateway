@@ -2,12 +2,53 @@
  * `node dist/access-zero-diff.js`: today's access decisions against the
  * rules of the code before the access view, for every user in the database
  * (`zero-diff.ts`). Read only; prints counts only; exits 0 when no user
- * differs unexpectedly, 1 when one does, and 2 when the run itself fails.
+ * differs unexpectedly, 1 when one does, and 2 when the run itself fails or
+ * cannot be trusted.
+ *
+ * Nothing it prints can carry the database credential. The URL is checked
+ * before anything else runs, and refused with a fixed line when unset, empty
+ * or not a URL. Everything after that, the client's construction included
+ * (the driver parses the URL when the client is built, and the error it
+ * throws quotes the input), runs inside one guard, and the process-level
+ * handlers catch whatever escapes it. Every failure prints one fixed line
+ * naming only the error's class: never its message, input, cause or stack.
  *
  * Its own entry, like `dist/tokens.js`, so it runs whenever it is started
- * and never on an import.
+ * and never on an import. The modules that build a client are imported only
+ * inside the guard.
  */
-import { getDb } from "@/lib/db";
-import { zeroDiffCommand } from "./zero-diff";
+import { writeSync } from "node:fs";
+import { envValue } from "@datatorag-mcp/config";
+import { errorClass } from "./error-class";
 
-void zeroDiffCommand(getDb()).then((code) => process.exit(code));
+/** Writes one line to a stream synchronously, so an exit cannot cut it. */
+const write = (fd: 1 | 2, line: string) => writeSync(fd, `${line}\n`);
+
+function stop(line: string): never {
+  write(2, line);
+  process.exit(2);
+}
+
+const failed = (e: unknown) => stop(`access zero-diff: failed (${errorClass(e)})`);
+process.on("uncaughtException", failed);
+process.on("unhandledRejection", failed);
+
+async function main(): Promise<number> {
+  try {
+    // No fallback: an unset URL is refused, never filled in from PG*
+    // variables or a local default. The schema's own check, so a value that
+    // is no URL never reaches the driver.
+    if (envValue("DATABASE_URL").trim() === "") throw new Error("empty");
+  } catch {
+    stop("access zero-diff: DATABASE_URL is not set to a URL");
+  }
+  // `getDb` builds the client from the same variable just checked.
+  const { getDb } = await import("@/lib/db");
+  const { zeroDiffCommand } = await import("./zero-diff");
+  return zeroDiffCommand(getDb(), {
+    log: (line) => write(1, line),
+    error: (line) => write(2, line),
+  });
+}
+
+main().then((code) => process.exit(code), failed);
