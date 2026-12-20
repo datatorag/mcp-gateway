@@ -31,6 +31,7 @@ vi.mock("./admin", () => ({ isAdmin: (...a: unknown[]) => isAdmin(...a) }));
 
 import { createMcpServer, visibleBuiltins, BUILT_IN_TOOLS } from "./mcp-server";
 import type { ConnectionPool } from "./pool";
+import { isRestricted } from "./access/visibility";
 
 const poolMock = { acquire: vi.fn(), release: vi.fn() } as unknown as ConnectionPool;
 
@@ -55,8 +56,8 @@ describe("tools/list timings", () => {
     expect(Array.isArray(out.tools)).toBe(true);
     expect(trackMcpToolsListed).toHaveBeenCalledTimes(1);
     const timing = trackMcpToolsListed.mock.calls[0][2].timing as Record<string, unknown>;
-    // The runner tools declare an audience, so every listing reads the role.
-    expect(BUILT_IN_TOOLS.some((t) => t.audience)).toBe(true);
+    // The runner tools are restricted to staff, so every listing reads the role.
+    expect(BUILT_IN_TOOLS.some((t) => isRestricted(t))).toBe(true);
     for (const k of ["tools_rows_ms", "admin_ms", "total_ms", "pool_size", "pool_idle", "pool_waiting"]) {
       expect(typeof timing[k], k).toBe("number");
     }
@@ -80,7 +81,7 @@ describe("tools/list timings", () => {
 
 describe("visibleBuiltins with a timing sink", () => {
   it("records admin_ms only when the role was read", async () => {
-    const plain = BUILT_IN_TOOLS.filter((t) => !t.audience);
+    const plain = BUILT_IN_TOOLS.filter((t) => !isRestricted(t));
     const none: { adminMs?: number } = {};
     await visibleBuiltins({} as Database, "u1", plain, none);
     expect(none).not.toHaveProperty("adminMs");

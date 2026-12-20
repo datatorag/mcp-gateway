@@ -18,6 +18,7 @@
  */
 import type { ConnectorCredentialPrefix } from "@datatorag-mcp/config";
 import type { AccountRole } from "../tests/types";
+import type { Entitlement, Visibility } from "../access/visibility";
 
 /** A vendor's own MCP server. */
 export interface UpstreamServer {
@@ -59,8 +60,10 @@ export interface ConnectorRecord {
   /** `"always"`: offered with no registry check. `"registry"`: hidden until
    * the plugin's `mcp_servers` row is active (see `service-launch.ts`). */
   readonly launch: "always" | "registry";
-  /** `"admin"`: offered to admins only, on every surface. */
-  readonly audience?: "admin";
+  /** `"restricted"`: offered only to users who match one of `entitledTo`,
+   * on every surface. Absent means public. See `access/visibility.ts`. */
+  readonly visibility?: Visibility;
+  readonly entitledTo?: readonly Entitlement[];
   /** Whether the provider can be told to drop the grant on disconnect. */
   readonly revokes: boolean;
   /** Whether its plugin is handed context headers beside the token. */
@@ -144,7 +147,8 @@ export const CONNECTOR_REGISTRY = [
     scopeModel: "none",
     launch: "registry",
     // Its OAuth app is private to our own Brevo organisation (SCRUM-468).
-    audience: "admin",
+    visibility: "restricted",
+    entitledTo: ["staff"],
     revokes: true,
     contextHeaders: false,
     runnerRoles: ["brevo"],
@@ -162,7 +166,8 @@ export const CONNECTOR_REGISTRY = [
     scopeModel: "scopes",
     launch: "registry",
     // The company workspace only (SCRUM-454).
-    audience: "admin",
+    visibility: "restricted",
+    entitledTo: ["staff"],
     revokes: true,
     contextHeaders: false,
     runnerRoles: ["slack"],
@@ -182,7 +187,8 @@ export const CONNECTOR_REGISTRY = [
     scopeModel: "none",
     launch: "registry",
     // Our own project first (SCRUM-471).
-    audience: "admin",
+    visibility: "restricted",
+    entitledTo: ["staff"],
     revokes: true,
     // The regional host and the one granted project: what the plugin was
     // handed. PostHog's own server is handed the token alone.

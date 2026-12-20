@@ -15,18 +15,20 @@ vi.mock("../service-launch", () => ({ launchedServiceIds: (...a: unknown[]) => l
 
 import { accessFor } from "./access";
 import { GWS_RUN_TOOL } from "../gws-run-access";
+import { RESTRICTED_PLUGIN_TOOLS } from "./restricted-tools";
+import { isRestricted } from "./visibility";
 import { CONNECTABLE_SERVICES } from "@/app/dashboard/connections/service-registry";
 
 const db = {} as Database;
 const USER = "user-1";
 const builtins = [
   { definition: { name: "echo" } },
-  { definition: { name: "tests_run" }, audience: "admin" as const },
+  { definition: { name: "tests_run" }, visibility: "restricted" as const, entitledTo: ["staff" as const] },
 ];
 
-const adminService = CONNECTABLE_SERVICES.find((s) => s.audience === "admin")!;
-const gatedPublicService = CONNECTABLE_SERVICES.find((s) => !s.audience && s.launchPluginSlug)!;
-const ungatedService = CONNECTABLE_SERVICES.find((s) => !s.audience && !s.launchPluginSlug)!;
+const adminService = CONNECTABLE_SERVICES.find((s) => isRestricted(s))!;
+const gatedPublicService = CONNECTABLE_SERVICES.find((s) => !isRestricted(s) && s.launchPluginSlug)!;
+const ungatedService = CONNECTABLE_SERVICES.find((s) => !isRestricted(s) && !s.launchPluginSlug)!;
 
 describe("accessFor", () => {
   const savedList = process.env.GWS_RUN_ALLOWED_ACCOUNTS;
@@ -109,5 +111,99 @@ describe("accessFor", () => {
     await view.tool("tests_run");
     expect(typeof timing.launchMs).toBe("number");
     expect(typeof timing.adminMs).toBe("number");
+  });
+});
+
+describe("entitlements", () => {
+  const savedList = process.env.GWS_RUN_ALLOWED_ACCOUNTS;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    isAdmin.mockResolvedValue(false);
+    resolveUserEmail.mockResolvedValue("listed@example.com");
+    launchedServiceIds.mockResolvedValue(new Set(CONNECTABLE_SERVICES.map((s) => s.id)));
+    delete process.env.GWS_RUN_ALLOWED_ACCOUNTS;
+  });
+  afterEach(() => {
+    if (savedList === undefined) delete process.env.GWS_RUN_ALLOWED_ACCOUNTS;
+    else process.env.GWS_RUN_ALLOWED_ACCOUNTS = savedList;
+  });
+
+  it("declares Brevo, Slack, and PostHog restricted to staff, and every other connector public", () => {
+    const restricted = CONNECTABLE_SERVICES.filter((s) => isRestricted(s));
+    expect(restricted.map((s) => s.id)).toEqual(["brevo", "slack", "posthog"]);
+    for (const s of restricted) expect(s.entitledTo).toEqual(["staff"]);
+    for (const s of CONNECTABLE_SERVICES.filter((s) => !isRestricted(s))) expect(s.entitledTo).toBeUndefined();
+  });
+
+  it("declares gws_run restricted to the environment allowlist, in the plugin tool table", () => {
+    expect(RESTRICTED_PLUGIN_TOOLS.get(GWS_RUN_TOOL)).toEqual({ visibility: "restricted", entitledTo: ["env_allowlist"] });
+    expect(RESTRICTED_PLUGIN_TOOLS.get("constructor")).toBeUndefined();
+  });
+
+  it("resolves a staff-only built-in by the role alone, never the allowlist", async () => {
+    process.env.GWS_RUN_ALLOWED_ACCOUNTS = "listed@example.com";
+    const staffOnly = [{ definition: { name: "staff_tool" }, visibility: "restricted" as const, entitledTo: ["staff" as const] }];
+    expect(await accessFor(db, USER, { builtins: staffOnly }).tool("staff_tool")).toEqual({ state: "off" });
+    expect(resolveUserEmail).not.toHaveBeenCalled();
+    isAdmin.mockResolvedValue(true);
+    expect(await accessFor(db, USER, { builtins: staffOnly }).tool("staff_tool")).toEqual({ state: "allowed" });
+  });
+
+  it("resolves a staff-only connector by the role, after the launch gate", async () => {
+    const slack = CONNECTABLE_SERVICES.find((s) => s.id === "slack")!;
+    expect(await accessFor(db, USER).connector(slack.id)).toEqual({ offered: false });
+    isAdmin.mockResolvedValue(true);
+    expect(await accessFor(db, USER).connector(slack.id)).toEqual({ offered: true });
+    launchedServiceIds.mockResolvedValue(new Set());
+    expect(await accessFor(db, USER).connector(slack.id)).toEqual({ offered: false });
+  });
+
+  it("resolves an env-allowlist tool by the login email alone, never the role", async () => {
+    expect(await accessFor(db, USER).tool(GWS_RUN_TOOL)).toEqual({ state: "off" });
+    process.env.GWS_RUN_ALLOWED_ACCOUNTS = "LISTED@example.com";
+    expect(await accessFor(db, USER).tool(GWS_RUN_TOOL)).toEqual({ state: "allowed" });
+    isAdmin.mockResolvedValue(true);
+    resolveUserEmail.mockResolvedValue("someone-else@example.com");
+    expect(await accessFor(db, USER).tool(GWS_RUN_TOOL)).toEqual({ state: "off" });
+    expect(isAdmin).not.toHaveBeenCalled();
+  });
+
+  it("applies an env-allowlist declaration on a built-in the same way, so nothing is special-cased by name", async () => {
+    const listedOnly = [{ definition: { name: "listed_tool" }, visibility: "restricted" as const, entitledTo: ["env_allowlist" as const] }];
+    expect(await accessFor(db, USER, { builtins: listedOnly }).tool("listed_tool")).toEqual({ state: "off" });
+    process.env.GWS_RUN_ALLOWED_ACCOUNTS = "listed@example.com";
+    expect(await accessFor(db, USER, { builtins: listedOnly }).tool("listed_tool")).toEqual({ state: "allowed" });
+  });
+
+  it("allows a restricted item when any one of its entitlements matches, reading each at most once", async () => {
+    const either = [{ definition: { name: "either_tool" }, visibility: "restricted" as const, entitledTo: ["staff" as const, "env_allowlist" as const] }];
+    process.env.GWS_RUN_ALLOWED_ACCOUNTS = "listed@example.com";
+    const view = accessFor(db, USER, { builtins: either });
+    expect(await view.tool("either_tool")).toEqual({ state: "allowed" });
+    expect(await view.tool("either_tool")).toEqual({ state: "allowed" });
+    expect(isAdmin).toHaveBeenCalledTimes(1);
+    expect(resolveUserEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes a restricted item that names no entitlement to everyone", async () => {
+    isAdmin.mockResolvedValue(true);
+    process.env.GWS_RUN_ALLOWED_ACCOUNTS = "listed@example.com";
+    const nobody = [{ definition: { name: "nobody_tool" }, visibility: "restricted" as const }];
+    expect(await accessFor(db, USER, { builtins: nobody }).tool("nobody_tool")).toEqual({ state: "off" });
+  });
+
+  it("allows a public item, declared or by default, without reading anything", async () => {
+    const pub = [
+      { definition: { name: "declared_public" }, visibility: "public" as const },
+      { definition: { name: "default_public" } },
+    ];
+    const view = accessFor(db, USER, { builtins: pub });
+    expect(await view.tool("declared_public")).toEqual({ state: "allowed" });
+    expect(await view.tool("default_public")).toEqual({ state: "allowed" });
+    expect(await view.tool("gws-mcp__gmail_search")).toEqual({ state: "allowed" });
+    expect(await view.connector(ungatedService.id)).toEqual({ offered: true });
+    expect(isAdmin).not.toHaveBeenCalled();
+    expect(resolveUserEmail).not.toHaveBeenCalled();
+    expect(launchedServiceIds).not.toHaveBeenCalled();
   });
 });

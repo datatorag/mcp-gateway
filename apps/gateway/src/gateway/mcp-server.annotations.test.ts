@@ -53,6 +53,7 @@ vi.mock("./billing/enforce", () => ({
 
 import { createMcpServer, BUILT_IN_TOOLS } from "./mcp-server";
 import type { ConnectionPool } from "./pool";
+import { isRestricted } from "./access/visibility";
 
 const dbMock = {
   select: () => ({ from: () => ({ where: () => ({ limit: vi.fn().mockResolvedValue([]) }) }) }),
@@ -165,7 +166,7 @@ describe("tools/list serves readOnlyHint from the registry row (SCRUM-326)", () 
 
   it("serves each built-in the hint its declared approval implies", async () => {
     const tools = await listTools();
-    const publicBuiltins = BUILT_IN_TOOLS.filter((t) => !t.audience);
+    const publicBuiltins = BUILT_IN_TOOLS.filter((t) => !isRestricted(t));
     expect(publicBuiltins.some((t) => t.approval === "read")).toBe(true);
     expect(publicBuiltins.some((t) => t.approval === "write")).toBe(true);
     for (const entry of publicBuiltins) {

@@ -1,5 +1,6 @@
 /**
- * SCRUM-468: a service can be offered to admins only (`audience: "admin"`),
+ * SCRUM-468: a service can be offered to staff only (`visibility:
+ * "restricted"`, `entitledTo: ["staff"]`),
  * on top of the launch gate. Brevo is, while its OAuth app is private to our
  * own Brevo organisation. Every surface that offers a connect reads
  * `offeredServiceIdsFor`; the connect route reads `serviceOfferedTo`.
@@ -20,6 +21,7 @@ vi.mock("./admin", () => ({
 
 import { offeredServiceIdsFor, serviceOfferedTo } from "./service-launch";
 import { CONNECTABLE_SERVICES, PUBLIC_SERVICE_IDS } from "@/app/dashboard/connections/service-registry";
+import { isRestricted } from "./access/visibility";
 
 /** Both gated plugins launched. */
 const db = {
@@ -57,19 +59,19 @@ describe("offeredServiceIdsFor", () => {
 });
 
 describe("the connect tool's service enum (SCRUM-454)", () => {
-  it("never names an audience-gated service, and names every other", async () => {
+  it("never names a restricted service, and names every other", async () => {
     const { BUILT_IN_TOOLS } = await import("./mcp-server");
     const connect = BUILT_IN_TOOLS.find((t) => t.definition.name === "connect")!;
     const props = connect.definition.inputSchema.properties as Record<string, { enum?: string[] }>;
-    const gated = CONNECTABLE_SERVICES.filter((s) => s.audience).map((s) => s.id);
+    const gated = CONNECTABLE_SERVICES.filter((s) => isRestricted(s)).map((s) => s.id);
     expect(gated).toContain("brevo");
     for (const id of gated) expect(props.service.enum).not.toContain(id);
     expect(props.service.enum).toEqual([...PUBLIC_SERVICE_IDS]);
-    expect(props.service.enum).toEqual(CONNECTABLE_SERVICES.filter((s) => !s.audience).map((s) => s.id));
+    expect(props.service.enum).toEqual(CONNECTABLE_SERVICES.filter((s) => !isRestricted(s)).map((s) => s.id));
   });
 });
 
-/** SCRUM-454: Slack is the second admin-audience service, on the same helper. */
+/** SCRUM-454: Slack is the second staff-only service, on the same helper. */
 describe("slack", () => {
   const withSlack = {
     select: () => ({
@@ -83,7 +85,8 @@ describe("slack", () => {
       name: "Slack",
       connectUrl: "/auth/slack/connect",
       launchPluginSlug: "slack-mcp",
-      audience: "admin",
+      visibility: "restricted",
+      entitledTo: ["staff"],
     });
     expect(PUBLIC_SERVICE_IDS).not.toContain("slack");
   });
@@ -121,7 +124,8 @@ describe("posthog", () => {
       name: "PostHog",
       connectUrl: "/auth/posthog/connect",
       launchPluginSlug: "posthog-mcp",
-      audience: "admin",
+      visibility: "restricted",
+      entitledTo: ["staff"],
     });
     expect(PUBLIC_SERVICE_IDS).not.toContain("posthog");
   });

@@ -143,8 +143,8 @@ export const SERVER_LOGOS: Record<string, React.ReactNode> = {
   ),
   // Slack's mark, the same artwork as public/icons/services/slack.svg
   // (provenance in SOURCES.md there). Rendered nowhere while the service is
-  // admin-only: /tools/slack-mcp 404s (SCRUM-454, isPublicServerSlug). Kept
-  // so the page carries its mark if that audience is ever lifted.
+  // restricted: /tools/slack-mcp 404s (SCRUM-454, isPublicServerSlug). Kept
+  // so the page carries its mark if the service is ever made public.
   "slack-mcp": (
     <svg viewBox="0 0 127 127" className="h-full w-full">
       <path d="M27.2 80c0 7.3-5.9 13.2-13.2 13.2C6.7 93.2.8 87.3.8 80c0-7.3 5.9-13.2 13.2-13.2h13.2V80zm6.6 0c0-7.3 5.9-13.2 13.2-13.2 7.3 0 13.2 5.9 13.2 13.2v33c0 7.3-5.9 13.2-13.2 13.2-7.3 0-13.2-5.9-13.2-13.2V80z" fill="#E01E5A" />

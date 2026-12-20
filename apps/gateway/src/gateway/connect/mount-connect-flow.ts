@@ -27,6 +27,7 @@ import { skillSlugFromPath } from "../../lib/skills";
 import { CONNECT_ERROR_NOT_CONFIGURED, CONNECT_ERROR_NOT_LAUNCHED, postConnectDestination } from "../post-connect-destination";
 import { isServiceLaunched, serviceOfferedTo } from "../service-launch";
 import { connectorById } from "../connectors/registry";
+import { isRestricted } from "../access/visibility";
 import { CONNECT_LINK_COOKIE, type ConnectLink } from "../connect-links";
 import type { DuplicateProvider } from "../connect-duplicate";
 import type { ConnectConfig, ConnectContext, ConnectIdentity, ConnectorOAuth, ConnectTokens } from "./connector-oauth";
@@ -99,11 +100,12 @@ export function mountConnectFlow(router: Router, oauth: ConnectorOAuth, deps: Co
 
   /** True when the service may not be connected now, after answering. */
   async function refusedNotOffered(res: Response, userId: string, requestedPath: unknown): Promise<boolean> {
-    // A connector offered to some users only asks who this is; one offered
-    // to everyone once launched asks only whether it has launched.
+    // A restricted connector asks who this is; a public one asks only
+    // whether it has launched.
+    const connector = connectorById(provider);
     const offered = !oauth.gated
       ? true
-      : connectorById(provider)?.audience
+      : connector && isRestricted(connector)
         ? await serviceOfferedTo(db, provider, userId)
         : await isServiceLaunched(db, provider);
     if (!offered) {

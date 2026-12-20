@@ -153,7 +153,7 @@ export async function upstreamToolRows(db: Database, userId: string, connector: 
  * The public registry snapshot (SCRUM-481): every enabled tool on an active
  * server, as a new user would get once each public service is connected, with
  * nothing read about any user. The public pages' filter applies, so gws_run
- * and the tools of an admin-audience plugin are never in it.
+ * and the tools of a restricted plugin are never in it.
  */
 export async function listPublicToolRows(db: Database): Promise<UserToolRow[]> {
   const rows = await db

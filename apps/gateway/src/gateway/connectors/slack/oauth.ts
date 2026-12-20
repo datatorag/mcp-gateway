@@ -153,7 +153,7 @@ export async function slackUserEmail(token: string, userId: string): Promise<str
   }
 }
 
-// The company workspace only, for admins only. Slack is audience-gated, so a
+// The company workspace only, for admins only. Slack is restricted, so a
 // user it is not offered to gets a plain 404 at both ends: the same answer as
 // a path that does not exist, like every admin refusal. User scopes only (no
 // bot), and the team id is checked against SLACK_CONNECTOR_TEAM_ID before the

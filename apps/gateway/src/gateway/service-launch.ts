@@ -77,11 +77,11 @@ const LAUNCH_ORDER: readonly string[] = [...ALWAYS_OFFERED_SERVICE_IDS, ...LAUNC
 
 /**
  * The launched services this user may be offered (SCRUM-468): the launch gate
- * above, and each service's `audience`, as the access view decides
- * (access/access.ts). Every surface that offers a connect to a known user
- * reads this, and the connect routes read `serviceOfferedTo`, so the listing
- * and the route cannot disagree. Fails closed like the gate: a role that
- * cannot be read is not an admin.
+ * above, and each service's visibility and entitlements, as the access view
+ * decides (access/access.ts). Every surface that offers a connect to a known
+ * user reads this, and the connect routes read `serviceOfferedTo`, so the
+ * listing and the route cannot disagree. Fails closed like the gate: an
+ * entitlement that cannot be read does not match.
  *
  * In the launch set's order: the always-offered services, then the gated
  * ones in registry order.
