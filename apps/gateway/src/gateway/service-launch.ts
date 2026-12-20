@@ -3,11 +3,7 @@ import type { Database } from "@datatorag-mcp/db";
 import { mcpServers } from "@datatorag-mcp/db";
 import type { PhaseTimings } from "./mcp-timings";
 import { accessFor } from "./access/access";
-import {
-  ALWAYS_OFFERED_SERVICE_IDS,
-  CONNECTABLE_SERVICES,
-  getConnectableService,
-} from "@/app/dashboard/connections/service-registry";
+import { ALWAYS_OFFERED_SERVICE_IDS, CONNECTABLE_SERVICES } from "@/app/dashboard/connections/service-registry";
 
 /** The services whose launch waits on their plugin's registry row, in
  * registry order. */
@@ -58,18 +54,6 @@ export async function launchedServiceIds(db: Database): Promise<Set<string>> {
     );
   }
   return launched;
-}
-
-/** Whether one service may be offered and connected. False for an id that is
- * not a connectable service. */
-export async function isServiceLaunched(
-  db: Database,
-  serviceId: string
-): Promise<boolean> {
-  const entry = getConnectableService(serviceId);
-  if (!entry) return false;
-  if (!entry.launchPluginSlug) return true;
-  return (await launchedServiceIds(db)).has(serviceId);
 }
 
 /** Every connectable service, in the order `launchedServiceIds` adds them. */

@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { Database } from "@datatorag-mcp/db";
-import { isServiceLaunched, launchedServiceIds } from "./service-launch";
+import { launchedServiceIds } from "./service-launch";
 
 const render = (cond: SQL | undefined) => new PgDialect().sqlToQuery(cond!);
 
@@ -68,22 +68,3 @@ describe("launchedServiceIds", () => {
   });
 });
 
-describe("isServiceLaunched", () => {
-  it("answers Google and Atlassian true without touching the database", async () => {
-    const { db, select } = serversDb([]);
-    expect(await isServiceLaunched(db, "google-workspace")).toBe(true);
-    expect(await isServiceLaunched(db, "atlassian")).toBe(true);
-    expect(select).not.toHaveBeenCalled();
-  });
-
-  it("answers Notion from the registry row", async () => {
-    expect(await isServiceLaunched(serversDb([]).db, "notion")).toBe(false);
-    expect(await isServiceLaunched(serversDb([{ slug: "notion-mcp" }]).db, "notion")).toBe(true);
-  });
-
-  it("answers an id that is not a connectable service false", async () => {
-    const { db, select } = serversDb([{ slug: "notion-mcp" }]);
-    expect(await isServiceLaunched(db, "dropbox")).toBe(false);
-    expect(select).not.toHaveBeenCalled();
-  });
-});
