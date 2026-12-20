@@ -14,9 +14,11 @@ import { spaceOrganizationId } from "./organizations";
 export const SCHEDULE_CADENCES = ["daily", "weekdays", "weekly"] as const;
 export type ScheduleCadence = (typeof SCHEDULE_CADENCES)[number];
 
-/** Why a schedule is paused. `user` is the one-click pause; the other three
- * are the runner's, one per outcome that stops a schedule on its own. */
-export const PAUSE_REASONS = ["user", "allowance", "reconnect", "failures"] as const;
+/** Why a schedule is paused. `user` is the one-click pause; the others are
+ * the runner's, one per outcome that stops a schedule on its own.
+ * `missing_scope` is a connection that works but lacks a permission the run
+ * needed. A plain text column, so a new reason needs no migration. */
+export const PAUSE_REASONS = ["user", "allowance", "reconnect", "missing_scope", "failures"] as const;
 export type PauseReason = (typeof PAUSE_REASONS)[number];
 
 /**

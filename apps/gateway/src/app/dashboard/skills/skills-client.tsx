@@ -108,6 +108,7 @@ const PAUSE_LABELS: Record<NonNullable<ScheduleView["pausedReason"]>, string> = 
   user: "Paused by you",
   allowance: "Paused: run allowance reached",
   reconnect: "Paused: reconnect needed",
+  missing_scope: "Paused: grant the missing access",
   failures: "Paused: three runs in a row failed",
 };
 

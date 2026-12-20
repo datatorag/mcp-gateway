@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { readSkillFiles } from "@/lib/skills";
 import { classifyRun, runSchedule, MAX_CONSECUTIVE_FAILURES, type RunDeps } from "./run";
 import { memoryScheduleStore, type ScheduleRow } from "./store";
+import type { NotConnectedMark } from "../not-connected";
 
 /* SCRUM-225: one scheduled run, from claim to history row to the one email.
  * The engine, the claim, the mail and the clock are injected; the store is
@@ -50,14 +51,22 @@ function deps(over: Partial<RunDeps> = {}) {
   return { d, store, sendEmail, track };
 }
 
-const call = (toolName: string, resultText = "ok", isError = false, notConnectedService: string | null = null) => ({
+const call = (toolName: string, resultText = "ok", isError = false, notConnected: NotConnectedMark | null = null) => ({
   toolName,
   resultText,
   isError,
-  notConnectedService,
+  notConnected,
 });
 /** A tool answer carrying the gateway's not-connected mark for Google. */
-const notConnected = (toolName: string) => call(toolName, NOT_CONNECTED, true, "google-workspace");
+const notConnected = (toolName: string) =>
+  call(toolName, NOT_CONNECTED, true, { service: "google-workspace", reason: "not_connected" });
+/** A tool answer carrying the gateway's missing-scope mark for Google's Gmail. */
+const missingScope = (toolName: string, access: string | undefined = "Gmail") =>
+  call(toolName, "Gmail access not granted.", true, {
+    service: "google-workspace",
+    reason: "missing_scope",
+    ...(access ? { access } : {}),
+  });
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -82,7 +91,13 @@ describe("classifyRun", () => {
     });
     expect(c.status).toBe("reconnect");
     expect(c.service).toBe("google-workspace");
+    expect(c.reason).toBe("not_connected");
     expect(c.selfDelivered).toBe(false);
+  });
+
+  it("is a reconnect outcome with the missing-scope reason and the access it names", () => {
+    const c = classifyRun({ text: "", toolCalls: [missingScope("gws-mcp__gmail_search")] });
+    expect(c).toMatchObject({ status: "reconnect", service: "google-workspace", reason: "missing_scope", access: "Gmail" });
   });
 
   it("is NOT a reconnect outcome for the not-connected words without the mark", () => {
@@ -159,6 +174,27 @@ describe("runSchedule: the outcome table", () => {
     const email = sendEmail.mock.calls[0]![0];
     expect(email.text).toContain("https://example.com/dashboard/connections");
     expect(email.text).toContain("Google Workspace");
+    expect(email.text).toContain("is no longer connected");
+  });
+
+  it("missing scope: pauses the schedule with its own reason, ONE email naming the access to grant", async () => {
+    const { d, store, sendEmail, track } = deps({
+      engine: vi.fn().mockResolvedValue({ text: "I could not read your mail.", toolCalls: [missingScope("gws-mcp__gmail_search")] }),
+    });
+    const report = await runSchedule(schedule(), skill, d);
+    expect(report.status).toBe("reconnect");
+    expect(store.runs[0]).toMatchObject({ status: "reconnect" });
+    expect(store.schedules[0]).toMatchObject({ paused: true, pausedReason: "missing_scope" });
+    expect(track).toHaveBeenCalledWith(
+      "skill_schedule_paused",
+      "user-1",
+      expect.objectContaining({ by: "system", reason: "missing_scope" })
+    );
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    const email = sendEmail.mock.calls[0]![0];
+    expect(email.text).toContain("does not include access to Gmail");
+    expect(email.text).toContain("Grant it here: https://example.com/dashboard/connections/google-workspace");
+    expect(email.text).not.toContain("no longer connected");
   });
 
   it("a failed turn counts one failure and emails once; the third consecutive failure pauses the schedule", async () => {

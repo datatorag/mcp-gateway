@@ -180,6 +180,21 @@ describe("schedules on the skills page (SCRUM-225)", () => {
     expect(container.textContent).toContain("Paused: reconnect needed");
   });
 
+  it("asks for the missing access, not a reconnect, for a schedule paused on a missing scope", () => {
+    act(() => {
+      root.render(
+        <SkillsClient
+          connected={["google-workspace"]}
+          skills={SKILLS}
+          schedules={[{ ...SCHEDULE, paused: true, pausedReason: "missing_scope" }]}
+          schedulingUi
+        />
+      );
+    });
+    expect(container.textContent).toContain("Paused: grant the missing access");
+    expect(container.textContent).not.toContain("reconnect needed");
+  });
+
   it("pauses through the API and re-renders from its answer", async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ schedule: { ...SCHEDULE, paused: true, pausedReason: "user" } }));
     act(() => {

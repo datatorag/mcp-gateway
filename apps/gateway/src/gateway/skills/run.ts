@@ -4,6 +4,7 @@ import type { ClaimResult } from "../usage/period";
 import { capStoredErrorMessage } from "../usage/write";
 import { deriveThreadId, mintRunId } from "../playground/run-ownership";
 import { runEmail } from "./notify";
+import type { NotConnectedMark, NotConnectedReason } from "../not-connected";
 import type { ScheduleRow, ScheduleStore } from "./store";
 
 /**
@@ -30,9 +31,10 @@ export type EngineToolCall = {
   /** The tool's text result, when it had one. */
   resultText: string | null;
   isError: boolean;
-  /** The service the gateway's own not-connected mark names
-   * (`NOT_CONNECTED_META_KEY`), or null. Never read from the text. */
-  notConnectedService: string | null;
+  /** The gateway's own not-connected mark (`NOT_CONNECTED_META_KEY`):
+   * the service, the reason and, for a missing scope, the access to grant.
+   * Null when the result carries none. Never read from the text. */
+  notConnected: NotConnectedMark | null;
 };
 
 export type EngineResult = { text: string; toolCalls: EngineToolCall[] };
@@ -73,6 +75,11 @@ export type Classified = {
   toolCallCount: number;
   selfDelivered: boolean;
   service: string | null;
+  /** Why, for a reconnect outcome: `missing_scope` pauses as its own
+   * reason and asks for the access, every other reason as a reconnect. */
+  reason: NotConnectedReason | null;
+  /** The access to grant, for a missing scope, when the mark names it. */
+  access: string | null;
 };
 
 function bareName(toolName: string): string {
@@ -96,14 +103,18 @@ export function countTools(calls: EngineToolCall[]): {
 
 /** Reads a finished turn into an outcome. A tool answer carrying the
  * gateway's not-connected mark makes the run a reconnect outcome whatever the
- * model said after it. The mark, never the text: a plugin or a vendor can
- * write any words, and only the gateway writes the mark. */
+ * model said after it, for the first marked call's service and reason. The
+ * mark, never the text: a plugin or a vendor can write any words, and only
+ * the gateway writes the mark. */
 export function classifyRun(result: EngineResult): Classified {
   const counts = countTools(result.toolCalls);
   for (const c of result.toolCalls) {
-    if (c.notConnectedService) return { status: "reconnect", service: c.notConnectedService, ...counts };
+    const mark = c.notConnected;
+    if (mark) {
+      return { status: "reconnect", service: mark.service, reason: mark.reason, access: mark.access ?? null, ...counts };
+    }
   }
-  return { status: "succeeded", service: null, ...counts };
+  return { status: "succeeded", service: null, reason: null, access: null, ...counts };
 }
 
 export type RunReport = {
@@ -118,6 +129,14 @@ const PAUSE_FOR: Partial<Record<Exclude<RunStatus, "running">, PauseReason>> = {
   refused: "allowance",
   reconnect: "reconnect",
 };
+
+/** The pause a finished run asks for, before the failure count: a missing
+ * scope is a reconnect outcome that pauses under its own reason, so the
+ * dashboard asks for the access rather than a reconnect. */
+function pauseFor(status: Exclude<RunStatus, "running">, reason: NotConnectedReason | null): PauseReason | undefined {
+  if (status === "reconnect" && reason === "missing_scope") return "missing_scope";
+  return PAUSE_FOR[status];
+}
 
 export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: RunDeps): Promise<RunReport> {
   const { userId } = schedule;
@@ -136,6 +155,8 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
   let status: Exclude<RunStatus, "running">;
   let counts = { toolCalls: {} as Record<string, number>, toolCallCount: 0, selfDelivered: false };
   let service: string | null = null;
+  let reason: NotConnectedReason | null = null;
+  let access: string | null = null;
   let error: string | null = null;
   let resultText = "";
   let turnStarted = false;
@@ -156,6 +177,8 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
       const classified = classifyRun(result);
       status = classified.status;
       service = classified.service;
+      reason = classified.reason;
+      access = classified.access;
       counts = classified;
       resultText = result.text;
     } catch (err) {
@@ -177,6 +200,8 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
       status,
       threadId,
       service,
+      reason,
+      access,
       error,
       resultText,
     }))
@@ -198,7 +223,7 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
   // failure counts toward the auto-pause; a success clears the count.
   const failures = status === "failed" ? schedule.consecutiveFailures + 1 : 0;
   const pauseReason: PauseReason | null =
-    PAUSE_FOR[status] ?? (failures >= MAX_CONSECUTIVE_FAILURES ? "failures" : null);
+    pauseFor(status, reason) ?? (failures >= MAX_CONSECUTIVE_FAILURES ? "failures" : null);
   await deps.store.patchSchedule(schedule.id, {
     consecutiveFailures: failures,
     lastRunAt: startedAt,
@@ -233,6 +258,8 @@ async function notify(
     status: Exclude<RunStatus, "running">;
     threadId: string;
     service: string | null;
+    reason: NotConnectedReason | null;
+    access: string | null;
     error: string | null;
     resultText: string;
   }
@@ -247,6 +274,8 @@ async function notify(
     billingUrl: `${deps.baseUrl}/dashboard/billing`,
     skillsUrl: `${deps.baseUrl}/dashboard/skills`,
     service: input.service,
+    reason: input.reason,
+    access: input.access,
     error: input.error,
     resultText: input.resultText,
   });

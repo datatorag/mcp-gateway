@@ -115,11 +115,14 @@ describe("a not-connected refusal on the MCP surface", () => {
       // The dashboard URL stays, so the scheduler still reads the service.
       expect(text).toContain(`${BASE}/dashboard/connections/google-workspace`);
       // The mark a scheduled run pauses on: every missing or dead
-      // connection, never a missing scope (the account works).
-      expect(notConnectedServiceOf(result)).toBe(c.reason === "missing_scope" ? null : "google-workspace");
-      if (c.reason !== "missing_scope") {
-        expect(result._meta).toEqual({ [NOT_CONNECTED_META_KEY]: { service: "google-workspace", reason: c.reason } });
-      }
+      // connection, and a missing scope, which names the access to grant.
+      expect(notConnectedServiceOf(result)).toBe("google-workspace");
+      expect(result._meta).toEqual({
+        [NOT_CONNECTED_META_KEY]:
+          c.reason === "missing_scope"
+            ? { service: "google-workspace", reason: "missing_scope", access: "Drive" }
+            : { service: "google-workspace", reason: c.reason },
+      });
       expect(result.structuredContent).toEqual({
         error: "not_connected",
         reason: c.reason,

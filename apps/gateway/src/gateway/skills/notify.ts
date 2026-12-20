@@ -1,5 +1,6 @@
 import type { RunStatus } from "@datatorag-mcp/db";
 import { serviceName } from "../skills-catalogue";
+import type { NotConnectedReason } from "../not-connected";
 
 /**
  * The one email a scheduled run may send (SCRUM-225). Outbound copy: casual
@@ -17,6 +18,11 @@ export type RunEmailInput = {
   skillsUrl: string;
   /** The service to reconnect, for `reconnect`. */
   service: string | null;
+  /** Why, for `reconnect`. `missing_scope` asks for the access instead of a
+   * reconnect; every other reason keeps the reconnect words. */
+  reason: NotConnectedReason | null;
+  /** The access to grant, for a missing scope, when it is known. */
+  access: string | null;
   /** The capped failure reason, for `failed`. */
   error: string | null;
   /** The turn's final text, for `succeeded`. Excerpted, never the whole brief. */
@@ -76,6 +82,23 @@ export function runEmail(input: RunEmailInput): RunEmail {
       lines.push(`When you are ready, resume the schedule here: ${input.skillsUrl}`);
       break;
     case "reconnect":
+      if (input.reason === "missing_scope" && input.service && input.service !== "unknown") {
+        // The connection works; it lacks a permission. The link is the
+        // service's own page, where the missing access is granted.
+        const grantUrl = `${input.connectionsUrl}/${encodeURIComponent(input.service)}`;
+        ours.add(grantUrl);
+        subject = `your schedule needs more access: ${title.toLowerCase()}`;
+        lines.push(
+          `Your scheduled skill "${title}" stopped because your ${serviceName(input.service)} connection ${
+            input.access ? `does not include access to ${input.access}` : "is missing a permission the skill needs"
+          }, so the schedule is paused until you grant it.`
+        );
+        lines.push("");
+        lines.push(`Grant it here: ${grantUrl}`);
+        lines.push(`Then resume the schedule here: ${input.skillsUrl}`);
+        lines.push(`What it managed before stopping is in the thread: ${input.threadUrl}`);
+        break;
+      }
       subject = `your schedule needs a reconnect: ${title.toLowerCase()}`;
       lines.push(
         `Your scheduled skill "${title}" stopped because ${

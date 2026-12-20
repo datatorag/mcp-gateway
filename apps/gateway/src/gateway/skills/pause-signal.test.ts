@@ -53,7 +53,9 @@ import { wrapMcpTools } from "@/mastra/mcp/client";
 import { NOT_CONNECTED_META_KEY } from "../not-connected";
 import type { ConnectionPool } from "../pool";
 import { normalizeToolResult } from "./engine";
-import { classifyRun, type EngineResult, type EngineToolCall } from "./run";
+import { classifyRun, runSchedule, type EngineResult, type EngineToolCall } from "./run";
+import { memoryScheduleStore, type ScheduleRow } from "./store";
+import { readSkillFiles } from "@/lib/skills";
 
 const selectLimit = vi.fn();
 const dbMock = {
@@ -209,17 +211,58 @@ describe("a gateway not-connected answer pauses the schedule for that service, a
   });
 });
 
-describe("the gateway answers that never paused a schedule still do not", () => {
-  it("a missing scope on a connected account", async () => {
-    resolveServiceToken.mockResolvedValue({
-      token: "tok",
-      accountEmail: "a@example.com",
-      scopes: "openid https://www.googleapis.com/auth/userinfo.email",
-    });
+describe("a missing scope pauses the schedule, with its own reason and the access to grant", () => {
+  const IDENTITY_ONLY = "openid https://www.googleapis.com/auth/userinfo.email";
+
+  it("a connected account that did not grant the tool's access", async () => {
+    resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com", scopes: IDENTITY_ONLY });
     const c = await decision("gws-mcp__drive_search", {});
-    expect(c.status).toBe("succeeded");
+    expect(c).toMatchObject({ status: "reconnect", service: "google-workspace", reason: "missing_scope", access: "Drive" });
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
   });
 
+  it("the run pauses the schedule as missing_scope and its one email asks for that access", async () => {
+    resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com", scopes: IDENTITY_ONLY });
+    const { fromResult } = await scheduledTurn("gws-mcp__gmail_list", {});
+    const skill = readSkillFiles().find((s) => s.slug === "morning-brief")!;
+    const now = new Date("2026-12-21T15:00:00Z");
+    const row: ScheduleRow = {
+      id: "sched-1",
+      userId: "user-1",
+      skillSlug: skill.slug,
+      cadence: "daily",
+      hour: 7,
+      minute: 0,
+      weekday: null,
+      timezone: "America/Los_Angeles",
+      paused: false,
+      pausedReason: null,
+      consecutiveFailures: 0,
+      lastRunAt: null,
+      nextRunAt: now,
+    };
+    const store = memoryScheduleStore([row]);
+    const sendEmail = vi.fn().mockResolvedValue(true);
+    const report = await runSchedule(row, skill, {
+      store,
+      engine: async () => fromResult,
+      claim: async () => ({ ok: true, used: 1, remaining: 9 }) as never,
+      user: async () => ({ email: "member@example.com", name: null }),
+      sendEmail,
+      track: vi.fn(),
+      baseUrl: "https://example.com",
+      now: () => now,
+    });
+    expect(report.status).toBe("reconnect");
+    expect(store.schedules[0]).toMatchObject({ paused: true, pausedReason: "missing_scope" });
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    const email = sendEmail.mock.calls[0]![0] as { text: string };
+    expect(email.text).toContain("does not include access to Gmail");
+    expect(email.text).toContain("Grant it here: https://example.com/dashboard/connections/google-workspace");
+  });
+});
+
+describe("the gateway answers that never paused a schedule still do not", () => {
   it("a provider that did not answer a refresh", async () => {
     resolveServiceToken.mockResolvedValue({
       refreshFailed: true,

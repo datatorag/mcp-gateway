@@ -8,7 +8,7 @@ import { listConnectedAccounts } from "../connected-accounts";
 import { accessFor, usableAccounts } from "../access/access";
 import { setThreadTitleIfEmpty } from "../playground/threads";
 import { trackAgentRun } from "../track";
-import { notConnectedServiceOf } from "../not-connected";
+import { notConnectedMarkOf } from "../not-connected";
 import type { EngineToolCall, RunEngine } from "./run";
 
 /**
@@ -37,7 +37,7 @@ export function normalizeToolResult(raw: unknown): EngineToolCall | null {
     toolName,
     resultText: resultToText(result),
     isError: isErrorResult(result),
-    notConnectedService: notConnectedServiceOf(result),
+    notConnected: notConnectedMarkOf(result),
   };
 }
 

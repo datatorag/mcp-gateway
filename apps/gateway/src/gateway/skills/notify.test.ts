@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { runEmail } from "./notify";
+import type { NotConnectedReason } from "../not-connected";
 
 /* SCRUM-225: the one email a scheduled run may send. Outbound copy, so the
  * house rules are assertions: no em-dashes, a lowercase subject, one link per
@@ -12,6 +13,8 @@ const base = {
   billingUrl: "https://example.com/dashboard/billing",
   skillsUrl: "https://example.com/dashboard/skills",
   service: null as string | null,
+  reason: null as NotConnectedReason | null,
+  access: null as string | null,
   error: null as string | null,
   resultText: "Three things need you today. Two invites unanswered.",
 };
@@ -19,9 +22,16 @@ const base = {
 const ALL = ["succeeded", "refused", "reconnect", "failed"] as const;
 
 describe("runEmail", () => {
-  it("has no em-dashes and a lowercase subject in every outcome", () => {
-    for (const status of ALL) {
-      const email = runEmail({ ...base, status });
+  it("has no em or en dashes and a lowercase subject in every outcome", () => {
+    const missingScope = { ...base, status: "reconnect" as const, service: "google-workspace", reason: "missing_scope" as const };
+    for (const input of [
+      ...ALL.map((status) => ({ ...base, status })),
+      missingScope,
+      { ...missingScope, access: "Gmail" },
+    ]) {
+      const email = runEmail(input);
+      expect(email.subject + email.text + email.html).not.toContain("\u2013");
+      expect(email.html).not.toContain("&ndash;");
       expect(email.subject).toBe(email.subject.toLowerCase());
       expect(email.subject + email.text + email.html).not.toContain("\u2014");
       expect(email.html).not.toContain("&mdash;");
@@ -49,6 +59,53 @@ describe("runEmail", () => {
     expect(email.text).toContain("Google Workspace");
     expect(email.text).toContain(base.connectionsUrl);
     expect(email.text).toContain(base.skillsUrl);
+  });
+
+  it("reconnect, for every reason but a missing scope: today's words, unchanged", () => {
+    for (const reason of [null, "not_connected", "no_such_account", "reconnect"] as const) {
+      const email = runEmail({ ...base, status: "reconnect", service: "google-workspace", reason });
+      expect(email.subject).toBe("your schedule needs a reconnect: get a morning brief across your mail, calendar and tasks");
+      expect(email.text).toBe(
+        [
+          'Your scheduled skill "Get a morning brief across your mail, calendar and tasks" stopped because Google Workspace is no longer connected, so the schedule is paused until you reconnect it.',
+          "",
+          `Reconnect here: ${base.connectionsUrl}`,
+          `Then resume the schedule here: ${base.skillsUrl}`,
+          `What it managed before stopping is in the thread: ${base.threadUrl}`,
+          "",
+          "Cheers,",
+          "DataToRAG",
+        ].join("\n")
+      );
+    }
+  });
+
+  it("missing scope: names the access to grant and links the service's own page, never 'reconnect'", () => {
+    const email = runEmail({ ...base, status: "reconnect", service: "google-workspace", reason: "missing_scope", access: "Gmail" });
+    expect(email.subject).toBe("your schedule needs more access: get a morning brief across your mail, calendar and tasks");
+    expect(email.text).toBe(
+      [
+        'Your scheduled skill "Get a morning brief across your mail, calendar and tasks" stopped because your Google Workspace connection does not include access to Gmail, so the schedule is paused until you grant it.',
+        "",
+        "Grant it here: https://example.com/dashboard/connections/google-workspace",
+        `Then resume the schedule here: ${base.skillsUrl}`,
+        `What it managed before stopping is in the thread: ${base.threadUrl}`,
+        "",
+        "Cheers,",
+        "DataToRAG",
+      ].join("\n")
+    );
+    expect(email.text.toLowerCase()).not.toContain("reconnect");
+    // Our own link, so it is an anchor.
+    expect(email.html).toContain('<a href="https://example.com/dashboard/connections/google-workspace">');
+  });
+
+  it("missing scope with no access named: says a permission is missing, still never 'reconnect'", () => {
+    const email = runEmail({ ...base, status: "reconnect", service: "google-workspace", reason: "missing_scope" });
+    expect(email.text.split("\n")[0]).toBe(
+      'Your scheduled skill "Get a morning brief across your mail, calendar and tasks" stopped because your Google Workspace connection is missing a permission the skill needs, so the schedule is paused until you grant it.'
+    );
+    expect(email.text).toContain("Grant it here: https://example.com/dashboard/connections/google-workspace");
   });
 
   it("failed: says it did not finish, carries the capped reason, links the thread", () => {
