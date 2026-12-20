@@ -325,7 +325,7 @@ beside `docs/[slug]`, rendered in the docs layout:
   connected, grouped by connector, each with the first sentence of its own
   description. Generated, never typed: `loadAllTools` (`src/lib/all-tools.ts`)
   is `listPublicToolRows`, the same read a signed-out `tools/list` on `/mcp`
-  is answered from, plus the built-ins with no audience on the MCP surface.
+  is answered from, plus the public built-ins on the MCP surface.
   `groupServedTools` applies `isPublicTool` again by name, and its test hands
   it an admin-only connector's row and `gws_run` and fails if either is
   listed. The page is `force-dynamic` (the build has no database) and renders
