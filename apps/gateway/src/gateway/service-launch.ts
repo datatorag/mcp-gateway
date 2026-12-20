@@ -2,7 +2,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { mcpServers } from "@datatorag-mcp/db";
 import type { PhaseTimings } from "./mcp-timings";
-import { accessFor } from "./access/access";
+import { accessFor, type AccessView } from "./access/access";
 import { ALWAYS_OFFERED_SERVICE_IDS, CONNECTABLE_SERVICES } from "@/app/dashboard/connections/service-registry";
 
 /** The services whose launch waits on their plugin's registry row, in
@@ -77,9 +77,11 @@ const LAUNCH_ORDER: readonly string[] = [...ALWAYS_OFFERED_SERVICE_IDS, ...LAUNC
 export async function offeredServiceIdsFor(
   db: Database,
   userId: string,
-  timing?: Pick<PhaseTimings, "launchMs" | "adminMs">
+  timing?: Pick<PhaseTimings, "launchMs" | "adminMs">,
+  /** A view already built for this user. */
+  given?: AccessView
 ): Promise<Set<string>> {
-  const view = accessFor(db, userId, { timing });
+  const view = given ?? accessFor(db, userId, { timing });
   const offered = new Set<string>();
   for (const id of LAUNCH_ORDER) {
     if ((await view.connector(id)).offered) offered.add(id);

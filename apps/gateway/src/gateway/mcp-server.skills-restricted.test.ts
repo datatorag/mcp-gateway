@@ -99,4 +99,15 @@ describe("the skills' connected set and a restricted service", () => {
     expect(staffText).toContain("Slack is connected.");
     expect(staffText).toContain("me@example.com");
   });
+
+  it("skills_get and prompts/get fail, rather than leaving Slack out, when the role cannot be read", async () => {
+    // Their text is what a run is started from: a role that cannot be read
+    // must fail the call, not quietly drop a connected service or account.
+    isAdmin.mockRejectedValue(new Error("role read failed"));
+    const client = await connectedClient();
+    const viaTool = await client.callTool({ name: "skills_get", arguments: { slug: "slack-digest" } });
+    expect(viaTool.isError).toBe(true);
+    expect(textOf(viaTool)).not.toContain("This skill needs");
+    await expect(client.getPrompt({ name: "slack-digest" })).rejects.toThrow("role read failed");
+  });
 });

@@ -77,9 +77,10 @@ describe("every plugin call carries a mapped account", () => {
       const source = parse(path);
       walk(source, (node) => {
         if (!isMethodCall(node, "callTool")) return;
-        // The SDK adapter's one call takes a single `{ name, arguments }`
-        // object; it is the transport underneath, not a dispatch site.
-        if (node.arguments.length === 1 && ts.isObjectLiteralExpression(node.arguments[0])) return;
+        // The SDK adapter's one call takes a `{ name, arguments }` object
+        // (then the SDK's own result schema and request options); it is the
+        // transport underneath, not a dispatch site.
+        if (node.arguments.length >= 1 && ts.isObjectLiteralExpression(node.arguments[0])) return;
         seen += 1;
         const args = node.arguments[1];
         const routed = args !== undefined && (isAccountArgs(args) || isBoundToAccountArgs(source, args));

@@ -72,6 +72,13 @@ export async function getTestDb(): Promise<Database> {
   return db;
 }
 
+/** The running test database's connection URL, for a child process that
+ * connects on its own. Only after `getTestDb`. */
+export function testDbUrl(): string {
+  if (!container) throw new Error("getTestDb has not started the test database");
+  return container.getConnectionUri();
+}
+
 export async function stopTestDb(): Promise<void> {
   if (client) {
     await client.end();

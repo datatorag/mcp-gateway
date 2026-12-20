@@ -12,6 +12,9 @@ vi.mock("./service-launch", () => ({
   offeredServiceIdsFor: (db: unknown) => launchedServiceIds(db),
 }));
 
+const isAdmin = vi.fn(async () => false);
+vi.mock("./admin", () => ({ isAdmin: () => isAdmin() }));
+
 const { loadConnectionsView } = await import("./connections-view");
 
 /** The legacy read: select().from().where() resolving no rows, with the
@@ -89,5 +92,26 @@ describe("loadConnectionsView: scope-less connectors", () => {
     const view = await loadConnectionsView(db, "user-1");
     const scoped = Object.fromEntries(view.accounts.map((a) => [a.id, a.scopeStatus.scoped]));
     expect(scoped).toEqual({ n1: false, g1: true, a1: true });
+  });
+});
+
+/* The rows shown are a display filter: a role that cannot be read hides a
+ * restricted service's row and renders the rest, never failing the page. */
+describe("loadConnectionsView: a failed role read", () => {
+  it("returns the public rows without the restricted one", async () => {
+    launchedServiceIds.mockResolvedValue(new Set(["google-workspace"]));
+    isAdmin.mockRejectedValueOnce(new Error("role read failed"));
+    const row = (id: string, connectorType: string) => ({
+      id,
+      connectorType,
+      accountEmail: `${connectorType}@example.com`,
+      label: null,
+      externalAccountId: null,
+      isDefault: true,
+      scopes: null,
+    });
+    listConnectedAccounts.mockResolvedValueOnce([row("g1", "google-workspace"), row("s1", "slack")]);
+    const view = await loadConnectionsView(db, "user-1");
+    expect(view.accounts.map((a) => a.connectorType)).toEqual(["google-workspace"]);
   });
 });
