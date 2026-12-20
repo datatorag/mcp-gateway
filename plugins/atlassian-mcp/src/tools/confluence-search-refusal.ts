@@ -4,8 +4,10 @@ import { AtlassianHttpError, type AtlassianClient } from "../atlassian-client.js
  * SCRUM-536. confluence_search's refusals, told apart by Atlassian's own
  * answer, with that answer after the words.
  *
- * - 400: the only 400 Atlassian's reference lists for GET
- *   /wiki/rest/api/search is a CQL query it cannot parse.
+ * - 400: Confluence rejected the CQL query. Atlassian answers 400 for
+ *   several causes (a query it cannot parse, a field that does not exist, a
+ *   value it cannot read), and its message names which, so ours says only
+ *   that the query was rejected.
  * - 404: read against the site list accessible-resources returned for the
  *   token (`confluenceAccess`). A site listed with no Confluence scope has no
  *   Confluence for this connection; when another listed site has one, that is
@@ -14,9 +16,6 @@ import { AtlassianHttpError, type AtlassianClient } from "../atlassian-client.js
  *   the 404 itself.
  * - Anything else stays as it was.
  *
- * V1 CQL search stays the path: Atlassian's current OpenAPI document does not
- * mark it deprecated, and the v2 API has no CQL search.
- *
  * The error stays an AtlassianHttpError with Atlassian's status, so `_meta`
  * says what it said before.
  */
@@ -24,10 +23,7 @@ export async function confluenceSearchRefusal(client: AtlassianClient, err: unkn
   if (!(err instanceof AtlassianHttpError)) return err;
   const atlassian = `(Atlassian: ${err.message})`;
   if (err.status === 400) {
-    return new AtlassianHttpError(
-      `Confluence could not parse the CQL query, so nothing was searched: Atlassian answers 400 to a query it cannot parse. ${atlassian}`,
-      err.status
-    );
+    return new AtlassianHttpError(`Confluence rejected the CQL query, so nothing was searched. ${atlassian}`, err.status);
   }
   if (err.status !== 404) return err;
 
@@ -39,9 +35,8 @@ export async function confluenceSearchRefusal(client: AtlassianClient, err: unkn
   }
   const site = `${access.site.name} (${access.site.url})`;
   if (access.confluence === false) {
-    const other = access.others[0];
-    const elsewhere = other
-      ? `${other.name} (${other.url}), another site this connection reaches, has Confluence; this connector calls only the first site Atlassian lists. `
+    const elsewhere = access.other
+      ? `${access.other.name} (${access.other.url}), another site this connection reaches, has Confluence; this connector calls only the first site Atlassian lists. `
       : "";
     return new AtlassianHttpError(
       `The Atlassian site ${site} has no Confluence for this connection: Atlassian lists no Confluence access for it, ` +

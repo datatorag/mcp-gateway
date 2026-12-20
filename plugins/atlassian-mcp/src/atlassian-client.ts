@@ -14,7 +14,7 @@
  * Confluence v1:      https://api.atlassian.com/ex/confluence/{cloudId}/wiki/rest/api/...
  *   (used only for CQL search, which has no v2 equivalent; Atlassian has deprecated
  *   other v1 operations, and its OpenAPI document does not mark GET /search
- *   deprecated, checked 2026-12-20 for SCRUM-536)
+ *   deprecated)
  */
 
 export interface AtlassianClientOptions {
@@ -153,31 +153,29 @@ export class AtlassianClient {
    * per site the scopes the grant holds there, and a site without Confluence
    * carries no Confluence scope. A site may be listed once per product, so
    * every entry with the site's id counts. `confluence` is null when the list
-   * carries no scopes to read. `others` are the other listed sites that do
-   * carry a Confluence scope. No request beyond the one that resolves the
-   * tenant. */
+   * carries no scopes to read. `other` is the first other listed site that
+   * carries a Confluence scope, when there is one. No request beyond the one
+   * that resolves the tenant. */
   async confluenceAccess(): Promise<{
     site: { name: string; url: string };
     confluence: boolean | null;
-    others: Array<{ name: string; url: string }>;
+    other?: { name: string; url: string };
   }> {
     const { cloudId, siteUrl, siteName } = await this.ensureSite();
     const sites = this.sites ?? [];
-    const scopesOf = (id: string) =>
-      sites.filter((s) => s.id === id).flatMap((s) => (Array.isArray(s.scopes) ? s.scopes : []));
-    const hasConfluence = (id: string) => scopesOf(id).some((scope) => typeof scope === "string" && scope.includes("confluence"));
+    const hasConfluence = (id: string) =>
+      sites.some(
+        (s) =>
+          s.id === id &&
+          Array.isArray(s.scopes) &&
+          s.scopes.some((scope) => typeof scope === "string" && scope.includes("confluence"))
+      );
     const listed = sites.some((s) => s.id === cloudId && Array.isArray(s.scopes));
-    const seen = new Set<string>([cloudId]);
-    const others: Array<{ name: string; url: string }> = [];
-    for (const s of sites) {
-      if (seen.has(s.id)) continue;
-      seen.add(s.id);
-      if (hasConfluence(s.id)) others.push({ name: s.name ?? "", url: (s.url ?? "").replace(/\/+$/, "") });
-    }
+    const found = sites.find((s) => s.id !== cloudId && hasConfluence(s.id));
     return {
       site: { name: siteName, url: siteUrl },
       confluence: listed ? hasConfluence(cloudId) : null,
-      others,
+      ...(found ? { other: { name: found.name ?? "", url: (found.url ?? "").replace(/\/+$/, "") } } : {}),
     };
   }
 

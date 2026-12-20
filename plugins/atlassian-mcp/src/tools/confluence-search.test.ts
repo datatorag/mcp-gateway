@@ -10,15 +10,11 @@ import { ERROR_META_KEY } from "../error-meta.js";
 
 /* SCRUM-536: confluence_search passed Atlassian's raw refusal through. Its
  * refusals are now told apart by Atlassian's own answer: a 400 is a CQL
- * query Confluence cannot parse (the only 400 Atlassian's reference lists
- * for this path), and a 404 is read against the site list Atlassian returned
+ * query Confluence rejected, whose cause Atlassian's message names, and a
+ * 404 is read against the site list Atlassian returned
  * for the token, which says per site whether the grant reaches Confluence.
  * Atlassian's own answer follows the words in every case. The bodies are in
- * confluence-search.fixtures.json, each saying how it was obtained.
- *
- * V1 CQL search stays the path: Atlassian's current OpenAPI document marks
- * GET /wiki/rest/api/search as not deprecated (fourteen other v1 operations
- * are), and the v2 document has no CQL search at all. */
+ * confluence-search.fixtures.json, each saying how it was obtained. */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 type Fixture = { status?: number; body: unknown };
@@ -69,19 +65,19 @@ describe("confluence_search refusals, by Atlassian's own answer (SCRUM-536)", ()
     expect(sent).toHaveLength(2);
   });
 
-  it("names a CQL query Confluence cannot parse, and keeps Atlassian's answer", async () => {
-    atlassian(F.sites_confluence, F.cql_400);
+  // Three 400s observed live, for three different causes. Atlassian's
+  // message names the cause, so ours says only that the query was rejected.
+  it.each([
+    ["cql_400", "Missing closing parenthesis near field (()"],
+    ["cql_400_unknown_field", "No field exists with the name: 'foo' Did you mean one of : favorite, filesize, favourite, fileExtension"],
+    ["cql_400_bad_value", "Could not parse cql : "],
+  ] as const)("%s: says Confluence rejected the CQL query, then Atlassian's message", async (key, message) => {
+    atlassian(F.sites_confluence, F[key]);
     const res = await search(CQL);
+    const text = res.content[0].text;
     expect(res.isError).toBe(true);
-    expect(res.content[0].text).toBe(
-      "Error: Confluence could not parse the CQL query, so nothing was searched: Atlassian answers 400 to a query it cannot parse. " +
-        raw(400, F.cql_400.body)
-    );
-    // The body observed live: Atlassian's own message follows our sentence.
-    const ours = res.content[0].text.indexOf("Confluence could not parse the CQL query");
-    const theirs = res.content[0].text.indexOf("BadRequestException: Missing closing parenthesis near field (()");
-    expect(ours).toBeGreaterThan(-1);
-    expect(theirs).toBeGreaterThan(ours);
+    expect(text).toBe("Error: Confluence rejected the CQL query, so nothing was searched. " + raw(400, F[key].body));
+    expect(text.indexOf(`BadRequestException: ${message}`)).toBeGreaterThan(text.indexOf("Confluence rejected the CQL query"));
     expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "http", status: 400 });
   });
 
@@ -106,6 +102,15 @@ describe("confluence_search refusals, by Atlassian's own answer (SCRUM-536)", ()
         "this connector calls only the first site Atlassian lists. " +
         raw(404, F.router_404.body)
     );
+  });
+
+  it("names only the first other site with Confluence", async () => {
+    const two = F.sites_jira_first_then_confluence.body as Array<Record<string, unknown>>;
+    const third = { ...two[1], id: "third-site-id", name: "Site name 3", url: "https://your-domain3.atlassian.net" };
+    atlassian({ body: [...two, third] }, F.router_404);
+    const text = (await search(CQL)).content[0].text;
+    expect(text).toContain("Site name 1 (https://your-domain1.atlassian.net), another site this connection reaches");
+    expect(text).not.toContain("Site name 3");
   });
 
   it("does not claim a missing Confluence on a site Atlassian lists with Confluence access", async () => {

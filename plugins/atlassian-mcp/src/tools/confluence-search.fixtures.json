@@ -25,6 +25,34 @@
       "message": "com.atlassian.confluence.api.service.exceptions.api.BadRequestException: Missing closing parenthesis near field (()"
     }
   },
+  "cql_400_unknown_field": {
+    "provenance": "Observed live on 2026-12-20 on a Confluence Cloud site, read-only, through the production gateway, for the CQL foo = bar. Body verbatim.",
+    "status": 400,
+    "body": {
+      "statusCode": 400,
+      "data": {
+        "authorized": true,
+        "valid": true,
+        "errors": [],
+        "successful": true
+      },
+      "message": "com.atlassian.confluence.api.service.exceptions.api.BadRequestException: No field exists with the name: 'foo' Did you mean one of : favorite, filesize, favourite, fileExtension"
+    }
+  },
+  "cql_400_bad_value": {
+    "provenance": "Observed live on 2026-12-20 on a Confluence Cloud site, read-only, through the production gateway, for the CQL type=page AND lastmodified >= \"garbage\". Body verbatim.",
+    "status": 400,
+    "body": {
+      "statusCode": 400,
+      "data": {
+        "authorized": true,
+        "valid": true,
+        "errors": [],
+        "successful": true
+      },
+      "message": "com.atlassian.confluence.api.service.exceptions.api.BadRequestException: Could not parse cql : "
+    }
+  },
   "search_ok": {
     "provenance": "Written from the 200 shape in Atlassian's reference, reduced to the fields the tool reads. The valid case was also confirmed live on 2026-12-20 on the same Confluence Cloud site: the CQL type=page AND lastmodified >= now(\"-30d\") AND contributor = currentUser() answered 200 with no results and no error, so lastmodified with currentUser() is valid CQL on v1 search.",
     "status": 200,
