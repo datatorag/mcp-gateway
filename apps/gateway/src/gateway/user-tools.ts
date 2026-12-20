@@ -83,7 +83,7 @@ export async function listUserToolRows(
       .where(and(eq(mcpServers.status, "active"), eq(tools.enabled, true))),
   ]);
 
-  const view = accessFor(db, userId, null);
+  const view = accessFor(db, userId);
   const result: UserToolRow[] = [];
   for (const t of registeredTools) {
     // SCRUM-511: a plugin whose connector the vendor's own server serves

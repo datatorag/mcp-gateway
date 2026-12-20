@@ -949,7 +949,7 @@ export async function visibleBuiltins(
   entries: typeof BUILT_IN_TOOLS = BUILT_IN_TOOLS,
   timing?: Pick<PhaseTimings, "adminMs">
 ): Promise<typeof BUILT_IN_TOOLS> {
-  const view = accessFor(db, userId, null, { builtins: entries, timing });
+  const view = accessFor(db, userId, { builtins: entries, timing });
   const decisions = await Promise.all(entries.map((t) => view.tool(t.definition.name)));
   const kept = entries.filter((_, i) => decisions[i].state !== "off");
   // The list itself when nothing was switched off, as it always was.
@@ -975,7 +975,7 @@ export async function findVisibleBuiltin(
 ): Promise<(typeof BUILT_IN_TOOLS)[number] | undefined> {
   const entry = entries.find((t) => t.definition.name === name);
   if (!entry) return undefined;
-  const decision = await accessFor(db, userId, null, { builtins: entries }).tool(name);
+  const decision = await accessFor(db, userId, { builtins: entries }).tool(name);
   return decision.state === "off" ? undefined : entry;
 }
 
@@ -1369,7 +1369,7 @@ export function createMcpServer(
     // not see has already fallen through the lookup above and goes on to the
     // unknown-tool answer, as a name nobody registered does. The only plugin
     // tool the personal space switches off is gws_run, hence its words.
-    if ((await accessFor(db, userId, null).tool(name)).state === "off") {
+    if ((await accessFor(db, userId).tool(name)).state === "off") {
       return { content: [{ type: "text" as const, text: GWS_RUN_REFUSAL }], isError: true };
     }
 

@@ -1,9 +1,9 @@
 /**
- * Parity: the personal space through the access view and the personal-space
- * filter answers exactly what the code before them answered.
+ * Parity: plain `/mcp`, through the access view and the personal-space
+ * filter, answers exactly what the oracle answers.
  *
- * The oracle below is the code that decided these answers before the view
- * existed, copied from main as it stood (only `export` dropped), and called
+ * The oracle below is the deciding code copied from main as it stood (only
+ * `export` dropped), and called
  * against the same real Postgres as the code under test. For each fixture
  * user every answer is compared as JSON text: the whole tools/list answer
  * as the MCP server sends it, the built-in names, the offered services, the
@@ -75,7 +75,7 @@ type AccountRow = import("../account-choice").AccountRow;
 type SealedPair = { accessTokenSealed?: string | null; refreshTokenSealed?: string | null };
 
 // ---------------------------------------------------------------------------
-// The oracle: the deciding code as it stood on main before the access view.
+// The oracle: the deciding code as it stood on main.
 // ---------------------------------------------------------------------------
 
 async function listConnectedServiceIds(

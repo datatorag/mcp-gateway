@@ -9,6 +9,10 @@ import {
   getConnectableService,
 } from "@/app/dashboard/connections/service-registry";
 
+/** The services whose launch waits on their plugin's registry row, in
+ * registry order. */
+const LAUNCH_GATED = CONNECTABLE_SERVICES.filter((s) => s.launchPluginSlug);
+
 /**
  * Which connectable services may be offered right now (SCRUM-366).
  *
@@ -29,8 +33,7 @@ import {
  */
 export async function launchedServiceIds(db: Database): Promise<Set<string>> {
   const launched = new Set(ALWAYS_OFFERED_SERVICE_IDS);
-  const gated = CONNECTABLE_SERVICES.filter((s) => s.launchPluginSlug);
-  if (gated.length === 0) return launched;
+  if (LAUNCH_GATED.length === 0) return launched;
   try {
     const rows = await db
       .select({ slug: mcpServers.slug })
@@ -40,12 +43,12 @@ export async function launchedServiceIds(db: Database): Promise<Set<string>> {
           eq(mcpServers.status, "active"),
           inArray(
             mcpServers.slug,
-            gated.map((s) => s.launchPluginSlug!)
+            LAUNCH_GATED.map((s) => s.launchPluginSlug!)
           )
         )
       );
     const active = new Set(rows.map((r) => r.slug));
-    for (const s of gated) {
+    for (const s of LAUNCH_GATED) {
       if (active.has(s.launchPluginSlug!)) launched.add(s.id);
     }
   } catch (err) {
@@ -70,10 +73,7 @@ export async function isServiceLaunched(
 }
 
 /** Every connectable service, in the order `launchedServiceIds` adds them. */
-const LAUNCH_ORDER: readonly string[] = [
-  ...ALWAYS_OFFERED_SERVICE_IDS,
-  ...CONNECTABLE_SERVICES.filter((s) => s.launchPluginSlug).map((s) => s.id),
-];
+const LAUNCH_ORDER: readonly string[] = [...ALWAYS_OFFERED_SERVICE_IDS, ...LAUNCH_GATED.map((s) => s.id)];
 
 /**
  * The launched services this user may be offered (SCRUM-468): the launch gate
@@ -95,7 +95,7 @@ export async function offeredServiceIdsFor(
   userId: string,
   timing?: Pick<PhaseTimings, "launchMs" | "adminMs">
 ): Promise<Set<string>> {
-  const view = accessFor(db, userId, null, { timing });
+  const view = accessFor(db, userId, { timing });
   const offered = new Set<string>();
   for (const id of LAUNCH_ORDER) {
     if ((await view.connector(id)).offered) offered.add(id);
@@ -105,5 +105,5 @@ export async function offeredServiceIdsFor(
 
 /** Whether one service may be offered to, and connected by, this user. */
 export async function serviceOfferedTo(db: Database, serviceId: string, userId: string): Promise<boolean> {
-  return (await accessFor(db, userId, null).connector(serviceId)).offered;
+  return (await accessFor(db, userId).connector(serviceId)).offered;
 }
