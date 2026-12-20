@@ -18,13 +18,8 @@ vi.mock("../in-process-client", () => ({
   connectInProcess: (...args: unknown[]) => connectInProcess(...args),
 }));
 
-import { TRANSFER_TIMEOUT_MS } from "../file-crossing";
-import {
-  callAsToolTester,
-  PRE_TRANSFER_MARGIN_MS,
-  TOOL_TESTER_CALL_TIMEOUT_MS,
-  TOOL_TESTER_CLIENT_NAME,
-} from "./tool-tester";
+import { CROSSING_CALL_TIMEOUT_MS, PRE_TRANSFER_MARGIN_MS, TRANSFER_TIMEOUT_MS } from "../file-crossing";
+import { callAsToolTester, TOOL_TESTER_CLIENT_NAME } from "./tool-tester";
 
 const db = {} as Database;
 
@@ -38,8 +33,8 @@ describe("callAsToolTester", () => {
   it("calls with a timeout that outlasts the crossing's deadline by the stated margin", async () => {
     await callAsToolTester(db, "user-1", "gws-mcp__drive_upload_file", { file: { type: "upload", id: "u" } });
     const options = callTool.mock.calls[0][2] as { timeout?: number };
-    expect(options.timeout).toBe(TOOL_TESTER_CALL_TIMEOUT_MS);
-    expect(TOOL_TESTER_CALL_TIMEOUT_MS).toBe(TRANSFER_TIMEOUT_MS + PRE_TRANSFER_MARGIN_MS);
+    expect(options.timeout).toBe(CROSSING_CALL_TIMEOUT_MS);
+    expect(CROSSING_CALL_TIMEOUT_MS).toBe(TRANSFER_TIMEOUT_MS + PRE_TRANSFER_MARGIN_MS);
     expect(PRE_TRANSFER_MARGIN_MS).toBeGreaterThan(0);
     expect(options.timeout!).toBeGreaterThan(TRANSFER_TIMEOUT_MS);
   });

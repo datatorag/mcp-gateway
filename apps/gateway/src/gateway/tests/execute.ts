@@ -4,6 +4,7 @@ import { getEnv } from "@datatorag-mcp/config";
 import { createMcpServer } from "../mcp-server";
 import { connectInProcess } from "../in-process-client";
 import { FILE_CONSUMING_TOOLS } from "../file-crossing";
+import { crossingCallOptions } from "../crossing-call";
 import { DOWNLOAD_TOOL, UPLOAD_TOOL } from "../file-download";
 import { NAMESPACE_SEPARATOR, PLUGINS_DIR, PLUGINS_FROM_IMAGE } from "../plugin-manager";
 import { clip, resultText } from "./result-json";
@@ -214,7 +215,9 @@ export async function createRunnerClient(
       }));
     },
     async callTool(name, args) {
-      const result = await client.callTool({ name, arguments: args });
+      // A call that moves a file outlasts the crossing's own deadline, as
+      // the agent's does; every other call keeps the SDK's default.
+      const result = await client.callTool({ name, arguments: args }, undefined, crossingCallOptions(name, args));
       return result as { content: { type: string; text?: string }[]; isError?: boolean };
     },
     async close() {

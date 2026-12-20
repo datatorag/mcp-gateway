@@ -23,6 +23,7 @@ import type { ResolvedServiceToken } from "./service-token";
 import { checkScopeForTool, type Surface } from "./scope-grant";
 import { echoName } from "./skills-catalogue";
 import { resolveContent, resolveUpload } from "./file-inbound";
+import { NAMESPACE_SEPARATOR } from "./plugin-manager";
 
 /** Tools that take a file reference, by namespaced name, and the argument
  * that carries it. */
@@ -40,7 +41,9 @@ export const FILE_CONSUMING_TOOLS: Readonly<Record<string, { fileArg: string }>>
 /** Reference types: the plugin that can answer the bytes, the service whose
  * token that takes, the fields a reference of the type must carry, and a tool
  * of the same family whose scope the read needs (the scope pre-check judges
- * by tool name). */
+ * by tool name). That tool, on that plugin, is also the source's read tool
+ * (`sourceReadTool`): a caller whose access view switches it off is answered
+ * as if the source were not connected. */
 export const FILE_REFERENCE_TYPES: Readonly<
   Record<
     string,
@@ -148,6 +151,20 @@ export const MAX_UPLOADS_HOST = 2;
 export const MAX_TRANSFERS_PER_USER = 1;
 export const TRANSFER_TIMEOUT_MS = 60_000;
 
+/** What may run inside a tool call before a file crossing's own deadline
+ * starts: the allowance read, the destination's token resolution (a refresh
+ * is bounded at 10 s), the scope pre-check, and the source's token
+ * resolution (another refresh). */
+export const PRE_TRANSFER_MARGIN_MS = 30_000;
+
+/** The timeout of an in-process tool call that moves a file (the tool
+ * tester's every call, and the agent's and test runner's crossing calls,
+ * `crossingCallOptions`). It outlasts a crossing's own deadline, so a slow crossing
+ * answers in its own words (which say whether the file may already have
+ * arrived) rather than as a timeout of the call while the upload is still
+ * going, which a retry would duplicate. */
+export const CROSSING_CALL_TIMEOUT_MS = TRANSFER_TIMEOUT_MS + PRE_TRANSFER_MARGIN_MS;
+
 /** The arguments travel as one field of the multipart body handed to the
  * plugin (SCRUM-437), so an email's body fits; the plugins refuse a larger
  * field. Refused here before any byte moves. */
@@ -179,8 +196,10 @@ export type CrossFileOptions = {
   destinationUrl: string;
   destinationToken: string | null;
   /** Resolves a service token for THE SESSION USER; the caller binds the
-   * user, so this module cannot ask for anyone else's. */
-  resolveToken: (service: string, account?: string) => Promise<ResolvedServiceToken | null>;
+   * user, so this module cannot ask for anyone else's. `readTool` is the
+   * source's read tool (`sourceReadTool`); null when the source cannot be
+   * used, as when it is not connected. */
+  resolveToken: (service: string, account: string | undefined, readTool: string) => Promise<ResolvedServiceToken | null>;
   /** The MCP URL of an installed plugin by slug, or null. */
   resolvePluginUrl: (pluginSlug: string) => Promise<string | null>;
   surface: Surface;
@@ -189,6 +208,14 @@ export type CrossFileOptions = {
   fetchFn?: typeof fetch;
   timeoutMs?: number;
 };
+
+/** The read tool of a reference type's source, by its namespaced name: the
+ * tool the caller's access view must not switch off for the source to be
+ * read. */
+export function sourceReadTool(type: string): string {
+  const t = FILE_REFERENCE_TYPES[type];
+  return `${t.plugin}${NAMESPACE_SEPARATOR}${t.scopeTool}`;
+}
 
 export function fileCrossingFor(tool: string): { fileArg: string } | null {
   return Object.hasOwn(FILE_CONSUMING_TOOLS, tool) ? FILE_CONSUMING_TOOLS[tool] : null;
@@ -372,7 +399,7 @@ async function resolveSource(
   const refType = FILE_REFERENCE_TYPES[ref.type];
   // The source side, for the session's user. No connection, no bytes.
   const serviceUrl = `${opts.connectionsUrl}/${refType.service}`;
-  const source = await opts.resolveToken(refType.service, ref.account);
+  const source = await opts.resolveToken(refType.service, ref.account, sourceReadTool(ref.type));
   if (!source?.token) {
     return {
       ok: false,

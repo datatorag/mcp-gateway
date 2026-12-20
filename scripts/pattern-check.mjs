@@ -182,6 +182,9 @@ const RULES = [
     test: (line) => /\bcreateDb\s*\(/.test(line),
     exempt: {
       "apps/gateway/src/lib/db.ts": "This file IS the singleton.",
+      "apps/gateway/src/gateway/access/zero-diff-cli.ts":
+        "A standalone command run as its own process from the image with DATABASE_URL alone: " +
+        "there is no pooled singleton in it, and @/lib/db would load the full config it is not given.",
     },
     message:
       "calls createDb() directly. The gateway has one pooled client, exported from " +

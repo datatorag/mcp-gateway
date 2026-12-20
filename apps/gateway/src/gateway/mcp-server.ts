@@ -63,7 +63,7 @@ import { trackMcpToolsListed } from "./mcp-analytics";
 import { msSince, poolStats, timed, timingProps, type PhaseTimings } from "./mcp-timings";
 import { checkCallAllowance } from "./billing/enforce";
 import { GWS_RUN_REFUSAL } from "./gws-run-access";
-import { accessFor, listUsableServiceIds, usableAccounts, type AccessView } from "./access/access";
+import { accessFor, displayableAccounts, listUsableServiceIds, usableAccounts, type AccessView } from "./access/access";
 import { GWS_RUN_TOOL } from "./access/restricted-tools";
 import { isRestricted, type VisibilityDecl } from "./access/visibility";
 import {
@@ -728,7 +728,9 @@ export const BUILT_IN_TOOLS: (VisibilityDecl & {
       },
     },
     handler: async (_args, { db, userId }) => {
-      const rows = await listConnectedAccounts(db, userId);
+      // A restricted service's accounts are not named to a user who is not
+      // entitled to it, as its tools are unknown to them.
+      const rows = await displayableAccounts(await listConnectedAccounts(db, userId), accessFor(db, userId));
 
       if (rows.length === 0) {
         return {
@@ -984,19 +986,44 @@ export async function findVisibleBuiltin(
   db: Database,
   userId: string,
   name: string,
-  entries: typeof BUILT_IN_TOOLS = BUILT_IN_TOOLS
+  entries: typeof BUILT_IN_TOOLS = BUILT_IN_TOOLS,
+  /** A view already built with `entries` as its built-ins. */
+  given?: AccessView
 ): Promise<(typeof BUILT_IN_TOOLS)[number] | undefined> {
   const entry = entries.find((t) => t.definition.name === name);
   if (!entry) return undefined;
-  const decision = await accessFor(db, userId, { builtins: entries }).tool(name);
+  const decision = await (given ?? accessFor(db, userId, { builtins: entries })).tool(name);
   return decision.state === "off" ? undefined : entry;
 }
 
 /** The answer to a call naming a tool this caller has no such tool by: a
  * name with no server part, or a superseded plugin's tool. Untracked and
  * unmetered wherever it is returned. */
-function unknownToolResult(name: string): CallToolResult {
+export function unknownToolResult(name: string): CallToolResult {
   return { content: [{ type: "text" as const, text: `Unknown tool: ${JSON.stringify(echoName(name))}` }], isError: true };
+}
+
+/** What the access view's decision makes of a call to a plugin tool:
+ * gws_run's refusal, answered before the allowance in its own words
+ * (SCRUM-419), or whether the tool is hidden from this caller, which the
+ * dispatch answers at the server lookup as a server nobody registered
+ * (`unknownServerResult`). */
+export async function accessGate(
+  db: Database,
+  userId: string,
+  name: string,
+  /** A view built with no built-ins, as the dispatch decides a name here. */
+  given?: AccessView
+): Promise<{ refusal: CallToolResult } | { hidden: boolean }> {
+  const hidden = (await (given ?? accessFor(db, userId)).tool(name)).state === "off";
+  if (hidden && name === GWS_RUN_TOOL) return { refusal: { content: [{ type: "text" as const, text: GWS_RUN_REFUSAL }], isError: true } };
+  return { hidden };
+}
+
+/** The answer to a call whose server slug names no registered server, or a
+ * server hidden from this caller. Untracked and unmetered. */
+export function unknownServerResult(serverSlug: string): CallToolResult {
+  return { content: [{ type: "text" as const, text: `Unknown server: ${JSON.stringify(echoName(serverSlug))}` }], isError: true };
 }
 
 /** One tool as tools/list serves it. */
@@ -1306,7 +1333,7 @@ function buildMcpServer(
     const [rows, builtins] = await Promise.all([
       // Two queries in parallel: the connected services and the tool rows.
       timed(
-        () => listUserToolRows(db, userId, view),
+        () => listUserToolRows(db, userId, { view }),
         (ms) => {
           phases.toolsRowsMs = ms;
         },
@@ -1469,10 +1496,9 @@ function buildMcpServer(
     // vendor reached. A built-in this caller may not see has already fallen
     // through the lookup above; the view decides its name as a plugin tool
     // here, and it reaches the unknown-tool answer further down.
-    const hidden = (await accessFor(db, userId).tool(name)).state === "off";
-    if (hidden && name === GWS_RUN_TOOL) {
-      return { content: [{ type: "text" as const, text: GWS_RUN_REFUSAL }], isError: true };
-    }
+    const gate = await accessGate(db, userId, name);
+    if ("refusal" in gate) return gate.refusal;
+    const { hidden } = gate;
 
     // Allowance gate, BEFORE any dispatch work. Built-ins are above this line
     // on purpose — they are unmetered connectivity probes and must keep
@@ -1521,17 +1547,7 @@ function buildMcpServer(
       .where(eq(mcpServers.slug, vendor ? vendor.pluginSlug : serverSlug))
       .limit(1);
 
-    if (!mcpServer || hidden) {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `Unknown server: ${JSON.stringify(echoName(serverSlug))}`,
-          },
-        ],
-        isError: true,
-      };
-    }
+    if (!mcpServer || hidden) return unknownServerResult(serverSlug);
 
     // The tool tester calls only a plugin with a service, as it always
     // did; a plugin without one would go through the shared pool, which

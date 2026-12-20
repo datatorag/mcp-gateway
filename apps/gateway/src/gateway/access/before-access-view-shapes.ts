@@ -1,11 +1,13 @@
 /**
- * The parity oracle's view of the registries: today's entries, each carrying
- * the `audience` key it had before visibility replaced audience.
+ * The registries as the rules before the access view read them
+ * (`before-access-view.ts`): today's entries, each carrying the `audience`
+ * key it had before visibility replaced audience.
  *
  * The audience values are written out here, not derived from `visibility` or
- * `entitledTo`, so the oracle decides from the declarations of the code this
- * replaced and the code under test from the new ones. A change to either side's declarations makes
- * `access-parity.test.ts` fail instead of moving both sides together.
+ * `entitledTo`, so the before rules decide from the declarations of the code
+ * the access view replaced and today's code from the new ones. A change to
+ * either side's declarations makes the parity test and the zero-diff command
+ * report a difference instead of moving both sides together.
  *
  * Before visibility replaced audience, `audience: "admin"` was declared on
  * the connectors Brevo, Slack, and PostHog, on the three runner built-ins,

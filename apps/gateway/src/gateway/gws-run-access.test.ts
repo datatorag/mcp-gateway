@@ -10,6 +10,7 @@ vi.mock("./user-email", () => ({
 import {
   GWS_RUN_REFUSAL,
   gwsRunAllowedFor,
+  gwsRunAllowlistValue,
   onEnvAllowlist,
   publiclyListedTool,
 } from "./gws-run-access";
@@ -37,6 +38,15 @@ describe("gws_run allowlist", () => {
     // A listed email inside a longer one is not that email.
     expect(gwsRunAllowedFor("xone@example.com")).toBe(false);
     expect(gwsRunAllowedFor("one@example.com.evil")).toBe(false);
+  });
+
+  it("reads the raw variable at call time, and an empty string when unset", () => {
+    // The one reader the access view and the before rules both rely on.
+    expect(gwsRunAllowlistValue()).toBe("");
+    process.env.GWS_RUN_ALLOWED_ACCOUNTS = " One@Example.com,two@example.com ";
+    expect(gwsRunAllowlistValue()).toBe(" One@Example.com,two@example.com ");
+    process.env.GWS_RUN_ALLOWED_ACCOUNTS = "";
+    expect(gwsRunAllowlistValue()).toBe("");
   });
 
   it("an empty or unset variable allows nobody", () => {

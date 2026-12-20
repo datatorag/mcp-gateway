@@ -290,3 +290,29 @@ describe("usableServices", () => {
     expect(isAdmin).not.toHaveBeenCalled();
   });
 });
+
+/* Two filters over one decision. What RUNS or SCHEDULES (a skill run's
+ * accounts, a schedule, a skill's run text) fails when an entitlement
+ * cannot be read; what is only SHOWN hides that service and renders the
+ * rest. */
+describe("usable versus displayable, when an entitlement cannot be read", () => {
+  const failing = {
+    service: async (id: string) => {
+      if (id === "slack") throw new Error("role read failed");
+      return { state: "allowed" as const };
+    },
+  };
+  const accounts = [{ connectorType: "google-workspace" }, { connectorType: "slack" }];
+
+  it("usableServices and usableAccounts fail the operation", async () => {
+    const { usableServices, usableAccounts } = await import("./access");
+    await expect(usableServices(new Set(["google-workspace", "slack"]), failing)).rejects.toThrow("role read failed");
+    await expect(usableAccounts(accounts, failing)).rejects.toThrow("role read failed");
+  });
+
+  it("displayableServices and displayableAccounts hide that service and keep the rest", async () => {
+    const { displayableServices, displayableAccounts } = await import("./access");
+    expect([...(await displayableServices(new Set(["google-workspace", "slack"]), failing))]).toEqual(["google-workspace"]);
+    expect(await displayableAccounts(accounts, failing)).toEqual([{ connectorType: "google-workspace" }]);
+  });
+});

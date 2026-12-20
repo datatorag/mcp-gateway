@@ -92,7 +92,7 @@ describe("listUserToolRows with the request's view", () => {
     const view = accessFor(db, "user-1", {
       builtins: [{ definition: { name: "tests_run" }, visibility: "restricted", entitledTo: ["staff"] }],
     });
-    await Promise.all([listUserToolRows(db, "user-1", view), view.tool("tests_run")]);
+    await Promise.all([listUserToolRows(db, "user-1", { view }), view.tool("tests_run")]);
     expect(isAdmin).toHaveBeenCalledTimes(1);
   });
 });

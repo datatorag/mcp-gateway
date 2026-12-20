@@ -12,7 +12,13 @@ const latestMigration = latestMigrationIn(
 export default defineConfig({
   // tokens: the provider-token commands (SCRUM-442), run in the container as
   // `node dist/tokens.js <command>`; the image ships dist/ and no tsx.
-  entry: { server: "server.ts", tokens: "src/gateway/token-crypto-cli.ts" },
+  // access-zero-diff: the read-only comparison of today's access decisions
+  // with the rules before the access view, `node dist/access-zero-diff.js`.
+  entry: {
+    server: "server.ts",
+    tokens: "src/gateway/token-crypto-cli.ts",
+    "access-zero-diff": "src/gateway/access/zero-diff-cli.ts",
+  },
   format: ["esm"],
   clean: true,
   define: {
