@@ -14,8 +14,9 @@
  *
  * The caller mocks analytics, the plan allowance (refusing every plugin call
  * with `PARITY_ALLOWANCE`), and the vendor's listing (`PARITY_VENDOR_TOOLS`),
- * both from `parity-capture-stubs.ts`, exactly as `parity-captured.test.ts`
- * does.
+ * and sets the placeholder scrape settings (`PARITY_SCRAPE_ENV`) so the
+ * scrape built-ins are available, all from `parity-capture-stubs.ts`,
+ * exactly as `parity-captured.test.ts` does.
  */
 
 import { connectedAccounts, mcpServers, serviceConnections, tools, users, type Database } from "@datatorag-mcp/db";
@@ -34,7 +35,7 @@ import type { ConnectionPool } from "../pool";
 import { PARITY_ALLOWANCE } from "./parity-capture-stubs";
 
 export const CAPTURED_FROM =
-  "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts; compared byte for byte by access/parity-captured.test.ts.";
+  "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts, with the scrape settings on (PARITY_SCRAPE_ENV); compared byte for byte by access/parity-captured.test.ts.";
 
 
 const PUBLIC_SERVICES = ["google-workspace", "atlassian", "notion"] as const;

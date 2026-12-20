@@ -30,20 +30,27 @@ vi.mock("../upstream-tools", async (orig) => {
 });
 
 const { CAPTURE_ALLOWLIST, captureWorld, seedCaptureWorld } = await import("./parity-capture");
+const { PARITY_SCRAPE_ENV } = await import("./parity-capture-stubs");
 
 describe.skipIf(!isDockerAvailable())("personal space: the captured answers, byte for byte", () => {
   let db: Database;
-  const savedList = process.env.GWS_RUN_ALLOWED_ACCOUNTS;
+  const keys = ["GWS_RUN_ALLOWED_ACCOUNTS", ...Object.keys(PARITY_SCRAPE_ENV)] as const;
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
 
   beforeAll(async () => {
     db = await getTestDb();
     await seedCaptureWorld(db);
     process.env.GWS_RUN_ALLOWED_ACCOUNTS = CAPTURE_ALLOWLIST;
+    // The scrape built-ins are served only when configured; the capture was
+    // made with these placeholders set.
+    Object.assign(process.env, PARITY_SCRAPE_ENV);
   }, 120_000);
 
   afterAll(async () => {
-    if (savedList === undefined) delete process.env.GWS_RUN_ALLOWED_ACCOUNTS;
-    else process.env.GWS_RUN_ALLOWED_ACCOUNTS = savedList;
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
     await stopTestDb();
   });
 
