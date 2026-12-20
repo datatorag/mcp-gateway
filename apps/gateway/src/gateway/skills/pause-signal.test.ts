@@ -5,9 +5,9 @@
  * scripted model, the engine's reading of the turn's tool results, then the
  * run's outcome. Only token resolution and the plugin are stand-ins.
  *
- * A schedule pauses for "reconnect" only on the gateway's own mark that a
- * service is not connected; result text a plugin or a vendor writes never
- * pauses one, whatever it says.
+ * A schedule pauses only on the gateway's own mark that a service is not
+ * connected, its grant is dead, or it lacks a permission the call needed;
+ * result text a plugin or a vendor writes never pauses one, whatever it says.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "@datatorag-mcp/db";
@@ -274,18 +274,47 @@ describe("the gateway answers that never paused a schedule still do not", () => 
     expect(c.status).toBe("succeeded");
   });
 
-  it("a provider 401 whose forced refresh settled nothing", async () => {
-    resolveServiceToken
-      .mockResolvedValueOnce({ token: "tok", accountEmail: "a@example.com", scopes: null })
-      .mockResolvedValueOnce(null);
-    callPluginToolOnce.mockResolvedValue({
-      content: [{ type: "text", text: "Unauthorized." }],
-      isError: true,
-      _meta: { "datatorag.com/error": { kind: "http", status: 401 } },
+  // HQ ruling: a 401 whose forced refresh settled nothing ("it may have
+  // been revoked") is not known to be a dead grant, so it never pauses. The
+  // three ways a refresh settles nothing: no token back, a provider that did
+  // not answer the refresh, and a refresh that threw.
+  const UNSETTLED: Array<[string, () => void]> = [
+    ["no token back", () => resolveServiceToken.mockResolvedValueOnce(null)],
+    [
+      "a refresh the provider did not answer",
+      () =>
+        resolveServiceToken.mockResolvedValueOnce({
+          refreshFailed: true,
+          service: "google-workspace",
+          accountEmail: "a@example.com",
+          reconnectNeeded: false,
+        }),
+    ],
+    ["a refresh that threw", () => resolveServiceToken.mockRejectedValueOnce(new Error("db down"))],
+  ];
+  for (const [label, settleNothing] of UNSETTLED) {
+    it(`a provider 401 whose forced refresh settled nothing: ${label}`, async () => {
+      resolveServiceToken.mockResolvedValueOnce({ token: "tok", accountEmail: "a@example.com", scopes: null });
+      settleNothing();
+      callPluginToolOnce.mockResolvedValue({
+        content: [{ type: "text", text: "Unauthorized." }],
+        isError: true,
+        _meta: { "datatorag.com/error": { kind: "http", status: 401 } },
+      });
+      const { fromResult } = await scheduledTurn("gws-mcp__gmail_list", {});
+      const [call] = fromResult.toolCalls;
+      // The run did get the gateway's answer for an unsettled 401 ...
+      expect(call!.resultText).toBe(
+        "The stored Google Workspace credential for a@example.com stopped working; it may have been revoked. Reconnect it."
+      );
+      expect(call!.notConnected).toBeNull();
+      // ... and the run is not a pause.
+      expect(classifyRun(fromResult)).toMatchObject({ status: "succeeded", service: null, reason: null });
+      expect(resolveServiceToken).toHaveBeenLastCalledWith(dbMock, "user-1", "google-workspace", "a@example.com", {
+        forceRefresh: true,
+      });
     });
-    const c = await decision("gws-mcp__gmail_list", {});
-    expect(c.status).toBe("succeeded");
-  });
+  }
 });
 
 describe("words a plugin hands back never pause a schedule", () => {
