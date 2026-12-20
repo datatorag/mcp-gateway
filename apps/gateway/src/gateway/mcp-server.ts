@@ -28,7 +28,6 @@ import { EVENTS } from "../lib/analytics";
 import { createUserSkill, deleteUserSkill, forkSkill, updateUserSkill, type WriteResult } from "./skills/catalogue-store";
 import { eq, and } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
-import { isAdmin } from "./admin";
 import { mcpServers, tools } from "@datatorag-mcp/db";
 import { argumentRefusalText, validateArguments } from "./argument-validation";
 import type { ConnectionPool } from "./pool";
@@ -63,7 +62,8 @@ import { trackToolCall } from "./track";
 import { trackMcpToolsListed } from "./mcp-analytics";
 import { msSince, poolStats, timed, timingProps, type PhaseTimings } from "./mcp-timings";
 import { checkCallAllowance } from "./billing/enforce";
-import { GWS_RUN_REFUSAL, gwsRunHiddenFrom } from "./gws-run-access";
+import { GWS_RUN_REFUSAL } from "./gws-run-access";
+import { accessFor } from "./access/access";
 import {
   checkScopeForTool,
   missingScopeMessage,
@@ -932,7 +932,8 @@ async function applySkillFor(
 
 /**
  * The built-ins this user may SEE. Everything without an `audience`, plus the
- * admin-only ones when the user is an admin.
+ * admin-only ones when the user is an admin, as the access view decides
+ * (access/access.ts).
  *
  * The role read happens only if some entry actually declares an audience.
  * The three runner tools do (SCRUM-303), so every tools/list pays one role
@@ -948,16 +949,11 @@ export async function visibleBuiltins(
   entries: typeof BUILT_IN_TOOLS = BUILT_IN_TOOLS,
   timing?: Pick<PhaseTimings, "adminMs">
 ): Promise<typeof BUILT_IN_TOOLS> {
-  if (!entries.some((t) => t.audience)) return entries;
-  const admin = timing
-    ? await timed(
-        () => isAdmin(db, userId),
-        (ms) => {
-          timing.adminMs = ms;
-        }
-      )
-    : await isAdmin(db, userId);
-  return entries.filter((t) => !t.audience || admin);
+  const view = accessFor(db, userId, null, { builtins: entries, timing });
+  const decisions = await Promise.all(entries.map((t) => view.tool(t.definition.name)));
+  const kept = entries.filter((_, i) => decisions[i].state !== "off");
+  // The list itself when nothing was switched off, as it always was.
+  return kept.length === entries.length ? entries : kept;
 }
 
 /**
@@ -967,8 +963,9 @@ export async function visibleBuiltins(
  * has ever registered gets. The refusal is not written twice and cannot drift
  * from the real thing, because it IS the real thing.
  *
- * The role read happens only when the named tool is admin-only, so an
- * ordinary call pays nothing for this.
+ * The access view decides (access/access.ts). The role read happens only
+ * when the named tool is admin-only, so an ordinary call pays nothing for
+ * this.
  */
 export async function findVisibleBuiltin(
   db: Database,
@@ -978,8 +975,8 @@ export async function findVisibleBuiltin(
 ): Promise<(typeof BUILT_IN_TOOLS)[number] | undefined> {
   const entry = entries.find((t) => t.definition.name === name);
   if (!entry) return undefined;
-  if (!entry.audience) return entry;
-  return (await isAdmin(db, userId)) ? entry : undefined;
+  const decision = await accessFor(db, userId, null, { builtins: entries }).tool(name);
+  return decision.state === "off" ? undefined : entry;
 }
 
 /** One tool as tools/list serves it. */
@@ -1367,7 +1364,12 @@ export function createMcpServer(
     // gate, so it is never metered: to this account the tool does not exist,
     // and an unknown tool is not metered either. Charging a call to a tool
     // we took off someone's list would bill them for our change.
-    if (await gwsRunHiddenFrom(db, userId, name)) {
+    //
+    // The access view decides, as a plugin tool: a built-in this caller may
+    // not see has already fallen through the lookup above and goes on to the
+    // unknown-tool answer, as a name nobody registered does. The only plugin
+    // tool the personal space switches off is gws_run, hence its words.
+    if ((await accessFor(db, userId, null).tool(name)).state === "off") {
       return { content: [{ type: "text" as const, text: GWS_RUN_REFUSAL }], isError: true };
     }
 
