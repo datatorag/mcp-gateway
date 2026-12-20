@@ -4,7 +4,8 @@ import { onEnvAllowlist } from "../gws-run-access";
 import { timed, type PhaseTimings } from "../mcp-timings";
 import { launchedServiceIds } from "../service-launch";
 import { getConnectableService } from "@/app/dashboard/connections/service-registry";
-import { pluginToolVisibility } from "./restricted-tools";
+import { listConnectedServiceIds } from "../connected-services";
+import { pluginToolVisibility, restrictedConnectorOf } from "./restricted-tools";
 import { isRestricted, type Entitlement, type VisibilityDecl } from "./visibility";
 
 /**
@@ -25,12 +26,21 @@ import { isRestricted, type Entitlement, type VisibilityDecl } from "./visibilit
  * of its `entitledTo` entries matches this user, and to nobody when it names
  * none. No entitlement is read from the database's entitlement rows.
  *
- * It reads three facts: the `staff` entitlement is `users.role` through
+ * A plugin tool of a restricted connector (by its plugin's slug, or the
+ * vendor's slug where the vendor's own server serves the tools) is off for a
+ * user who holds a connection to that connector and is not entitled to it,
+ * with the connector decision's own entitlement resolution. A user who holds
+ * no such connection is decided as before: the dispatch answers that the
+ * service is not connected.
+ *
+ * It reads four facts: the `staff` entitlement is `users.role` through
  * `isAdmin`, the `env_allowlist` entitlement is the login email against the
- * environment through `gws-run-access.ts`, and a connector's launch is its
- * `mcp_servers` row. Each read happens only when an answer needs it, at most
- * once per view, and a view lives for one request: nothing is cached across
- * requests, because a cached role is a revocation that does not take effect.
+ * environment through `gws-run-access.ts`, a connector's launch is its
+ * `mcp_servers` row, and the connections held are `listConnectedServiceIds`
+ * (or the set the caller already read). Each read happens only when an
+ * answer needs it, at most once per view, and a view lives for one request:
+ * nothing is cached across requests, because a cached role is a revocation
+ * that does not take effect.
  */
 
 export type ToolDecision = { state: "allowed" } | { state: "off" };
@@ -57,6 +67,10 @@ export type AccessOptions = {
    * happen (the /mcp initialize and tools/list). The answers are the same
    * with or without it. */
   timing?: Pick<PhaseTimings, "adminMs" | "launchMs">;
+  /** The services this user holds, when the caller has already read them
+   * (the listing). Otherwise read on first need: only when a restricted
+   * connector's tool is decided. */
+  connected?: ReadonlySet<string>;
 };
 
 const ALLOWED: ToolDecision = { state: "allowed" };
@@ -72,7 +86,7 @@ function once<T>(read: () => Promise<T>, record?: (ms: number) => void): () => P
 }
 
 export function accessFor(db: Database, userId: string, opts: AccessOptions = {}): AccessView {
-  const { builtins = [], timing } = opts;
+  const { builtins = [], timing, connected } = opts;
   const staff = once(
     () => isAdmin(db, userId),
     timing &&
@@ -88,6 +102,7 @@ export function accessFor(db: Database, userId: string, opts: AccessOptions = {}
       })
   );
   const allowlisted = once(() => onEnvAllowlist(db, userId));
+  const held = once(async (): Promise<ReadonlySet<string>> => connected ?? listConnectedServiceIds(db, userId));
   const holds: Record<Entitlement, () => Promise<boolean>> = { staff, env_allowlist: allowlisted };
 
   /** Whether this user may have the item: public, or one of its
@@ -112,7 +127,13 @@ export function accessFor(db: Database, userId: string, opts: AccessOptions = {}
     async tool(namespacedName) {
       // A failed read fails the decision, as the listing always has.
       const builtin = builtins.find((t) => t.definition.name === namespacedName);
-      return (await entitled(builtin ?? pluginToolVisibility(namespacedName))) ? ALLOWED : OFF;
+      if (builtin) return (await entitled(builtin)) ? ALLOWED : OFF;
+      // A restricted connector's tool, for a holder: the connector decides.
+      // The role is read only for a holder, so a user who holds no such
+      // connection pays the connections read and nothing more.
+      const connector = restrictedConnectorOf(namespacedName);
+      if (connector && (await held()).has(connector.id) && !(await entitled(connector))) return OFF;
+      return (await entitled(pluginToolVisibility(namespacedName))) ? ALLOWED : OFF;
     },
   };
 }

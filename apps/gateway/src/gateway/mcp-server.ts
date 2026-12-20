@@ -64,6 +64,7 @@ import { msSince, poolStats, timed, timingProps, type PhaseTimings } from "./mcp
 import { checkCallAllowance } from "./billing/enforce";
 import { GWS_RUN_REFUSAL } from "./gws-run-access";
 import { accessFor } from "./access/access";
+import { GWS_RUN_TOOL } from "./access/restricted-tools";
 import { isRestricted, type VisibilityDecl } from "./access/visibility";
 import {
   checkScopeForTool,
@@ -988,6 +989,13 @@ export async function findVisibleBuiltin(
   return decision.state === "off" ? undefined : entry;
 }
 
+/** The answer to a call naming a tool this caller has no such tool by: a
+ * name nobody registered, a superseded plugin's tool, or one the access view
+ * switches off. Untracked and unmetered wherever it is returned. */
+function unknownToolResult(name: string): CallToolResult {
+  return { content: [{ type: "text" as const, text: `Unknown tool: ${JSON.stringify(echoName(name))}` }], isError: true };
+}
+
 /** One tool as tools/list serves it. */
 export type ListedTool = {
   name: string;
@@ -1386,19 +1394,23 @@ export function createMcpServer(
       }
     }
 
-    // SCRUM-419: gws_run is for the allowlisted accounts only. For anyone
-    // else it is not on the list, and a direct call (a client holding an old
-    // list, or a name typed by hand) is refused here, before the allowance
-    // gate, so it is never metered: to this account the tool does not exist,
-    // and an unknown tool is not metered either. Charging a call to a tool
-    // we took off someone's list would bill them for our change.
+    // A plugin tool the access view switches off for this caller is refused
+    // here, before the allowance gate, so it is never metered or tracked: to
+    // this account the tool does not exist, and an unknown tool is not
+    // metered either. Charging a call to a tool we took off someone's list
+    // would bill them for our change.
     //
-    // The access view decides, as a plugin tool: a built-in this caller may
-    // not see has already fallen through the lookup above and goes on to the
-    // unknown-tool answer, as a name nobody registered does. The only plugin
-    // tool the personal space switches off is gws_run, hence its words.
+    // A restricted connector's tool, for a holder who is not entitled to the
+    // connector, gets the unknown-tool answer below, the same bytes a name
+    // nobody registered gets. gws_run keeps its own words (SCRUM-419), which
+    // name the dedicated tools to use instead. A built-in this caller may not
+    // see has already fallen through the lookup above and is decided here as
+    // a plugin tool, so it goes on to the unknown-tool answer as before.
     if ((await accessFor(db, userId).tool(name)).state === "off") {
-      return { content: [{ type: "text" as const, text: GWS_RUN_REFUSAL }], isError: true };
+      if (name === GWS_RUN_TOOL) {
+        return { content: [{ type: "text" as const, text: GWS_RUN_REFUSAL }], isError: true };
+      }
+      return unknownToolResult(name);
     }
 
     // Allowance gate, BEFORE any dispatch work. Built-ins are above this line
@@ -1422,14 +1434,7 @@ export function createMcpServer(
     const runFields = gwsRunFields(name, args);
 
     const separatorIndex = name.indexOf(NAMESPACE_SEPARATOR);
-    if (separatorIndex === -1) {
-      return {
-        content: [
-          { type: "text" as const, text: `Unknown tool: ${JSON.stringify(echoName(name))}` },
-        ],
-        isError: true,
-      };
-    }
+    if (separatorIndex === -1) return unknownToolResult(name);
 
     const serverSlug = name.slice(0, separatorIndex);
     const toolName = name.slice(separatorIndex + NAMESPACE_SEPARATOR.length);
@@ -1438,12 +1443,7 @@ export function createMcpServer(
     // Its tools are named `<vendor slug>__<tool>`; the plugin it replaced
     // answers to nothing, whatever rows it still has in the registry.
     const vendor = vendorServed(serverSlug);
-    if (supersededPlugin(serverSlug)) {
-      return {
-        content: [{ type: "text" as const, text: `Unknown tool: ${JSON.stringify(echoName(name))}` }],
-        isError: true,
-      };
-    }
+    if (supersededPlugin(serverSlug)) return unknownToolResult(name);
     // What the usage event calls this call. For a vendor tool with a rule,
     // the name and what kind of call it was, never an argument's value.
     const usageName = vendor ? upstreamUsageName(name, args) : name;

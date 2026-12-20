@@ -1,4 +1,5 @@
-import type { VisibilityDecl } from "./visibility";
+import { CONNECTOR_REGISTRY, type ConnectorRecord } from "../connectors/registry";
+import { isRestricted, type VisibilityDecl } from "./visibility";
 
 /**
  * The restricted tools by name, in a module that imports no MCP server, so a
@@ -39,4 +40,27 @@ const PUBLIC: VisibilityDecl = {};
 /** The declaration of a plugin tool: its row in the table, else public. */
 export function pluginToolVisibility(namespacedName: string): VisibilityDecl {
   return RESTRICTED_PLUGIN_TOOLS.get(namespacedName) ?? PUBLIC;
+}
+
+/** A restricted connector, as the access view needs it: its service id and
+ * its declaration. */
+export type RestrictedConnector = { id: string } & VisibilityDecl;
+
+/** Every restricted connector by the server slug its tools are named with:
+ * its plugin's slug (the slug `PLUGIN_SERVICE_MAP` maps to it) and, where
+ * the vendor's own server serves its tools (SCRUM-511), the vendor's slug,
+ * the same two the public surfaces leave out (`RESTRICTED_PLUGIN_SLUGS`). A
+ * Map, so a slug named like an Object property is never found. */
+const RESTRICTED_CONNECTOR_BY_SLUG: ReadonlyMap<string, RestrictedConnector> = new Map(
+  (CONNECTOR_REGISTRY as readonly ConnectorRecord[]).filter(isRestricted).flatMap((c) => {
+    const decl: RestrictedConnector = { id: c.id, visibility: c.visibility, entitledTo: c.entitledTo };
+    return [[c.pluginSlug, decl] as const, ...(c.upstream ? [[c.upstream.slug, decl] as const] : [])];
+  })
+);
+
+/** The restricted connector whose tool this is, by the server slug before
+ * the first `__`, or undefined for any other name. */
+export function restrictedConnectorOf(namespacedName: string): RestrictedConnector | undefined {
+  const at = namespacedName.indexOf("__");
+  return at === -1 ? undefined : RESTRICTED_CONNECTOR_BY_SLUG.get(namespacedName.slice(0, at));
 }

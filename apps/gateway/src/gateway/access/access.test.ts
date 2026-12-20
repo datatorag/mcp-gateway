@@ -12,6 +12,10 @@ const resolveUserEmail = vi.fn();
 vi.mock("../user-email", () => ({ resolveUserEmail: (...a: unknown[]) => resolveUserEmail(...a) }));
 const launchedServiceIds = vi.fn();
 vi.mock("../service-launch", () => ({ launchedServiceIds: (...a: unknown[]) => launchedServiceIds(...a) }));
+const listConnectedServiceIds = vi.fn();
+vi.mock("../connected-services", () => ({
+  listConnectedServiceIds: (...a: unknown[]) => listConnectedServiceIds(...a),
+}));
 
 import { accessFor } from "./access";
 import { GWS_RUN_TOOL, RESTRICTED_PLUGIN_TOOLS } from "./restricted-tools";
@@ -204,5 +208,78 @@ describe("entitlements", () => {
     expect(isAdmin).not.toHaveBeenCalled();
     expect(resolveUserEmail).not.toHaveBeenCalled();
     expect(launchedServiceIds).not.toHaveBeenCalled();
+  });
+});
+
+describe("a restricted connector's plugin tools", () => {
+  const SLACK_TOOL = "slack-mcp__slack_channels_list";
+  const BREVO_TOOL = "brevo-mcp__account_get";
+  const VENDOR_TOOL = "posthog__exec";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    isAdmin.mockResolvedValue(false);
+    listConnectedServiceIds.mockResolvedValue(new Set());
+  });
+
+  it("are off for a holder who is not staff, and only for the connector held", async () => {
+    listConnectedServiceIds.mockResolvedValue(new Set(["slack"]));
+    const view = accessFor(db, USER);
+    expect(await view.tool(SLACK_TOOL)).toEqual({ state: "off" });
+    expect(await view.tool("slack-mcp__not_a_real_tool")).toEqual({ state: "off" });
+    expect(await view.tool(BREVO_TOOL)).toEqual({ state: "allowed" });
+  });
+
+  it("are off for a holder who is not staff when the vendor's own server serves them", async () => {
+    listConnectedServiceIds.mockResolvedValue(new Set(["posthog"]));
+    expect(await accessFor(db, USER).tool(VENDOR_TOOL)).toEqual({ state: "off" });
+    expect(await accessFor(db, USER).tool("posthog-mcp__insights_list")).toEqual({ state: "off" });
+  });
+
+  it("are allowed for a staff holder", async () => {
+    isAdmin.mockResolvedValue(true);
+    listConnectedServiceIds.mockResolvedValue(new Set(["slack", "posthog"]));
+    const view = accessFor(db, USER);
+    expect(await view.tool(SLACK_TOOL)).toEqual({ state: "allowed" });
+    expect(await view.tool(VENDOR_TOOL)).toEqual({ state: "allowed" });
+  });
+
+  it("leave a user who holds no such connection as they were, with no role read", async () => {
+    const view = accessFor(db, USER);
+    expect(await view.tool(SLACK_TOOL)).toEqual({ state: "allowed" });
+    expect(await view.tool(VENDOR_TOOL)).toEqual({ state: "allowed" });
+    expect(isAdmin).not.toHaveBeenCalled();
+  });
+
+  it("read nothing for a tool of a public connector", async () => {
+    const view = accessFor(db, USER);
+    expect(await view.tool("gws-mcp__gmail_search")).toEqual({ state: "allowed" });
+    expect(await view.tool("notion-mcp__notion_search")).toEqual({ state: "allowed" });
+    expect(listConnectedServiceIds).not.toHaveBeenCalled();
+    expect(isAdmin).not.toHaveBeenCalled();
+  });
+
+  it("read the connections and the role once per view, and only when a restricted connector's tool is asked", async () => {
+    listConnectedServiceIds.mockResolvedValue(new Set(["slack"]));
+    const view = accessFor(db, USER);
+    await view.tool("gws-mcp__gmail_search");
+    expect(listConnectedServiceIds).not.toHaveBeenCalled();
+    expect(isAdmin).not.toHaveBeenCalled();
+    for (const name of [SLACK_TOOL, "slack-mcp__slack_dm_send", "slack-mcp__slack_search"]) await view.tool(name);
+    expect(listConnectedServiceIds).toHaveBeenCalledTimes(1);
+    expect(isAdmin).toHaveBeenCalledTimes(1);
+  });
+
+  it("take the connections the caller already read, and read none of their own", async () => {
+    const view = accessFor(db, USER, { connected: new Set(["slack"]) });
+    expect(await view.tool(SLACK_TOOL)).toEqual({ state: "off" });
+    expect(listConnectedServiceIds).not.toHaveBeenCalled();
+    expect(isAdmin).toHaveBeenCalledTimes(1);
+  });
+
+  it("let a failed role read fail the decision, as the listing always has", async () => {
+    listConnectedServiceIds.mockResolvedValue(new Set(["slack"]));
+    isAdmin.mockRejectedValue(new Error("db down"));
+    await expect(accessFor(db, USER).tool(SLACK_TOOL)).rejects.toThrow("db down");
   });
 });

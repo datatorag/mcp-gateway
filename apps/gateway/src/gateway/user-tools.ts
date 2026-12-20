@@ -83,7 +83,9 @@ export async function listUserToolRows(
       .where(and(eq(mcpServers.status, "active"), eq(tools.enabled, true))),
   ]);
 
-  const view = accessFor(db, userId);
+  // The view takes the connections read above, so a restricted connector's
+  // tools cost one role read, and only for a user who holds one.
+  const view = accessFor(db, userId, { connected: connectedServices });
   const result: UserToolRow[] = [];
   for (const t of registeredTools) {
     // SCRUM-511: a plugin whose connector the vendor's own server serves
@@ -95,7 +97,8 @@ export async function listUserToolRows(
     if (requiredService && !connectedServices.has(requiredService)) continue;
 
     // What the access view switches off is not listed (SCRUM-419: gws_run
-    // for every account not on its allowlist). The dispatch paths refuse it
+    // for every account not on its allowlist; a restricted connector's tools
+    // for a holder who is not entitled to it). The dispatch paths refuse it
     // too, so leaving it off the list is not the only gate.
     if ((await view.tool(t.namespacedName)).state === "off") continue;
 
@@ -121,7 +124,10 @@ export async function listUserToolRows(
       .filter((c) => connectedServices.has(c.id))
       .map((c) => upstreamToolRows(db, userId, c))
   );
-  result.push(...vendorRows.flat());
+  // The same view decides a vendor's tools.
+  for (const row of vendorRows.flat()) {
+    if ((await view.tool(row.namespacedName)).state !== "off") result.push(row);
+  }
 
   return result;
 }

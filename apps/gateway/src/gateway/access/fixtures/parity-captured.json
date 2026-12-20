@@ -1,5 +1,5 @@
 {
-  "_source": "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts, with the scrape settings on (PARITY_SCRAPE_ENV); compared byte for byte by access/parity-captured.test.ts.",
+  "_source": "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts, with the scrape settings on (PARITY_SCRAPE_ENV); compared byte for byte by access/parity-captured.test.ts. Recaptured for one approved change: a restricted connector's plugin tools are hidden from, and refused to, a holder who is not entitled to it, so the non-staff Slack holder is listed no Slack tools and a call to one gets the unknown-tool answer. Every other user's entries are as captured.",
   "users": {
     "plain, no connections": {
       "toolsList": {
@@ -11955,212 +11955,6 @@
       "toolsList": {
         "tools": [
           {
-            "name": "slack-mcp__slack_channel_history",
-            "description": "Fixture description of slack-mcp__slack_channel_history.",
-            "inputSchema": {
-              "type": "object",
-              "required": [
-                "q"
-              ],
-              "properties": {
-                "q": {
-                  "type": "string"
-                },
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            },
-            "annotations": {
-              "readOnlyHint": true
-            }
-          },
-          {
-            "name": "slack-mcp__slack_channels_list",
-            "description": "Fixture description of slack-mcp__slack_channels_list.",
-            "inputSchema": {
-              "type": "object",
-              "properties": {
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            },
-            "annotations": {
-              "readOnlyHint": true
-            }
-          },
-          {
-            "name": "slack-mcp__slack_dm_send",
-            "description": "Fixture description of slack-mcp__slack_dm_send.",
-            "inputSchema": {
-              "type": "object",
-              "required": [
-                "q"
-              ],
-              "properties": {
-                "q": {
-                  "type": "string"
-                },
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            },
-            "annotations": {
-              "readOnlyHint": false,
-              "destructiveHint": false
-            }
-          },
-          {
-            "name": "slack-mcp__slack_files_list",
-            "description": "Fixture description of slack-mcp__slack_files_list.",
-            "inputSchema": {
-              "type": "object",
-              "required": [
-                "q"
-              ],
-              "properties": {
-                "q": {
-                  "type": "string"
-                },
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            }
-          },
-          {
-            "name": "slack-mcp__slack_message_post",
-            "description": "Fixture description of slack-mcp__slack_message_post.",
-            "inputSchema": {
-              "type": "object",
-              "required": [
-                "q"
-              ],
-              "properties": {
-                "q": {
-                  "type": "string"
-                },
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            },
-            "annotations": {
-              "readOnlyHint": false,
-              "destructiveHint": false
-            }
-          },
-          {
-            "name": "slack-mcp__slack_message_update",
-            "description": "Fixture description of slack-mcp__slack_message_update.",
-            "inputSchema": {
-              "type": "object",
-              "required": [
-                "q"
-              ],
-              "properties": {
-                "q": {
-                  "type": "string"
-                },
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            },
-            "annotations": {
-              "readOnlyHint": false,
-              "destructiveHint": true
-            }
-          },
-          {
-            "name": "slack-mcp__slack_messages_search",
-            "description": "Fixture description of slack-mcp__slack_messages_search.",
-            "inputSchema": {
-              "type": "object",
-              "required": [
-                "q"
-              ],
-              "properties": {
-                "q": {
-                  "type": "string"
-                },
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            },
-            "annotations": {
-              "readOnlyHint": true
-            }
-          },
-          {
-            "name": "slack-mcp__slack_reactions_add",
-            "description": "Fixture description of slack-mcp__slack_reactions_add.",
-            "inputSchema": {
-              "type": "object",
-              "required": [
-                "q"
-              ],
-              "properties": {
-                "q": {
-                  "type": "string"
-                },
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            },
-            "annotations": {
-              "readOnlyHint": false,
-              "destructiveHint": true
-            }
-          },
-          {
-            "name": "slack-mcp__slack_thread_read",
-            "description": "Fixture description of slack-mcp__slack_thread_read.",
-            "inputSchema": {
-              "type": "object",
-              "properties": {
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            }
-          },
-          {
-            "name": "slack-mcp__slack_users_lookup",
-            "description": "Fixture description of slack-mcp__slack_users_lookup.",
-            "inputSchema": {
-              "type": "object",
-              "required": [
-                "q"
-              ],
-              "properties": {
-                "q": {
-                  "type": "string"
-                },
-                "account": {
-                  "type": "string",
-                  "description": "Optional email address of the connected account to use (e.g. 'user@gmail.com'). If omitted, the default account is used."
-                }
-              }
-            },
-            "annotations": {
-              "readOnlyHint": true
-            }
-          },
-          {
             "name": "skills_search",
             "description": "Search the published skill catalogue: routines that tell an agent what to do with the user's connected accounts and in what order. Returns each matching skill's slug, title, the situation it is for, what it produces, the tools it uses, the services it needs, and whether this user has them connected. Call skills_get with a slug to load one into this session.",
             "inputSchema": {
@@ -12601,16 +12395,16 @@
         "posthog-mcp__posthog_project_get": "reached the allowance",
         "posthog-mcp__posthog_trends_query": "reached the allowance",
         "posthog-mcp__posthog_web_overview": "reached the allowance",
-        "slack-mcp__slack_channel_history": "reached the allowance",
-        "slack-mcp__slack_channels_list": "reached the allowance",
-        "slack-mcp__slack_dm_send": "reached the allowance",
-        "slack-mcp__slack_files_list": "reached the allowance",
-        "slack-mcp__slack_message_post": "reached the allowance",
-        "slack-mcp__slack_message_update": "reached the allowance",
-        "slack-mcp__slack_messages_search": "reached the allowance",
-        "slack-mcp__slack_reactions_add": "reached the allowance",
-        "slack-mcp__slack_thread_read": "reached the allowance",
-        "slack-mcp__slack_users_lookup": "reached the allowance",
+        "slack-mcp__slack_channel_history": "Unknown tool: \"slack-mcp__slack_channel_history\"",
+        "slack-mcp__slack_channels_list": "Unknown tool: \"slack-mcp__slack_channels_list\"",
+        "slack-mcp__slack_dm_send": "Unknown tool: \"slack-mcp__slack_dm_send\"",
+        "slack-mcp__slack_files_list": "Unknown tool: \"slack-mcp__slack_files_list\"",
+        "slack-mcp__slack_message_post": "Unknown tool: \"slack-mcp__slack_message_post\"",
+        "slack-mcp__slack_message_update": "Unknown tool: \"slack-mcp__slack_message_update\"",
+        "slack-mcp__slack_messages_search": "Unknown tool: \"slack-mcp__slack_messages_search\"",
+        "slack-mcp__slack_reactions_add": "Unknown tool: \"slack-mcp__slack_reactions_add\"",
+        "slack-mcp__slack_thread_read": "Unknown tool: \"slack-mcp__slack_thread_read\"",
+        "slack-mcp__slack_users_lookup": "Unknown tool: \"slack-mcp__slack_users_lookup\"",
         "tests_run": "reached the allowance",
         "tests_status": "reached the allowance",
         "tests_results": "reached the allowance",

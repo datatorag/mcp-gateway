@@ -35,7 +35,7 @@ import type { ConnectionPool } from "../pool";
 import { PARITY_ALLOWANCE } from "./parity-capture-stubs";
 
 export const CAPTURED_FROM =
-  "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts, with the scrape settings on (PARITY_SCRAPE_ENV); compared byte for byte by access/parity-captured.test.ts.";
+  "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts, with the scrape settings on (PARITY_SCRAPE_ENV); compared byte for byte by access/parity-captured.test.ts. Recaptured for one approved change: a restricted connector's plugin tools are hidden from, and refused to, a holder who is not entitled to it, so the non-staff Slack holder is listed no Slack tools and a call to one gets the unknown-tool answer. Every other user's entries are as captured.";
 
 
 const PUBLIC_SERVICES = ["google-workspace", "atlassian", "notion"] as const;

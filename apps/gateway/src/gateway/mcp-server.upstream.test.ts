@@ -29,6 +29,10 @@ vi.mock("./service-token", async (orig) => ({
   resolveServiceToken: (...args: unknown[]) => resolveServiceToken(...args),
 }));
 vi.mock("./user-email", () => ({ resolveUserEmail: vi.fn().mockResolvedValue("member@example.com") }));
+// PostHog is restricted to staff, and a holder who is not staff is listed
+// none of its tools and refused a call to one (the approved change for
+// restricted connectors), so the user here is staff.
+vi.mock("./admin", () => ({ isAdmin: vi.fn(async () => true) }));
 vi.mock("./connect-links", async (orig) => ({
   ...(await orig<typeof import("./connect-links")>()),
   issueConnectLink: vi.fn(async () => null),

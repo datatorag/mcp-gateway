@@ -1,0 +1,72 @@
+/**
+ * The shared listing (MCP tools/list, the agent, a skill run, the runner)
+ * leaves out a restricted connector's tools for a holder who is not entitled
+ * to it, plugin rows and the vendor's own tools alike. Staff holders see
+ * them, and a user who holds no such connection reads nothing more.
+ */
+
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import type { Database } from "@datatorag-mcp/db";
+
+const isAdmin = vi.fn();
+vi.mock("./admin", () => ({ isAdmin: (...args: unknown[]) => isAdmin(...args) }));
+const listConnectedServiceIds = vi.fn();
+vi.mock("./connected-services", () => ({
+  listConnectedServiceIds: (...args: unknown[]) => listConnectedServiceIds(...args),
+}));
+vi.mock("./service-token", async (orig) => ({
+  ...(await orig<typeof import("./service-token")>()),
+  resolveServiceToken: vi.fn().mockResolvedValue({ token: "tok", accountEmail: "a@example.com" }),
+}));
+vi.mock("./upstream-tools", async (orig) => ({
+  ...(await orig<typeof import("./upstream-tools")>()),
+  listUpstreamTools: vi.fn(async () => [{ name: "exec", description: "A vendor tool.", inputSchema: { type: "object" } }]),
+}));
+
+import { listUserToolRows } from "./user-tools";
+
+const row = (slug: string, name: string) => ({
+  namespacedName: `${slug}__${name}`,
+  description: name,
+  inputSchemaJson: { type: "object", properties: {} },
+  readOnlyHint: null,
+  destructiveHint: null,
+  serverSlug: slug,
+});
+const ROWS = [row("gws-mcp", "gmail_search"), row("slack-mcp", "slack_channels_list"), row("slack-mcp", "slack_dm_send")];
+const db = {
+  select: () => ({ from: () => ({ innerJoin: () => ({ where: () => Promise.resolve(ROWS) }) }) }),
+} as unknown as Database;
+
+const names = async () => (await listUserToolRows(db, "user-1")).map((r) => r.namespacedName);
+
+describe("listUserToolRows and a restricted connector", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    isAdmin.mockResolvedValue(false);
+  });
+
+  it("a holder who is not staff is listed none of its tools, plugin or vendor", async () => {
+    listConnectedServiceIds.mockResolvedValue(new Set(["google-workspace", "slack", "posthog"]));
+    expect(await names()).toEqual(["gws-mcp__gmail_search"]);
+    expect(isAdmin).toHaveBeenCalledTimes(1);
+  });
+
+  it("a staff holder is listed every one of them", async () => {
+    isAdmin.mockResolvedValue(true);
+    listConnectedServiceIds.mockResolvedValue(new Set(["google-workspace", "slack", "posthog"]));
+    expect(await names()).toEqual([
+      "gws-mcp__gmail_search",
+      "slack-mcp__slack_channels_list",
+      "slack-mcp__slack_dm_send",
+      "posthog__exec",
+    ]);
+  });
+
+  it("a user who holds no such connection is listed as before, with no role read", async () => {
+    listConnectedServiceIds.mockResolvedValue(new Set(["google-workspace"]));
+    expect(await names()).toEqual(["gws-mcp__gmail_search"]);
+    expect(isAdmin).not.toHaveBeenCalled();
+    expect(listConnectedServiceIds).toHaveBeenCalledTimes(1);
+  });
+});
