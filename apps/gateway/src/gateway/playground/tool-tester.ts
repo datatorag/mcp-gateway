@@ -1,48 +1,49 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Database } from "@datatorag-mcp/db";
 import { createMcpServer } from "../mcp-server";
+import { connectInProcess } from "../in-process-client";
+import { TRANSFER_TIMEOUT_MS } from "../file-crossing";
 import { ConnectionPool } from "../pool";
 import { WEB_SESSION_CLIENT_ID } from "@/lib/web-session";
 
 /**
- * The connections page's tool tester (POST /api/playground/call) as a client
- * of the gateway's own MCP server, built in process for the signed-in user,
- * the way the dashboard agent's client is (`src/mastra/mcp/client.ts`). A
- * tester call is one CallTool dispatch with every check any other call gets:
- * the carried-link check, the access view, the allowance, argument
- * validation, token and account resolution, the scope pre-check, the vendor's
- * tool list, and file crossing.
- *
- * It is built `unmetered`, and is the only construction that is: a tester
- * call is not counted against the plan cap, writes no usage row, sends no
- * `tool_call`, and never claims `first_tool_call`. The allowance is still
- * read, so a user already over the cap is refused in the same words as on
- * any other path and the tester is no way around an exhausted cap.
- *
- * Built on the `mcp` surface with no `baseUrl`: refusals are worded for a
- * person and point at the dashboard by relative path, and no connect link or
- * URL elicitation is made, because this client declares no capabilities.
+ * The connections page's tool tester (POST /api/playground/call): one
+ * CallTool dispatch on an in-process server built `unmetered`. What that
+ * option does and does not skip is on `createMcpServer`'s `unmetered`.
  */
 
-/** How the tester introduces itself at initialize. Nothing is tracked for an
- * unmetered server, so the name reaches no event or usage row; it is what
- * the server reads as the client's name for anything else. */
+/** How the tester introduces itself at initialize. */
 export const TOOL_TESTER_CLIENT_NAME = "datatorag-tool-tester";
+
+/** What may run inside a tester call before a file crossing's own deadline
+ * starts: the allowance read, the destination's token resolution (a refresh
+ * is bounded at 10 s), the scope pre-check, and the source's token
+ * resolution (another refresh). */
+export const PRE_TRANSFER_MARGIN_MS = 30_000;
+
+/** The in-process call's timeout. It outlasts the crossing's own deadline,
+ * so a slow crossing answers in its own words (which say whether the file
+ * may already have arrived) rather than as a timeout of this call while the
+ * upload is still going, which a retry would duplicate. */
+export const TOOL_TESTER_CALL_TIMEOUT_MS = TRANSFER_TIMEOUT_MS + PRE_TRANSFER_MARGIN_MS;
 
 /** Credential free by invariant, like the agent's: per-user tokens take the
  * one-shot path inside the server. Only a plugin with no service uses it. */
 const testerPool = new ConnectionPool();
 
-/** One tool call through the CallTool dispatch, as the signed-in user. The
- * result is the server's, unchanged. Throws only when the protocol itself
- * refuses the request. */
+export type ToolTesterResult = {
+  content?: Array<{ type: string; text?: string }>;
+  isError?: boolean;
+};
+
+/** One tool call through the CallTool dispatch, as the signed-in user.
+ * Throws only when the protocol itself refuses the request or the call
+ * times out. */
 export async function callAsToolTester(
   db: Database,
   userId: string,
   name: string,
   args: Record<string, unknown>
-) {
+): Promise<ToolTesterResult> {
   const server = createMcpServer(userId, db, testerPool, {
     surface: "mcp",
     // The dashboard session's own client id: nothing is minted for the
@@ -50,11 +51,15 @@ export async function callAsToolTester(
     clientId: WEB_SESSION_CLIENT_ID,
     unmetered: true,
   });
-  const client = new Client({ name: TOOL_TESTER_CLIENT_NAME, version: "1.0.0" }, { capabilities: {} });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  const client = await connectInProcess(server, { name: TOOL_TESTER_CLIENT_NAME, version: "1.0.0" });
   try {
-    return await client.callTool({ name, arguments: args });
+    const result = await client.callTool({ name, arguments: args }, undefined, {
+      timeout: TOOL_TESTER_CALL_TIMEOUT_MS,
+    });
+    return {
+      content: Array.isArray(result.content) ? result.content : undefined,
+      isError: result.isError === true,
+    };
   } finally {
     await client.close().catch(() => undefined);
   }

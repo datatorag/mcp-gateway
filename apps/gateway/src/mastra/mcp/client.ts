@@ -1,9 +1,8 @@
 import { RequestContext } from "@mastra/core/request-context";
 import type { ToolsInput } from "@mastra/core/agent";
 import { jsonSchema, type JSONSchema7 } from "ai";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer, BUILT_IN_TOOLS } from "@/gateway/mcp-server";
+import { connectInProcess } from "@/gateway/in-process-client";
 import { NAMESPACE_SEPARATOR } from "@/gateway/plugin-manager";
 import { getSkillBySlug } from "@/lib/skills";
 import { ConnectionPool } from "@/gateway/pool";
@@ -247,15 +246,7 @@ export async function resolveUserPluginTools({
     // person are not there for it.
     unattended: skillRun,
   });
-  const client = new Client(
-    { name: AGENT_CLIENT_NAME, version: "1.0.0" },
-    { capabilities: {} }
-  );
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await Promise.all([
-    server.connect(serverTransport),
-    client.connect(clientTransport),
-  ]);
+  const client = await connectInProcess(server, { name: AGENT_CLIENT_NAME, version: "1.0.0" }, {});
 
   const { tools } = await client.listTools();
   // SCRUM-238 and SCRUM-376: a skill run sees the tools its skill names and

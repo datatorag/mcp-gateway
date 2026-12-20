@@ -1117,11 +1117,17 @@ export function createMcpServer(
      * `attended` are neither listed nor callable. */
     unattended?: boolean;
     /** Set only by the tool tester's in-process construction
-     * (`playground/tool-tester.ts`), and a test holds it there. Every check
-     * still runs, the allowance read included, so a user over the cap is
-     * refused as on any other path; but no call is tracked: nothing is
-     * counted against the cap, no usage row is written, no `tool_call` is
-     * sent, and `first_tool_call` is never claimed. */
+     * (`playground/tool-tester.ts`), and `mcp-server.unmetered.test.ts`
+     * holds it there, as `unattended` is set only by skill runs. Every
+     * CallTool check still runs: the carried-link check, the access view,
+     * argument validation, token and account resolution, the scope
+     * pre-check, the vendor's tool list, and file crossing. The allowance is
+     * still READ, so a user already over the cap is refused in the same
+     * words as on any other path and the tester is no way around an
+     * exhausted cap. But no call is tracked: nothing is counted against the
+     * cap, no usage row is written, no `tool_call` is sent, and
+     * `first_tool_call` is never claimed. Nothing replaces `tool_call` for
+     * these calls. */
     unmetered?: boolean;
     /** The origin download links are made on, when it is not `baseUrl`.
      * The agent's in-process server passes this and no `baseUrl`, so the

@@ -1,9 +1,8 @@
 import { SCENARIOS, scenario, scenarioOf, UNCOVERED_ON_PURPOSE } from "./scenarios";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Database, TestRunScope, TestRunTotals } from "@datatorag-mcp/db";
 import { getEnv } from "@datatorag-mcp/config";
 import { createMcpServer } from "../mcp-server";
+import { connectInProcess } from "../in-process-client";
 import { FILE_CONSUMING_TOOLS } from "../file-crossing";
 import { DOWNLOAD_TOOL, UPLOAD_TOOL } from "../file-download";
 import { NAMESPACE_SEPARATOR, PLUGINS_DIR, PLUGINS_FROM_IMAGE } from "../plugin-manager";
@@ -199,10 +198,7 @@ export async function createRunnerClient(
     baseUrl: getEnv().GATEWAY_BASE_URL,
     testRunId: runId,
   });
-  const client = new Client({ name: "datatorag-test-runner", version: "0.1.0" }, { capabilities: {} });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await server.connect(serverTransport);
-  await client.connect(clientTransport);
+  const client = await connectInProcess(server, { name: "datatorag-test-runner", version: "0.1.0" }, {});
 
   return {
     async listTools() {

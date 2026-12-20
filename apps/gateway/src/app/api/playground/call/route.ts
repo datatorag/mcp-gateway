@@ -29,15 +29,12 @@ export const POST = withRoute(async (userId, request) => {
   }
 
   try {
-    // Plugin tools only, as before: a name with no namespace (a built-in) is
-    // refused here rather than run.
+    // Plugin tools only: a name with no namespace (a built-in) is refused here.
     parseNamespacedName(namespacedName);
     // The tester has no account picker and shows no account, so it always
     // runs as the service's default account: any `account` is dropped.
     const result = await callAsToolTester(db, userId, namespacedName, stripAccountArg(rawArgs));
-    const { text, isError } = flattenToolResult(
-      result as { content?: Array<{ type: string; text?: string }>; isError?: boolean }
-    );
+    const { text, isError } = flattenToolResult(result);
     return NextResponse.json({
       result: { content: [{ type: "text", text }], isError },
     });
