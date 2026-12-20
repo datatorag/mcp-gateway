@@ -36,7 +36,8 @@ import { GWS_RUN_TOOL, restrictedConnectorBySlug } from "./restricted-tools";
  * Every other difference is unexpected and fails the run.
  *
  * Read only: the registry, the gate's names and the user ids are read once,
- * then each user inside a READ ONLY transaction; no token is resolved or
+ * then each user inside one REPEATABLE READ, READ ONLY transaction (its before
+ * and after decisions both, from one snapshot); no token is resolved or
  * refreshed, and no vendor or plugin is called. The login email is read by a
  * plain select that throws on failure, never by the identity lookup, which
  * logs a failure with the user's id. The summary is counts only; no user id,
@@ -223,16 +224,20 @@ function gateNamesFrom(registryNames: readonly string[]): string[] {
 export const STATEMENT_TIMEOUT = "30s";
 export const LOCK_TIMEOUT = "5s";
 
-/** One READ ONLY transaction carrying the run's statement and lock limits. */
+/** How every transaction of the run is opened. REPEATABLE READ: one user's
+ * before and after decisions are read in one transaction, so both sides see
+ * the same snapshot, and a change committed while the user is compared
+ * cannot show up on one side only as a false FAIL. */
+export const RUN_TRANSACTION = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
+
+/** One REPEATABLE READ, READ ONLY transaction carrying the run's statement
+ * and lock limits. */
 export function readOnlyTransaction<T>(db: Database, fn: (tx: Database) => Promise<T>): Promise<T> {
-  return db.transaction(
-    async (tx) => {
-      await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${STATEMENT_TIMEOUT}'`));
-      await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`));
-      return fn(tx as unknown as Database);
-    },
-    { accessMode: "read only" }
-  );
+  return db.transaction(async (tx) => {
+    await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${STATEMENT_TIMEOUT}'`));
+    await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`));
+    return fn(tx as unknown as Database);
+  }, RUN_TRANSACTION);
 }
 
 /** What the run reads once: the registry's names, the active registry by

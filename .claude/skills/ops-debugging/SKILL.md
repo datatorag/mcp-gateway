@@ -204,7 +204,8 @@ offered services, and the access gate's outcome for every registry tool,
 built-in and vendor connector.
 
 It is read only: the tools registry is read once for the run by each side's
-own query, each user in a READ ONLY transaction, and every transaction sets
+own query, each user in one REPEATABLE READ, READ ONLY transaction (both
+sides from one snapshot, so a concurrent change cannot fail the run), and every transaction sets
 `statement_timeout` to 30s and `lock_timeout` to 5s itself (`SET LOCAL`; the
 driver ignores PGOPTIONS), so a slow statement or a held lock stops the run
 with exit 2; no token is resolved or refreshed, and no vendor or

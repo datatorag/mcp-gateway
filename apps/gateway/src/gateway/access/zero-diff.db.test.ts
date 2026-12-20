@@ -312,12 +312,40 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
         statement: await show("statement_timeout"),
         lock: await show("lock_timeout"),
         readOnly: await show("transaction_read_only"),
+        isolation: await show("transaction_isolation"),
       };
     });
-    expect(settings).toEqual({ statement: STATEMENT_TIMEOUT, lock: LOCK_TIMEOUT, readOnly: "on" });
+    expect(settings).toEqual({ statement: STATEMENT_TIMEOUT, lock: LOCK_TIMEOUT, readOnly: "on", isolation: "repeatable read" });
     // Local to the transaction: the connection is back to its own settings.
     const after = (await db.execute(sql.raw("SHOW lock_timeout"))) as unknown as Record<string, string>[];
     expect(after[0].lock_timeout).not.toBe(LOCK_TIMEOUT);
+  });
+
+  it("compares each user in one transaction, REPEATABLE READ and READ ONLY, as is every read of the run", async () => {
+    // Every transaction the run opens, with the settings it asked for and
+    // what the transaction itself reports from inside.
+    const seen: { config: unknown; isolation: string; readOnly: string }[] = [];
+    const watched = new Proxy(db, {
+      get(t, prop, receiver) {
+        if (prop !== "transaction") return Reflect.get(t, prop, receiver);
+        return (fn: (tx: Database) => unknown, config?: unknown) =>
+          (t.transaction as (f: (tx: unknown) => unknown, c?: unknown) => unknown)(async (tx) => {
+            const show = async (name: string) =>
+              ((await (tx as Database).execute(sql.raw(`SHOW ${name}`))) as unknown as Record<string, string>[])[0][name];
+            seen.push({ config, isolation: await show("transaction_isolation"), readOnly: await show("transaction_read_only") });
+            return fn(tx as Database);
+          }, config);
+      },
+    });
+    const { code, lines } = await run(watched);
+    expect(code).toBe(0);
+    expect(lines[0]).toBe("access zero-diff: users checked 4");
+    // The run's reads, one per user (its before and after decisions both),
+    // and the final count.
+    expect(seen).toHaveLength(1 + 4 + 1);
+    for (const s of seen) {
+      expect(s).toEqual({ config: { isolationLevel: "repeatable read", accessMode: "read only" }, isolation: "repeatable read", readOnly: "on" });
+    }
   });
 
   it("stops with exit 2 when a read waits past the lock limit", { timeout: 60_000 }, async () => {
