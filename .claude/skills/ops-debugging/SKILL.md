@@ -219,8 +219,9 @@ deploy's public log carries its verdict line alone; its count lines go to
 the host's own log (`logger -t host-deploy`, so `journalctl -t host-deploy`
 on the host).
 
-Against a dev or test database, pass `DATABASE_URL` and nothing else
-(placeholders):
+Against a dev or test database, pass `DATABASE_URL`, plus
+`GWS_RUN_ALLOWED_ACCOUNTS` if that database's gateway has one (both sides
+judge gws_run by it), and nothing else (placeholders):
 
 ```
 DATABASE_URL=<dev database url> node apps/gateway/dist/access-zero-diff.js
@@ -230,7 +231,8 @@ The command takes no arguments and refuses any with exit 2. It decides on
 its own whether the run is complete: it checks every user it reads, and
 after the last one counts the users again inside a READ ONLY transaction;
 any user it did not check makes the run INCOMPLETE. It reads no other
-configuration (no `CONNECTION_TOKEN_KEYS`), and it must never be handed a
+configuration (no `CONNECTION_TOKEN_KEYS`); the release hands it the
+allowlist from the gateway's env file when the file sets one. It must never be handed a
 whole environment file. It builds no scrape built-ins without the scrape
 settings, on either side, so those two are not compared.
 

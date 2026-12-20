@@ -76,15 +76,21 @@ gh workflow run release.yml --ref main -f surface=gateway -f sha=<full-sha> -f a
   account, every capability dropped, no new privileges, a read-only root
   filesystem with a 16 MB `/tmp`, at most 64 processes, one CPU, 256 MB of
   memory with no swap (its measured peak is about 94 MB), no log kept by docker, no volume, and no port.
-- The check gets one variable and nothing else of the gateway's:
-  `DATABASE_URL`, read from the gateway's env file as text, never sourced.
+- The check gets at most two variables and nothing else of the gateway's:
+  `DATABASE_URL`, and `GWS_RUN_ALLOWED_ACCOUNTS` when the env file sets it
+  (both sides of the comparison judge gws_run by that list, as the gateway
+  does; with no line for it the check runs without one, as the gateway
+  would). Each is read from the gateway's env file as text, never sourced.
   The host reads only a plain unquoted `KEY=value` line, as render-env writes
-  it. A value that starts with a quote or holds a space, or another line that
-  sets the key (with `export `, with spaces around `=`, indented), makes it
-  unusable, and the deploy stops. Quotes are refused, not stripped. The value
+  it. A value that starts with a quote, holds a tab or a carriage return, or
+  another line that sets the key (with `export `, with spaces around `=`,
+  indented), makes it unusable, and the deploy stops; so does a space in the
+  URL, or anything in the allowlist other than addresses separated by
+  commas and single spaces. Quotes are refused, not stripped. Each value
   reaches docker in its environment, and the command line only names it
-  (`--env DATABASE_URL`), so it is in no argument list and not in the answer.
-  The env file is not passed and not mounted. The command builds its
+  (`--env DATABASE_URL`, `--env GWS_RUN_ALLOWED_ACCOUNTS`), so neither is in
+  an argument list, the answer, or the host's log: one is a credential, the
+  other holds addresses. The env file is not passed and not mounted. The command builds its
   database client from that variable alone and makes its own session read
   only, with a 30 second statement limit and a 5 second lock wait; the host
   sets none of that.

@@ -235,23 +235,42 @@ export function readOnlyTransaction<T>(db: Database, fn: (tx: Database) => Promi
   );
 }
 
-export async function runZeroDiff(db: Database): Promise<ZeroDiffSummary> {
-  // Read once for the whole run: the registry's names, the active registry
-  // by each side's own query (each listing takes its side's read rather than
-  // reading it per user), the gws_run allowlist, and the users.
-  const { run, registryNames, ids } = await readOnlyTransaction(db, async (t) => {
-    const names = await registryNamesIn(t);
-    return {
-      registryNames: names,
-      run: {
-        gateNames: gateNamesFrom(names),
-        registry: await readActiveRegistry(t),
-        beforeRegistry: await before.readBeforeRegistry(t),
-        allowlist: gwsRunAllowlistValue(),
-      } satisfies RunReads,
-      ids: await t.select({ id: users.id }).from(users).orderBy(asc(users.id)),
-    };
+/** What the run reads once: the registry's names, the active registry by
+ * each side's own query (each listing takes its side's read rather than
+ * reading it per user), and the gws_run allowlist, which both sides judge
+ * gws_run by and which the deploy hands the command when the gateway has
+ * one. */
+async function readRun(t: Database): Promise<{ run: RunReads; registryNames: string[] }> {
+  const names = await registryNamesIn(t);
+  return {
+    registryNames: names,
+    run: {
+      gateNames: gateNamesFrom(names),
+      registry: await readActiveRegistry(t),
+      beforeRegistry: await before.readBeforeRegistry(t),
+      allowlist: gwsRunAllowlistValue(),
+    },
+  };
+}
+
+/** Both sides' listed tool names for one user, read as the run reads them.
+ * For the tests: the summary is counts only. */
+export async function listedForUser(db: Database, userId: string): Promise<{ before: string[]; now: string[] }> {
+  return readOnlyTransaction(db, async (t) => {
+    const { run } = await readRun(t);
+    const email = emailReader(t, userId);
+    const was = await decisionsBefore(t, userId, run, email);
+    const now = await decisionsNow(t, userId, run, email);
+    return { before: [...was.listed].sort(), now: [...now.listed].sort() };
   });
+}
+
+export async function runZeroDiff(db: Database): Promise<ZeroDiffSummary> {
+  // Read once for the whole run, and the users.
+  const { run, registryNames, ids } = await readOnlyTransaction(db, async (t) => ({
+    ...(await readRun(t)),
+    ids: await t.select({ id: users.id }).from(users).orderBy(asc(users.id)),
+  }));
   const summary: ZeroDiffSummary = {
     usersChecked: 0,
     usersNotChecked: 0,

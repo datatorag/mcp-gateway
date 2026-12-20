@@ -262,12 +262,15 @@ ASK_LIMIT=10
 # its own, removed when it ends, on the new image by digest (already pulled,
 # so docker fetches nothing).
 #
-# Its environment is one variable and nothing else of the gateway's:
-# DATABASE_URL, read from the gateway's env file by env_file_value. It reaches
-# docker in docker's own environment and is named, without its value, on the
-# command line (`--env DATABASE_URL`), so the value is never in an argument
-# list that ps or a log could show. The env file is not passed and not
-# mounted. The command builds its database client from that variable alone,
+# Its environment is at most two variables and nothing else of the gateway's:
+# DATABASE_URL, and GWS_RUN_ALLOWED_ACCOUNTS when the gateway's env file sets
+# it (both sides of the comparison read the gws_run allowlist, and the
+# gateway itself runs with it), each read from that file as a plain line,
+# never sourced. Each reaches docker in docker's own environment and is
+# named, without its value, on the command line (`--env NAME`), so no value
+# is ever in an argument list that ps or a log could show. Neither value is
+# printed or logged: one is a credential, the other holds addresses. The env
+# file is not passed and not mounted. The command builds its database client from that variable alone,
 # and makes its own session read only, with a 30 s statement limit and a 5 s
 # lock wait; nothing here sets those.
 #
@@ -281,7 +284,8 @@ ASK_LIMIT=10
 # It mounts no volume and publishes no port. Its stderr is dropped here and
 # its stdout is capped at ZD_CAP bytes; zd_answer decides what reaches the
 # answer and what reaches only the host's log.
-# <image reference> <database url>: sets ZD_OUT to the check's stdout, its
+# <image reference> <database url> [<gws_run allowlist>]: sets ZD_OUT to
+# the check's stdout, its
 # last newline kept, so a line cut short can be told from a whole one. Its
 # exit status is the check's (0 PASS, 1 FAIL, 2 INCOMPLETE or a refusal),
 # 124 when it ran out of time, ZD_CAPPED when it printed more than the cap,
@@ -292,15 +296,18 @@ ZD_CAPPED=200
 ZD_MEMORY=256m
 ZD_PIDS=64
 zd_run() {
-  local name="dtr-access-zero-diff-$$" rc started=$SECONDS
+  local name="dtr-access-zero-diff-$$" rc started=$SECONDS pass=(--env DATABASE_URL)
+  # The allowlist is named only when the env file set it; its value is in
+  # docker's environment either way, and an empty one is never forwarded.
+  if [ "$#" -ge 3 ]; then pass+=(--env GWS_RUN_ALLOWED_ACCOUNTS); fi
   # One byte past the cap is read, so going over is seen. The exit status
   # rides after the output, behind its last `|`, and is cut off here.
-  ZD_OUT=$(DATABASE_URL="$2" \
+  ZD_OUT=$(DATABASE_URL="$2" GWS_RUN_ALLOWED_ACCOUNTS="${3:-}" \
     timeout --kill-after=10 "$ZD_LIMIT" docker run --rm --pull never --name "$name" \
     --network bridge --user node --cap-drop ALL --security-opt no-new-privileges \
     --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
     --pids-limit "$ZD_PIDS" --cpus 1 --memory "$ZD_MEMORY" --memory-swap "$ZD_MEMORY" \
-    --log-driver none --env DATABASE_URL \
+    --log-driver none "${pass[@]}" \
     "$1" node dist/access-zero-diff.js 2>/dev/null \
     | head -c $((ZD_CAP + 1)); echo "|${PIPESTATUS[0]}")
   rc=${ZD_OUT##*|}
@@ -395,41 +402,70 @@ zd_answer() { # <the check's stdout, its last newline kept>
 # render-env writes it, printed for the caller to keep in a variable. The
 # file is read as text, line by line, never sourced. The line must be
 # exactly the key, `=`, and the value, from its first character; the value
-# must not be empty, must hold no space, tab or carriage return, and must not
-# start with a quote. Quotes are refused, not stripped. When the key appears
-# more than once in that form, the last wins. Any other line that sets the
-# key (with `export `, with spaces around `=`, indented) makes the whole
-# answer unusable, as does a bad value: it fails rather than guess.
+# must not be empty, must hold no tab or carriage return, and must not start
+# with a quote. Quotes are refused, not stripped. When the key appears more
+# than once in that form, the last wins. Any other line that sets the key
+# (with `export `, with spaces around `=`, indented) makes the whole answer
+# unusable, as does a bad value: it fails rather than guess.
+# Exit 0 with the value, 1 when no line sets the key, 2 when it is unusable.
 env_file_value() {
-  local line v="" odd=0 other="^[[:space:]]*(export[[:space:]]+)?$2[[:space:]]*="
+  local line v="" found=0 odd=0 other="^[[:space:]]*(export[[:space:]]+)?$2[[:space:]]*="
   [ -r "$1" ] || return 1
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       "$2="*)
+        found=1
         v=${line#"$2="}
         case "$v" in
-          "" | *[[:space:]]* | \"* | \'*) odd=1 ;;
+          "" | *$'\t'* | *$'\r'* | \"* | \'*) odd=1 ;;
         esac ;;
-      *) if [[ "$line" =~ $other ]]; then odd=1; fi ;;
+      *) if [[ "$line" =~ $other ]]; then odd=1 found=1; fi ;;
     esac
   done <"$1"
-  [ "$odd" = 0 ] && [ -n "$v" ] || return 1
+  [ "$found" = 1 ] || return 1
+  [ "$odd" = 0 ] || return 2
+  printf '%s' "$v"
+}
+# <file>: the database URL, which holds no space at all. Fails otherwise.
+zd_database_url() {
+  local v
+  v=$(env_file_value "$1" DATABASE_URL) || return 1
+  case "$v" in *[[:space:]]*) return 1 ;; esac
+  printf '%s' "$v"
+}
+# <file>: the gws_run allowlist: addresses (letters, digits, and . _ % + - @),
+# separated by commas, single spaces allowed between them and nowhere else.
+# Exit 0 with the value, 1 when the file does not set it (the gateway then
+# runs without one too), 2 when the line is there but unusable.
+zd_allowlist() {
+  local v rc=0 shape='^[A-Za-z0-9._%+@,-]+( [A-Za-z0-9._%+@,-]+)*$'
+  v=$(env_file_value "$1" GWS_RUN_ALLOWED_ACCOUNTS) || rc=$?
+  [ "$rc" = 0 ] || return "$rc"
+  [[ "$v" =~ $shape ]] || return 2
   printf '%s' "$v"
 }
 # <surface> <image reference>: 0 when the check passed.
 # Otherwise one line says why, and it fails. The database URL lives in a
 # local variable for this one call and is never written anywhere.
 zd_check() {
-  local envfile url rc=0 why
+  local envfile url allow arc=0 rc=0 why
   envfile=$(surface_spec "$1" | cut -d' ' -f5)
-  if ! url=$(env_file_value "$envfile" DATABASE_URL 2>/dev/null); then
+  if ! url=$(zd_database_url "$envfile" 2>/dev/null); then
     why="access zero-diff check failed: no usable DATABASE_URL in the env file; not deploying"
     say "$why"
     record "$why"
     return 1
   fi
-  zd_run "$2" "$url" || rc=$?
-  url=""
+  allow=$(zd_allowlist "$envfile" 2>/dev/null) || arc=$?
+  if [ "$arc" = 2 ]; then
+    why="access zero-diff check failed: no usable GWS_RUN_ALLOWED_ACCOUNTS in the env file; not deploying"
+    say "$why"
+    record "$why"
+    url=""
+    return 1
+  fi
+  if [ "$arc" = 0 ]; then zd_run "$2" "$url" "$allow" || rc=$?; else zd_run "$2" "$url" || rc=$?; fi
+  url="" allow=""
   zd_answer "$ZD_OUT"
   ZD_OUT=""
   # An exit means what the check says only when the last line it printed
@@ -786,10 +822,13 @@ self_test() {
   # A database URL that must never be seen: not in the answer, not in an
   # argument list. (No user or password in it, on purpose.)
   local zd_marker="marker://zd-marker-host.invalid/zd_marker_db?sslmode=require"
-  zd_run() { # records which URL it was handed, never the URL itself
-    local u=other
+  # An allowlist that must never be seen either: it holds addresses.
+  local zd_allow="allow-marker@example.invalid, second-marker@example.invalid"
+  zd_run() { # records which values it was handed, never the values
+    local u=other a=absent
     if [ "$2" = "$zd_marker" ]; then u=marker; fi
-    echo "$1 url=$u args=$# running=$(cat "$T/running")" >>"$T/zd-calls"
+    if [ "$#" -ge 3 ]; then a=other; if [ "$3" = "$zd_allow" ]; then a=marker; fi; fi
+    echo "$1 url=$u allow=$a args=$# running=$(cat "$T/running")" >>"$T/zd-calls"
     ZD_OUT=$(cat "$T/zd-out"; printf x) # the file's bytes, last newline kept
     ZD_OUT=${ZD_OUT%x}
     return "$(cat "$T/zd-rc")"
@@ -1166,7 +1205,7 @@ self_test() {
   ev="$T/env-test"
   value_of() { # <file content>: the value, or "(none)"
     printf '%s' "$1" >"$ev"
-    env_file_value "$ev" DATABASE_URL || printf '(none)'
+    zd_database_url "$ev" || printf '(none)'
   }
   is "a plain value" "$(value_of $'A=1\nDATABASE_URL=marker://h/d\nB=2\n')" "marker://h/d"
   is "a hash inside the value stays" "$(value_of $'DATABASE_URL=marker://h/d#x\n')" "marker://h/d#x"
@@ -1190,6 +1229,29 @@ self_test() {
   is "a missing file is none" "$(rm -f "$ev"; env_file_value "$ev" DATABASE_URL || printf '(none)')" "(none)"
   is "a value is text, not run" "$(value_of "DATABASE_URL=\$(id>$T/ran)"$'\n')" "\$(id>$T/ran)"
   is "so nothing ran" "$(ls "$T" | grep -c '^ran$')" "0"
+
+  # The gws_run allowlist, from the same file the same way: absent is fine
+  # (the gateway runs without it too); an odd line is unusable, never guessed.
+  allow_of() { # <file content>: the value, "(absent)" or "(unusable)"
+    local v rc=0
+    printf '%s' "$1" >"$ev"
+    v=$(zd_allowlist "$ev") || rc=$?
+    case "$rc" in 0) printf '%s' "$v" ;; 1) printf '(absent)' ;; *) printf '(unusable)' ;; esac
+  }
+  local al="GWS_RUN_ALLOWED_ACCOUNTS"
+  is "one address" "$(allow_of "$al=a@example.invalid"$'\n')" "a@example.invalid"
+  is "addresses with commas and single spaces" "$(allow_of "$al=a@x.invalid, b.c+d@y.invalid,e_f@z.invalid"$'\n')" "a@x.invalid, b.c+d@y.invalid,e_f@z.invalid"
+  is "no line is absent" "$(allow_of $'A=1\n')" "(absent)"
+  is "another key that starts the same is absent" "$(allow_of "${al}_OLD=a@x.invalid"$'\n')" "(absent)"
+  is "a quoted value is unusable" "$(allow_of "$al=\"a@x.invalid\""$'\n')" "(unusable)"
+  is "export is unusable" "$(allow_of "export $al=a@x.invalid"$'\n')" "(unusable)"
+  is "a space before = is unusable" "$(allow_of "$al =a@x.invalid"$'\n')" "(unusable)"
+  is "a leading space in the value is unusable" "$(allow_of "$al= a@x.invalid"$'\n')" "(unusable)"
+  is "a trailing comment is unusable" "$(allow_of "$al=a@x.invalid # old"$'\n')" "(unusable)"
+  is "two spaces are unusable" "$(allow_of "$al=a@x.invalid,  b@y.invalid"$'\n')" "(unusable)"
+  is "a carriage return is unusable" "$(allow_of "$al=a@x.invalid"$'\r\n')" "(unusable)"
+  is "an empty value is unusable" "$(allow_of "$al="$'\n')" "(unusable)"
+  is "a character outside addresses is unusable" "$(allow_of "$al=a@x.invalid;id"$'\n')" "(unusable)"
 
   local prev_root="$ROOT"
   ROOT="$T/root"; mkdir -p "$ROOT/env"
@@ -1227,7 +1289,7 @@ self_test() {
   : >"$T/ups"; : >"$T/record"
   expect "a passing check, then the deploy" 0 "OK. deploy gateway sha=$(sha_n 32)" "deploy gateway $(sha_n 32) $(dig_n 32) zerodiff"
   is "the check ran once, on the new image by digest, given the URL from the env file and nothing else, while the old image was running" \
-    "$(cat "$T/zd-calls")" "$(image_ref gateway "$(dig_n 32)") url=marker args=2 running=$(dig_n 31)"
+    "$(cat "$T/zd-calls")" "$(image_ref gateway "$(dig_n 32)") url=marker allow=absent args=2 running=$(dig_n 31)"
   is "the answer carries the verdict line alone" "$(grep 'zero-diff' <<<"$out")" "host-deploy: access zero-diff: PASS"
   is "and no digit from the check" "$(grep 'zero-diff' <<<"$out" | grep -c '[0-9]')" "0"
   is "the host's log gets the check's lines of its own shape, counts included" "$(grep '^access zero-diff: ' "$T/record")" \
@@ -1237,6 +1299,25 @@ access zero-diff: PASS"
   is "nothing forged, no id, no email, no URL in the answer or the host's log" \
     "$(printf '%s\n%s\n' "$(cat "$T/record")" "$out" | grep -c -e forged -e '@' -e zd-marker-host -e u_8f3k2m9q -e 3f2a9c1e -e 1111111111 -e 12345678)" "0"
   is "the gateway was started once, after the check" "$(cat "$T/ups")" "$(image_ref gateway "$(dig_n 32)")"
+
+  # With the gws_run allowlist in the env file, the check is handed it too;
+  # it is never printed or logged. (The check here says FAIL, so nothing
+  # else changes.)
+  printf '%s\n' "DATABASE_URL=$zd_marker" "GWS_RUN_ALLOWED_ACCOUNTS=$zd_allow" "SOME_SECRET=x" >"$ROOT/env/gateway.env"
+  printf '%s\n' "access zero-diff: users checked 11" "access zero-diff: FAIL" >"$T/zd-out"; echo 1 >"$T/zd-rc"
+  : >"$T/zd-calls"; : >"$T/record"
+  expect "a check with the allowlist set" 4 "found a difference" "deploy gateway $(sha_n 36) $(dig_n 36) zerodiff"
+  is "the check is handed the allowlist from the env file" "$(cat "$T/zd-calls")" "$(image_ref gateway "$(dig_n 36)") url=marker allow=marker args=3 running=$(dig_n 32)"
+  is "and the allowlist is in neither the answer nor the host's log" "$(printf '%s\n%s\n' "$(cat "$T/record")" "$out" | grep -c -e allow-marker -e second-marker)" "0"
+  # An odd allowlist line stops the deploy before the check.
+  printf '%s\n' "DATABASE_URL=$zd_marker" "GWS_RUN_ALLOWED_ACCOUNTS=\"$zd_allow\"" >"$ROOT/env/gateway.env"
+  : >"$T/zd-calls"; : >"$T/record"
+  expect "a quoted allowlist line" 4 "host-deploy: access zero-diff check failed: no usable GWS_RUN_ALLOWED_ACCOUNTS in the env file; not deploying" "deploy gateway $(sha_n 36) $(dig_n 36) zerodiff"
+  is "runs no check" "$(grep -c . "$T/zd-calls")" "0"
+  is "and prints and logs no address" "$(printf '%s\n%s\n' "$(cat "$T/record")" "$out" | grep -c -e allow-marker -e '@')" "0"
+  is "and the gateway stays as it was" "$(running)" "$(dig_n 32)"
+  printf '%s\n' "SOME_SECRET=not-for-the-check" "DATABASE_URL=$zd_marker" >"$ROOT/env/gateway.env"
+  echo 0 >"$T/zd-rc"
 
   # The verdict is the last line the check printed, before any filtering: a
   # line after PASS, even one that is dropped, means no PASS.
@@ -1366,7 +1447,7 @@ access zero-diff: approved restricted_connector_hidden users 44 items 55"
   timeout() {
     if [ "$1" = 30 ]; then shift; "$@"; return; fi
     printf '%s\n' "$@" >"$T/zd-argv"
-    printf '%s|%s\n' "${DATABASE_URL:-unset}" "${PGOPTIONS:-unset}" >"$T/zd-env"
+    printf '%s|%s|%s\n' "${DATABASE_URL:-unset}" "${PGOPTIONS:-unset}" "${GWS_RUN_ALLOWED_ACCOUNTS:-unset}" >"$T/zd-env"
     echo "noise on stderr someone@example.com" >&2
     printf 'access zero-diff: PASS\n'
     if [ -e "$T/zd-big" ]; then printf '%070000d\n' 0; fi
@@ -1381,10 +1462,11 @@ access zero-diff: approved restricted_connector_hidden users 44 items 55"
   z2="$REGISTRY_PREFIX/gateway@$(dig_n 35)"
   # Whatever the caller's environment holds for these two is put aside, so
   # the cases below start from a known state, and put back at the end.
-  local had_url=no had_url_value="" had_pgo=no had_pgo_value=""
+  local had_url=no had_url_value="" had_pgo=no had_pgo_value="" had_allow=no had_allow_value=""
   if [ "${DATABASE_URL+set}" = set ]; then had_url=yes had_url_value=$DATABASE_URL; fi
   if [ "${PGOPTIONS+set}" = set ]; then had_pgo=yes had_pgo_value=$PGOPTIONS; fi
-  unset DATABASE_URL PGOPTIONS
+  if [ "${GWS_RUN_ALLOWED_ACCOUNTS+set}" = set ]; then had_allow=yes had_allow_value=$GWS_RUN_ALLOWED_ACCOUNTS; fi
+  unset DATABASE_URL PGOPTIONS GWS_RUN_ALLOWED_ACCOUNTS
   run_real "$z2" "$zd_marker"
   is "the check's command line" "$(cat "$T/zd-argv")" "--kill-after=10
 300
@@ -1422,7 +1504,17 @@ $z2
 node
 dist/access-zero-diff.js"
   is "the URL is in no argument" "$(grep -c 'zd-marker-host' "$T/zd-argv")" "0"
-  is "the URL is in docker's environment, and nothing sets PGOPTIONS" "$(cat "$T/zd-env")" "$zd_marker|unset"
+  is "the URL is in docker's environment, and nothing sets PGOPTIONS or an allowlist" "$(cat "$T/zd-env")" "$zd_marker|unset|unset"
+  # With the allowlist: named on the command line, its value only in
+  # docker's environment.
+  run_real "$z2" "$zd_marker" "$zd_allow"
+  is "the allowlist is named after the URL, and nothing else changes" "$(cat "$T/zd-argv")" "$(printf '%s\n' --kill-after=10 300 docker run --rm \
+    --pull never --name "dtr-access-zero-diff-$$" --network bridge --user node --cap-drop ALL --security-opt no-new-privileges \
+    --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m --pids-limit 64 --cpus 1 --memory 256m --memory-swap 256m \
+    --log-driver none --env DATABASE_URL --env GWS_RUN_ALLOWED_ACCOUNTS "$z2" node dist/access-zero-diff.js)"
+  is "its value is in no argument" "$(grep -c -e allow-marker -e second-marker "$T/zd-argv")" "0"
+  is "and is in docker's environment" "$(cut -d'|' -f3 "$T/zd-env")" "$zd_allow"
+  is "and not in the script's own environment after it" "${GWS_RUN_ALLOWED_ACCOUNTS+set}" ""
   is "started unset, DATABASE_URL is still unset in the script after it" "${DATABASE_URL+set}" ""
   is "and the URL is nowhere in the script's environment" "$(env | grep -c 'zd-marker-host')" "0"
   # Started with an unrelated value, it is left exactly as it was: docker
@@ -1464,6 +1556,7 @@ dist/access-zero-diff.js"
   unset -f timeout docker run_real
   if [ "$had_url" = yes ]; then export DATABASE_URL="$had_url_value"; fi
   if [ "$had_pgo" = yes ]; then export PGOPTIONS="$had_pgo_value"; fi
+  if [ "$had_allow" = yes ]; then export GWS_RUN_ALLOWED_ACCOUNTS="$had_allow_value"; fi
 
   rm -rf "$T"
   if [ "$failed" = 1 ]; then exit 2; fi

@@ -41,7 +41,9 @@ async function main(): Promise<number> {
     // No fallback: an unset URL is refused, never filled in from PG*
     // variables or a local default. The schema's check for this one key, so
     // a value that is no URL never reaches the driver, and nothing else in
-    // the configuration is read: the command is given DATABASE_URL only.
+    // the configuration is read: the command is given DATABASE_URL, and the
+    // gws_run allowlist (GWS_RUN_ALLOWED_ACCOUNTS) when the gateway has one,
+    // which both sides read at call time.
     url = envValue("DATABASE_URL");
     if (url.trim() === "") throw new Error("empty");
   } catch {

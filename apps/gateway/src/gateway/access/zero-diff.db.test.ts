@@ -55,7 +55,8 @@ vi.mock("../user-email", async (orig) => {
   };
 });
 
-const { zeroDiffCommand, readOnlyTransaction, formatSummary, exitCodeOf, STATEMENT_TIMEOUT, LOCK_TIMEOUT } = await import("./zero-diff");
+const { zeroDiffCommand, readOnlyTransaction, formatSummary, exitCodeOf, listedForUser, STATEMENT_TIMEOUT, LOCK_TIMEOUT } =
+  await import("./zero-diff");
 const { REGISTRY_CLASSIFICATION } = await import("../playground/registry-snapshot");
 const { CONNECTOR_REGISTRY } = await import("../connectors/registry");
 const { NAMESPACE_SEPARATOR } = await import("../plugin-manager");
@@ -206,19 +207,21 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
   let db: Database;
   const named: string[] = [];
   const savedList = process.env.GWS_RUN_ALLOWED_ACCOUNTS;
+  let plain: string;
+  let allowlisted: string;
 
   beforeAll(async () => {
     db = await getTestDb();
     await seedRegistry(db);
 
-    const plain = await insertTestUser(db);
+    plain = await insertTestUser(db);
     await connect(db, plain, ["google-workspace"]);
 
     const staff = await insertTestUser(db);
     await db.update(users).set({ role: "admin" }).where(eq(users.id, staff));
     await connect(db, staff, [...PUBLIC, "slack"]);
 
-    const allowlisted = await insertTestUser(db);
+    allowlisted = await insertTestUser(db);
     await connect(db, allowlisted, ["google-workspace"]);
     process.env.GWS_RUN_ALLOWED_ACCOUNTS = `test-${allowlisted}@example.com`;
 
@@ -232,6 +235,27 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
     if (savedList === undefined) delete process.env.GWS_RUN_ALLOWED_ACCOUNTS;
     else process.env.GWS_RUN_ALLOWED_ACCOUNTS = savedList;
     await stopTestDb();
+  });
+
+  it("compares an allowlisted user under the gws_run allowlist it is given, on both sides", async () => {
+    const GWS_RUN = "gws-mcp__gws_run";
+    const listed = await listedForUser(db, allowlisted);
+    expect(listed.before).toContain(GWS_RUN);
+    expect(listed.now).toContain(GWS_RUN);
+    const other = await listedForUser(db, plain);
+    expect(other.before).not.toContain(GWS_RUN);
+    expect(other.now).not.toContain(GWS_RUN);
+    // Without the allowlist the same user is judged not allowlisted on both
+    // sides: the list the command is handed is what decides.
+    const list = process.env.GWS_RUN_ALLOWED_ACCOUNTS;
+    delete process.env.GWS_RUN_ALLOWED_ACCOUNTS;
+    try {
+      const without = await listedForUser(db, allowlisted);
+      expect(without.before).not.toContain(GWS_RUN);
+      expect(without.now).not.toContain(GWS_RUN);
+    } finally {
+      process.env.GWS_RUN_ALLOWED_ACCOUNTS = list;
+    }
   });
 
   it("counts only the approved change on today's world, and passes", async () => {
