@@ -9,14 +9,13 @@
 #
 # A request line is one of exactly these, single spaces, nothing else:
 #   deploy <surface> <sha> <digest>
-#   deploy gateway <sha> <digest> zerodiff <min users>
+#   deploy gateway <sha> <digest> zerodiff
 #   rollback <surface> <sha>
 #   status
 #
 # `zerodiff` asks for the access check before the start (see zd_run). It is
-# one fixed word, accepted on a gateway deploy only, and always followed by
-# the fewest users the check must find: digits only, 1 to 999999999, no
-# leading zero. Neither carries a command.
+# one fixed word, accepted on a gateway deploy only, and carries no command
+# and no number.
 #
 # Exit status: 0 done, 3 refused, 1 failed (what was running is put back),
 # 4 stopped by the access check (nothing was started or stopped).
@@ -149,7 +148,6 @@ surface_spec() {
 
 valid_sha() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
 valid_digest() { [[ "$1" =~ ^sha256:[0-9a-f]{64}$ ]]; }
-valid_min_users() { [[ "$1" =~ ^[1-9][0-9]{0,8}$ ]]; }
 valid_image_id() { [[ "$1" =~ ^sha256:[0-9a-f]{64}$ ]]; } # a local image, by its id
 image_ref() { echo "$REGISTRY_PREFIX/$1@$2"; } # <surface> <digest>
 
@@ -158,10 +156,10 @@ image_ref() { echo "$REGISTRY_PREFIX/$1@$2"; } # <surface> <digest>
 # no second space, no tab, no newline, no character outside the ones a request
 # is made of.
 parse_request() {
-  local line="$1" a="" b="" c="" d="" e="" f="" extra=""
-  REQ_ACTION="" REQ_SURFACE="" REQ_SHA="" REQ_DIGEST="" REQ_ZERODIFF=no REQ_MIN_USERS=""
+  local line="$1" a="" b="" c="" d="" e="" extra=""
+  REQ_ACTION="" REQ_SURFACE="" REQ_SHA="" REQ_DIGEST="" REQ_ZERODIFF=no
   case "$line" in "" | *[!a-z0-9:\ ]*) return 1 ;; esac
-  read -r a b c d e f extra <<<"$line"
+  read -r a b c d e extra <<<"$line"
   [ -z "$extra" ] || return 1
   case "$a" in
     status)
@@ -174,15 +172,14 @@ parse_request() {
         [ "$line" = "deploy $b $c $d" ] || return 1
       else
         # The access check ships in the gateway's image, so only a gateway
-        # deploy may ask for it, with this one word and a count.
-        [ "$e" = zerodiff ] && [ "$b" = gateway ] && valid_min_users "$f" \
-          && [ "$line" = "deploy $b $c $d $e $f" ] || return 1
+        # deploy may ask for it, and only with this one word.
+        [ "$e" = zerodiff ] && [ "$b" = gateway ] && [ "$line" = "deploy $b $c $d $e" ] || return 1
       fi
       surface_spec "$b" >/dev/null && valid_sha "$c" && valid_digest "$d" || return 1 ;;
     *) return 1 ;;
   esac
   REQ_ACTION="$a" REQ_SURFACE="$b" REQ_SHA="$c" REQ_DIGEST="$d"
-  if [ -n "$e" ]; then REQ_ZERODIFF=yes REQ_MIN_USERS="$f"; fi
+  if [ -n "$e" ]; then REQ_ZERODIFF=yes; fi
 }
 
 # ---- everything that touches the world; the self-test replaces these --------
@@ -260,10 +257,10 @@ health_seconds() { case "$1" in gateway) echo 120 ;; *) echo 40 ;; esac; }
 HEALTH_WAIT=2
 ASK_LIMIT=10
 # The access check, asked for with `zerodiff`: a read-only comparison shipped
-# in the gateway's image. The command is fixed here and nowhere else; a
-# request turns it on and gives the one number it takes. It runs in a
-# container of its own, removed when it ends, on the new image by digest
-# (already pulled, so docker fetches nothing).
+# in the gateway's image. The command is fixed here and nowhere else, and
+# takes no argument; a request only turns it on. It runs in a container of
+# its own, removed when it ends, on the new image by digest (already pulled,
+# so docker fetches nothing).
 #
 # Its environment is one variable and nothing else of the gateway's:
 # DATABASE_URL, read from the gateway's env file by env_file_value. It reaches
@@ -274,30 +271,37 @@ ASK_LIMIT=10
 # and makes its own session read only, with a 30 s statement limit and a 5 s
 # lock wait; nothing here sets those.
 #
-# It mounts no volume and publishes no port. Its network is the gateway's:
-# the compose file puts the gateway on `datatorag-mcp-network` and on nothing
-# else. It gets 1 GB of memory and no swap (the gateway's own rule, memswap
-# equal to memory); running out ends it as a failed check. Its stderr is
-# dropped here and its stdout is capped at ZD_CAP bytes; zd_relay decides
-# which of its lines reach the answer.
-# <image reference> <min users> <database url>: sets ZD_OUT to the check's
-# stdout, its last newline kept, so a line cut short can be told from a
-# whole one. Its exit status is the check's (0 PASS, 1 FAIL, 2 INCOMPLETE or
-# a refusal), 124 when it ran out of time, ZD_CAPPED when it printed more
-# than the cap, or docker's own.
-ZD_NETWORK=datatorag-mcp-network
+# The container gets as little as the command needs. It is not on the
+# gateway's network but on docker's default bridge, outbound only, so it
+# cannot reach the gateway's own ports. It runs as the image's unprivileged
+# `node` account (uid 1000; the image's files are readable by it), with every
+# capability dropped, no new privileges, a read-only root filesystem and a
+# small /tmp, at most ZD_PIDS processes, one CPU, ZD_MEMORY of memory and no
+# swap (running out ends it as a failed check), and no log kept by docker.
+# It mounts no volume and publishes no port. Its stderr is dropped here and
+# its stdout is capped at ZD_CAP bytes; zd_answer decides what reaches the
+# answer and what reaches only the host's log.
+# <image reference> <database url>: sets ZD_OUT to the check's stdout, its
+# last newline kept, so a line cut short can be told from a whole one. Its
+# exit status is the check's (0 PASS, 1 FAIL, 2 INCOMPLETE or a refusal),
+# 124 when it ran out of time, ZD_CAPPED when it printed more than the cap,
+# or docker's own.
 ZD_LIMIT=300
 ZD_CAP=65536
 ZD_CAPPED=200
+ZD_MEMORY=256m
+ZD_PIDS=64
 zd_run() {
   local name="dtr-access-zero-diff-$$" rc started=$SECONDS
   # One byte past the cap is read, so going over is seen. The exit status
   # rides after the output, behind its last `|`, and is cut off here.
-  ZD_OUT=$(DATABASE_URL="$3" \
+  ZD_OUT=$(DATABASE_URL="$2" \
     timeout --kill-after=10 "$ZD_LIMIT" docker run --rm --pull never --name "$name" \
-    --network "$ZD_NETWORK" --memory 1g --memory-swap 1g \
-    --env DATABASE_URL \
-    "$1" node dist/access-zero-diff.js --expect-users-at-least "$2" 2>/dev/null \
+    --network bridge --user node --cap-drop ALL --security-opt no-new-privileges \
+    --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+    --pids-limit "$ZD_PIDS" --cpus 1 --memory "$ZD_MEMORY" --memory-swap "$ZD_MEMORY" \
+    --log-driver none --env DATABASE_URL \
+    "$1" node dist/access-zero-diff.js 2>/dev/null \
     | head -c $((ZD_CAP + 1)); echo "|${PIPESTATUS[0]}")
   rc=${ZD_OUT##*|}
   ZD_OUT=${ZD_OUT%|*}
@@ -341,12 +345,14 @@ fail() { say "FAILED. $1"; record "failed: $1"; exit 1; }
 
 # ---- the access check's answer ---------------------------------------------
 
-# The answer is read in a public log, so of what the check prints only lines
-# of its own fixed shape are passed on: the prefix, at most ZD_LINE_MAX
-# characters, only letters, digits, spaces, colons, parentheses, underscores,
-# hyphens and periods, and no word shaped like an id (ten digits in a row, or
-# eight characters or more mixing digits with letters or hyphens). At most
-# ZD_LINES_MAX lines. Everything else is dropped, not logged.
+# What the check prints goes two ways. The answer is read in a public log,
+# so it gets the verdict line alone, and never a digit: production counts do
+# not belong there. The host's own log (record) gets the check's lines of its
+# own shape, counts included: the prefix, at most ZD_LINE_MAX characters,
+# only letters, digits, spaces, colons, parentheses, underscores, hyphens and
+# periods, no word shaped like an id (ten digits in a row, or eight
+# characters or more mixing digits with letters or hyphens), at most
+# ZD_LINES_MAX lines. Everything else is dropped, logged nowhere.
 ZD_LINE_MAX=160
 ZD_LINES_MAX=40
 zd_id_shaped() { # <line>
@@ -358,23 +364,32 @@ zd_id_shaped() { # <line>
   done
   return 1
 }
+# <line>: one of the three verdicts, in lowercase words for a reason, with
+# no digit anywhere.
+zd_verdict_shaped() {
+  local shape='^access zero-diff: (PASS|FAIL|INCOMPLETE \([a-z_ ]{1,60}\))$'
+  case "$1" in *[0-9]*) return 1 ;; esac
+  [[ "$1" =~ $shape ]]
+}
 # Only whole lines count: a last line with no newline after it was cut off
-# (by the cap, or by the check dying mid-write), so it is dropped, and a
-# count cut short never reaches the answer. Sets ZD_LAST to the last line it
-# relayed, or empty.
-zd_relay() { # <the check's stdout, its last newline kept>
+# (by the cap, or by the check dying mid-write), so it is dropped. Sets
+# ZD_LAST to the last whole line the check printed, before any filtering: the
+# verdict is that line or nothing, so a line printed after PASS, whatever it
+# is, means no PASS.
+zd_answer() { # <the check's stdout, its last newline kept>
   local line n=0 shape='^access zero-diff: [A-Za-z0-9 :()_.-]*$' whole
-  ZD_LAST=""
   whole=${1%"${1##*$'\n'}"}
+  ZD_LAST=${whole%$'\n'}
+  ZD_LAST=${ZD_LAST##*$'\n'}
   while IFS= read -r line; do
     [ "${#line}" -le "$ZD_LINE_MAX" ] || continue
     [[ "$line" =~ $shape ]] || continue
     ! zd_id_shaped "${line#access zero-diff: }" || continue
     n=$((n + 1))
     [ "$n" -le "$ZD_LINES_MAX" ] || break
-    say "$line"
-    ZD_LAST="$line"
+    record "$line"
   done <<<"$whole"
+  if zd_verdict_shaped "$ZD_LAST"; then say "$ZD_LAST"; fi
 }
 # <file> <key>: the value of the key, from a plain unquoted KEY=value line as
 # render-env writes it, printed for the caller to keep in a variable. The
@@ -401,7 +416,7 @@ env_file_value() {
   [ "$odd" = 0 ] && [ -n "$v" ] || return 1
   printf '%s' "$v"
 }
-# <surface> <image reference> <min users>: 0 when the check passed.
+# <surface> <image reference>: 0 when the check passed.
 # Otherwise one line says why, and it fails. The database URL lives in a
 # local variable for this one call and is never written anywhere.
 zd_check() {
@@ -413,20 +428,22 @@ zd_check() {
     record "$why"
     return 1
   fi
-  zd_run "$2" "$3" "$url" || rc=$?
+  zd_run "$2" "$url" || rc=$?
   url=""
-  zd_relay "$ZD_OUT"
+  zd_answer "$ZD_OUT"
   ZD_OUT=""
-  # An exit means what the check says only when its last line agrees: PASS
-  # with 0, FAIL with 1, INCOMPLETE with 2. Node also exits 1 when the file
-  # is missing or a promise is left unhandled, and 2 is also a refusal (one
-  # line on stderr, dropped). Anything else is a failed check.
+  # An exit means what the check says only when the last line it printed
+  # agrees: PASS with 0, FAIL with 1, INCOMPLETE with 2. Node also exits 1
+  # when the file is missing or a promise is left unhandled, and 2 is also a
+  # refusal (one line on stderr, dropped). Anything else is a failed check.
+  # These lines hold no digit either.
+  why="access zero-diff check failed; not deploying"
   case "$rc/$ZD_LAST" in
     "0/access zero-diff: PASS") return 0 ;;
     "1/access zero-diff: FAIL") why="access zero-diff found a difference; not deploying" ;;
-    "2/access zero-diff: INCOMPLETE"*) why="access zero-diff incomplete; not deploying" ;;
-    124/*) why="access zero-diff check timed out after ${ZD_LIMIT}s; not deploying" ;;
-    *) why="access zero-diff check failed; not deploying" ;;
+    "2/access zero-diff: INCOMPLETE ("*)
+      if zd_verdict_shaped "$ZD_LAST"; then why="access zero-diff incomplete; not deploying"; fi ;;
+    124/*) why="access zero-diff check timed out; not deploying" ;;
   esac
   say "$why"
   record "$why (exit $rc)"
@@ -583,7 +600,7 @@ look() {
 }
 
 do_deploy() {
-  local surface="$1" sha="$2" digest="$3" zerodiff="${4:-no}" min_users="${5:-}" ref current current_digest started=$SECONDS
+  local surface="$1" sha="$2" digest="$3" zerodiff="${4:-no}" ref current current_digest started=$SECONDS
   ref=$(image_ref "$surface" "$digest")
   check_installed "$surface"
   state_check "$surface"
@@ -626,7 +643,7 @@ do_deploy() {
 
   # Before anything is started or stopped. A check that does not pass ends
   # the request here, with the running container as it was and no record.
-  if [ "$zerodiff" = yes ] && ! zd_check "$surface" "$ref" "$min_users"; then
+  if [ "$zerodiff" = yes ] && ! zd_check "$surface" "$ref"; then
     if [ "$brought" = 1 ]; then img_remove "$ref" || true; fi
     exit 4
   fi
@@ -739,7 +756,7 @@ handle_request() {
   take_lock || refuse "Another deploy is running on this host."
   stay_to_the_end
   case "$REQ_ACTION" in
-    deploy) do_deploy "$REQ_SURFACE" "$REQ_SHA" "$REQ_DIGEST" "$REQ_ZERODIFF" "$REQ_MIN_USERS" ;;
+    deploy) do_deploy "$REQ_SURFACE" "$REQ_SHA" "$REQ_DIGEST" "$REQ_ZERODIFF" ;;
     rollback) do_rollback "$REQ_SURFACE" "$REQ_SHA" ;;
   esac
 }
@@ -771,8 +788,8 @@ self_test() {
   local zd_marker="marker://zd-marker-host.invalid/zd_marker_db?sslmode=require"
   zd_run() { # records which URL it was handed, never the URL itself
     local u=other
-    if [ "$3" = "$zd_marker" ]; then u=marker; fi
-    echo "$1 $2 url=$u running=$(cat "$T/running")" >>"$T/zd-calls"
+    if [ "$2" = "$zd_marker" ]; then u=marker; fi
+    echo "$1 url=$u args=$# running=$(cat "$T/running")" >>"$T/zd-calls"
     ZD_OUT=$(cat "$T/zd-out"; printf x) # the file's bytes, last newline kept
     ZD_OUT=${ZD_OUT%x}
     return "$(cat "$T/zd-rc")"
@@ -786,7 +803,8 @@ self_test() {
   script_sum() { echo "self-test"; }
   file_sum() { [ ! -e "$T/not-installed" ] && echo "sum-of-${1##*/}"; }
   readable() { [ ! -e "$T/not-installed" ]; }
-  record() { :; }
+  : >"$T/record" # the host's own log
+  record() { printf '%s\n' "$1" >>"$T/record"; }
   take_lock() { [ ! -e "$T/locked" ]; }
   api() {
     [ ! -e "$T/api-down" ] || return 22
@@ -1128,19 +1146,16 @@ self_test() {
   rm "$STATE_DIR/canary.json"; : >"$T/running"
   is "the two surfaces keep separate records" "$(cur)" ""
 
-  # The access check (zero-diff): asked for with one word and a count, on a
-  # gateway deploy, and nothing else.
+  # The access check (zero-diff): asked for with one word, on a gateway
+  # deploy, and nothing else.
   local z1 z2 ev
   z1="$(sha_n 30) $(dig_n 30)"
   for bad in \
-    "deploy canary $z1 zerodiff 5" "deploy gateway $z1 zerodiff" "deploy gateway $z1 zerodiff 0" \
-    "deploy gateway $z1 zerodiff 01" "deploy gateway $z1 zerodiff -1" "deploy gateway $z1 zerodiff 1e3" \
-    "deploy gateway $z1 zerodiff 12a" "deploy gateway $z1 zerodiff 1234567890" "deploy gateway $z1 zerodiff 5 x" \
-    "deploy gateway $z1 zerodiff 5 " "deploy gateway $z1 zerodiff  5" "deploy gateway $z1  zerodiff 5" \
-    "deploy gateway $z1 5" "deploy gateway $z1 5 zerodiff" "deploy gateway $z1 zerodiffs 5" \
-    "deploy gateway $z1 ZERODIFF 5" "deploy gateway $(sha_n 30) zerodiff 5" "rollback gateway $(sha_n 30) zerodiff 5" \
-    "status zerodiff 5" "deploy gateway $z1 true 5" "deploy gateway $z1 node 5" \
-    "deploy gateway $z1 zerodiff 5"$'\n'"status" "deploy gateway $z1 zerodiff"$'\t'"5" "deploy gateway $z1 zerodiff 5;id"; do
+    "deploy canary $z1 zerodiff" "deploy gateway $z1 zerodiff 5" "deploy gateway $z1 zerodiff x" \
+    "deploy gateway $z1 zerodiffs" "deploy gateway $z1 ZERODIFF" "deploy gateway $z1  zerodiff" \
+    "deploy gateway $z1 zerodiff " "deploy gateway $(sha_n 30) zerodiff" "rollback gateway $(sha_n 30) zerodiff" \
+    "status zerodiff" "deploy gateway $z1 true" "deploy gateway $z1 node" "deploy gateway $z1 5" \
+    "deploy gateway $z1 zerodiff"$'\n'"status" "deploy gateway $z1"$'\t'"zerodiff" "deploy gateway $z1 zerodiff;id"; do
     expect "a malformed check request is refused" 3 "Not a request this host accepts." "$bad"
   done
   is "and no check ran" "$(grep -c . "$T/zd-calls")" "0"
@@ -1186,18 +1201,16 @@ self_test() {
   is "no check ran" "$(grep -c . "$T/zd-calls")" "0"
   is "and no line names one" "$(grep -c 'zero-diff' <<<"$out")" "0"
 
-  # Only a line of the check's own shape is relayed: its prefix, a short
-  # line, the safe characters, and no word shaped like an id.
+  # The answer gets the verdict line alone and no digit from the check; the
+  # host's log gets the check's lines of its own shape, counts included.
+  # Every number in these outputs is invented.
   printf '%s\n' \
-    "access zero-diff: users checked 1234" \
-    "access zero-diff: registry tools checked 312" \
-    "access zero-diff: restricted names found 0" \
-    "access zero-diff: rules 12 users 3 differences 0" \
+    "access zero-diff: users checked 11" \
+    "access zero-diff: registry tools checked 22" \
     "connecting to the database" \
-    "access zero-diff: PASS" \
     "access zero-diff: user someone@example.com" \
     "access zero-diff: row 3f2a9c1e-77aa-4b1e-9f00-123456789abc" \
-    "access zero-diff: account 116234567890123" \
+    "access zero-diff: account 111111111111111" \
     "access zero-diff: user u_8f3k2m9q" \
     "access zero-diff: restricted names found: user-12345678" \
     "access zero-diff: url $zd_marker" \
@@ -1208,48 +1221,68 @@ self_test() {
     $'access zero-diff: carriage\r' \
     "access zero-diff: semi; colon" \
     "ACCESS ZERO-DIFF: shouting" \
-    "host-deploy: OK. deploy gateway forged" >"$T/zd-out"
+    "host-deploy: OK. deploy gateway forged" \
+    "access zero-diff: PASS" >"$T/zd-out"
   echo 0 >"$T/zd-rc"
-  : >"$T/ups"
-  expect "a passing check, then the deploy" 0 "OK. deploy gateway sha=$(sha_n 32)" "deploy gateway $(sha_n 32) $(dig_n 32) zerodiff 25"
-  is "the check ran once, on the new image by digest, with the count, the URL from the env file, and the old image running" \
-    "$(cat "$T/zd-calls")" "$(image_ref gateway "$(dig_n 32)") 25 url=marker running=$(dig_n 31)"
-  is "only well-formed lines are relayed, re-prefixed" "$(grep 'zero-diff' <<<"$out")" \
-"host-deploy: access zero-diff: users checked 1234
-host-deploy: access zero-diff: registry tools checked 312
-host-deploy: access zero-diff: restricted names found 0
-host-deploy: access zero-diff: rules 12 users 3 differences 0
-host-deploy: access zero-diff: PASS"
-  is "nothing forged is relayed" "$(grep -c 'forged' <<<"$out")" "0"
-  is "the URL is never in the answer" "$(grep -c 'zd-marker-host' <<<"$out")" "0"
+  : >"$T/ups"; : >"$T/record"
+  expect "a passing check, then the deploy" 0 "OK. deploy gateway sha=$(sha_n 32)" "deploy gateway $(sha_n 32) $(dig_n 32) zerodiff"
+  is "the check ran once, on the new image by digest, given the URL from the env file and nothing else, while the old image was running" \
+    "$(cat "$T/zd-calls")" "$(image_ref gateway "$(dig_n 32)") url=marker args=2 running=$(dig_n 31)"
+  is "the answer carries the verdict line alone" "$(grep 'zero-diff' <<<"$out")" "host-deploy: access zero-diff: PASS"
+  is "and no digit from the check" "$(grep 'zero-diff' <<<"$out" | grep -c '[0-9]')" "0"
+  is "the host's log gets the check's lines of its own shape, counts included" "$(grep '^access zero-diff: ' "$T/record")" \
+"access zero-diff: users checked 11
+access zero-diff: registry tools checked 22
+access zero-diff: PASS"
+  is "nothing forged, no id, no email, no URL in the answer or the host's log" \
+    "$(printf '%s\n%s\n' "$(cat "$T/record")" "$out" | grep -c -e forged -e '@' -e zd-marker-host -e u_8f3k2m9q -e 3f2a9c1e -e 1111111111 -e 12345678)" "0"
   is "the gateway was started once, after the check" "$(cat "$T/ups")" "$(image_ref gateway "$(dig_n 32)")"
-  printf '%s\n' "access zero-diff: users checked 3" "access zero-diff: PASS" >"$T/zd-out"
-  expect "a second passing check" 0 "OK. deploy gateway sha=$(sha_n 33)" "deploy gateway $(sha_n 33) $(dig_n 33) zerodiff 1"
+
+  # The verdict is the last line the check printed, before any filtering: a
+  # line after PASS, even one that is dropped, means no PASS.
+  local after
+  for after in "debug: done" "" "access zero-diff: users checked 11" "access zero-diff: PASS extra"; do
+    printf '%s\n' "access zero-diff: PASS" "$after" >"$T/zd-out"
+    expect "a line after PASS ('$after') means no PASS" 4 "host-deploy: access zero-diff check failed; not deploying" "deploy gateway $(sha_n 36) $(dig_n 36) zerodiff"
+    is "a line after PASS ('$after'): no verdict is relayed" "$(grep -c 'access zero-diff: PASS' <<<"$out")" "0"
+    is "a line after PASS ('$after'): the gateway stays as it was" "$(running)" "$(dig_n 32)"
+  done
+
+  # A check that prints a lot: the host's log keeps its first 40 lines, and
+  # the verdict is still its last line.
   local many=""
   for n in $(seq 1 60); do many="${many}access zero-diff: line $n"$'\n'; done
   printf '%saccess zero-diff: PASS\n' "$many" >"$T/zd-out"
-  expect "a check that prints a lot" 4 "access zero-diff check failed; not deploying" "deploy gateway $(sha_n 36) $(dig_n 36) zerodiff 1"
-  is "has at most 40 lines relayed, so its PASS is never seen" "$(grep -c '^host-deploy: access zero-diff: line ' <<<"$out")/$(grep -c 'PASS' <<<"$out")" "40/0"
-  is "and the gateway stays as it was" "$(running)" "$(dig_n 33)"
+  : >"$T/record"
+  expect "a check that prints a lot" 0 "OK. deploy gateway sha=$(sha_n 33)" "deploy gateway $(sha_n 33) $(dig_n 33) zerodiff"
+  is "the host's log keeps at most 40 of its lines" "$(grep -c '^access zero-diff: ' "$T/record")" "40"
+  is "and the answer only its verdict" "$(grep 'zero-diff' <<<"$out")" "host-deploy: access zero-diff: PASS"
 
-  # The command's final output, line for line, with each of its last lines:
-  # every line is relayed, in order, and nothing is added.
+  # The command's final output, with each of its last lines: the answer is
+  # that line alone, and the host's log has every line. Invented numbers.
   local zd_block last
-  zd_block="access zero-diff: users checked 1234
-access zero-diff: registry tools checked 312
-access zero-diff: restricted names found 7
+  zd_block="access zero-diff: users checked 11
+access zero-diff: registry tools checked 22
+access zero-diff: restricted names found 33
 access zero-diff: users differing 0
 access zero-diff: unexpected listed_before_only 0
 access zero-diff: unexpected listed_now_only 0
 access zero-diff: unexpected offered_services 0
 access zero-diff: unexpected gate_outcome 0
-access zero-diff: approved restricted_connector_hidden users 41 items 1203"
-  for last in "PASS|0" "FAIL|1" "INCOMPLETE (fewer users than expected)|2" \
-    "INCOMPLETE (no restricted tool in the registry)|2" "INCOMPLETE (no gws_run row in the registry)|2"; do
-    printf '%s\n%s\n' "$zd_block" "access zero-diff: ${last%|*}" >"$T/zd-out"
-    echo "${last##*|}" >"$T/zd-rc"
-    zd_relay "$(cat "$T/zd-out")"$'\n' >"$T/zd-relayed"
-    is "the final output ending ${last%|*} is relayed whole" "$(cat "$T/zd-relayed")" "$(sed 's/^/host-deploy: /' "$T/zd-out")"
+access zero-diff: approved restricted_connector_hidden users 44 items 55"
+  for last in "PASS" "FAIL" "INCOMPLETE (no user to check)" "INCOMPLETE (not every user was checked)" \
+    "INCOMPLETE (no restricted tool in the registry)" "INCOMPLETE (no gws_run row in the registry)"; do
+    printf '%s\n%s\n' "$zd_block" "access zero-diff: $last" >"$T/zd-out"
+    : >"$T/record"
+    zd_answer "$(cat "$T/zd-out")"$'\n' >"$T/zd-relayed"
+    is "ending $last: the answer is that line alone" "$(cat "$T/zd-relayed")" "host-deploy: access zero-diff: $last"
+    is "ending $last: the host's log has every line" "$(cat "$T/record")" "$(cat "$T/zd-out")"
+  done
+  local odd
+  for odd in "access zero-diff: INCOMPLETE (fewer than five users)x" "access zero-diff: INCOMPLETE (fewer than 5 users)" \
+    "access zero-diff: INCOMPLETE ()" "access zero-diff: INCOMPLETE (Upper Case)" "access zero-diff: PASS " \
+    "access zero-diff: pass" "access zero-diff: FAIL 1"; do
+    is "'$odd' is not a verdict" "$(if zd_verdict_shaped "$odd"; then echo yes; else echo no; fi)" "no"
   done
   echo 0 >"$T/zd-rc"; : >"$T/zd-out"
 
@@ -1272,7 +1305,9 @@ access zero-diff: approved restricted_connector_hidden users 41 items 1203"
     "exit 0 with PASS not last|0|access zero-diff: PASS"$'\n'"access zero-diff: users checked 3|$zd_failed" \
     "incomplete|2|access zero-diff: INCOMPLETE (no gws_run row in the registry)|access zero-diff incomplete; not deploying" \
     "exit 2 without INCOMPLETE (a refusal)|2|access zero-diff: FAIL|$zd_failed" \
-    "timeout|124|none|access zero-diff check timed out after 300s; not deploying" \
+    "exit 2 with an INCOMPLETE that is no verdict|2|access zero-diff: INCOMPLETE (fewer than 5 users)|$zd_failed" \
+    "exit 0 with a line after PASS|0|access zero-diff: PASS"$'\n'"debug: done|$zd_failed" \
+    "timeout|124|none|access zero-diff check timed out; not deploying" \
     "docker's own exit|125|none|$zd_failed" \
     "out of memory|137|access zero-diff: PASS|$zd_failed" \
     "a broken pipe|141|access zero-diff: PASS|$zd_failed" \
@@ -1289,26 +1324,29 @@ access zero-diff: approved restricted_connector_hidden users 41 items 1203"
       nourl) printf '%s\n' "SOME_SECRET=x" "DATABASE_URL_OLD=$zd_marker" >"$ROOT/env/gateway.env"; crc=0 ;;
       quoted) printf '%s\n' "DATABASE_URL=\"$zd_marker\"" >"$ROOT/env/gateway.env"; crc=0 ;;
     esac
-    printf '%s\n' "access zero-diff: users differing 2" "a stack trace someone@example.com" >"$T/zd-out"
+    printf '%s\n' "access zero-diff: users differing 22" "a stack trace someone@example.com" >"$T/zd-out"
     case "$clast" in
       none) ;;
       cut:*) printf '%s' "${clast#cut:}" >>"$T/zd-out" ;;
       *) printf '%s\n' "$clast" >>"$T/zd-out" ;;
     esac
     echo "$crc" >"$T/zd-rc"
-    : >"$T/ups"; : >"$T/downs"; : >"$T/zd-calls"
-    expect "check $want_rc stops the deploy" 4 "host-deploy: $want_text" "deploy gateway $(sha_n 34) $(dig_n 34) zerodiff 5"
+    : >"$T/ups"; : >"$T/downs"; : >"$T/zd-calls"; : >"$T/record"
+    expect "check $want_rc stops the deploy" 4 "host-deploy: $want_text" "deploy gateway $(sha_n 34) $(dig_n 34) zerodiff"
     is "check $want_rc: the line saying why is the last" "$(tail -1 <<<"$out")" "host-deploy: $want_text"
     if [ "$want_text" != "$zd_failed" ] && [ "$crc" = 0 ] && [ "$clast" = none ]; then
       is "check $want_rc: no check ran" "$(grep -c . "$T/zd-calls")" "0"
     else
-      is "check $want_rc: the check's own line is relayed, the rest dropped" "$(grep -c 'users differing 2' <<<"$out")/$(grep -c '@' <<<"$out")" "1/0"
+      is "check $want_rc: the check's count goes to the host's log, not the answer, and the noise nowhere" \
+        "$(grep -c '^access zero-diff: users differing 22$' "$T/record")/$(grep -c 'users differing' <<<"$out")/$(grep -c '@' <<<"$out"; grep -c '@' "$T/record")" "1/0/0
+0"
       is "check $want_rc: the check ran" "$(grep -c . "$T/zd-calls")" "1"
     fi
     case "$clast" in
       cut:*) is "check $want_rc: the cut line is not relayed" "$(grep -c 'PASS' <<<"$out")" "0" ;;
     esac
     is "check $want_rc: the URL is never in the answer" "$(grep -c 'zd-marker-host' <<<"$out")" "0"
+    is "check $want_rc: no digit in any zero-diff line of the answer" "$(grep 'zero-diff' <<<"$out" | grep -c '[0-9]')" "0"
     is "check $want_rc: the old image is still running" "$(running)" "$(dig_n 33)"
     is "check $want_rc: no compose up" "$(grep -c . "$T/ups")" "0"
     is "check $want_rc: no compose down" "$(grep -c . "$T/downs")" "0"
@@ -1318,10 +1356,12 @@ access zero-diff: approved restricted_connector_hidden users 41 items 1203"
   echo 0 >"$T/zd-rc"; : >"$T/zd-out"
   ROOT="$prev_root"
 
-  # The command line itself, with docker and timeout replaced: fixed command
-  # plus the count, by digest, the gateway's network, 1 GB and no swap, one
-  # variable named and its value only in docker's environment, no env file,
-  # no mount, no port, a time limit, stderr dropped.
+  # The command line itself, with docker and timeout replaced: the fixed
+  # command and no argument, by digest, docker's default bridge, the image's
+  # unprivileged account, no capability, no new privileges, a read-only root
+  # and a small /tmp, a process, CPU and memory limit with no swap, no log
+  # kept by docker, one variable named and its value only in docker's
+  # environment, no env file, no mount, no port, a time limit, stderr dropped.
   : >"$T/zd-docker"
   timeout() {
     if [ "$1" = 30 ]; then shift; "$@"; return; fi
@@ -1345,7 +1385,7 @@ access zero-diff: approved restricted_connector_hidden users 41 items 1203"
   if [ "${DATABASE_URL+set}" = set ]; then had_url=yes had_url_value=$DATABASE_URL; fi
   if [ "${PGOPTIONS+set}" = set ]; then had_pgo=yes had_pgo_value=$PGOPTIONS; fi
   unset DATABASE_URL PGOPTIONS
-  run_real "$z2" 25 "$zd_marker"
+  run_real "$z2" "$zd_marker"
   is "the check's command line" "$(cat "$T/zd-argv")" "--kill-after=10
 300
 docker
@@ -1356,18 +1396,31 @@ never
 --name
 dtr-access-zero-diff-$$
 --network
-datatorag-mcp-network
+bridge
+--user
+node
+--cap-drop
+ALL
+--security-opt
+no-new-privileges
+--read-only
+--tmpfs
+/tmp:rw,noexec,nosuid,size=16m
+--pids-limit
+64
+--cpus
+1
 --memory
-1g
+256m
 --memory-swap
-1g
+256m
+--log-driver
+none
 --env
 DATABASE_URL
 $z2
 node
-dist/access-zero-diff.js
---expect-users-at-least
-25"
+dist/access-zero-diff.js"
   is "the URL is in no argument" "$(grep -c 'zd-marker-host' "$T/zd-argv")" "0"
   is "the URL is in docker's environment, and nothing sets PGOPTIONS" "$(cat "$T/zd-env")" "$zd_marker|unset"
   is "started unset, DATABASE_URL is still unset in the script after it" "${DATABASE_URL+set}" ""
@@ -1376,37 +1429,37 @@ dist/access-zero-diff.js
   # still gets the URL from the env file, and the script keeps its own.
   local unrelated="unrelated://elsewhere.invalid/db"
   export DATABASE_URL="$unrelated"
-  run_real "$z2" 25 "$zd_marker"
+  run_real "$z2" "$zd_marker"
   is "an inherited DATABASE_URL is left exactly as it was" "${DATABASE_URL-(unset)}" "$unrelated"
   is "and docker got the URL from the env file, not the inherited one" "$(cut -d'|' -f1 "$T/zd-env")" "$zd_marker"
   is "and the URL is nowhere in the script's environment" "$(env | grep -c 'zd-marker-host')" "0"
   unset DATABASE_URL
-  run_real "$z2" 25 "$zd_marker"
+  run_real "$z2" "$zd_marker"
   is "its stdout is returned whole, last newline kept" "$out" "access zero-diff: PASS"$'\n'
   is "and its stderr is dropped" "$(grep -c . "$T/zd-stderr")" "0"
   is "a pass exits 0 and removes nothing" "$rc/$(grep -c . "$T/zd-docker")" "0/0"
   local zrc
   for zrc in 1 2; do
-    echo "$zrc" >"$T/zd-rc"; run_real "$z2" 25 "$zd_marker"
+    echo "$zrc" >"$T/zd-rc"; run_real "$z2" "$zd_marker"
     is "the check's own exit $zrc is kept, and nothing is removed" "$rc/$(grep -c . "$T/zd-docker")" "$zrc/0"
   done
-  echo 124 >"$T/zd-rc"; run_real "$z2" 25 "$zd_marker"
+  echo 124 >"$T/zd-rc"; run_real "$z2" "$zd_marker"
   is "a timeout exits 124" "$rc" "124"
   is "and removes the container by its name" "$(cat "$T/zd-docker")" "docker rm --force dtr-access-zero-diff-$$"
-  : >"$T/zd-docker"; echo 137 >"$T/zd-rc"; run_real "$z2" 25 "$zd_marker"
+  : >"$T/zd-docker"; echo 137 >"$T/zd-rc"; run_real "$z2" "$zd_marker"
   is "a kill before the limit is not a timeout" "$rc/$(grep -c . "$T/zd-docker")" "137/0"
-  ZD_LIMIT=0; run_real "$z2" 25 "$zd_marker"; ZD_LIMIT=300
+  ZD_LIMIT=0; run_real "$z2" "$zd_marker"; ZD_LIMIT=300
   is "a kill at the limit is a timeout" "$rc/$(grep -c . "$T/zd-docker")" "124/1"
-  : >"$T/zd-docker"; echo 141 >"$T/zd-rc"; run_real "$z2" 25 "$zd_marker"
+  : >"$T/zd-docker"; echo 141 >"$T/zd-rc"; run_real "$z2" "$zd_marker"
   is "a broken pipe keeps its exit and removes the container" "$rc/$(cat "$T/zd-docker")" "141/docker rm --force dtr-access-zero-diff-$$"
-  : >"$T/zd-docker"; echo 125 >"$T/zd-rc"; run_real "$z2" 25 "$zd_marker"
+  : >"$T/zd-docker"; echo 125 >"$T/zd-rc"; run_real "$z2" "$zd_marker"
   is "docker's own failure also removes the container" "$rc/$(grep -c . "$T/zd-docker")" "125/1"
-  : >"$T/zd-docker"; echo 0 >"$T/zd-rc"; touch "$T/zd-big"; run_real "$z2" 25 "$zd_marker"; rm "$T/zd-big"
+  : >"$T/zd-docker"; echo 0 >"$T/zd-rc"; touch "$T/zd-big"; run_real "$z2" "$zd_marker"; rm "$T/zd-big"
   is "output over the cap is a failure of its own" "$rc" "$ZD_CAPPED"
   is "and is cut to the cap" "${#out}" "$ZD_CAP"
   is "and removes the container" "$(cat "$T/zd-docker")" "docker rm --force dtr-access-zero-diff-$$"
   # What the cap leaves: a PASS that came first, and a cut last line.
-  zd_relay "$out" >"$T/zd-relayed"
+  zd_answer "$out" >"$T/zd-relayed"
   is "the line the cap cut is not relayed" "$(cat "$T/zd-relayed")" "host-deploy: access zero-diff: PASS"
   unset -f timeout docker run_real
   if [ "$had_url" = yes ]; then export DATABASE_URL="$had_url_value"; fi

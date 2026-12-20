@@ -36,13 +36,15 @@
 # go, in words, before a production change. See the spec, section 6.
 #
 # `access_zero_diff` (gateway deploys only, off unless ticked) asks the host
-# to run the access check from the new image before it starts it, and
-# `access_zero_diff_min_users` gives the fewest users the check must find
-# (digits only, at least 1, required with the check and refused without it).
-# They reach the host as two words at the end of the request line,
-# `zerodiff <n>`; the command itself is fixed in the host script. A check that
-# does not pass stops the deploy with the running gateway untouched. A host
-# script older than this option refuses the words, which changes nothing.
+# to run the access check from the new image before it starts it. It reaches
+# the host as one fixed word at the end of the request line, `zerodiff`; the
+# command itself is fixed in the host script and decides on its own whether
+# it checked every user. The host answers with the check's verdict line alone
+# (PASS, FAIL, or INCOMPLETE and a reason, never a number), so no production
+# count reaches this public log. A check that does not pass stops the deploy
+# with the running gateway untouched. A host script older than this option
+# refuses the word, which changes nothing. The deploy job gets 25 minutes
+# instead of 15 when the check is on.
 #
 # Every value that comes from the event reaches a script through `env`, never
 # through `${{ }}` inside a `run` line.
@@ -73,11 +75,6 @@ on:
         required: false
         type: boolean
         default: false
-      access_zero_diff_min_users:
-        description: With the access check only, and then required. The fewest users it must find, digits only, at least 1
-        required: false
-        type: string
-        default: ""
 
 permissions: {}
 
@@ -98,7 +95,6 @@ jobs:
       INPUT_SHA: ${{ inputs.sha }}
       INPUT_ROLLBACK: ${{ inputs.rollback }}
       INPUT_ACCESS_ZERO_DIFF: ${{ inputs.access_zero_diff }}
-      INPUT_ACCESS_ZERO_DIFF_MIN_USERS: ${{ inputs.access_zero_diff_min_users }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,18 +128,13 @@ jobs:
               || { echo "The access check runs on a gateway deploy only."; exit 1; }
             [ "$INPUT_ROLLBACK" != true ] \
               || { echo "The access check runs before a new image starts, so a rollback cannot ask for it."; exit 1; }
-            [[ "$INPUT_ACCESS_ZERO_DIFF_MIN_USERS" =~ ^[1-9][0-9]{0,8}$ ]] \
-              || { echo "access_zero_diff_min_users is required with the access check: digits only, at least 1, at most nine digits."; exit 1; }
-          else
-            [ -z "$INPUT_ACCESS_ZERO_DIFF_MIN_USERS" ] \
-              || { echo "access_zero_diff_min_users is used only with access_zero_diff."; exit 1; }
           fi
           if [ "$INPUT_ROLLBACK" = true ]; then
             line="rollback $INPUT_SURFACE $INPUT_SHA"
           else
             digest=$(scripts/published-digest.sh "$INPUT_SURFACE" "$INPUT_SHA")
             line="deploy $INPUT_SURFACE $INPUT_SHA $digest"
-            if [ "$INPUT_ACCESS_ZERO_DIFF" = true ]; then line="$line zerodiff $INPUT_ACCESS_ZERO_DIFF_MIN_USERS"; fi
+            if [ "$INPUT_ACCESS_ZERO_DIFF" = true ]; then line="$line zerodiff"; fi
           fi
           script=$(sha256sum scripts/host-deploy.sh | cut -d' ' -f1)
           compose=$(sha256sum "$compose_file" | cut -d' ' -f1)
@@ -162,7 +153,9 @@ jobs:
   deploy:
     needs: request
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The access check can hold the host's lock about six minutes longer
+    # (its own five, plus the docker run around it).
+    timeout-minutes: ${{ inputs.access_zero_diff && 25 || 15 }}
     environment: production
     permissions: {}
     concurrency:
@@ -183,7 +176,7 @@ jobs:
         run: |
           set -euo pipefail
           # Checked again here, in the job that holds the key.
-          [[ "$LINE" =~ ^(deploy\ (canary|gateway)\ [0-9a-f]{40}\ sha256:[0-9a-f]{64}|deploy\ gateway\ [0-9a-f]{40}\ sha256:[0-9a-f]{64}\ zerodiff\ [1-9][0-9]{0,8}|rollback\ (canary|gateway)\ [0-9a-f]{40})$ ]] \
+          [[ "$LINE" =~ ^(deploy\ (canary|gateway)\ [0-9a-f]{40}\ sha256:[0-9a-f]{64}|deploy\ gateway\ [0-9a-f]{40}\ sha256:[0-9a-f]{64}\ zerodiff|rollback\ (canary|gateway)\ [0-9a-f]{40})$ ]] \
             || { echo "Not a request."; exit 1; }
           [[ "$SCRIPT_ON_MAIN" =~ ^[0-9a-f]{64}$ ]] && [[ "$COMPOSE_ON_MAIN" =~ ^[0-9a-f]{64}$ ]] \
             || { echo "The request job did not pass on the checksums."; exit 1; }

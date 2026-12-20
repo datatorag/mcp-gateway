@@ -48,38 +48,37 @@ printf '#!/bin/bash\nexit 0\n' >"$T/bin/git"
 chmod +x "$T/repo/scripts/published-digest.sh" "$T/bin/git"
 SHA=$(printf '%040d' 3)
 
-request() { # <surface> <rollback> <access_zero_diff> <min users>: sets out, rc and line
+request() { # <surface> <rollback> <access_zero_diff>: sets out, rc and line
   : >"$T/output"; : >"$T/summary"
   rc=0
   out=$(cd "$T/repo" && env PATH="$T/bin:$PATH" REF=refs/heads/main \
     INPUT_SURFACE="$1" INPUT_SHA="$SHA" INPUT_ROLLBACK="$2" INPUT_ACCESS_ZERO_DIFF="$3" \
-    INPUT_ACCESS_ZERO_DIFF_MIN_USERS="$4" \
     GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary" bash "$T/request.sh" 2>&1) || rc=$?
   line=$(sed -n 's/^line=//p' "$T/output")
 }
-want_line() { # <description> <surface> <rollback> <access_zero_diff> <min users> <line>
-  request "$2" "$3" "$4" "$5"
-  [ "$rc" = 0 ] && [ "$line" = "$6" ] || fail "$1: exit $rc, line '$line', wanted '$6' ($out)"
+want_line() { # <description> <surface> <rollback> <access_zero_diff> <line>
+  request "$2" "$3" "$4"
+  [ "$rc" = 0 ] && [ "$line" = "$5" ] || fail "$1: exit $rc, line '$line', wanted '$5' ($out)"
 }
-want_refusal() { # <description> <surface> <rollback> <access_zero_diff> <min users> <text>
-  request "$2" "$3" "$4" "$5"
-  [ "$rc" != 0 ] && [ -z "$line" ] && grep -Fq -- "$6" <<<"$out" || fail "$1: exit $rc, line '$line' ($out)"
+want_refusal() { # <description> <surface> <rollback> <access_zero_diff> <text>
+  request "$2" "$3" "$4"
+  [ "$rc" != 0 ] && [ -z "$line" ] && grep -Fq -- "$5" <<<"$out" || fail "$1: exit $rc, line '$line' ($out)"
 }
 
-want_line "a gateway deploy, check off" gateway false false "" "deploy gateway $SHA $DIGEST"
-want_line "a canary deploy, check off" canary false false "" "deploy canary $SHA $DIGEST"
-want_line "a rollback, check off" gateway true false "" "rollback gateway $SHA"
-want_line "a gateway deploy, check on" gateway false true 25 "deploy gateway $SHA $DIGEST zerodiff 25"
-want_line "the largest count" gateway false true 999999999 "deploy gateway $SHA $DIGEST zerodiff 999999999"
-want_refusal "the check on a canary deploy" canary false true 25 "gateway deploy only"
-want_refusal "the check on a rollback" gateway true true 25 "a rollback cannot ask for it"
-want_refusal "an input that is not a boolean" gateway false "node dist/x.js" "" "must be true or false"
-want_refusal "an empty input" gateway false "" "" "must be true or false"
-for n in "" 0 01 -1 1e3 12a " 5" "5 " "5 x" 1234567890 "5;id" '$(id)'; do
-  want_refusal "a count of '$n' with the check" gateway false true "$n" "access_zero_diff_min_users is required"
-done
-want_refusal "a count without the check" gateway false false 25 "used only with access_zero_diff"
-want_refusal "a count on a rollback without the check" gateway true false 25 "used only with access_zero_diff"
+want_line "a gateway deploy, check off" gateway false false "deploy gateway $SHA $DIGEST"
+want_line "a canary deploy, check off" canary false false "deploy canary $SHA $DIGEST"
+want_line "a rollback, check off" gateway true false "rollback gateway $SHA"
+want_line "a gateway deploy, check on" gateway false true "deploy gateway $SHA $DIGEST zerodiff"
+want_refusal "the check on a canary deploy" canary false true "gateway deploy only"
+want_refusal "the check on a rollback" gateway true true "a rollback cannot ask for it"
+want_refusal "an input that is not a boolean" gateway false "node dist/x.js" "must be true or false"
+want_refusal "an empty input" gateway false "" "must be true or false"
+
+# No count is asked for or carried: the check's input is the boolean alone.
+if grep -q 'min_users' "$WF"; then fail "release.yml still names a user count input"; fi
+# The deploy job's time: 25 minutes with the check, 15 without.
+grep -qx '    timeout-minutes: ${{ inputs.access_zero_diff && 25 || 15 }}' "$WF" \
+  || fail "the deploy job's timeout-minutes is not 25 with the check and 15 without"
 
 # The deploy job's check, and the host's parser, on the same lines.
 LINE=""
@@ -93,19 +92,17 @@ host_ok() { # <line>: the host's parser
     source "$T/host.sh"; parse_request "$1" )
 }
 for good in \
-  "deploy gateway $SHA $DIGEST" "deploy canary $SHA $DIGEST" "deploy gateway $SHA $DIGEST zerodiff 25" \
-  "deploy gateway $SHA $DIGEST zerodiff 1" "deploy gateway $SHA $DIGEST zerodiff 999999999" \
+  "deploy gateway $SHA $DIGEST" "deploy canary $SHA $DIGEST" "deploy gateway $SHA $DIGEST zerodiff" \
   "rollback gateway $SHA" "rollback canary $SHA"; do
   line_ok "$good" || fail "the workflow refuses a request it should send: $good"
   host_ok "$good" || fail "the host refuses a request the workflow sends: $good"
 done
 for bad in \
-  "deploy canary $SHA $DIGEST zerodiff 25" "rollback gateway $SHA zerodiff 25" "deploy gateway $SHA $DIGEST zerodiff" \
-  "deploy gateway $SHA $DIGEST zerodiff 0" "deploy gateway $SHA $DIGEST zerodiff 01" "deploy gateway $SHA $DIGEST zerodiff -1" \
-  "deploy gateway $SHA $DIGEST zerodiff 1e3" "deploy gateway $SHA $DIGEST zerodiff 12a" "deploy gateway $SHA $DIGEST zerodiff 1234567890" \
-  "deploy gateway $SHA $DIGEST zerodiff 25 x" "deploy gateway $SHA $DIGEST zerodiff 25 " "deploy gateway $SHA $DIGEST zerodiff  25" \
-  "deploy gateway $SHA $DIGEST 25" "deploy gateway $SHA $DIGEST true 25" "deploy gateway $SHA $DIGEST ZERODIFF 25" \
-  "deploy gateway $SHA $DIGEST node dist/access-zero-diff.js" "deploy gateway $SHA $DIGEST zerodiff 25;id"; do
+  "deploy canary $SHA $DIGEST zerodiff" "rollback gateway $SHA zerodiff" "deploy gateway $SHA $DIGEST zerodiff 25" \
+  "deploy gateway $SHA $DIGEST zerodiff 1" "deploy gateway $SHA $DIGEST zerodiff x" "deploy gateway $SHA $DIGEST zerodiff " \
+  "deploy gateway $SHA $DIGEST  zerodiff" "deploy gateway $SHA $DIGEST 25" "deploy gateway $SHA $DIGEST true" \
+  "deploy gateway $SHA $DIGEST ZERODIFF" "deploy gateway $SHA $DIGEST zerodiffs" \
+  "deploy gateway $SHA $DIGEST node dist/access-zero-diff.js" "deploy gateway $SHA $DIGEST zerodiff;id"; do
   ! line_ok "$bad" || fail "the workflow would send: $bad"
   ! host_ok "$bad" || fail "the host would accept: $bad"
 done

@@ -30,7 +30,7 @@ gh workflow run release.yml --ref main -f surface=<canary|gateway> -f sha=<full-
 # a rollback: the commit being returned to, which must be the previous image
 gh workflow run release.yml --ref main -f surface=<canary|gateway> -f sha=<full-sha> -f rollback=true
 # a gateway deploy that runs the access check from the new image first
-gh workflow run release.yml --ref main -f surface=gateway -f sha=<full-sha> -f access_zero_diff=true -f access_zero_diff_min_users=<n>
+gh workflow run release.yml --ref main -f surface=gateway -f sha=<full-sha> -f access_zero_diff=true
 ```
 
 - The run stops at the `production` environment until its reviewer approves.
@@ -62,63 +62,72 @@ gh workflow run release.yml --ref main -f surface=gateway -f sha=<full-sha> -f a
   directly. What binds them is the host script.
 - The access check (`access_zero_diff`, a boolean input, off by default)
   runs on a gateway deploy only, and never on a rollback; the workflow
-  refuses either combination. With it, `access_zero_diff_min_users` is
-  required: the fewest users the check must find, digits only, 1 to
-  999999999, no leading zero. Without the check, a count is refused. Both
-  reach the host as two words at the end of the request line,
-  `deploy gateway <sha> <digest> zerodiff <n>`, which the workflow and the
-  host script each check the same way. The command is fixed in the host
-  script, `node dist/access-zero-diff.js --expect-users-at-least <n>`; the
-  inputs only turn it on and give the number.
+  refuses either combination. The input is the boolean and nothing else. It
+  reaches the host as one fixed word at the end of the request line,
+  `deploy gateway <sha> <digest> zerodiff`, which the workflow and the host
+  script each check the same way. The command is fixed in the host script,
+  `node dist/access-zero-diff.js`, and takes no argument: it decides on its
+  own whether it checked every user. With the check on, the deploy job gets
+  25 minutes instead of 15.
 - After the pull and before the start, the host runs it as `docker run --rm`
-  on the new image by digest, with no volume, no port, the gateway's own
-  network (`datatorag-mcp-network`), 1 GB of memory with no swap, and a
-  limit of 300 seconds. The check gets one variable and nothing else of the
-  gateway's: `DATABASE_URL`, read from the gateway's env file as text, never
-  sourced. The host reads only a plain unquoted `KEY=value` line, as
-  render-env writes it. A value that starts with a quote or holds a space,
-  or another line that sets the key (with `export `, with spaces around
-  `=`, indented), makes it unusable, and the deploy stops. Quotes are
-  refused, not stripped. Its value reaches docker in its environment, and the command line only
-  names it (`--env DATABASE_URL`), so the value is in no argument list and
-  not in the answer. The env file is not passed and not mounted. The command
-  builds its database client from that variable alone and makes its own
-  session read only, with a 30 second statement limit and a 5 second lock
-  wait; the host sets none of that.
-- The check prints these lines, in this order, each starting
-  `access zero-diff: `: `users checked <n>`, `registry tools checked <n>`,
-  `restricted names found <n>`, `users differing <n>`,
-  `unexpected listed_before_only <n>`, `unexpected listed_now_only <n>`,
-  `unexpected offered_services <n>`, `unexpected gate_outcome <n>`,
-  `approved restricted_connector_hidden users <n> items <n>`, and last
-  `PASS`, `FAIL`, or `INCOMPLETE (<reason>)`. It exits 0 on PASS, 1 on FAIL,
+  on the new image by digest, with a limit of 300 seconds and as little else
+  as it needs: docker's default bridge network (outbound only, so not the
+  gateway's network and none of its ports), the image's unprivileged `node`
+  account, every capability dropped, no new privileges, a read-only root
+  filesystem with a 16 MB `/tmp`, at most 64 processes, one CPU, 256 MB of
+  memory with no swap (its measured peak is about 94 MB), no log kept by docker, no volume, and no port.
+- The check gets one variable and nothing else of the gateway's:
+  `DATABASE_URL`, read from the gateway's env file as text, never sourced.
+  The host reads only a plain unquoted `KEY=value` line, as render-env writes
+  it. A value that starts with a quote or holds a space, or another line that
+  sets the key (with `export `, with spaces around `=`, indented), makes it
+  unusable, and the deploy stops. Quotes are refused, not stripped. The value
+  reaches docker in its environment, and the command line only names it
+  (`--env DATABASE_URL`), so it is in no argument list and not in the answer.
+  The env file is not passed and not mounted. The command builds its
+  database client from that variable alone and makes its own session read
+  only, with a 30 second statement limit and a 5 second lock wait; the host
+  sets none of that.
+- The check prints its counts, then its verdict as its last line:
+  `access zero-diff: PASS`, `access zero-diff: FAIL`, or
+  `access zero-diff: INCOMPLETE (<reason>)`. It exits 0 on PASS, 1 on FAIL,
   and 2 on INCOMPLETE or a refusal (a refusal is one line on stderr).
-- Of what the check prints, the answer carries only its own
-  `access zero-diff: ` lines, re-prefixed `host-deploy: `, of at most 160
-  characters, in letters, digits, spaces, colons, parentheses, underscores,
-  hyphens, and periods, with no word shaped like an id, and at most 40 of
-  them. Every line above passes. Everything else, its stderr included, is
-  dropped. Its output is capped at 64 KiB, and a last line with no newline
-  after it (cut by the cap, or by the check dying mid-write) is dropped.
-- An exit means what the check says only when the last relayed line agrees.
-  The deploy goes ahead only on exit 0 with `access zero-diff: PASS` last.
-  Exit 1 with `access zero-diff: FAIL` last is a difference, and exit 2 with
-  an INCOMPLETE line last is an incomplete check. Every other outcome is a
+- The public answer carries the verdict line alone, and never a digit: no
+  production count reaches the workflow log, the step summary, or the
+  request line. The count lines go to the host's own log only, the way the
+  script records its other events (`logger -t host-deploy`; read them with
+  `journalctl -t host-deploy` on the host), at most 40 lines of the check's
+  own safe shape with no word shaped like an id. Everything else, its stderr
+  included, is dropped. Its output is capped at 64 KiB, and a last line with
+  no newline after it (cut by the cap, or by the check dying mid-write) is
+  dropped.
+- The verdict is the last whole line the check printed, before any
+  filtering, and an exit counts only when it agrees. The deploy goes ahead
+  only on exit 0 with `access zero-diff: PASS` as that line; a line printed
+  after PASS, whatever it is, means no PASS. Exit 1 with
+  `access zero-diff: FAIL` last is a difference, and exit 2 with an
+  INCOMPLETE verdict last is an incomplete check. Every other outcome is a
   failed check: node's own exit 1 (a missing file, an unhandled error), a
   refusal, PASS cut short or not last, output over the cap, out of memory,
-  or docker's own failure. Each stops the deploy with exit 4 and one line:
+  or docker's own failure. Each stops the deploy with exit 4 and one line,
+  none with a digit:
   `access zero-diff found a difference; not deploying`,
   `access zero-diff incomplete; not deploying`,
   `access zero-diff check failed; not deploying`,
-  `access zero-diff check timed out after 300s; not deploying`, or
+  `access zero-diff check timed out; not deploying`, or
   `access zero-diff check failed: no usable DATABASE_URL in the env file; not deploying`.
   Nothing is started or stopped, the record is not written, and the image
   the request pulled is removed. On a timeout, a cap, or any exit that is not
-  the check's own, the container is also removed by name. The check adds up to about five minutes to the time the request holds
-  the host's lock. A host script older than this option refuses the words,
-  which changes nothing. The check needs an image that
-  ships `dist/access-zero-diff.js`; on an image without it, the run fails and
-  the deploy stops.
+  the check's own, the container is also removed by name.
+- Time: the check runs about 21 statements per user, so its run time is
+  roughly users times 21 times the database's round trip. At 3 to 5 ms a
+  statement that is 60 to 105 ms a user, which fits the 300 second limit up
+  to roughly 2,800 to 4,700 users; a larger database makes the check time
+  out, which stops the deploy, and is the sign to raise the limit. It can
+  hold the host's lock about six minutes longer than a deploy without it. A
+  host script older than this option refuses the word, which changes
+  nothing. The check needs an image that ships `dist/access-zero-diff.js`;
+  on an image without it, the run fails and the deploy stops.
 - With GitHub unavailable, an operator on the host runs
   `sudo host-deploy previous <surface>`, or `sudo host-deploy status` to read
   what is recorded.
