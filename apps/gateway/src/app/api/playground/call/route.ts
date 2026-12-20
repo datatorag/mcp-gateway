@@ -27,6 +27,14 @@ export const POST = withRoute(async (userId, request) => {
       { status: 400 }
     );
   }
+  // A tool's arguments are an object of named values; anything else is
+  // refused here, before any dispatch.
+  if (rawArgs === null || typeof rawArgs !== "object" || Array.isArray(rawArgs)) {
+    return NextResponse.json(
+      { error: "The arguments must be an object of named values." },
+      { status: 400 }
+    );
+  }
 
   try {
     // Plugin tools only: a name with no namespace (a built-in) is refused here.
