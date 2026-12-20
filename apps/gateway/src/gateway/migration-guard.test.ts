@@ -31,6 +31,7 @@ function stubDb(execute: () => Promise<unknown>): Database {
   return { execute: vi.fn(execute) } as unknown as Database;
 }
 
+const info = vi.fn();
 const log = vi.fn();
 const warn = vi.fn();
 const exit = vi.fn();
@@ -68,10 +69,12 @@ describe("embeddedMigration", () => {
 });
 
 describe("guardMigrations", () => {
-  it("continues when the newest migration is applied", async () => {
+  it("continues, and says so in one line, when the newest migration is applied", async () => {
     const db = stubDb(async () => [{ applied: 1 }]);
-    await guardMigrations({ db, expected: EXPECTED, production: true, log, warn, exit });
+    await guardMigrations({ db, expected: EXPECTED, production: true, info, log, warn, exit });
     expect(db.execute).toHaveBeenCalledTimes(1);
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(info).toHaveBeenCalledWith("[db] migration 0038_organizations_access_rules is applied");
     expect(exit).not.toHaveBeenCalled();
     expect(log).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
@@ -79,7 +82,7 @@ describe("guardMigrations", () => {
 
   it("logs one line and exits non-zero when the newest migration is missing", async () => {
     const db = stubDb(async () => []);
-    await guardMigrations({ db, expected: EXPECTED, production: true, log, warn, exit });
+    await guardMigrations({ db, expected: EXPECTED, production: true, info, log, warn, exit });
     expect(log).toHaveBeenCalledTimes(1);
     expect(log).toHaveBeenCalledWith(
       "[db] migration 0038_organizations_access_rules is not applied to this database; apply it before starting this image"
@@ -92,7 +95,7 @@ describe("guardMigrations", () => {
     const db = stubDb(async () => {
       throw new Error("connect ECONNREFUSED");
     });
-    await guardMigrations({ db, expected: EXPECTED, production: true, log, warn, exit });
+    await guardMigrations({ db, expected: EXPECTED, production: true, info, log, warn, exit });
     expect(exit).not.toHaveBeenCalled();
     expect(log).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledTimes(1);
@@ -102,14 +105,17 @@ describe("guardMigrations", () => {
 
   it("does nothing outside production", async () => {
     const db = stubDb(async () => []);
-    await guardMigrations({ db, expected: EXPECTED, production: false, log, warn, exit });
+    await guardMigrations({ db, expected: EXPECTED, production: false, info, log, warn, exit });
     expect(db.execute).not.toHaveBeenCalled();
     expect(exit).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it("warns and continues in production when no migration was embedded", async () => {
     const db = stubDb(async () => []);
-    await guardMigrations({ db, expected: null, production: true, log, warn, exit });
+    await guardMigrations({ db, expected: null, production: true, info, log, warn, exit });
     expect(db.execute).not.toHaveBeenCalled();
     expect(exit).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledTimes(1);

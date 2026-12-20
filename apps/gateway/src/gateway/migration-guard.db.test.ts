@@ -29,10 +29,13 @@ describe.skipIf(!dockerAvailable)("migration guard on a migrated database", () =
   });
 
   it("passes after all migrations", async () => {
+    const info = vi.fn();
     const log = vi.fn();
     const warn = vi.fn();
     const exit = vi.fn();
-    await guardMigrations({ db, expected: latestMigrationIn(drizzleDir), production: true, log, warn, exit });
+    const expected = latestMigrationIn(drizzleDir);
+    await guardMigrations({ db, expected, production: true, info, log, warn, exit });
+    expect(info).toHaveBeenCalledWith(`[db] migration ${expected.tag} is applied`);
     expect(exit).not.toHaveBeenCalled();
     expect(log).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();

@@ -14,7 +14,8 @@
  * asks for a row with both. A rollback to an older image still finds its own
  * newest row, because applying newer migrations only adds rows.
  *
- * Three outcomes. Applied: continue. Missing: one plain line and exit 1, so
+ * Three outcomes. Applied: one line saying so, then continue, so the deploy
+ * output shows the check ran. Missing: one plain line and exit 1, so
  * /health never answers and the deploy's health wait fails and rolls back.
  * The check itself failing (database unreachable, no permission, no drizzle
  * schema): a warning and continue, so a database blip at boot does not turn
@@ -80,6 +81,7 @@ export interface GuardOptions {
   /** Only production runs the check: local dev often points at a stale
    * database branch, and refusing to start there helps nobody. */
   production: boolean;
+  info?: (line: string) => void;
   log?: (line: string) => void;
   warn?: (line: string) => void;
   exit?: (code: number) => void;
@@ -89,6 +91,7 @@ export async function guardMigrations({
   db,
   expected,
   production,
+  info = console.log,
   log = console.error,
   warn = console.warn,
   exit = process.exit,
@@ -110,7 +113,10 @@ export async function guardMigrations({
     warn(`[db] could not check whether migration ${expected.tag} is applied; starting anyway: ${reason}`);
     return;
   }
-  if (rows.length > 0) return;
+  if (rows.length > 0) {
+    info(`[db] migration ${expected.tag} is applied`);
+    return;
+  }
   log(missingMigrationLine(expected.tag));
   exit(1);
 }
