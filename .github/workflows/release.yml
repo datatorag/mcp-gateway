@@ -35,12 +35,23 @@
 # account approved, not that a person did. The control is that a person says
 # go, in words, before a production change. See the spec, section 6.
 #
+# `access_zero_diff` (gateway deploys only, off unless ticked) asks the host
+# to run the access check from the new image before it starts it. It reaches
+# the host as one fixed word at the end of the request line, `zerodiff`; the
+# command itself is fixed in the host script and decides on its own whether
+# it checked every user. The host answers with the check's verdict line alone
+# (PASS, FAIL, or INCOMPLETE and a reason, never a number), so no production
+# count reaches this public log. A check that does not pass stops the deploy
+# with the running gateway untouched. A host script older than this option
+# refuses the word, which changes nothing. The deploy job gets 25 minutes
+# instead of 15 when the check is on.
+#
 # Every value that comes from the event reaches a script through `env`, never
 # through `${{ }}` inside a `run` line.
 #
 # Actions are GitHub's own, pinned to a commit.
 name: release
-run-name: ${{ inputs.rollback && 'rollback' || 'deploy' }} ${{ inputs.surface }} ${{ inputs.sha }}
+run-name: ${{ inputs.rollback && 'rollback' || 'deploy' }} ${{ inputs.surface }} ${{ inputs.sha }}${{ inputs.access_zero_diff && ' with access zero-diff' || '' }}
 
 on:
   workflow_dispatch:
@@ -56,6 +67,11 @@ on:
         type: string
       rollback:
         description: Return to the previous image. Nothing is built or pulled
+        required: false
+        type: boolean
+        default: false
+      access_zero_diff:
+        description: Gateway deploy only. Run the access check from the new image first; any difference stops the deploy
         required: false
         type: boolean
         default: false
@@ -78,6 +94,7 @@ jobs:
       INPUT_SURFACE: ${{ inputs.surface }}
       INPUT_SHA: ${{ inputs.sha }}
       INPUT_ROLLBACK: ${{ inputs.rollback }}
+      INPUT_ACCESS_ZERO_DIFF: ${{ inputs.access_zero_diff }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -102,11 +119,22 @@ jobs:
             || { echo "The commit must be a full 40-character sha."; exit 1; }
           git merge-base --is-ancestor "$INPUT_SHA" refs/remotes/origin/main 2>/dev/null \
             || { echo "That commit is not on main."; exit 1; }
+          case "$INPUT_ACCESS_ZERO_DIFF" in
+            true | false) ;;
+            *) echo "access_zero_diff must be true or false."; exit 1 ;;
+          esac
+          if [ "$INPUT_ACCESS_ZERO_DIFF" = true ]; then
+            [ "$INPUT_SURFACE" = gateway ] \
+              || { echo "The access check runs on a gateway deploy only."; exit 1; }
+            [ "$INPUT_ROLLBACK" != true ] \
+              || { echo "The access check runs before a new image starts, so a rollback cannot ask for it."; exit 1; }
+          fi
           if [ "$INPUT_ROLLBACK" = true ]; then
             line="rollback $INPUT_SURFACE $INPUT_SHA"
           else
             digest=$(scripts/published-digest.sh "$INPUT_SURFACE" "$INPUT_SHA")
             line="deploy $INPUT_SURFACE $INPUT_SHA $digest"
+            if [ "$INPUT_ACCESS_ZERO_DIFF" = true ]; then line="$line zerodiff"; fi
           fi
           script=$(sha256sum scripts/host-deploy.sh | cut -d' ' -f1)
           compose=$(sha256sum "$compose_file" | cut -d' ' -f1)
@@ -125,7 +153,9 @@ jobs:
   deploy:
     needs: request
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The access check can hold the host's lock about six minutes longer
+    # (its own five, plus the docker run around it).
+    timeout-minutes: ${{ inputs.access_zero_diff && 25 || 15 }}
     environment: production
     permissions: {}
     concurrency:
@@ -146,7 +176,7 @@ jobs:
         run: |
           set -euo pipefail
           # Checked again here, in the job that holds the key.
-          [[ "$LINE" =~ ^(deploy\ (canary|gateway)\ [0-9a-f]{40}\ sha256:[0-9a-f]{64}|rollback\ (canary|gateway)\ [0-9a-f]{40})$ ]] \
+          [[ "$LINE" =~ ^(deploy\ (canary|gateway)\ [0-9a-f]{40}\ sha256:[0-9a-f]{64}|deploy\ gateway\ [0-9a-f]{40}\ sha256:[0-9a-f]{64}\ zerodiff|rollback\ (canary|gateway)\ [0-9a-f]{40})$ ]] \
             || { echo "Not a request."; exit 1; }
           [[ "$SCRIPT_ON_MAIN" =~ ^[0-9a-f]{64}$ ]] && [[ "$COMPOSE_ON_MAIN" =~ ^[0-9a-f]{64}$ ]] \
             || { echo "The request job did not pass on the checksums."; exit 1; }
@@ -223,7 +253,12 @@ jobs:
             echo
             echo "Asked: \`$LINE\`"
             echo
-            echo "The host answered in $((SECONDS - started))s, exit $rc:"
+            # With the access check the host's time grows with the number of
+            # users it checked, so this public log does not give it.
+            case "$LINE" in
+              *" zerodiff") echo "The host answered, exit $rc:" ;;
+              *) echo "The host answered in $((SECONDS - started))s, exit $rc:" ;;
+            esac
             echo
             echo '```'
             printf '%s\n' "$out"

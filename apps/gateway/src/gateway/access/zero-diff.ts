@@ -36,7 +36,8 @@ import { GWS_RUN_TOOL, restrictedConnectorBySlug } from "./restricted-tools";
  * Every other difference is unexpected and fails the run.
  *
  * Read only: the registry, the gate's names and the user ids are read once,
- * then each user inside a READ ONLY transaction; no token is resolved or
+ * then each user inside one REPEATABLE READ, READ ONLY transaction (its before
+ * and after decisions both, from one snapshot); no token is resolved or
  * refreshed, and no vendor or plugin is called. The login email is read by a
  * plain select that throws on failure, never by the identity lookup, which
  * logs a failure with the user's id. The summary is counts only; no user id,
@@ -49,6 +50,10 @@ export type DifferenceKind = (typeof DIFFERENCE_KINDS)[number];
 
 export type ZeroDiffSummary = {
   usersChecked: number;
+  /** Users in the database when the run ended that it did not check (one
+   * added while it ran). Read in a READ ONLY transaction after the last
+   * user's comparison. */
+  usersNotChecked: number;
   /** The rows of the active tools registry both listings were given. */
   registryToolsChecked: number;
   /** Tool names in the registry, active or not, of a restricted connector. */
@@ -219,37 +224,61 @@ function gateNamesFrom(registryNames: readonly string[]): string[] {
 export const STATEMENT_TIMEOUT = "30s";
 export const LOCK_TIMEOUT = "5s";
 
-/** One READ ONLY transaction carrying the run's statement and lock limits. */
+/** How every transaction of the run is opened. REPEATABLE READ: one user's
+ * before and after decisions are read in one transaction, so both sides see
+ * the same snapshot, and a change committed while the user is compared
+ * cannot show up on one side only as a false FAIL. */
+export const RUN_TRANSACTION = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
+
+/** One REPEATABLE READ, READ ONLY transaction carrying the run's statement
+ * and lock limits. */
 export function readOnlyTransaction<T>(db: Database, fn: (tx: Database) => Promise<T>): Promise<T> {
-  return db.transaction(
-    async (tx) => {
-      await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${STATEMENT_TIMEOUT}'`));
-      await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`));
-      return fn(tx as unknown as Database);
+  return db.transaction(async (tx) => {
+    await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${STATEMENT_TIMEOUT}'`));
+    await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`));
+    return fn(tx as unknown as Database);
+  }, RUN_TRANSACTION);
+}
+
+/** What the run reads once: the registry's names, the active registry by
+ * each side's own query (each listing takes its side's read rather than
+ * reading it per user), and the gws_run allowlist, which both sides judge
+ * gws_run by and which the deploy hands the command when the gateway has
+ * one. */
+async function readRun(t: Database): Promise<{ run: RunReads; registryNames: string[] }> {
+  const names = await registryNamesIn(t);
+  return {
+    registryNames: names,
+    run: {
+      gateNames: gateNamesFrom(names),
+      registry: await readActiveRegistry(t),
+      beforeRegistry: await before.readBeforeRegistry(t),
+      allowlist: gwsRunAllowlistValue(),
     },
-    { accessMode: "read only" }
-  );
+  };
+}
+
+/** Both sides' listed tool names for one user, read as the run reads them.
+ * For the tests: the summary is counts only. */
+export async function listedForUser(db: Database, userId: string): Promise<{ before: string[]; now: string[] }> {
+  return readOnlyTransaction(db, async (t) => {
+    const { run } = await readRun(t);
+    const email = emailReader(t, userId);
+    const was = await decisionsBefore(t, userId, run, email);
+    const now = await decisionsNow(t, userId, run, email);
+    return { before: [...was.listed].sort(), now: [...now.listed].sort() };
+  });
 }
 
 export async function runZeroDiff(db: Database): Promise<ZeroDiffSummary> {
-  // Read once for the whole run: the registry's names, the active registry
-  // by each side's own query (each listing takes its side's read rather than
-  // reading it per user), the gws_run allowlist, and the users.
-  const { run, registryNames, ids } = await readOnlyTransaction(db, async (t) => {
-    const names = await registryNamesIn(t);
-    return {
-      registryNames: names,
-      run: {
-        gateNames: gateNamesFrom(names),
-        registry: await readActiveRegistry(t),
-        beforeRegistry: await before.readBeforeRegistry(t),
-        allowlist: gwsRunAllowlistValue(),
-      } satisfies RunReads,
-      ids: await t.select({ id: users.id }).from(users).orderBy(asc(users.id)),
-    };
-  });
+  // Read once for the whole run, and the users.
+  const { run, registryNames, ids } = await readOnlyTransaction(db, async (t) => ({
+    ...(await readRun(t)),
+    ids: await t.select({ id: users.id }).from(users).orderBy(asc(users.id)),
+  }));
   const summary: ZeroDiffSummary = {
     usersChecked: 0,
+    usersNotChecked: 0,
     registryToolsChecked: run.registry.length,
     restrictedNamesFound: registryNames.filter((n) => {
       const slug = slugOf(n);
@@ -260,9 +289,11 @@ export async function runZeroDiff(db: Database): Promise<ZeroDiffSummary> {
     differences: Object.fromEntries(DIFFERENCE_KINDS.map((k) => [k, 0])) as Record<DifferenceKind, number>,
     approved: { users: 0, items: 0 },
   };
+  const checked = new Set<string>();
   for (const { id } of ids) {
     const result = await readOnlyTransaction(db, (t) => compareUser(t, id, run));
     summary.usersChecked += 1;
+    checked.add(id);
     let differing = false;
     for (const k of DIFFERENCE_KINDS) {
       summary.differences[k] += result.unexpected[k];
@@ -274,22 +305,29 @@ export async function runZeroDiff(db: Database): Promise<ZeroDiffSummary> {
       summary.approved.items += result.approved;
     }
   }
+  // Every user there now must have been checked: the count is the command's
+  // own, read after the last comparison, so no caller has to say how many
+  // users to expect.
+  const now = await readOnlyTransaction(db, (t) => t.select({ id: users.id }).from(users));
+  summary.usersNotChecked = now.filter(({ id }) => !checked.has(id)).length;
   return summary;
 }
 
-/** Why a run's PASS or FAIL cannot be trusted, or null when it can: fewer
- * users than the caller expected, or a registry with nothing restricted to
- * compare. */
-export function incompleteReason(s: ZeroDiffSummary, minUsers: number): string | null {
-  if (s.usersChecked < minUsers) return "fewer users than expected";
+/** Why a run's PASS or FAIL cannot be trusted, or null when it can: no user
+ * to check, a user it did not check, or a registry with nothing restricted
+ * to compare. The reasons hold no digits: the host relays this line to a
+ * public log. */
+export function incompleteReason(s: ZeroDiffSummary): string | null {
+  if (s.usersChecked === 0) return "no user to check";
+  if (s.usersNotChecked > 0) return "not every user was checked";
   if (s.restrictedNamesFound === 0) return "no restricted tool in the registry";
   if (!s.gwsRunFound) return "no gws_run row in the registry";
   return null;
 }
 
 /** The summary as printed: counts only, then PASS, FAIL, or INCOMPLETE. */
-export function formatSummary(s: ZeroDiffSummary, minUsers: number): string[] {
-  const reason = incompleteReason(s, minUsers);
+export function formatSummary(s: ZeroDiffSummary): string[] {
+  const reason = incompleteReason(s);
   return [
     `access zero-diff: users checked ${s.usersChecked}`,
     `access zero-diff: registry tools checked ${s.registryToolsChecked}`,
@@ -303,19 +341,11 @@ export function formatSummary(s: ZeroDiffSummary, minUsers: number): string[] {
 
 /** 2 when the run cannot be trusted, else 0 when no user differs
  * unexpectedly and 1 when one does. */
-export const exitCodeOf = (s: ZeroDiffSummary, minUsers: number) =>
-  incompleteReason(s, minUsers) ? 2 : s.usersDiffering === 0 ? 0 : 1;
+export const exitCodeOf = (s: ZeroDiffSummary) => (incompleteReason(s) ? 2 : s.usersDiffering === 0 ? 0 : 1);
 
-/** The command's arguments: nothing, or `--expect-users-at-least N` with N
- * in digits. The least it accepts is 1: a run that read no user proves
- * nothing. Null for anything else. */
-export function parseArgs(args: readonly string[]): { minUsers: number } | null {
-  if (args.length === 0) return { minUsers: 1 };
-  if (args.length === 2 && args[0] === "--expect-users-at-least" && /^\d{1,9}$/.test(args[1])) {
-    return { minUsers: Math.max(1, Number(args[1])) };
-  }
-  return null;
-}
+/** The command takes no arguments: what counts as complete is its own
+ * decision (`incompleteReason`), so nobody has to pass a user count. */
+export const argumentsAccepted = (args: readonly string[]) => args.length === 0;
 
 /** Where the command writes: the summary to `log`, a failed run's one line
  * to `error`. */
@@ -332,9 +362,8 @@ export async function zeroDiffCommand(
   args: readonly string[] = [],
   out: CommandOutput = { log: (l) => console.log(l), error: (l) => console.error(l) }
 ): Promise<number> {
-  const parsed = parseArgs(args);
-  if (!parsed) {
-    out.error("access zero-diff: bad arguments (use --expect-users-at-least <digits>)");
+  if (!argumentsAccepted(args)) {
+    out.error("access zero-diff: bad arguments (it takes none)");
     return 2;
   }
   let summary: ZeroDiffSummary;
@@ -344,6 +373,6 @@ export async function zeroDiffCommand(
     out.error(`access zero-diff: failed (${errorClass(e)})`);
     return 2;
   }
-  for (const line of formatSummary(summary, parsed.minUsers)) out.log(line);
-  return exitCodeOf(summary, parsed.minUsers);
+  for (const line of formatSummary(summary)) out.log(line);
+  return exitCodeOf(summary);
 }

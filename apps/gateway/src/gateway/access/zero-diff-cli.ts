@@ -3,7 +3,9 @@
  * rules of the code before the access view, for every user in the database
  * (`zero-diff.ts`). Read only; prints counts only; exits 0 when no user
  * differs unexpectedly, 1 when one does, and 2 when the run itself fails or
- * cannot be trusted. Takes `--expect-users-at-least N`.
+ * cannot be trusted (it checks every user it finds, and says INCOMPLETE when
+ * one appeared that it did not check). Takes no arguments. Its last line is
+ * the verdict, and the only line the deploy relays to a public log.
  *
  * Nothing it prints can carry the database credential. The URL is checked
  * before anything else runs, and refused with a fixed line when unset, empty
@@ -39,8 +41,9 @@ async function main(): Promise<number> {
     // No fallback: an unset URL is refused, never filled in from PG*
     // variables or a local default. The schema's check for this one key, so
     // a value that is no URL never reaches the driver, and nothing else in
-    // the configuration is read: the command is given DATABASE_URL and
-    // PGOPTIONS only.
+    // the configuration is read: the command is given DATABASE_URL, and the
+    // gws_run allowlist (GWS_RUN_ALLOWED_ACCOUNTS) when the gateway has one,
+    // which both sides read at call time.
     url = envValue("DATABASE_URL");
     if (url.trim() === "") throw new Error("empty");
   } catch {
