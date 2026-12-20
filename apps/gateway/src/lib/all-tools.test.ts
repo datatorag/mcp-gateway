@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Database } from "@datatorag-mcp/db";
 import { BUILT_IN_TOOLS, listedTools } from "@/gateway/mcp-server";
-import { ADMIN_ONLY_BUILTINS } from "@/gateway/admin-builtins";
-import { PUBLICLY_UNLISTED_TOOLS } from "@/gateway/gws-run-access";
+import { RESTRICTED_BUILTINS, RESTRICTED_PLUGIN_TOOL_NAMES } from "@/gateway/access/restricted-tools";
 import { RESTRICTED_PLUGIN_SLUGS } from "@/app/dashboard/connections/service-registry";
 import { BUILT_IN_GROUP_KEY, groupServedTools, loadAllTools, servedBuiltins, toolSummary } from "./all-tools";
 
@@ -41,12 +40,12 @@ describe("the all-tools list", () => {
   it("never lists an admin-only connector's tool or an unlisted tool, even when handed its row", () => {
     // Guards the guard: the lists this test leans on are not empty.
     expect(RESTRICTED_PLUGIN_SLUGS).toEqual(expect.arrayContaining(["slack-mcp", "brevo-mcp"]));
-    expect(PUBLICLY_UNLISTED_TOOLS).toContain("gws-mcp__gws_run");
+    expect(RESTRICTED_PLUGIN_TOOL_NAMES).toContain("gws-mcp__gws_run");
 
     const leaked = [
       ...PUBLIC_ROWS,
       ...RESTRICTED_PLUGIN_SLUGS.map((slug) => row(`${slug}__some_tool`)),
-      ...PUBLICLY_UNLISTED_TOOLS.map((name) => row(name)),
+      ...RESTRICTED_PLUGIN_TOOL_NAMES.map((name) => row(name)),
     ];
     const groups = groupServedTools(leaked, BUILT_IN_TOOLS);
     const listed = names(groups);
@@ -59,7 +58,7 @@ describe("the all-tools list", () => {
       expect(listed.filter((n) => n.startsWith(`${slug}__`))).toEqual([]);
     }
     expect(listed).not.toContain("gws-mcp__gws_run");
-    for (const name of ADMIN_ONLY_BUILTINS) expect(listed).not.toContain(name);
+    for (const name of RESTRICTED_BUILTINS) expect(listed).not.toContain(name);
   });
 
   it("groups by connector in the registry's order, names each group, and puts the built-ins last", () => {

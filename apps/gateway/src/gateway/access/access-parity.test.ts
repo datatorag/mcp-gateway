@@ -2,8 +2,8 @@
  * Parity: plain `/mcp`, through the access view and the personal-space
  * filter, answers exactly what the oracle answers.
  *
- * The oracle below is the deciding code copied from main as it stood (only
- * `export` dropped), and called
+ * The oracle below is the deciding code this replaced, copied as it stood
+ * before the access view and visibility (only `export` dropped), and called
  * against the same real Postgres as the code under test. For each fixture
  * user every answer is compared as JSON text: the whole tools/list answer
  * as the MCP server sends it, the built-in names, the offered services, the
@@ -46,7 +46,8 @@ const { listConnectedServiceIds: nextListConnectedServiceIds } = await import(".
 const { listConnectedAccounts: nextListConnectedAccounts } = await import("../connected-accounts");
 const { resolveServiceToken: nextResolveServiceToken, PLUGIN_SERVICE_MAP } = await import("../service-token");
 const { serverInstructions } = await import("../server-instructions");
-const { GWS_RUN_REFUSAL, GWS_RUN_TOOL } = await import("../gws-run-access");
+const { GWS_RUN_REFUSAL } = await import("../gws-run-access");
+const { GWS_RUN_TOOL } = await import("./restricted-tools");
 const { supersededPlugin, upstreamListingKey, vendorConnectors, listUpstreamTools } = await import("../upstream-tools");
 const { isAdmin } = await import("../admin");
 const { resolveUserEmail } = await import("../user-email");
@@ -57,7 +58,8 @@ const { accountMatches, choiceFor } = await import("../account-choice");
 const { isConnectorId, CONNECTOR_REGISTRY } = await import("../connectors/registry");
 const { CONNECTOR_TOKENS } = await import("../connectors/token-calls");
 const { recordRefreshFailure } = await import("../refresh-failure");
-// Today's entries with main's audience keys, which the oracle reads.
+// Today's entries with the audience keys they had before visibility replaced
+// audience, which the oracle reads.
 const { BUILT_IN_TOOLS, CONNECTABLE_SERVICES, PUBLIC_SERVICE_IDS } = await import("./access-parity.main-shapes");
 const { REGISTRY_CLASSIFICATION } = await import("../playground/registry-snapshot");
 
@@ -76,7 +78,7 @@ type AccountRow = import("../account-choice").AccountRow;
 type SealedPair = { accessTokenSealed?: string | null; refreshTokenSealed?: string | null };
 
 // ---------------------------------------------------------------------------
-// The oracle: the deciding code as it stood on main.
+// The oracle: the deciding code this replaced, as it stood.
 // ---------------------------------------------------------------------------
 
 async function listConnectedServiceIds(

@@ -1,5 +1,4 @@
-import { ADMIN_ONLY_BUILTINS } from "@/gateway/admin-builtins";
-import { PUBLICLY_UNLISTED_TOOLS } from "@/gateway/gws-run-access";
+import { RESTRICTED_BUILTINS, RESTRICTED_PLUGIN_TOOL_NAMES } from "@/gateway/access/restricted-tools";
 import { RESTRICTED_PLUGIN_SLUGS } from "@/app/dashboard/connections/service-registry";
 
 /**
@@ -68,8 +67,8 @@ export function surfaceOfTool(name: string): SurfaceKey {
  * never a user.
  */
 export function isPublicTool(name: string): boolean {
-  if (ADMIN_ONLY_BUILTINS.includes(name)) return false;
-  if (PUBLICLY_UNLISTED_TOOLS.includes(name)) return false;
+  if (RESTRICTED_BUILTINS.includes(name)) return false;
+  if (RESTRICTED_PLUGIN_TOOL_NAMES.includes(name)) return false;
   if (RESTRICTED_PLUGIN_SLUGS.includes(name.split("__")[0])) return false;
   return true;
 }

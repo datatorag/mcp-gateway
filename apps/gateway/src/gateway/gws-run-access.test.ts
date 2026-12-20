@@ -9,12 +9,12 @@ vi.mock("./user-email", () => ({
 
 import {
   GWS_RUN_REFUSAL,
-  GWS_RUN_TOOL,
   gwsRunAllowedFor,
   onEnvAllowlist,
   publiclyListedTool,
 } from "./gws-run-access";
 import { accessFor } from "./access/access";
+import { GWS_RUN_TOOL } from "./access/restricted-tools";
 
 const db = {} as Database;
 

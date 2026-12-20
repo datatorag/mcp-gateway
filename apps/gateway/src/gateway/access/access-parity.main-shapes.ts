@@ -1,15 +1,15 @@
 /**
  * The parity oracle's view of the registries: today's entries, each carrying
- * the `audience` key it had on main.
+ * the `audience` key it had before visibility replaced audience.
  *
  * The audience values are written out here, not derived from `visibility` or
- * `entitledTo`, so the oracle decides from main's declarations and the code
- * under test from the new ones. A change to either side's declarations makes
+ * `entitledTo`, so the oracle decides from the declarations of the code this
+ * replaced and the code under test from the new ones. A change to either side's declarations makes
  * `access-parity.test.ts` fail instead of moving both sides together.
  *
- * On main, `audience: "admin"` was declared on the connectors Brevo, Slack,
- * and PostHog, on the three runner built-ins, on every scrape tool, and on
- * `scrape_result`.
+ * Before visibility replaced audience, `audience: "admin"` was declared on
+ * the connectors Brevo, Slack, and PostHog, on the three runner built-ins,
+ * on every scrape tool, and on `scrape_result`.
  */
 
 import { BUILT_IN_TOOLS as SERVED_BUILTINS } from "../mcp-server";

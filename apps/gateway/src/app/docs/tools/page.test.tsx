@@ -31,7 +31,7 @@ vi.mock("@/lib/db", () => ({
 
 const { default: AllToolsPage, metadata, dynamic } = await import("./page");
 const { servedBuiltins } = await import("@/lib/all-tools");
-const { ADMIN_ONLY_BUILTINS } = await import("@/gateway/admin-builtins");
+const { RESTRICTED_BUILTINS } = await import("@/gateway/access/restricted-tools");
 
 describe("the all-tools page", () => {
   it("lists the served tools by connector, each with its summary, and the built-ins", async () => {
@@ -51,7 +51,7 @@ describe("the all-tools page", () => {
     const html = renderToStaticMarkup(await AllToolsPage());
     expect(html).not.toMatch(/slack|brevo|posthog/i);
     expect(html).not.toContain("gws_run");
-    for (const name of ADMIN_ONLY_BUILTINS) expect(html).not.toContain(name);
+    for (const name of RESTRICTED_BUILTINS) expect(html).not.toContain(name);
   });
 
   it("still renders, and says the list is unavailable, when the registry cannot be read", async () => {

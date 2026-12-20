@@ -6,7 +6,7 @@ import { RESTRICTED_PLUGIN_SLUGS } from "@/app/dashboard/connections/service-reg
 
 /**
  * The public pages' reads of the tools table, in one place so each carries
- * the same filter: a restricted tool on PUBLICLY_UNLISTED_TOOLS (gws_run, SCRUM-419)
+ * the same filter: a restricted tool on RESTRICTED_PLUGIN_TOOL_NAMES (gws_run, SCRUM-419)
  * exists in the registry but is never advertised or counted in public.
  */
 

@@ -3,7 +3,7 @@ import type { Database } from "@datatorag-mcp/db";
 import { tools } from "@datatorag-mcp/db";
 import { resolveUserEmail } from "./user-email";
 import { RESTRICTED_PLUGIN_SLUGS } from "@/app/dashboard/connections/service-registry";
-import { GWS_RUN_TOOL, RESTRICTED_PLUGIN_TOOLS } from "./access/restricted-tools";
+import { RESTRICTED_PLUGIN_TOOL_NAMES } from "./access/restricted-tools";
 
 /**
  * Who may see and call gws_run (SCRUM-419, part 3).
@@ -27,22 +27,18 @@ import { GWS_RUN_TOOL, RESTRICTED_PLUGIN_TOOLS } from "./access/restricted-tools
  * on the next container start either way, and the tests can set it per case.
  */
 
-export { GWS_RUN_TOOL };
-
 /** The answer to a direct call from an account that is not listed. Fixed
  * text: it names the dedicated tool families and nothing about the list. */
 export const GWS_RUN_REFUSAL =
   "gws_run is not available on this account; use the gmail_, calendar_, drive_, sheets_, docs_ or tasks_ tools.";
 
-/** Registry rows that exist but are never advertised on a public page or in
- * a public count: every restricted plugin tool (gws_run), for everyone,
- * entitled or not. The public surface describes what a new user gets. */
-export const PUBLICLY_UNLISTED_TOOLS: readonly string[] = [...RESTRICTED_PLUGIN_TOOLS.keys()];
-
 /** The where-clause every public read of the tools table carries: the home
- * and pricing counts, /tools/<slug> and the servers listing. A filter here
- * rather than a mark on the row, because the only mark the row has is
- * `enabled`, and clearing it would hide the tool from the allowlist too.
+ * and pricing counts, /tools/<slug> and the servers listing. It leaves out
+ * every restricted plugin tool (`RESTRICTED_PLUGIN_TOOL_NAMES`, gws_run),
+ * entitled or not: the public surface describes what a new user gets. A
+ * filter here rather than a mark on the row, because the only mark the row
+ * has is `enabled`, and clearing it would hide the tool from the allowlist
+ * too.
  *
  * It also leaves out every tool of a plugin whose connector is restricted
  * (SCRUM-454, `RESTRICTED_PLUGIN_SLUGS`): a public count must not grow by
@@ -50,7 +46,7 @@ export const PUBLICLY_UNLISTED_TOOLS: readonly string[] = [...RESTRICTED_PLUGIN_
  * LIKE, because `_` in the separator is a LIKE wildcard. */
 export const publiclyListedTool = () =>
   and(
-    notInArray(tools.namespacedName, [...PUBLICLY_UNLISTED_TOOLS]),
+    notInArray(tools.namespacedName, [...RESTRICTED_PLUGIN_TOOL_NAMES]),
     ...RESTRICTED_PLUGIN_SLUGS.map(
       (slug) => sql`not starts_with(${tools.namespacedName}, ${`${slug}__`})`
     )

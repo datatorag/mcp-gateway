@@ -14,8 +14,7 @@ const launchedServiceIds = vi.fn();
 vi.mock("../service-launch", () => ({ launchedServiceIds: (...a: unknown[]) => launchedServiceIds(...a) }));
 
 import { accessFor } from "./access";
-import { GWS_RUN_TOOL } from "../gws-run-access";
-import { RESTRICTED_PLUGIN_TOOLS } from "./restricted-tools";
+import { GWS_RUN_TOOL, RESTRICTED_PLUGIN_TOOLS } from "./restricted-tools";
 import { isRestricted } from "./visibility";
 import { CONNECTABLE_SERVICES } from "@/app/dashboard/connections/service-registry";
 
