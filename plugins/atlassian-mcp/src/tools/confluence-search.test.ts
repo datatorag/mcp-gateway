@@ -51,8 +51,12 @@ afterEach(() => {
 });
 
 const CQL = "type = page AND lastmodified > now(\"-7d\") AND contributor = currentUser()";
-const raw = (status: number, body: unknown) =>
-  `(Atlassian: Confluence v1 GET /search?cql=${encodeURIComponent(CQL)}&limit=25&expand=content.version failed (${status}): ${JSON.stringify(body)})`;
+/** What an answer relays: Atlassian's own `message` from the body, else the
+ * body text. Never our request line, which carries the CQL. */
+const raw = (_status: number, body: unknown) => {
+  const message = (body as { message?: unknown }).message;
+  return `(Atlassian: ${typeof message === "string" ? message : JSON.stringify(body)})`;
+};
 
 describe("confluence_search refusals, by Atlassian's own answer (SCRUM-536)", () => {
   it("answers a successful search exactly as before, with no extra request", async () => {
@@ -93,6 +97,24 @@ describe("confluence_search refusals, by Atlassian's own answer (SCRUM-536)", ()
     const res = await search(CQL);
     expect(res.content[0].text).toBe("Error: Confluence refused the search. " + raw(400, body));
     expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "http", status: 400 });
+  });
+
+  it("keeps Atlassian's cause after a long CQL query: the cap counts only Atlassian's message", async () => {
+    atlassian(F.sites_confluence, F.cql_400_unknown_field);
+    const long = `type = page AND title ~ "${"q".repeat(400)}" AND foo = bar`;
+    const text = (await search(long)).content[0].text;
+    expect(text).toBe(
+      "Error: Confluence rejected the CQL query, so nothing was searched. (Atlassian: " +
+        "com.atlassian.confluence.api.service.exceptions.api.BadRequestException: No field exists with the name: 'foo' " +
+        "Did you mean one of : favorite, filesize, favourite, fileExtension)"
+    );
+  });
+
+  it("relays the body text when Atlassian's body has no message", async () => {
+    atlassian(F.sites_confluence, { status: 400, body: { statusCode: 400, reason: "Bad Request" } });
+    expect((await search(CQL)).content[0].text).toBe(
+      'Error: Confluence refused the search. (Atlassian: {"statusCode":400,"reason":"Bad Request"})'
+    );
   });
 
   it("caps the relayed Atlassian text at 500 characters with an ellipsis, keeping the frame", async () => {

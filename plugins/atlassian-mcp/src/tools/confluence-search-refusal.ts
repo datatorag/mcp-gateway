@@ -17,7 +17,9 @@ import { AtlassianHttpError, type AtlassianClient } from "../atlassian-client.js
  *   404 gets the plain words, which claim nothing beyond the 404.
  * - Anything else stays as it was.
  *
- * Atlassian's text is relayed capped at `RELAY_MAX` characters. The error
+ * What is relayed is Atlassian's own `message` from the body, or the body
+ * text when it has none, capped at `RELAY_MAX` characters: never our request
+ * line, whose CQL would use up the cap before Atlassian's cause. The error
  * stays an AtlassianHttpError with Atlassian's status, so `_meta` says what
  * it said before.
  */
@@ -31,16 +33,29 @@ const CQL_REJECTED =
 /** The most of Atlassian's text an answer relays. */
 const RELAY_MAX = 500;
 
-function relay(err: AtlassianHttpError): string {
-  const text = err.message.length > RELAY_MAX ? `${err.message.slice(0, RELAY_MAX)}\u2026` : err.message;
-  return `(Atlassian: ${text})`;
+/** Atlassian's own words for the refusal: the body's `message` when it has
+ * one, else the body, else (no body kept) the error's text. */
+function atlassianText(err: AtlassianHttpError): string {
+  if (err.body === undefined) return err.message;
+  try {
+    const parsed = JSON.parse(err.body) as { message?: unknown } | null;
+    if (parsed && typeof parsed.message === "string") return parsed.message;
+  } catch {
+    // Not JSON: the body itself is the text.
+  }
+  return err.body;
+}
+
+function relay(text: string): string {
+  return `(Atlassian: ${text.length > RELAY_MAX ? `${text.slice(0, RELAY_MAX)}\u2026` : text})`;
 }
 
 export async function confluenceSearchRefusal(client: AtlassianClient, err: unknown): Promise<unknown> {
   if (!(err instanceof AtlassianHttpError)) return err;
-  const atlassian = relay(err);
+  const text = atlassianText(err);
+  const atlassian = relay(text);
   if (err.status === 400) {
-    const words = CQL_REJECTED.test(err.message)
+    const words = CQL_REJECTED.test(text)
       ? "Confluence rejected the CQL query, so nothing was searched."
       : "Confluence refused the search.";
     return new AtlassianHttpError(`${words} ${atlassian}`, err.status);

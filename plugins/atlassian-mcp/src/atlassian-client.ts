@@ -27,7 +27,10 @@ export interface AtlassianClientOptions {
 export class AtlassianHttpError extends Error {
   constructor(
     message: string,
-    readonly status: number
+    readonly status: number,
+    /** The response body as Atlassian sent it, where a caller words the
+     * refusal from it (confluence_search, SCRUM-536). */
+    readonly body?: string
   ) {
     super(message);
     this.name = "AtlassianHttpError";
@@ -391,7 +394,8 @@ export class AtlassianClient {
       const body = await res.text();
       throw new AtlassianHttpError(
         `Confluence v1 GET ${path} failed (${res.status}): ${body}`,
-        res.status
+        res.status,
+        body
       );
     }
     return res.json();

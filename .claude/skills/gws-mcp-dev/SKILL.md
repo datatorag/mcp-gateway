@@ -527,7 +527,8 @@ gateway deploy carries it. What goes with it:
   refusals (the site lookup runs first, outside it). A 400 says the CQL
   query was rejected only when Atlassian's message is one of the recorded
   CQL complaints (`CQL_REJECTED`), and otherwise that the search was
-  refused; Atlassian's text follows, capped at 500 characters. A 404 is read
+  refused; the body's own message follows (never our request line), capped at
+  500 characters. A 404 is read
   against the accessible-resources site list the client keeps
   (`confluenceAccess`): only when that list shows no Confluence scope on
   the site called and one on another site does the answer say this
