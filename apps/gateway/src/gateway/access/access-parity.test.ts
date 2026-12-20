@@ -38,7 +38,7 @@ vi.mock("../upstream-tools", async (orig) => ({
   listUpstreamTools: vi.fn(async () => VENDOR_TOOLS),
 }));
 
-const { createMcpServer, BUILT_IN_TOOLS, listedTools, visibleBuiltins: nextVisibleBuiltins, findVisibleBuiltin: nextFindVisibleBuiltin } =
+const { createMcpServer, listedTools, visibleBuiltins: nextVisibleBuiltins, findVisibleBuiltin: nextFindVisibleBuiltin } =
   await import("../mcp-server");
 const { listUserToolRows: nextListUserToolRows } = await import("../user-tools");
 const { offeredServiceIdsFor: nextOfferedServiceIdsFor, launchedServiceIds } = await import("../service-launch");
@@ -57,7 +57,8 @@ const { accountMatches, choiceFor } = await import("../account-choice");
 const { isConnectorId, CONNECTOR_REGISTRY } = await import("../connectors/registry");
 const { CONNECTOR_TOKENS } = await import("../connectors/token-calls");
 const { recordRefreshFailure } = await import("../refresh-failure");
-const { CONNECTABLE_SERVICES, PUBLIC_SERVICE_IDS } = await import("@/app/dashboard/connections/service-registry");
+// Today's entries with main's audience keys, which the oracle reads.
+const { BUILT_IN_TOOLS, CONNECTABLE_SERVICES, PUBLIC_SERVICE_IDS } = await import("./access-parity.main-shapes");
 const { REGISTRY_CLASSIFICATION } = await import("../playground/registry-snapshot");
 
 type ConnectionPool = import("../pool").ConnectionPool;
