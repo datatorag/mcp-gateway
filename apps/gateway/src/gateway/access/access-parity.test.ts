@@ -2,8 +2,10 @@
  * Parity: plain `/mcp`, through the access view and the personal-space
  * filter, answers exactly what the oracle answers.
  *
- * The oracle below is the deciding code this replaced, copied as it stood
- * before the access view and visibility (only `export` dropped), and called
+ * The oracle is the deciding code this replaced, as it stood before the
+ * access view and visibility: its deciding rules in `before-access-view.ts`
+ * (which the production zero-diff command reads too), its connection reads
+ * below (only `export` dropped). It is called
  * against the same real Postgres as the code under test. For each fixture
  * user every answer is compared as JSON text: the whole tools/list answer
  * as the MCP server sends it, the built-in names, the offered services, the
@@ -41,17 +43,14 @@ vi.mock("../upstream-tools", async (orig) => ({
 const { createMcpServer, listedTools, visibleBuiltins: nextVisibleBuiltins, findVisibleBuiltin: nextFindVisibleBuiltin } =
   await import("../mcp-server");
 const { listUserToolRows: nextListUserToolRows } = await import("../user-tools");
-const { offeredServiceIdsFor: nextOfferedServiceIdsFor, launchedServiceIds } = await import("../service-launch");
+const { offeredServiceIdsFor: nextOfferedServiceIdsFor } = await import("../service-launch");
 const { listConnectedServiceIds: nextListConnectedServiceIds } = await import("../connected-services");
 const { listConnectedAccounts: nextListConnectedAccounts } = await import("../connected-accounts");
-const { resolveServiceToken: nextResolveServiceToken, PLUGIN_SERVICE_MAP } = await import("../service-token");
+const { resolveServiceToken: nextResolveServiceToken } = await import("../service-token");
 const { serverInstructions } = await import("../server-instructions");
 const { GWS_RUN_REFUSAL } = await import("../gws-run-access");
 const { GWS_RUN_TOOL } = await import("./restricted-tools");
-const { supersededPlugin, upstreamListingKey, vendorConnectors, listUpstreamTools } = await import("../upstream-tools");
-const { isAdmin } = await import("../admin");
-const { resolveUserEmail } = await import("../user-email");
-const { timed } = await import("../mcp-timings");
+const { upstreamListingKey, listUpstreamTools } = await import("../upstream-tools");
 const { NAMESPACE_SEPARATOR } = await import("../plugin-manager");
 const { openToken, TokenOpenError } = await import("../token-crypto");
 const { accountMatches, choiceFor } = await import("../account-choice");
@@ -62,11 +61,21 @@ const { recordRefreshFailure } = await import("../refresh-failure");
 // audience, which the oracle reads.
 const { BUILT_IN_TOOLS, CONNECTABLE_SERVICES, PUBLIC_SERVICE_IDS } = await import("./access-parity.main-shapes");
 const { REGISTRY_CLASSIFICATION } = await import("../playground/registry-snapshot");
+// The oracle's deciding rules: the code before the access view, kept in one
+// module that the production zero-diff command reads too.
+const {
+  listConnectedServiceIds,
+  listUserToolRows,
+  visibleBuiltins,
+  findVisibleBuiltin,
+  offeredServiceIdsFor,
+  gateOutcome,
+  GATE_PASSED,
+} = await import("./before-access-view");
 
 type ConnectionPool = import("../pool").ConnectionPool;
 type UserToolRow = import("../user-tools").UserToolRow;
 type VendorConnector = import("../upstream-tools").VendorConnector;
-type PhaseTimings = import("../mcp-timings").PhaseTimings;
 type TokenRow = import("../token-crypto").TokenRow;
 type ConnectorId = import("../connectors/registry").ConnectorId;
 type ConnectionRef = import("../service-token").ConnectionRef;
@@ -78,28 +87,9 @@ type AccountRow = import("../account-choice").AccountRow;
 type SealedPair = { accessTokenSealed?: string | null; refreshTokenSealed?: string | null };
 
 // ---------------------------------------------------------------------------
-// The oracle: the deciding code this replaced, as it stood.
+// The oracle: the deciding code this replaced, as it stood. Its deciding
+// rules are in `before-access-view.ts`; the connection reads are here.
 // ---------------------------------------------------------------------------
-
-async function listConnectedServiceIds(
-  db: Database,
-  userId: string
-): Promise<Set<string>> {
-  const accountRows = await db
-    .selectDistinct({ connectorType: connectedAccounts.connectorType })
-    .from(connectedAccounts)
-    .where(eq(connectedAccounts.userId, userId));
-  const connected = new Set<string>();
-  for (const row of accountRows) connected.add(row.connectorType);
-  if (connected.size === 0) {
-    const legacyRows = await db
-      .selectDistinct({ service: serviceConnections.service })
-      .from(serviceConnections)
-      .where(eq(serviceConnections.userId, userId));
-    for (const row of legacyRows) connected.add(row.service);
-  }
-  return connected;
-}
 
 async function listConnectedAccounts(db: Database, userId: string) {
   return db
@@ -306,71 +296,6 @@ async function resolveServiceToken(
   return null;
 }
 
-async function listUserToolRows(
-  db: Database,
-  userId: string
-): Promise<UserToolRow[]> {
-  // Run user-specific and global queries in parallel. The connected set is
-  // the shared definition in connected-services.ts (SCRUM-224), so the tool
-  // list and the skills catalogue answer "what does this user have" the
-  // same way.
-  const [connectedServices, registeredTools] = await Promise.all([
-    listConnectedServiceIds(db, userId),
-    db
-      .select({
-        namespacedName: tools.namespacedName,
-        description: tools.description,
-        inputSchemaJson: tools.inputSchemaJson,
-        readOnlyHint: tools.readOnlyHint,
-        destructiveHint: tools.destructiveHint,
-        serverSlug: mcpServers.slug,
-      })
-      .from(tools)
-      .innerJoin(mcpServers, eq(tools.mcpServerId, mcpServers.id))
-      .where(and(eq(mcpServers.status, "active"), eq(tools.enabled, true))),
-  ]);
-
-  const result: UserToolRow[] = [];
-  for (const t of registeredTools) {
-    // SCRUM-511: a plugin whose connector the vendor's own server serves
-    // lists nothing, whatever rows it still has in the registry.
-    if (supersededPlugin(t.serverSlug)) continue;
-    const requiredService = PLUGIN_SERVICE_MAP[t.serverSlug];
-
-    // Skip tools for services the user hasn't connected.
-    if (requiredService && !connectedServices.has(requiredService)) continue;
-
-    // SCRUM-419: gws_run only for the allowlisted accounts. The dispatch
-    // paths refuse it too, so leaving it off the list is not the only gate.
-    if (await gwsRunHiddenFrom(db, userId, t.namespacedName)) continue;
-
-    result.push({
-      namespacedName: t.namespacedName,
-      description: t.description ?? "",
-      schema: (t.inputSchemaJson as Record<string, unknown>) ?? {
-        type: "object" as const,
-        properties: {},
-      },
-      requiredService,
-      readOnlyHint: t.readOnlyHint,
-      destructiveHint: t.destructiveHint,
-    });
-  }
-
-  // SCRUM-511: the tools a vendor's own MCP server lists to this user, for
-  // each such connector they have connected. Read with their token, cached,
-  // and in the vendor's words; a vendor that cannot be reached lists
-  // nothing here and holds nothing else up.
-  const vendorRows = await Promise.all(
-    vendorConnectors()
-      .filter((c) => connectedServices.has(c.id))
-      .map((c) => upstreamToolRows(db, userId, c))
-  );
-  result.push(...vendorRows.flat());
-
-  return result;
-}
-
 async function upstreamToolRows(db: Database, userId: string, connector: VendorConnector): Promise<UserToolRow[]> {
   const resolved = await resolveServiceToken(db, userId, connector.id).catch(() => null);
   if (!resolved || !("token" in resolved) || typeof resolved.token !== "string") return [];
@@ -387,91 +312,6 @@ async function upstreamToolRows(db: Database, userId: string, connector: VendorC
     readOnlyHint: false,
     destructiveHint: true,
   }));
-}
-
-async function visibleBuiltins(
-  db: Database,
-  userId: string,
-  entries: typeof BUILT_IN_TOOLS = BUILT_IN_TOOLS,
-  timing?: Pick<PhaseTimings, "adminMs">
-): Promise<typeof BUILT_IN_TOOLS> {
-  if (!entries.some((t) => t.audience)) return entries;
-  const admin = timing
-    ? await timed(
-        () => isAdmin(db, userId),
-        (ms) => {
-          timing.adminMs = ms;
-        }
-      )
-    : await isAdmin(db, userId);
-  return entries.filter((t) => !t.audience || admin);
-}
-
-async function findVisibleBuiltin(
-  db: Database,
-  userId: string,
-  name: string,
-  entries: typeof BUILT_IN_TOOLS = BUILT_IN_TOOLS
-): Promise<(typeof BUILT_IN_TOOLS)[number] | undefined> {
-  const entry = entries.find((t) => t.definition.name === name);
-  if (!entry) return undefined;
-  if (!entry.audience) return entry;
-  return (await isAdmin(db, userId)) ? entry : undefined;
-}
-
-async function offeredServiceIdsFor(
-  db: Database,
-  userId: string,
-  timing?: Pick<PhaseTimings, "launchMs" | "adminMs">
-): Promise<Set<string>> {
-  const launched = timing
-    ? await timed(
-        () => launchedServiceIds(db),
-        (ms) => {
-          timing.launchMs = ms;
-        }
-      )
-    : await launchedServiceIds(db);
-  const gated = CONNECTABLE_SERVICES.filter((s) => s.audience === "admin" && launched.has(s.id));
-  if (gated.length === 0) return launched;
-  let admin = false;
-  try {
-    admin = timing
-      ? await timed(
-          () => isAdmin(db, userId),
-          (ms) => {
-            timing.adminMs = ms;
-          }
-        )
-      : await isAdmin(db, userId);
-  } catch {
-    admin = false;
-  }
-  if (!admin) for (const s of gated) launched.delete(s.id);
-  return launched;
-}
-
-function allowedAccounts(): Set<string> {
-  return new Set(
-    (process.env.GWS_RUN_ALLOWED_ACCOUNTS ?? "")
-      .split(",")
-      .map((e) => e.trim().toLowerCase())
-      .filter((e) => e.length > 0)
-  );
-}
-
-function gwsRunAllowedFor(email: string | null | undefined): boolean {
-  if (!email) return false;
-  return allowedAccounts().has(email.trim().toLowerCase());
-}
-
-async function gwsRunHiddenFrom(
-  db: Database,
-  userId: string,
-  namespacedName: string
-): Promise<boolean> {
-  if (namespacedName !== GWS_RUN_TOOL) return false;
-  return !gwsRunAllowedFor(await resolveUserEmail(db, userId));
 }
 
 // ---------------------------------------------------------------------------
@@ -582,9 +422,8 @@ async function rawToolsList(db: Database, userId: string, instructions: string) 
 const text = (r: unknown) => ((r as { content?: { text?: string }[] }).content?.[0]?.text ?? null);
 
 async function oracleGate(db: Database, userId: string, name: string): Promise<string> {
-  if (await findVisibleBuiltin(db, userId, name, sessionEntries)) return "built-in runs";
-  if (await gwsRunHiddenFrom(db, userId, name)) return GWS_RUN_REFUSAL;
-  return ALLOWANCE;
+  const outcome = await gateOutcome(db, userId, name, sessionEntries);
+  return outcome === GATE_PASSED ? ALLOWANCE : outcome;
 }
 
 // The one approved change since the oracle was copied: a restricted
@@ -636,7 +475,7 @@ describe.skipIf(!dockerAvailable)("personal space: today's product, byte for byt
     const user = () => userIds.get(f.name)!;
 
     it("lists the same tools/list answer, byte for byte, and the same built-ins", async () => {
-      const oracleRows = (await listUserToolRows(db, user())).filter((r) => !approvedHidden(f, r.namespacedName));
+      const oracleRows = (await listUserToolRows(db, user(), upstreamToolRows)).filter((r) => !approvedHidden(f, r.namespacedName));
       const oracleBuiltins = await visibleBuiltins(db, user(), sessionEntries);
       const { toolsResult } = await rawToolsList(db, user(), "");
       expect(JSON.stringify(toolsResult)).toBe(JSON.stringify({ tools: listedTools(oracleRows, oracleBuiltins) }));

@@ -997,6 +997,16 @@ function unknownToolResult(name: string): CallToolResult {
   return { content: [{ type: "text" as const, text: `Unknown tool: ${JSON.stringify(echoName(name))}` }], isError: true };
 }
 
+/** The access gate before a plugin tool's allowance: the answer to a call
+ * the access view switches off for this caller, or null when the call goes
+ * on. gws_run has its own words (SCRUM-419); every other name gets the
+ * unknown-tool answer. */
+export async function accessGateRefusal(db: Database, userId: string, name: string): Promise<CallToolResult | null> {
+  if ((await accessFor(db, userId).tool(name)).state !== "off") return null;
+  if (name === GWS_RUN_TOOL) return { content: [{ type: "text" as const, text: GWS_RUN_REFUSAL }], isError: true };
+  return unknownToolResult(name);
+}
+
 /** One tool as tools/list serves it. */
 export type ListedTool = {
   name: string;
@@ -1464,12 +1474,8 @@ function buildMcpServer(
     // dedicated tools to use instead. A built-in this caller may not see has
     // already fallen through the lookup above; the view decides its name as a
     // plugin tool here, and it reaches the unknown-tool answer further down.
-    if ((await accessFor(db, userId).tool(name)).state === "off") {
-      if (name === GWS_RUN_TOOL) {
-        return { content: [{ type: "text" as const, text: GWS_RUN_REFUSAL }], isError: true };
-      }
-      return unknownToolResult(name);
-    }
+    const refused = await accessGateRefusal(db, userId, name);
+    if (refused) return refused;
 
     // Allowance gate, BEFORE any dispatch work. Built-ins are above this line
     // on purpose — they are unmetered connectivity probes and must keep

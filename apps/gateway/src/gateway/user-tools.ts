@@ -61,7 +61,11 @@ export type UserToolRow = {
  */
 export async function listUserToolRows(
   db: Database,
-  userId: string
+  userId: string,
+  /** How one vendor connector's tools are found: by asking the vendor with
+   * the user's token, unless the caller hands in another way (the zero-diff
+   * command asks nobody). */
+  vendorRows: (db: Database, userId: string, connector: VendorConnector) => Promise<UserToolRow[]> = upstreamToolRows
 ): Promise<UserToolRow[]> {
   // Run user-specific and global queries in parallel. The connected set is
   // the shared definition in connected-services.ts (SCRUM-224), so the tool
@@ -126,8 +130,8 @@ export async function listUserToolRows(
   for (const c of vendorConnectors()) {
     if (connectedServices.has(c.id) && (await view.server(c.upstream.slug)).state !== "off") vendors.push(c);
   }
-  const vendorRows = await Promise.all(vendors.map((c) => upstreamToolRows(db, userId, c)));
-  result.push(...vendorRows.flat());
+  const listed = await Promise.all(vendors.map((c) => vendorRows(db, userId, c)));
+  result.push(...listed.flat());
 
   return result;
 }

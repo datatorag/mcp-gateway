@@ -192,6 +192,47 @@ Finish with the tool's own acceptance case (for a destructive tool: create a
 throwaway object, act on it, verify it is gone), so registration is proved by
 use rather than by a row count.
 
+## Access zero-diff (read only)
+
+`node dist/access-zero-diff.js` (in the gateway image, beside
+`dist/tokens.js`; source `apps/gateway/src/gateway/access/zero-diff.ts`)
+compares, for every user in the database, today's access decisions with the
+rules of the code before the access view (`access/before-access-view.ts`,
+the same rules the parity test's oracle reads): the listed tool names
+(connected services, the gws_run allowlist, the built-ins by role), the
+offered services, and the access gate's outcome for every registry tool,
+built-in and vendor connector.
+
+It is read only: each user is read in a READ ONLY transaction, no token is
+resolved or refreshed, and no vendor or plugin is called. It prints counts
+only, never a user id, email or token. HQ runs it; a child session does not.
+
+Run it from the image the gateway is serving, with the host's rendered env
+file (placeholders; live values come from private memory and the deploy
+skill):
+
+```
+ssh -i <key> <user>@<gateway host> \
+  "docker run --rm --env-file /opt/datatorag-deploy/env/gateway.env <gateway image> node dist/access-zero-diff.js"
+```
+
+`<gateway image>` is the image of the running gateway container
+(`docker inspect --format '{{.Config.Image}}' <gateway container>`). The
+working directory of the image is the gateway's, where `dist/` lives.
+
+Reading the output:
+
+- `users checked N`, `users differing N`, then `unexpected <kind> N` for
+  `listed_before_only`, `listed_now_only`, `offered_services` and
+  `gate_outcome`, then `approved restricted_connector_hidden users N items N`,
+  then `PASS` or `FAIL`.
+- The approved line is the one approved change: a restricted connector's
+  tools are not listed to, and are refused to, a holder who is not staff.
+  It never fails the run.
+- Exit 0: no unexpected difference. Exit 1: at least one user differs
+  unexpectedly; report the counts, do not look users up from here. Exit 2:
+  the run itself failed (the line names only the error's class).
+
 ## Failure modes
 
 | Symptom | Cause | Fix |

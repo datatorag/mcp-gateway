@@ -220,6 +220,7 @@ edit means the design-time check was skipped.
 | Plan caps + free-tier hard-stop gate | `apps/gateway/src/gateway/billing/{plans,enforce}.ts` |
 | Stripe webhook lifecycle + idempotency claim | `apps/gateway/src/gateway/billing/webhook-handlers.ts`, `apps/gateway/src/app/api/stripe/webhook/route.ts` |
 | Stripe Checkout / Billing Portal routes | `apps/gateway/src/app/api/billing/{checkout,portal}/route.ts` |
+| Access zero-diff: today's access decisions against the rules before the access view, for every user, read only, counts only (`node dist/access-zero-diff.js`; the rules in `access/before-access-view.ts`, shared with the parity test's oracle; how to run it in the `ops-debugging` skill) | `apps/gateway/src/gateway/access/zero-diff.ts` |
 | Usage: classify / write / redact / rollup / ranges / rate-limit | `apps/gateway/src/gateway/usage/` |
 | PostHog events, signup/first-call tracking | `apps/gateway/src/gateway/track.ts` |
 | Identity cache + `identityProps` for captures | `apps/gateway/src/gateway/user-email.ts` |
