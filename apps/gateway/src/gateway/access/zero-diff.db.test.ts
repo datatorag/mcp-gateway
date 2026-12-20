@@ -55,7 +55,8 @@ vi.mock("../user-email", async (orig) => {
   };
 });
 
-const { zeroDiffCommand, readOnlyTransaction, STATEMENT_TIMEOUT, LOCK_TIMEOUT } = await import("./zero-diff");
+const { zeroDiffCommand, readOnlyTransaction, formatSummary, exitCodeOf, listedForUser, STATEMENT_TIMEOUT, LOCK_TIMEOUT } =
+  await import("./zero-diff");
 const { REGISTRY_CLASSIFICATION } = await import("../playground/registry-snapshot");
 const { CONNECTOR_REGISTRY } = await import("../connectors/registry");
 const { NAMESPACE_SEPARATOR } = await import("../plugin-manager");
@@ -174,23 +175,53 @@ const RESTRICTED_GATE_NAMES = [
   return RESTRICTED_CONNECTOR_SLUGS.includes(slug) && !supersededPlugin(slug);
 }).length;
 
+describe("the zero-diff verdict", () => {
+  const base = {
+    usersChecked: 3,
+    usersNotChecked: 0,
+    registryToolsChecked: 9,
+    restrictedNamesFound: 2,
+    gwsRunFound: true,
+    usersDiffering: 0,
+    differences: { listed_before_only: 0, listed_now_only: 0, offered_services: 0, gate_outcome: 0 },
+    approved: { users: 0, items: 0 },
+  };
+  it.each([
+    [{}, "access zero-diff: PASS", 0],
+    [{ usersDiffering: 1 }, "access zero-diff: FAIL", 1],
+    [{ usersChecked: 0 }, "access zero-diff: INCOMPLETE (no user to check)", 2],
+    [{ usersNotChecked: 1 }, "access zero-diff: INCOMPLETE (not every user was checked)", 2],
+    [{ restrictedNamesFound: 0 }, "access zero-diff: INCOMPLETE (no restricted tool in the registry)", 2],
+    [{ gwsRunFound: false }, "access zero-diff: INCOMPLETE (no gws_run row in the registry)", 2],
+  ])("%j ends with %s and exits %i", (change, last, code) => {
+    const s = { ...base, ...change };
+    const lines = formatSummary(s);
+    expect(lines.at(-1)).toBe(last);
+    expect(exitCodeOf(s)).toBe(code);
+    // The verdict is the one line the deploy relays to a public log: no digit.
+    expect(lines.at(-1)).not.toMatch(/[0-9]/);
+  });
+});
+
 describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
   let db: Database;
   const named: string[] = [];
   const savedList = process.env.GWS_RUN_ALLOWED_ACCOUNTS;
+  let plain: string;
+  let allowlisted: string;
 
   beforeAll(async () => {
     db = await getTestDb();
     await seedRegistry(db);
 
-    const plain = await insertTestUser(db);
+    plain = await insertTestUser(db);
     await connect(db, plain, ["google-workspace"]);
 
     const staff = await insertTestUser(db);
     await db.update(users).set({ role: "admin" }).where(eq(users.id, staff));
     await connect(db, staff, [...PUBLIC, "slack"]);
 
-    const allowlisted = await insertTestUser(db);
+    allowlisted = await insertTestUser(db);
     await connect(db, allowlisted, ["google-workspace"]);
     process.env.GWS_RUN_ALLOWED_ACCOUNTS = `test-${allowlisted}@example.com`;
 
@@ -204,6 +235,27 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
     if (savedList === undefined) delete process.env.GWS_RUN_ALLOWED_ACCOUNTS;
     else process.env.GWS_RUN_ALLOWED_ACCOUNTS = savedList;
     await stopTestDb();
+  });
+
+  it("compares an allowlisted user under the gws_run allowlist it is given, on both sides", async () => {
+    const GWS_RUN = "gws-mcp__gws_run";
+    const listed = await listedForUser(db, allowlisted);
+    expect(listed.before).toContain(GWS_RUN);
+    expect(listed.now).toContain(GWS_RUN);
+    const other = await listedForUser(db, plain);
+    expect(other.before).not.toContain(GWS_RUN);
+    expect(other.now).not.toContain(GWS_RUN);
+    // Without the allowlist the same user is judged not allowlisted on both
+    // sides: the list the command is handed is what decides.
+    const list = process.env.GWS_RUN_ALLOWED_ACCOUNTS;
+    delete process.env.GWS_RUN_ALLOWED_ACCOUNTS;
+    try {
+      const without = await listedForUser(db, allowlisted);
+      expect(without.before).not.toContain(GWS_RUN);
+      expect(without.now).not.toContain(GWS_RUN);
+    } finally {
+      process.env.GWS_RUN_ALLOWED_ACCOUNTS = list;
+    }
   });
 
   it("counts only the approved change on today's world, and passes", async () => {
@@ -260,12 +312,40 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
         statement: await show("statement_timeout"),
         lock: await show("lock_timeout"),
         readOnly: await show("transaction_read_only"),
+        isolation: await show("transaction_isolation"),
       };
     });
-    expect(settings).toEqual({ statement: STATEMENT_TIMEOUT, lock: LOCK_TIMEOUT, readOnly: "on" });
+    expect(settings).toEqual({ statement: STATEMENT_TIMEOUT, lock: LOCK_TIMEOUT, readOnly: "on", isolation: "repeatable read" });
     // Local to the transaction: the connection is back to its own settings.
     const after = (await db.execute(sql.raw("SHOW lock_timeout"))) as unknown as Record<string, string>[];
     expect(after[0].lock_timeout).not.toBe(LOCK_TIMEOUT);
+  });
+
+  it("compares each user in one transaction, REPEATABLE READ and READ ONLY, as is every read of the run", async () => {
+    // Every transaction the run opens, with the settings it asked for and
+    // what the transaction itself reports from inside.
+    const seen: { config: unknown; isolation: string; readOnly: string }[] = [];
+    const watched = new Proxy(db, {
+      get(t, prop, receiver) {
+        if (prop !== "transaction") return Reflect.get(t, prop, receiver);
+        return (fn: (tx: Database) => unknown, config?: unknown) =>
+          (t.transaction as (f: (tx: unknown) => unknown, c?: unknown) => unknown)(async (tx) => {
+            const show = async (name: string) =>
+              ((await (tx as Database).execute(sql.raw(`SHOW ${name}`))) as unknown as Record<string, string>[])[0][name];
+            seen.push({ config, isolation: await show("transaction_isolation"), readOnly: await show("transaction_read_only") });
+            return fn(tx as Database);
+          }, config);
+      },
+    });
+    const { code, lines } = await run(watched);
+    expect(code).toBe(0);
+    expect(lines[0]).toBe("access zero-diff: users checked 4");
+    // The run's reads, one per user (its before and after decisions both),
+    // and the final count.
+    expect(seen).toHaveLength(1 + 4 + 1);
+    for (const s of seen) {
+      expect(s).toEqual({ config: { isolationLevel: "repeatable read", accessMode: "read only" }, isolation: "repeatable read", readOnly: "on" });
+    }
   });
 
   it("stops with exit 2 when a read waits past the lock limit", { timeout: 60_000 }, async () => {
@@ -310,21 +390,41 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
     expect(text).not.toMatch(UUID);
   });
 
-  it("is INCOMPLETE, exit 2, when it read fewer users than expected", async () => {
-    const { code, lines } = await run(db, ["--expect-users-at-least", "6"]);
-    expect(lines[0]).toBe("access zero-diff: users checked 5");
-    expect(lines.at(-1)).toBe("access zero-diff: INCOMPLETE (fewer users than expected)");
-    expect(code).toBe(2);
-    // Met: the run's own verdict stands.
-    expect((await run(db, ["--expect-users-at-least", "5"])).lines.at(-1)).toBe("access zero-diff: FAIL");
+  it("is INCOMPLETE, exit 2, when a user appears that it did not check", async () => {
+    // A user added while the run is going: after the first user's
+    // comparison has started, before the run's own final count.
+    let transactions = 0;
+    let added: string | undefined;
+    const growing = new Proxy(db, {
+      get(t, prop, receiver) {
+        if (prop !== "transaction") return Reflect.get(t, prop, receiver);
+        return async (fn: (tx: Database) => unknown, config?: unknown) => {
+          transactions += 1;
+          if (transactions === 2) added = await insertTestUser(db);
+          return (t.transaction as (f: (tx: unknown) => unknown, c?: unknown) => unknown)(fn as (tx: unknown) => unknown, config);
+        };
+      },
+    });
+    try {
+      const { code, lines, text } = await run(growing);
+      expect(added).toBeDefined();
+      expect(lines[0]).toBe("access zero-diff: users checked 5");
+      expect(lines.at(-1)).toBe("access zero-diff: INCOMPLETE (not every user was checked)");
+      expect(code).toBe(2);
+      expect(text).not.toContain(added!);
+    } finally {
+      if (added) await db.delete(users).where(eq(users.id, added));
+    }
+    // Nobody added: the run's own verdict stands.
+    expect((await run(db)).lines.at(-1)).toBe("access zero-diff: FAIL");
   });
 
-  it.each([[["--expect-users-at-least", "five"]], [["--expect-users-at-least"]], [["--expect-users-at-least", "-1"]], [["--other"]]])(
-    "refuses arguments it does not understand (%j) with exit 2, before reading anything",
+  it.each([[["--expect-users-at-least", "5"]], [["--other"]], [[""]]])(
+    "refuses any argument (%j) with exit 2, before reading anything",
     async (args) => {
       const counted = countingToolReads(db);
       const { code, lines } = await run(counted.db, args);
-      expect(lines).toEqual(["access zero-diff: bad arguments (use --expect-users-at-least <digits>)"]);
+      expect(lines).toEqual(["access zero-diff: bad arguments (it takes none)"]);
       expect(code).toBe(2);
       expect(counted.reads.tools).toBe(0);
     }
