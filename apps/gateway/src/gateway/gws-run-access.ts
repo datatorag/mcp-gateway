@@ -52,9 +52,14 @@ export const publiclyListedTool = () =>
     )
   )!;
 
+/** The allowlist's raw value, read here and nowhere else. */
+export function gwsRunAllowlistValue(): string {
+  return process.env.GWS_RUN_ALLOWED_ACCOUNTS ?? "";
+}
+
 function allowedAccounts(): Set<string> {
   return new Set(
-    (process.env.GWS_RUN_ALLOWED_ACCOUNTS ?? "")
+    gwsRunAllowlistValue()
       .split(",")
       .map((e) => e.trim().toLowerCase())
       .filter((e) => e.length > 0)

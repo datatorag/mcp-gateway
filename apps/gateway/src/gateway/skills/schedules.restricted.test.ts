@@ -40,4 +40,11 @@ describe("createSchedule and a restricted service", () => {
     isAdmin.mockResolvedValue(true);
     expect(await createSchedule(db, "user-1", INPUT)).toEqual({ ok: false, reason: "exists" });
   });
+
+  it("fails, rather than refusing as not connected, when the role cannot be read", async () => {
+    // A schedule runs later with no one watching: a role that cannot be read
+    // must stop the save, not quietly decide what is connected.
+    isAdmin.mockRejectedValue(new Error("role read failed"));
+    await expect(createSchedule(db, "user-1", INPUT)).rejects.toThrow("role read failed");
+  });
 });

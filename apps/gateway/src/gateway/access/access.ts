@@ -1,6 +1,6 @@
 import type { Database } from "@datatorag-mcp/db";
 import { isAdmin } from "../admin";
-import { onEnvAllowlist } from "../gws-run-access";
+import { gwsRunAllowedFor, onEnvAllowlist } from "../gws-run-access";
 import { timed, type PhaseTimings } from "../mcp-timings";
 import { launchedServiceIds } from "../service-launch";
 import { getConnectableService } from "@/app/dashboard/connections/service-registry";
@@ -18,9 +18,10 @@ import { isRestricted, type Entitlement, type VisibilityDecl } from "./visibilit
  * through), the tool tester's listing, the suggestions' direct read
  * (`executeUserTool`), the connect surfaces (`offeredServiceIdsFor`,
  * `serviceOfferedTo`, the connect routes and the agent's
- * `request_connection`, which read those two), and the skills' connected
- * set (`usableServices`: `skills_search`, `skills_get`, `prompts/get`, and
- * `createSchedule`).
+ * `request_connection`, which read those two), the skills' connected set
+ * (`usableServices`: `skills_search`, `skills_get`, `prompts/get`, and
+ * `createSchedule`), and the source of a file reference
+ * (`sourceResolversFor`, which asks for the source's read tool).
  *
  * Every item declares its visibility in code (`visibility.ts`): a connector
  * in the connector registry, a built-in in its own entry, a plugin tool in
@@ -79,6 +80,11 @@ export type AccessOptions = {
    * happen (the /mcp initialize and tools/list). The answers are the same
    * with or without it. */
   timing?: Pick<PhaseTimings, "adminMs" | "launchMs">;
+  /** How the login email is read for the `env_allowlist` entitlement: the
+   * identity lookup by default. The zero-diff command hands in a plain read
+   * that throws on failure, so a failed read stops its run instead of being
+   * logged. */
+  email?: () => Promise<string | null>;
 };
 
 const ALLOWED: ToolDecision = { state: "allowed" };
@@ -94,7 +100,7 @@ function once<T>(read: () => Promise<T>, record?: (ms: number) => void): () => P
 }
 
 export function accessFor(db: Database, userId: string, opts: AccessOptions = {}): AccessView {
-  const { builtins = [], timing } = opts;
+  const { builtins = [], timing, email } = opts;
   const staff = once(
     () => isAdmin(db, userId),
     timing &&
@@ -109,7 +115,7 @@ export function accessFor(db: Database, userId: string, opts: AccessOptions = {}
         timing.launchMs = ms;
       })
   );
-  const allowlisted = once(() => onEnvAllowlist(db, userId));
+  const allowlisted = once(async () => (email ? gwsRunAllowedFor(await email()) : onEnvAllowlist(db, userId)));
   const holds: Record<Entitlement, () => Promise<boolean>> = { staff, env_allowlist: allowlisted };
 
   /** Whether this user may have the item: public, or one of its
@@ -159,11 +165,23 @@ export function accessFor(db: Database, userId: string, opts: AccessOptions = {}
 }
 
 /** The services in `connected` whose tools are this user's: a restricted
- * one only for a user entitled to it. */
+ * one only for a user entitled to it. For what RUNS or SCHEDULES (a skill
+ * run's accounts, a schedule, a skill's run text): an entitlement that
+ * cannot be read fails the operation, as every access decision does. */
 export async function usableServices(connected: ReadonlySet<string>, view: Pick<AccessView, "service">): Promise<Set<string>> {
   const usable = new Set<string>();
   for (const id of connected) if ((await view.service(id)).state !== "off") usable.add(id);
   return usable;
+}
+
+/** `usableServices` for what is only SHOWN (the connections view,
+ * `list_connected_accounts`, the skills page, the Agent page's first
+ * render): it fails closed, so an entitlement that cannot be read hides that
+ * service and the rest still render. Nothing that runs reads this. */
+export async function displayableServices(connected: ReadonlySet<string>, view: Pick<AccessView, "service">): Promise<Set<string>> {
+  const shown = new Set<string>();
+  for (const id of connected) if ((await view.service(id).catch(() => OFF)).state !== "off") shown.add(id);
+  return shown;
 }
 
 /**
@@ -191,4 +209,14 @@ export async function usableAccounts<T extends { connectorType: string }>(
 ): Promise<T[]> {
   const usable = await usableServices(new Set(accounts.map((a) => a.connectorType)), view);
   return accounts.filter((a) => usable.has(a.connectorType));
+}
+
+/** `usableAccounts` for what is only SHOWN, failing closed as
+ * `displayableServices` does. */
+export async function displayableAccounts<T extends { connectorType: string }>(
+  accounts: readonly T[],
+  view: Pick<AccessView, "service">
+): Promise<T[]> {
+  const shown = await displayableServices(new Set(accounts.map((a) => a.connectorType)), view);
+  return accounts.filter((a) => shown.has(a.connectorType));
 }

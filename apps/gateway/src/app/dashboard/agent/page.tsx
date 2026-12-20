@@ -5,7 +5,7 @@ import { loadConnectionsView } from "@/gateway/connections-view";
 import { shapeText } from "@/gateway/agent/suggestion-generator";
 import { getSkillBySlug, runAccountsFrom, servicesFor, skillDeepLink, skillRunMessage } from "@/lib/skills";
 import { listConnectedAccounts } from "@/gateway/connected-accounts";
-import { accessFor, usableAccounts } from "@/gateway/access/access";
+import { accessFor, displayableAccounts } from "@/gateway/access/access";
 import { claimSelfReportPrompt } from "@/gateway/self-report";
 import { AgentClient } from "./agent-client";
 
@@ -108,7 +108,7 @@ export default async function AgentPage({
         // to cover; the chat route recomputes this text from the same rows.
         message: skillRunMessage(
           seedSkillSource,
-          runAccountsFrom(await usableAccounts(await listConnectedAccounts(db, userId), accessFor(db, userId)))
+          runAccountsFrom(await displayableAccounts(await listConnectedAccounts(db, userId), accessFor(db, userId)))
         ),
       }
     : null;

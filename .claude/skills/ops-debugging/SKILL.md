@@ -192,6 +192,79 @@ Finish with the tool's own acceptance case (for a destructive tool: create a
 throwaway object, act on it, verify it is gone), so registration is proved by
 use rather than by a row count.
 
+## Access zero-diff (read only)
+
+`node dist/access-zero-diff.js` (in the gateway image, beside
+`dist/tokens.js`; source `apps/gateway/src/gateway/access/zero-diff.ts`)
+compares, for every user in the database, today's access decisions with the
+rules of the code before the access view (`access/before-access-view.ts`,
+the same rules the parity test's oracle reads): the listed tool names
+(connected services, the gws_run allowlist, the built-ins by role), the
+offered services, and the access gate's outcome for every registry tool,
+built-in and vendor connector.
+
+It is read only: the tools registry is read once for the run by each side's
+own query, each user in a READ ONLY transaction, and every transaction sets
+`statement_timeout` to 30s and `lock_timeout` to 5s itself (`SET LOCAL`; the
+driver ignores PGOPTIONS), so a slow statement or a held lock stops the run
+with exit 2; no token is resolved or refreshed, and no vendor or
+plugin is called. It prints counts only, never a user id, email or token:
+emails are read by a plain select, not the identity lookup that logs a
+failure with the user's id, so a failed read stops the run with one line.
+
+On production it runs only through the release input: the deploy workflow's
+`access_zero_diff` input, with `access_zero_diff_min_users` set to a user
+count the database is known to hold at least. The release owner runs it.
+Nothing here describes running it on the production host by hand.
+
+Against a dev or test database, pass `DATABASE_URL` and nothing else
+(placeholders):
+
+```
+DATABASE_URL=<dev database url> node apps/gateway/dist/access-zero-diff.js --expect-users-at-least 1
+```
+
+The command reads no other configuration (no `CONNECTION_TOKEN_KEYS`), and
+it must never be handed a whole environment file. It builds no scrape
+built-ins without the scrape settings, on either side, so those two are not
+compared. `--expect-users-at-least` takes digits only; anything else is
+refused with exit 2, and without the flag the least is 1.
+
+Reading the output, exactly these lines in this order:
+
+```
+access zero-diff: users checked <N>
+access zero-diff: registry tools checked <N>
+access zero-diff: restricted names found <N>
+access zero-diff: users differing <N>
+access zero-diff: unexpected listed_before_only <N>
+access zero-diff: unexpected listed_now_only <N>
+access zero-diff: unexpected offered_services <N>
+access zero-diff: unexpected gate_outcome <N>
+access zero-diff: approved restricted_connector_hidden users <N> items <N>
+access zero-diff: PASS | FAIL | INCOMPLETE (<reason>)
+```
+
+- `registry tools checked` is the active registry's rows; `restricted names
+  found` is the registry's tool names (active or not) of a restricted
+  connector.
+- The approved line is the one approved change: a restricted connector's
+  tools (plugin and vendor) are unknown to every user who is not staff,
+  holder or not, so they are no longer listed and a call gets the
+  unknown-server answer. It counts the users and items it touched and never
+  fails the run. Staff have no approved difference: any difference for them
+  is unexpected.
+- `INCOMPLETE` means the verdict cannot be trusted, with one of three
+  reasons: `fewer users than expected`, `no restricted tool in the
+  registry`, `no gws_run row in the registry`.
+- Exit 0: `PASS`. Exit 1: `FAIL`, at least one user differs unexpectedly;
+  report the counts, do not look users up from here. Exit 2: `INCOMPLETE`;
+  or arguments it does not understand (`access zero-diff: bad arguments
+  (use --expect-users-at-least <digits>)`); or `DATABASE_URL` unset, empty
+  or not a URL (`access zero-diff: DATABASE_URL is not set to a URL`); or
+  the run itself failed (`access zero-diff: failed (<error class>)`). No
+  line ever carries the database URL or an error's text.
+
 ## Failure modes
 
 | Symptom | Cause | Fix |

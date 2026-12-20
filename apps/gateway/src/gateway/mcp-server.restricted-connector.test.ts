@@ -164,3 +164,99 @@ describe("a public connector's tool at dispatch", () => {
     expect(isAdmin).not.toHaveBeenCalled();
   });
 });
+
+describe("list_connected_accounts", () => {
+  const row = (connectorType: string, accountEmail: string) => ({
+    id: `acc-${connectorType}`,
+    connectorType,
+    accountEmail,
+    label: null,
+    externalAccountId: null,
+    isDefault: true,
+    createdAt: new Date("2026-01-01T00:00:00Z"),
+    connectedAt: new Date("2026-01-01T00:00:00Z"),
+    scopes: null,
+    serviceConnectionId: `conn-${connectorType}`,
+    lastRefreshError: null,
+    refreshPermanentFailures: 0,
+  });
+
+  beforeEach(async () => {
+    const { listConnectedAccounts } = await import("./connected-accounts");
+    vi.mocked(listConnectedAccounts).mockResolvedValue([
+      row("google-workspace", "person@example.com"),
+      row("slack", "person-slack@example.com"),
+    ] as never);
+  });
+
+  const listed = async () => {
+    const result = await (await connectedClient()).call("list_connected_accounts");
+    return JSON.parse((result.content as { text: string }[])[0].text) as Record<string, { email: string }[]>;
+  };
+
+  it("does not name a restricted service's account to a holder who is not staff", async () => {
+    const accounts = await listed();
+    expect(Object.keys(accounts)).toEqual(["google-workspace"]);
+    expect(JSON.stringify(accounts)).not.toContain("person-slack@example.com");
+  });
+
+  it("leaves out the restricted account, and lists the rest, when the role cannot be read", async () => {
+    isAdmin.mockRejectedValue(new Error("role read failed"));
+    const result = await (await connectedClient()).call("list_connected_accounts");
+    expect(result.isError).toBeFalsy();
+    const accounts = JSON.parse((result.content as { text: string }[])[0].text) as Record<string, unknown>;
+    expect(Object.keys(accounts)).toEqual(["google-workspace"]);
+  });
+
+  it("still errors on a call to a restricted tool when the role cannot be read", async () => {
+    isAdmin.mockRejectedValue(new Error("role read failed"));
+    // The gate rethrows: the call fails as a protocol error, not as an
+    // unknown server, and nothing is reached.
+    await expect((await connectedClient()).call("slack-mcp__slack_channels_list")).rejects.toThrow("role read failed");
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
+  });
+
+  it("names it to staff", async () => {
+    isAdmin.mockResolvedValue(true);
+    const accounts = await listed();
+    expect(Object.keys(accounts)).toEqual(["google-workspace", "slack"]);
+    expect(accounts.slack[0].email).toBe("person-slack@example.com");
+  });
+});
+
+/* Three names side by side, for a user who is not staff: a restricted
+ * connector's tool, a slug nobody registered, and a tool nobody registered
+ * under a public slug. The first two must be indistinguishable. The third is
+ * a different case on purpose: its server exists, so the call goes on to that
+ * plugin, which answers for its own tool list. */
+describe("probe controls", () => {
+  const HIDDEN = "slack-mcp__slack_channels_list";
+  const UNREGISTERED_SLUG = "foo__x";
+  const NO_SUCH_TOOL = "gws-mcp__no_such_tool";
+
+  it("under the allowance: the hidden name and the unregistered slug are byte-identical; the missing tool reaches its plugin", async () => {
+    callPluginToolOnce.mockResolvedValue({ isError: true, content: [{ type: "text", text: "Unknown tool: no_such_tool" }] });
+    const { call } = await connectedClient();
+    const hidden = JSON.stringify(await call(HIDDEN));
+    const unregistered = JSON.stringify(await call(UNREGISTERED_SLUG));
+    const noSuchTool = await call(NO_SUCH_TOOL);
+    expect(hidden.replace("slack-mcp", "SLUG")).toBe(unregistered.replace("foo", "SLUG"));
+    expect(hidden).toBe(unknownServer("slack-mcp"));
+    // The plugin's own answer, passed back as it gave it.
+    expect(noSuchTool).toMatchObject({ isError: true, content: [{ type: "text", text: "Unknown tool: no_such_tool" }] });
+    expect(callPluginToolOnce).toHaveBeenCalledTimes(1);
+    expect(callPluginToolOnce).toHaveBeenCalledWith(expect.objectContaining({ toolName: "no_such_tool" }));
+  });
+
+  it("over the allowance: all three get the same allowance message", async () => {
+    checkCallAllowance.mockResolvedValue({ allowed: false, message: "You have used this month's calls." });
+    const { call } = await connectedClient();
+    const hidden = JSON.stringify(await call(HIDDEN));
+    const unregistered = JSON.stringify(await call(UNREGISTERED_SLUG));
+    const noSuchTool = JSON.stringify(await call(NO_SUCH_TOOL));
+    expect(hidden).toContain("You have used this month's calls.");
+    expect(unregistered).toBe(hidden);
+    expect(noSuchTool).toBe(hidden);
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
+  });
+});
