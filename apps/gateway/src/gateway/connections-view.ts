@@ -6,7 +6,7 @@ import { connectorGrantsScopes, scopeDelta, serviceGrantStates } from "./scope-g
 import { offeredServiceIdsFor } from "./service-launch";
 import { personalAccountsOf, personalConnectionsOf } from "./access/space";
 import { connectionDead } from "./refresh-failure";
-import { accessFor, usableAccounts, usableServices } from "./access/access";
+import { accessFor, displayableAccounts, displayableServices } from "./access/access";
 import type {
   ConnectedAccount,
   LegacyConnection,
@@ -107,8 +107,8 @@ export async function loadConnectionsView(
   // A restricted service's rows are not named to a user who is not entitled
   // to it (its tools are unknown to them). The rows stay, and the DELETE
   // route still removes them by account id or by service.
-  const rawAccounts = await usableAccounts(allAccounts, view);
-  const usableLegacy = await usableServices(new Set(allLegacy.map((c) => c.service)), view);
+  const rawAccounts = await displayableAccounts(allAccounts, view);
+  const usableLegacy = await displayableServices(new Set(allLegacy.map((c) => c.service)), view);
   const legacyConnections = allLegacy.filter((c) => usableLegacy.has(c.service));
 
   // SCRUM-136 (the SCRUM-105 shape): callers get the finished DELTA, not a

@@ -165,14 +165,23 @@ export function accessFor(db: Database, userId: string, opts: AccessOptions = {}
 }
 
 /** The services in `connected` whose tools are this user's: a restricted
- * one only for a user entitled to it. A display filter, so it fails closed:
- * an entitlement that cannot be read hides that service and the rest still
- * render. The dispatch's own decisions (`tool`, `server`, `service`) still
- * rethrow. */
+ * one only for a user entitled to it. For what RUNS or SCHEDULES (a skill
+ * run's accounts, a schedule, a skill's run text): an entitlement that
+ * cannot be read fails the operation, as every access decision does. */
 export async function usableServices(connected: ReadonlySet<string>, view: Pick<AccessView, "service">): Promise<Set<string>> {
   const usable = new Set<string>();
-  for (const id of connected) if ((await view.service(id).catch(() => OFF)).state !== "off") usable.add(id);
+  for (const id of connected) if ((await view.service(id)).state !== "off") usable.add(id);
   return usable;
+}
+
+/** `usableServices` for what is only SHOWN (the connections view,
+ * `list_connected_accounts`, the skills page, the Agent page's first
+ * render): it fails closed, so an entitlement that cannot be read hides that
+ * service and the rest still render. Nothing that runs reads this. */
+export async function displayableServices(connected: ReadonlySet<string>, view: Pick<AccessView, "service">): Promise<Set<string>> {
+  const shown = new Set<string>();
+  for (const id of connected) if ((await view.service(id).catch(() => OFF)).state !== "off") shown.add(id);
+  return shown;
 }
 
 /**
@@ -200,4 +209,14 @@ export async function usableAccounts<T extends { connectorType: string }>(
 ): Promise<T[]> {
   const usable = await usableServices(new Set(accounts.map((a) => a.connectorType)), view);
   return accounts.filter((a) => usable.has(a.connectorType));
+}
+
+/** `usableAccounts` for what is only SHOWN, failing closed as
+ * `displayableServices` does. */
+export async function displayableAccounts<T extends { connectorType: string }>(
+  accounts: readonly T[],
+  view: Pick<AccessView, "service">
+): Promise<T[]> {
+  const shown = await displayableServices(new Set(accounts.map((a) => a.connectorType)), view);
+  return accounts.filter((a) => shown.has(a.connectorType));
 }
