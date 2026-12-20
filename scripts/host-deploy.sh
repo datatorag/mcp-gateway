@@ -731,7 +731,15 @@ do_deploy() {
   local replaced
   replaced=$(state_get "$surface" .previous.sha)
   replaced="${replaced:-none}"
-  say "OK. deploy $surface sha=$sha digest=$digest previous=$replaced pull=${pulled}s total=$((SECONDS - started))s"
+  if [ "$zerodiff" = yes ]; then
+    # With the access check, the time a deploy takes grows with the number of
+    # users it checked, so the answer, which is read in a public log, gives
+    # none; the host's own log keeps both.
+    record "timing: deploy $surface pull=${pulled}s total=$((SECONDS - started))s"
+    say "OK. deploy $surface sha=$sha digest=$digest previous=$replaced"
+  else
+    say "OK. deploy $surface sha=$sha digest=$digest previous=$replaced pull=${pulled}s total=$((SECONDS - started))s"
+  fi
 }
 
 do_rollback() {
@@ -1262,6 +1270,7 @@ self_test() {
   expect "without the word, a gateway deploy runs no check" 0 "OK. deploy gateway sha=$(sha_n 31)" "deploy gateway $(sha_n 31) $(dig_n 31)"
   is "no check ran" "$(grep -c . "$T/zd-calls")" "0"
   is "and no line names one" "$(grep -c 'zero-diff' <<<"$out")" "0"
+  is "and the success line gives its timings, as always" "$(grep -c '^host-deploy: OK. deploy gateway .* pull=[0-9]*s total=[0-9]*s$' <<<"$out")" "1"
 
   # The answer gets the verdict line alone and no digit from the check; the
   # host's log gets the check's lines of its own shape, counts included.
@@ -1291,6 +1300,10 @@ self_test() {
   is "the check ran once, on the new image by digest, given the URL from the env file and nothing else, while the old image was running" \
     "$(cat "$T/zd-calls")" "$(image_ref gateway "$(dig_n 32)") url=marker allow=absent args=2 running=$(dig_n 31)"
   is "the answer carries the verdict line alone" "$(grep 'zero-diff' <<<"$out")" "host-deploy: access zero-diff: PASS"
+  is "with the check, the success line gives no time" "$(grep '^host-deploy: OK. deploy' <<<"$out")" \
+    "host-deploy: OK. deploy gateway sha=$(sha_n 32) digest=$(dig_n 32) previous=$(sha_n 31)"
+  is "and no time anywhere in the answer" "$(grep -c -e 'pull=' -e 'total=' <<<"$out")" "0"
+  is "the host's log keeps the timings" "$(grep -c '^timing: deploy gateway pull=[0-9]*s total=[0-9]*s$' "$T/record")" "1"
   is "and no digit from the check" "$(grep 'zero-diff' <<<"$out" | grep -c '[0-9]')" "0"
   is "the host's log gets the check's lines of its own shape, counts included" "$(grep '^access zero-diff: ' "$T/record")" \
 "access zero-diff: users checked 11

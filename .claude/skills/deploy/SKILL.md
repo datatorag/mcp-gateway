@@ -130,7 +130,12 @@ gh workflow run release.yml --ref main -f surface=gateway -f sha=<full-sha> -f a
   statement that is 60 to 105 ms a user, which fits the 300 second limit up
   to roughly 2,800 to 4,700 users; a larger database makes the check time
   out, which stops the deploy, and is the sign to raise the limit. It can
-  hold the host's lock about six minutes longer than a deploy without it. A
+  hold the host's lock about six minutes longer than a deploy without it.
+  Because that time grows with the number of users, the public log never
+  shows it with the check on: the success line has no `pull=` or `total=`,
+  and the step summary does not say how long the host took. Both timings
+  are in the host's log (`timing: deploy ...`). With the check off, both
+  lines are as they always were. A
   host script older than this option refuses the word, which changes
   nothing. The check needs an image that ships `dist/access-zero-diff.js`;
   on an image without it, the run fails and the deploy stops.

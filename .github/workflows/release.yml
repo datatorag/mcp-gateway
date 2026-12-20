@@ -253,7 +253,12 @@ jobs:
             echo
             echo "Asked: \`$LINE\`"
             echo
-            echo "The host answered in $((SECONDS - started))s, exit $rc:"
+            # With the access check the host's time grows with the number of
+            # users it checked, so this public log does not give it.
+            case "$LINE" in
+              *" zerodiff") echo "The host answered, exit $rc:" ;;
+              *) echo "The host answered in $((SECONDS - started))s, exit $rc:" ;;
+            esac
             echo
             echo '```'
             printf '%s\n' "$out"

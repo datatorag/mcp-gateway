@@ -107,5 +107,33 @@ for bad in \
   ! host_ok "$bad" || fail "the host would accept: $bad"
 done
 
+# The deploy step itself ("Ask the host"), with ssh replaced by a host that
+# answers a status and an OK. With the check on, the step summary does not
+# say how long the host took: that time grows with the number of users.
+step_script "Ask the host" >"$T/deploy.sh"
+grep -q 'ask "$LINE"' "$T/deploy.sh" || { echo "release-request test FAILED: could not find the deploy step in release.yml"; exit 2; }
+cat >"$T/bin/ssh" <<'STUB'
+#!/bin/bash
+line="${@: -1}"
+echo "host-deploy: script $SCRIPT_ON_MAIN"
+case "$line" in
+  status) echo "host-deploy: compose gateway $COMPOSE_ON_MAIN"; echo "host-deploy: compose canary $COMPOSE_ON_MAIN" ;;
+  *) echo "host-deploy: OK. deploy gateway" ;;
+esac
+STUB
+chmod +x "$T/bin/ssh"
+deploy_step() { # <line>: sets drc; the summary is in $T/dsummary
+  : >"$T/dsummary"; drc=0
+  env PATH="$T/bin:$PATH" LINE="$1" SCRIPT_ON_MAIN="$(printf '%064d' 1)" COMPOSE_ON_MAIN="$(printf '%064d' 2)" \
+    DEPLOY_SSH_KEY=key DEPLOY_HOST=host.invalid DEPLOY_KNOWN_HOSTS=known GITHUB_STEP_SUMMARY="$T/dsummary" \
+    bash "$T/deploy.sh" >"$T/dout" 2>&1 || drc=$?
+}
+deploy_step "deploy gateway $SHA $DIGEST"
+[ "$drc" = 0 ] && grep -Eq '^The host answered in [0-9]+s, exit 0:$' "$T/dsummary" \
+  || fail "with the check off, the summary no longer says how long the host took (exit $drc): $(cat "$T/dout")"
+deploy_step "deploy gateway $SHA $DIGEST zerodiff"
+[ "$drc" = 0 ] && grep -qx 'The host answered, exit 0:' "$T/dsummary" && ! grep -q 'answered in' "$T/dsummary" \
+  || fail "with the check on, the summary says how long the host took (exit $drc): $(cat "$T/dsummary")"
+
 if [ "$failed" = 1 ]; then exit 1; fi
-echo "release-request test ok: the request step builds the line each input asks for, and the workflow and the host accept the same lines."
+echo "release-request test ok: the request step builds the line each input asks for, the workflow and the host accept the same lines, and the deploy step gives no host time with the check on."
