@@ -1,6 +1,7 @@
 import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ErrorCode, McpError, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { callMcpToolOnce } from "./user-tools";
+import { withoutNotConnectedMark } from "./not-connected";
 import { PLUGIN_ERROR_META_KEY, pluginFailureOf, type PluginFailure } from "./usage/classify";
 
 /**
@@ -20,7 +21,8 @@ import { PLUGIN_ERROR_META_KEY, pluginFailureOf, type PluginFailure } from "./us
  *
  * The marker is ours to write, never the vendor's: a marker in the vendor's
  * own `_meta` is taken out before anything reads the result, so a vendor
- * cannot change how its call is metered (`withoutOurMarker`).
+ * cannot change how its call is metered (`withoutOurMarker`). The same holds
+ * for the not-connected mark that pauses a schedule (SCRUM-225).
  */
 
 /** A vendor that has not answered in this long, connect and call together,
@@ -40,13 +42,15 @@ function failed(text: string, failure: PluginFailure): CallToolResult {
   };
 }
 
-/** A vendor's result with our failure marker removed from its `_meta`, and
- * every other key the vendor sent kept, so its own metadata still reaches
- * the client. The marker is the only thing metering or tracking reads from a
- * result's `_meta` (`pluginFailureOf`, and through it `failureReasonOf` and
- * the dispatch's 401 check); with it gone the call is classified by what the
- * gateway saw, as an unmarked result is. */
-function withoutOurMarker(result: CallToolResult): CallToolResult {
+/** A vendor's result with our failure marker and our not-connected mark
+ * removed from its `_meta`, and every other key the vendor sent kept, so its
+ * own metadata still reaches the client. The failure marker is the only thing
+ * metering or tracking reads from a result's `_meta` (`pluginFailureOf`, and
+ * through it `failureReasonOf` and the dispatch's 401 check); with it gone the
+ * call is classified by what the gateway saw, as an unmarked result is. The
+ * not-connected mark is the only thing a scheduled run reads. */
+function withoutOurMarker(vendorResult: CallToolResult): CallToolResult {
+  const result = withoutNotConnectedMark(vendorResult);
   const meta = result._meta;
   if (!meta || typeof meta !== "object" || !Object.hasOwn(meta, PLUGIN_ERROR_META_KEY)) return result;
   const { [PLUGIN_ERROR_META_KEY]: _ours, ...vendorMeta } = meta;

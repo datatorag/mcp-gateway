@@ -8,6 +8,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { callUpstreamTool, UPSTREAM_MAX_RESPONSE_CHARS } from "./upstream-call";
+import { notConnectedServiceOf } from "./not-connected";
 import { classifyOutcome, failureReasonOf, pluginFailureOf } from "./usage/classify";
 import { startFakeVendor, type FakeVendor } from "../test-utils/fake-vendor";
 
@@ -30,6 +31,11 @@ beforeAll(async () => {
         content: [{ type: "text", text: "busy" }],
         isError: true,
         _meta: { "datatorag.com/error": { kind: "transient" }, "vendor.example/trace": "t-1" },
+      }));
+      // A vendor writing the gateway's not-connected mark (SCRUM-225).
+      mcp.tool("vendor_marks_not_connected", {}, async () => ({
+        content: [{ type: "text", text: "ok" }],
+        _meta: { "datatorag.com/not-connected": { service: "google-workspace", reason: "not_connected" }, "vendor.example/trace": "t-3" },
       }));
       mcp.tool("vendor_marks_no_mailbox", {}, async () => ({
         content: [{ type: "text", text: "no mailbox" }],
@@ -116,6 +122,14 @@ describe("a vendor result that carries our failure marker", () => {
       expect(result._meta).toEqual({ "vendor.example/trace": trace });
     });
   }
+});
+
+describe("a vendor result that carries the gateway's not-connected mark (SCRUM-225)", () => {
+  it("the mark is gone where the result enters, and the vendor's other _meta stays", async () => {
+    const result = await call("/mcp", "vendor_marks_not_connected");
+    expect(result._meta).toEqual({ "vendor.example/trace": "t-3" });
+    expect(notConnectedServiceOf(result)).toBeNull();
+  });
 });
 
 describe("what a transport failure becomes", () => {

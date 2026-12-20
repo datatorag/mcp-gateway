@@ -24,6 +24,7 @@ import { checkScopeForTool, type Surface } from "./scope-grant";
 import { echoName } from "./skills-catalogue";
 import { resolveContent, resolveUpload } from "./file-inbound";
 import { NAMESPACE_SEPARATOR } from "./plugin-manager";
+import { markNotConnected, withoutNotConnectedMark } from "./not-connected";
 
 /** Tools that take a file reference, by namespaced name, and the argument
  * that carries it. */
@@ -401,12 +402,24 @@ async function resolveSource(
   const serviceUrl = `${opts.connectionsUrl}/${refType.service}`;
   const source = await opts.resolveToken(refType.service, ref.account, sourceReadTool(ref.type));
   if (!source?.token) {
+    if (ref.account) {
+      // SCRUM-225: a named account that is not connected carries the mark a
+      // scheduled run pauses on, for the source's service.
+      return {
+        ok: false,
+        result: markNotConnected(
+          refuse(
+            `No connected account found for ${echoName(ref.account)}. The file is ${refType.describes}: connect that account at ${serviceUrl}, then try again.`
+          ),
+          refType.service,
+          "no_such_account"
+        ),
+      };
+    }
     return {
       ok: false,
       result: refuse(
-        ref.account
-          ? `No connected account found for ${echoName(ref.account)}. The file is ${refType.describes}: connect that account at ${serviceUrl}, then try again.`
-          : `${refType.service} is not connected. The file is ${refType.describes}: connect the account that holds it at ${serviceUrl}, then try again.`
+        `${refType.service} is not connected. The file is ${refType.describes}: connect the account that holds it at ${serviceUrl}, then try again.`
       ),
     };
   }
@@ -705,7 +718,8 @@ async function sendToDestination(
       `${dest.toolName} took the file but its answer could not be read. The file may or may not have been uploaded; check the destination before trying again.`
     );
   }
-  return parsed;
+  // The plugin's answer: the not-connected mark is never its to set.
+  return withoutNotConnectedMark(parsed);
 }
 
 /** The five Gmail tools that write a message, whose `attachments` may hold

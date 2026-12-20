@@ -43,7 +43,6 @@ function deps(over: Partial<RunDeps> = {}) {
     user: vi.fn().mockResolvedValue({ email: "user@example.com", name: "Sam" }),
     sendEmail,
     track,
-    connectionFailure: (text) => (text.includes("is not connected") ? "google-workspace" : null),
     baseUrl: "https://example.com",
     now: () => NOW,
     ...over,
@@ -51,7 +50,14 @@ function deps(over: Partial<RunDeps> = {}) {
   return { d, store, sendEmail, track };
 }
 
-const call = (toolName: string, resultText = "ok", isError = false) => ({ toolName, resultText, isError });
+const call = (toolName: string, resultText = "ok", isError = false, notConnectedService: string | null = null) => ({
+  toolName,
+  resultText,
+  isError,
+  notConnectedService,
+});
+/** A tool answer carrying the gateway's not-connected mark for Google. */
+const notConnected = (toolName: string) => call(toolName, NOT_CONNECTED, true, "google-workspace");
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -61,8 +67,7 @@ describe("classifyRun", () => {
       {
         text: "done",
         toolCalls: [call("gws-mcp__gmail_search"), call("gws-mcp__gmail_search"), call("gws-mcp__gmail_send")],
-      },
-      () => null
+      }
     );
     expect(c.status).toBe("succeeded");
     expect(c.toolCalls).toEqual({ "gws-mcp__gmail_search": 2, "gws-mcp__gmail_send": 1 });
@@ -70,14 +75,19 @@ describe("classifyRun", () => {
     expect(c.selfDelivered).toBe(true);
   });
 
-  it("is a reconnect outcome when any tool answered that a service is not connected", () => {
-    const c = classifyRun(
-      { text: "I could not read your mail.", toolCalls: [call("gws-mcp__gmail_search", NOT_CONNECTED, true)] },
-      (text) => (text.includes("is not connected") ? "google-workspace" : null)
-    );
+  it("is a reconnect outcome when any tool answer carries the gateway's not-connected mark", () => {
+    const c = classifyRun({
+      text: "I could not read your mail.",
+      toolCalls: [call("gws-mcp__drive_search"), notConnected("gws-mcp__gmail_search")],
+    });
     expect(c.status).toBe("reconnect");
     expect(c.service).toBe("google-workspace");
     expect(c.selfDelivered).toBe(false);
+  });
+
+  it("is NOT a reconnect outcome for the not-connected words without the mark", () => {
+    const c = classifyRun({ text: "", toolCalls: [call("gws-mcp__gmail_search", NOT_CONNECTED, true)] });
+    expect(c).toMatchObject({ status: "succeeded", service: null });
   });
 });
 
@@ -139,7 +149,7 @@ describe("runSchedule: the outcome table", () => {
     const { d, store, sendEmail } = deps({
       engine: vi.fn().mockResolvedValue({
         text: "I could not reach your mail.",
-        toolCalls: [call("gws-mcp__gmail_search", NOT_CONNECTED, true)],
+        toolCalls: [notConnected("gws-mcp__gmail_search")],
       }),
     });
     const report = await runSchedule(schedule(), skill, d);
