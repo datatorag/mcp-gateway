@@ -1,10 +1,18 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { withRoute } from "@/lib/with-route";
-import { executeUserTool, ToolCallError } from "@/gateway/playground/tools";
+import {
+  flattenToolResult,
+  parseNamespacedName,
+  stripAccountArg,
+  ToolCallError,
+} from "@/gateway/playground/tools";
+import { callAsToolTester } from "@/gateway/playground/tool-tester";
 import { logAndGenericError } from "@/lib/errors";
 
-// POST /api/playground/call
+// POST /api/playground/call: the connections page's tool tester. The call
+// goes through the CallTool dispatch every other call goes through
+// (playground/tool-tester.ts); this route keeps the page's contract.
 export const POST = withRoute(async (userId, request) => {
   const body = (await request.json()) as {
     tool: string;
@@ -21,13 +29,14 @@ export const POST = withRoute(async (userId, request) => {
   }
 
   try {
-    // executeUserTool strips any `account` arg — playground always uses the
-    // user's default account for the service (v1 limitation).
-    const { text, isError } = await executeUserTool(
-      db,
-      userId,
-      namespacedName,
-      rawArgs
+    // Plugin tools only, as before: a name with no namespace (a built-in) is
+    // refused here rather than run.
+    parseNamespacedName(namespacedName);
+    // The tester has no account picker and shows no account, so it always
+    // runs as the service's default account: any `account` is dropped.
+    const result = await callAsToolTester(db, userId, namespacedName, stripAccountArg(rawArgs));
+    const { text, isError } = flattenToolResult(
+      result as { content?: Array<{ type: string; text?: string }>; isError?: boolean }
     );
     return NextResponse.json({
       result: { content: [{ type: "text", text }], isError },
@@ -40,7 +49,7 @@ export const POST = withRoute(async (userId, request) => {
         { status: error.status }
       );
     }
-    // Unknown failure — log the real error, never leak internals to the client.
+    // Unknown failure: log the real error, never leak internals to the client.
     return NextResponse.json(
       { error: logAndGenericError("[playground] tool call failed", error) },
       { status: 500 }
