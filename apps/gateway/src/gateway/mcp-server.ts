@@ -114,9 +114,11 @@ const ACCOUNT_PARAM_SCHEMA = {
 } as const;
 
 /** The words for a failed refresh (SCRUM-190). The reconnect answer carries
- * the not-connected mark that pauses a schedule; the transient one does not,
- * because a provider that did not respond is a failed run, retried on the
- * next tick, never a pause. */
+ * the not-connected mark that pauses a schedule; the transient one does not.
+ * A provider that did not respond is not a broken connection: the call's
+ * error goes back to the agent, which may try again within the run, and a
+ * scheduled run that ends normally is recorded as succeeded, counts no
+ * failure toward the auto-pause, and runs again at its next scheduled time. */
 export function refreshFailedMessage(
   failed: { service: string; accountEmail: string | null; reconnectNeeded: boolean },
   connectUrl: string

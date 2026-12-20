@@ -51,6 +51,7 @@ import { createMcpServer } from "../mcp-server";
 import { connectInProcess } from "../in-process-client";
 import { wrapMcpTools } from "@/mastra/mcp/client";
 import { NOT_CONNECTED_META_KEY } from "../not-connected";
+import { TOOL_OUTPUT_CAP } from "../playground/cap";
 import type { ConnectionPool } from "../pool";
 import { normalizeToolResult } from "./engine";
 import { classifyRun, runSchedule, type EngineResult, type EngineToolCall } from "./run";
@@ -208,6 +209,34 @@ describe("a gateway not-connected answer pauses the schedule for that service, a
     });
     const c = await decision("notion-mcp__notion_search", {});
     expect(c).toMatchObject({ status: "reconnect", service: "notion" });
+  });
+});
+
+describe("a marked answer over the agent's output cap still pauses the schedule", () => {
+  it("a dead grant after a 401 whose plugin answer was over 20,000 characters", async () => {
+    selectLimit.mockResolvedValue([NOTION]);
+    resolveServiceToken
+      .mockResolvedValueOnce({ token: "tok", accountEmail: "a@example.com", scopes: null })
+      .mockResolvedValueOnce({ refreshFailed: true, service: "notion", accountEmail: "a@example.com", reconnectNeeded: true });
+    // The dispatch keeps the plugin's other fields beside its own answer,
+    // so a large structured part makes the marked result oversized.
+    callPluginToolOnce.mockResolvedValue({
+      content: [{ type: "text", text: "Unauthorized." }],
+      structuredContent: { detail: "x".repeat(TOOL_OUTPUT_CAP + 5_000) },
+      isError: true,
+      _meta: { "datatorag.com/error": { kind: "http", status: 401 } },
+    });
+    const c = await decision("notion-mcp__notion_search", {});
+    expect(c).toMatchObject({ status: "reconnect", service: "notion", reason: "reconnect" });
+  });
+
+  it("an oversized answer with no mark still does not pause", async () => {
+    resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com", scopes: null });
+    callPluginToolOnce.mockResolvedValue({
+      content: [{ type: "text", text: "x".repeat(TOOL_OUTPUT_CAP + 5_000) }],
+    });
+    const c = await decision("gws-mcp__drive_search", {});
+    expect(c.status).toBe("succeeded");
   });
 });
 

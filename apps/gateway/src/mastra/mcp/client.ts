@@ -10,6 +10,7 @@ import { ConnectionPool } from "@/gateway/pool";
 import { classifyWrite } from "@/gateway/playground/tools";
 import { hasUpstreamCallRule, upstreamCallMayChangeData } from "@/gateway/upstream-tools";
 import { capToolOutput } from "@/gateway/playground/cap";
+import { NOT_CONNECTED_META_KEY, notConnectedMarkOf } from "@/gateway/not-connected";
 import { EPHEMERAL_CACHE_OPTIONS } from "@/mastra/agents/datatorag";
 import { getDb } from "@/lib/db";
 import { getEnv } from "@datatorag-mcp/config";
@@ -164,7 +165,8 @@ export function wrapMcpTools(
       inputSchema: jsonSchema(def.inputSchema as JSONSchema7),
       requireApproval: approvalOf(def.name, approvalFor),
       // The result is returned as the MCP server shaped it — including its
-      // worded scope refusals and error rewrites — capped for context size.
+      // worded scope refusals and error rewrites — capped for context size,
+      // with the gateway's not-connected mark kept through the cap.
       // No metering, no rewriting, no account handling here: the server did
       // all of that, for this client like any other.
       execute: async (input: unknown) => {
@@ -172,11 +174,31 @@ export function wrapMcpTools(
           def.name,
           (input ?? {}) as Record<string, unknown>
         );
-        return capToolOutput(result);
+        return capKeepingMark(result);
       },
     } as ToolsInput[string];
   }
   return applyPromptCacheBreakpoint(resolved);
+}
+
+/** Caps a tool result for the model (`capToolOutput`) without losing the
+ * gateway's not-connected mark, which a scheduled run pauses on. A result
+ * over the cap collapses to a string, and a string has no `_meta`, so the
+ * mark is read first and, when there is one, the capped text goes back in
+ * a minimal envelope that carries it: the same text for the model, plus the
+ * mark and the error flag. The mark here is the gateway's own: the
+ * dispatch strips any a plugin or vendor wrote before this sees it. */
+function capKeepingMark(result: unknown): unknown {
+  const capped = capToolOutput(result);
+  if (typeof capped !== "string" || typeof result === "string") return capped;
+  const mark = notConnectedMarkOf(result);
+  if (!mark) return capped;
+  const isError = (result as { isError?: unknown }).isError === true;
+  return {
+    content: [{ type: "text", text: capped }],
+    ...(isError ? { isError: true } : {}),
+    _meta: { [NOT_CONNECTED_META_KEY]: mark },
+  };
 }
 
 /** Attaches the tool-schema half of the prompt-cache pair to a resolved set.
