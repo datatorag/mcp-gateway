@@ -98,7 +98,7 @@ async function connect(db: Database, userId: string, services: readonly string[]
 
 /** Runs the command and captures everything it, or anything under it,
  * writes: its own lines, the console, and both process streams. */
-async function run(db: Database) {
+async function run(db: Database, args: string[] = []) {
   const lines: string[] = [];
   const written: string[] = [];
   const capture = (...a: unknown[]) => {
@@ -113,7 +113,7 @@ async function run(db: Database) {
     vi.spyOn(process.stderr, "write").mockImplementation((chunk) => (capture(chunk), true)),
   ];
   try {
-    const code = await zeroDiffCommand(db, { log: (line) => lines.push(line), error: (line) => lines.push(line) });
+    const code = await zeroDiffCommand(db, args, { log: (line) => lines.push(line), error: (line) => lines.push(line) });
     return { code, lines, text: [...lines, ...written].join("\n") };
   } finally {
     for (const spy of spies) spy.mockRestore();
@@ -159,6 +159,11 @@ const SLACK_TOOLS = REGISTRY_CLASSIFICATION.filter(([n]) => n.startsWith(`slack-
 /** The tool names whose call outcome the rule changes for a user who is not
  * staff: every restricted connector's registry tool and vendor stand-in,
  * except a superseded plugin's, which answers as it always did. */
+/** The registry's tool names of a restricted connector, superseded or not. */
+const RESTRICTED_REGISTRY_NAMES = REGISTRY_CLASSIFICATION.filter(([n]) =>
+  RESTRICTED_CONNECTOR_SLUGS.includes(n.slice(0, n.indexOf(NAMESPACE_SEPARATOR)))
+).length;
+
 const RESTRICTED_GATE_NAMES = [
   ...REGISTRY_CLASSIFICATION.map(([n]) => n),
   ...vendorConnectors().map((c) => `${c.upstream.slug}${NAMESPACE_SEPARATOR}*`),
@@ -204,11 +209,13 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
     expect(RESTRICTED_GATE_NAMES).toBeGreaterThan(SLACK_TOOLS);
     const counted = countingToolReads(db);
     const { code, lines } = await run(counted.db);
-    // The tools table is read twice for the whole run (the gate's names and
-    // the active registry), never per user.
-    expect(counted.reads.tools).toBe(2);
+    // The tools table is read three times for the whole run (its names, and
+    // the active registry by each side's own query), never per user.
+    expect(counted.reads.tools).toBe(3);
     expect(lines).toEqual([
       "access zero-diff: users checked 4",
+      `access zero-diff: registry tools checked ${REGISTRY_CLASSIFICATION.length}`,
+      `access zero-diff: restricted names found ${RESTRICTED_REGISTRY_NAMES}`,
       "access zero-diff: users differing 0",
       "access zero-diff: unexpected listed_before_only 0",
       "access zero-diff: unexpected listed_now_only 0",
@@ -237,14 +244,57 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
 
     const { code, lines, text } = await run(db);
     expect(lines[0]).toBe("access zero-diff: users checked 5");
-    expect(lines[1]).toBe("access zero-diff: users differing 1");
-    expect(lines[2]).toMatch(/^access zero-diff: unexpected listed_before_only [1-9]\d*$/);
+    expect(lines[3]).toBe("access zero-diff: users differing 1");
+    expect(lines[4]).toMatch(/^access zero-diff: unexpected listed_before_only [1-9]\d*$/);
     expect(lines.at(-1)).toBe("access zero-diff: FAIL");
     expect(code).toBe(1);
 
     for (const value of named) expect(text).not.toContain(value);
     expect(text).not.toContain("@");
     expect(text).not.toMatch(UUID);
+  });
+
+  it("is INCOMPLETE, exit 2, when it read fewer users than expected", async () => {
+    const { code, lines } = await run(db, ["--expect-users-at-least", "6"]);
+    expect(lines[0]).toBe("access zero-diff: users checked 5");
+    expect(lines.at(-1)).toBe("access zero-diff: INCOMPLETE (fewer users than expected)");
+    expect(code).toBe(2);
+    // Met: the run's own verdict stands.
+    expect((await run(db, ["--expect-users-at-least", "5"])).lines.at(-1)).toBe("access zero-diff: FAIL");
+  });
+
+  it.each([[["--expect-users-at-least", "five"]], [["--expect-users-at-least"]], [["--expect-users-at-least", "-1"]], [["--other"]]])(
+    "refuses arguments it does not understand (%j) with exit 2, before reading anything",
+    async (args) => {
+      const counted = countingToolReads(db);
+      const { code, lines } = await run(counted.db, args);
+      expect(lines).toEqual(["access zero-diff: bad arguments (use --expect-users-at-least <digits>)"]);
+      expect(code).toBe(2);
+      expect(counted.reads.tools).toBe(0);
+    }
+  );
+
+  it("is INCOMPLETE, exit 2, when the registry holds no gws_run row or no restricted tool", async () => {
+    const [gwsRun] = await db.select().from(tools).where(eq(tools.namespacedName, "gws-mcp__gws_run"));
+    await db.delete(tools).where(eq(tools.namespacedName, "gws-mcp__gws_run"));
+    try {
+      const { code, lines } = await run(db);
+      expect(lines.at(-1)).toBe("access zero-diff: INCOMPLETE (no gws_run row in the registry)");
+      expect(code).toBe(2);
+    } finally {
+      await db.insert(tools).values(gwsRun);
+    }
+    const restricted = await db.select().from(tools).where(sql`${tools.namespacedName} ~ '^(slack-mcp|brevo-mcp|posthog-mcp|posthog)__'`);
+    expect(restricted).toHaveLength(RESTRICTED_REGISTRY_NAMES);
+    await db.delete(tools).where(sql`${tools.namespacedName} ~ '^(slack-mcp|brevo-mcp|posthog-mcp|posthog)__'`);
+    try {
+      const { code, lines } = await run(db);
+      expect(lines[2]).toBe("access zero-diff: restricted names found 0");
+      expect(lines.at(-1)).toBe("access zero-diff: INCOMPLETE (no restricted tool in the registry)");
+      expect(code).toBe(2);
+    } finally {
+      await db.insert(tools).values(restricted);
+    }
   });
 
   it("stops with one line and exit 2 when an email read fails, printing no user", async () => {

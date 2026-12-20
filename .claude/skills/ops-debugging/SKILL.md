@@ -203,7 +203,8 @@ the same rules the parity test's oracle reads): the listed tool names
 offered services, and the access gate's outcome for every registry tool,
 built-in and vendor connector.
 
-It is read only: the tools registry is read once for the run, each user in
+It is read only: the tools registry is read once for the run by each side's
+own query, each user in
 a READ ONLY transaction; no token is resolved or refreshed, and no vendor or
 plugin is called. It prints counts only, never a user id, email or token:
 emails are read by a plain select, not the identity lookup that logs a
@@ -215,28 +216,50 @@ skill):
 
 ```
 ssh -i <key> <user>@<gateway host> \
-  "docker run --rm --env-file /opt/datatorag-deploy/env/gateway.env <gateway image> node dist/access-zero-diff.js"
+  "docker run --rm --env-file /opt/datatorag-deploy/env/gateway.env <gateway image> node dist/access-zero-diff.js --expect-users-at-least <N>"
 ```
+
+`<N>` is a user count the database is known to hold at least (digits only;
+anything else is refused with exit 2). Without the flag the least is 1.
 
 `<gateway image>` is the image of the running gateway container
 (`docker inspect --format '{{.Config.Image}}' <gateway container>`). The
 working directory of the image is the gateway's, where `dist/` lives.
 
-Reading the output:
+Reading the output, exactly these lines in this order:
 
-- `users checked N`, `users differing N`, then `unexpected <kind> N` for
-  `listed_before_only`, `listed_now_only`, `offered_services` and
-  `gate_outcome`, then `approved restricted_connector_hidden users N items N`,
-  then `PASS` or `FAIL`.
+```
+access zero-diff: users checked <N>
+access zero-diff: registry tools checked <N>
+access zero-diff: restricted names found <N>
+access zero-diff: users differing <N>
+access zero-diff: unexpected listed_before_only <N>
+access zero-diff: unexpected listed_now_only <N>
+access zero-diff: unexpected offered_services <N>
+access zero-diff: unexpected gate_outcome <N>
+access zero-diff: approved restricted_connector_hidden users <N> items <N>
+access zero-diff: PASS | FAIL | INCOMPLETE (<reason>)
+```
+
+- `registry tools checked` is the active registry's rows; `restricted names
+  found` is the registry's tool names (active or not) of a restricted
+  connector.
 - The approved line is the one approved change: a restricted connector's
   tools (plugin and vendor) are unknown to every user who is not staff,
   holder or not, so they are no longer listed and a call gets the
   unknown-server answer. It counts the users and items it touched and never
   fails the run. Staff have no approved difference: any difference for them
   is unexpected.
-- Exit 0: no unexpected difference. Exit 1: at least one user differs
-  unexpectedly; report the counts, do not look users up from here. Exit 2:
-  the run itself failed (the line names only the error's class).
+- `INCOMPLETE` means the verdict cannot be trusted, with one of three
+  reasons: `fewer users than expected`, `no restricted tool in the
+  registry`, `no gws_run row in the registry`.
+- Exit 0: `PASS`. Exit 1: `FAIL`, at least one user differs unexpectedly;
+  report the counts, do not look users up from here. Exit 2: `INCOMPLETE`;
+  or arguments it does not understand (`access zero-diff: bad arguments
+  (use --expect-users-at-least <digits>)`); or `DATABASE_URL` unset, empty
+  or not a URL (`access zero-diff: DATABASE_URL is not set to a URL`); or
+  the run itself failed (`access zero-diff: failed (<error class>)`). No
+  line ever carries the database URL or an error's text.
 
 ## Failure modes
 

@@ -48,7 +48,10 @@ const { listConnectedServiceIds: nextListConnectedServiceIds } = await import(".
 const { listConnectedAccounts: nextListConnectedAccounts } = await import("../connected-accounts");
 const { resolveServiceToken: nextResolveServiceToken } = await import("../service-token");
 const { serverInstructions } = await import("../server-instructions");
-const { GWS_RUN_REFUSAL } = await import("../gws-run-access");
+const { GWS_RUN_REFUSAL, gwsRunAllowlistValue } = await import("../gws-run-access");
+/** The oracle's one input from the environment, read where the product
+ * reads it, at each call, as the old code did. */
+const oracleReads = () => ({ allowlist: gwsRunAllowlistValue() });
 const { GWS_RUN_TOOL } = await import("./restricted-tools");
 const { upstreamListingKey, listUpstreamTools } = await import("../upstream-tools");
 const { NAMESPACE_SEPARATOR } = await import("../plugin-manager");
@@ -421,7 +424,7 @@ async function rawToolsList(db: Database, userId: string, instructions: string) 
 const text = (r: unknown) => ((r as { content?: { text?: string }[] }).content?.[0]?.text ?? null);
 
 async function oracleGate(db: Database, userId: string, name: string): Promise<string> {
-  const outcome = await gateOutcome(db, userId, name, sessionEntries);
+  const outcome = await gateOutcome(db, userId, name, sessionEntries, oracleReads());
   return outcome === GATE_PASSED ? ALLOWANCE : outcome;
 }
 
@@ -476,7 +479,7 @@ describe.skipIf(!dockerAvailable)("personal space: today's product, byte for byt
     const user = () => userIds.get(f.name)!;
 
     it("lists the same tools/list answer, byte for byte, and the same built-ins", async () => {
-      const oracleRows = (await listUserToolRows(db, user(), upstreamToolRows)).filter((r) => !approvedHidden(f, r.namespacedName));
+      const oracleRows = (await listUserToolRows(db, user(), upstreamToolRows, oracleReads())).filter((r) => !approvedHidden(f, r.namespacedName));
       const oracleBuiltins = await visibleBuiltins(db, user(), sessionEntries);
       const { toolsResult } = await rawToolsList(db, user(), "");
       expect(JSON.stringify(toolsResult)).toBe(JSON.stringify({ tools: listedTools(oracleRows, oracleBuiltins) }));

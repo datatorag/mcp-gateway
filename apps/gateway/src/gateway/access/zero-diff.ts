@@ -7,13 +7,13 @@ import { offeredServiceIdsFor } from "../service-launch";
 import { supersededPlugin, vendorConnectors, type VendorConnector } from "../upstream-tools";
 import { listUserToolRows, readActiveRegistry, type RegistryToolRow, type VendorRows } from "../user-tools";
 import { isAdmin } from "../admin";
-import { gwsRunAllowedFor } from "../gws-run-access";
+import { gwsRunAllowedFor, gwsRunAllowlistValue } from "../gws-run-access";
 import { accessFor, type AccessView } from "./access";
 import type { Entitlement } from "./visibility";
 import * as before from "./before-access-view";
 import { errorClass } from "./error-class";
 import { BUILT_IN_TOOLS as BEFORE_BUILT_IN_TOOLS } from "./before-access-view-shapes";
-import { restrictedConnectorBySlug } from "./restricted-tools";
+import { GWS_RUN_TOOL, restrictedConnectorBySlug } from "./restricted-tools";
 
 /**
  * The production zero-diff: for every user in the database, today's access
@@ -50,6 +50,12 @@ export type DifferenceKind = (typeof DIFFERENCE_KINDS)[number];
 
 export type ZeroDiffSummary = {
   usersChecked: number;
+  /** The rows of the active tools registry both listings were given. */
+  registryToolsChecked: number;
+  /** Tool names in the registry, active or not, of a restricted connector. */
+  restrictedNamesFound: number;
+  /** Whether the registry holds a gws_run row, active or not. */
+  gwsRunFound: boolean;
   usersDiffering: number;
   differences: Record<DifferenceKind, number>;
   /** The approved difference: the users it touched and the items (listed
@@ -60,7 +66,12 @@ export type ZeroDiffSummary = {
 type Decisions = { listed: Set<string>; offered: string[]; gates: Map<string, string> };
 
 /** What the run reads once and hands every user's comparison. */
-type RunReads = { gateNames: readonly string[]; registry: readonly RegistryToolRow[] };
+type RunReads = {
+  gateNames: readonly string[];
+  registry: readonly RegistryToolRow[];
+  beforeRegistry: readonly before.BeforeRegistryRow[];
+  allowlist: string;
+};
 
 /** The name standing for a vendor connector's tools: the listing would ask
  * that vendor for them, and this run asks nobody. */
@@ -129,7 +140,7 @@ async function decisionsNow(db: Database, userId: string, run: RunReads, email: 
 
 async function decisionsBefore(db: Database, userId: string, run: RunReads, email: () => Promise<string | null>): Promise<Decisions> {
   const entries = before.sessionEntries(BEFORE_BUILT_IN_TOOLS);
-  const reads: before.BeforeReads = { registry: run.registry, email };
+  const reads: before.BeforeReads = { allowlist: run.allowlist, registry: run.beforeRegistry, email };
   const rows = await before.listUserToolRows(db, userId, vendorNamed, reads);
   const builtins = await before.visibleBuiltins(db, userId, entries);
   const gates = new Map<string, string>();
@@ -195,27 +206,36 @@ async function compareUser(
   return { unexpected, approved };
 }
 
+/** Every tool name in the registry, active or not. */
+async function registryNamesIn(db: Database): Promise<string[]> {
+  const rows = await db.selectDistinct({ name: tools.namespacedName }).from(tools).orderBy(asc(tools.namespacedName));
+  return rows.map((r) => r.name);
+}
+
 /** Every tool name the gate is asked about: each registry row, each
  * built-in, and each vendor connector's name. */
-async function gateNamesIn(db: Database): Promise<string[]> {
-  const rows = await db.selectDistinct({ name: tools.namespacedName }).from(tools).orderBy(asc(tools.namespacedName));
+function gateNamesFrom(registryNames: readonly string[]): string[] {
   return [
-    ...new Set([
-      ...rows.map((r) => r.name),
-      ...BUILT_IN_TOOLS.map((t) => t.definition.name),
-      ...vendorConnectors().map(vendorName),
-    ]),
+    ...new Set([...registryNames, ...BUILT_IN_TOOLS.map((t) => t.definition.name), ...vendorConnectors().map(vendorName)]),
   ];
 }
 
 export async function runZeroDiff(db: Database): Promise<ZeroDiffSummary> {
-  // Read once for the whole run: the gate's names, the active registry
-  // (both listings take it rather than reading it per user), and the users.
-  const { run, ids } = await db.transaction(
+  // Read once for the whole run: the registry's names, the active registry
+  // by each side's own query (each listing takes its side's read rather than
+  // reading it per user), the gws_run allowlist, and the users.
+  const { run, registryNames, ids } = await db.transaction(
     async (tx) => {
       const t = tx as unknown as Database;
+      const names = await registryNamesIn(t);
       return {
-        run: { gateNames: await gateNamesIn(t), registry: await readActiveRegistry(t) } satisfies RunReads,
+        registryNames: names,
+        run: {
+          gateNames: gateNamesFrom(names),
+          registry: await readActiveRegistry(t),
+          beforeRegistry: await before.readBeforeRegistry(t),
+          allowlist: gwsRunAllowlistValue(),
+        } satisfies RunReads,
         ids: await t.select({ id: users.id }).from(users).orderBy(asc(users.id)),
       };
     },
@@ -223,6 +243,12 @@ export async function runZeroDiff(db: Database): Promise<ZeroDiffSummary> {
   );
   const summary: ZeroDiffSummary = {
     usersChecked: 0,
+    registryToolsChecked: run.registry.length,
+    restrictedNamesFound: registryNames.filter((n) => {
+      const slug = slugOf(n);
+      return slug !== undefined && restrictedConnectorBySlug(slug) !== undefined;
+    }).length,
+    gwsRunFound: registryNames.includes(GWS_RUN_TOOL),
     usersDiffering: 0,
     differences: Object.fromEntries(DIFFERENCE_KINDS.map((k) => [k, 0])) as Record<DifferenceKind, number>,
     approved: { users: 0, items: 0 },
@@ -246,19 +272,45 @@ export async function runZeroDiff(db: Database): Promise<ZeroDiffSummary> {
   return summary;
 }
 
-/** The summary as printed: counts only. */
-export function formatSummary(s: ZeroDiffSummary): string[] {
+/** Why a run's PASS or FAIL cannot be trusted, or null when it can: fewer
+ * users than the caller expected, or a registry with nothing restricted to
+ * compare. */
+export function incompleteReason(s: ZeroDiffSummary, minUsers: number): string | null {
+  if (s.usersChecked < minUsers) return "fewer users than expected";
+  if (s.restrictedNamesFound === 0) return "no restricted tool in the registry";
+  if (!s.gwsRunFound) return "no gws_run row in the registry";
+  return null;
+}
+
+/** The summary as printed: counts only, then PASS, FAIL, or INCOMPLETE. */
+export function formatSummary(s: ZeroDiffSummary, minUsers: number): string[] {
+  const reason = incompleteReason(s, minUsers);
   return [
     `access zero-diff: users checked ${s.usersChecked}`,
+    `access zero-diff: registry tools checked ${s.registryToolsChecked}`,
+    `access zero-diff: restricted names found ${s.restrictedNamesFound}`,
     `access zero-diff: users differing ${s.usersDiffering}`,
     ...DIFFERENCE_KINDS.map((k) => `access zero-diff: unexpected ${k} ${s.differences[k]}`),
     `access zero-diff: approved restricted_connector_hidden users ${s.approved.users} items ${s.approved.items}`,
-    `access zero-diff: ${s.usersDiffering === 0 ? "PASS" : "FAIL"}`,
+    `access zero-diff: ${reason ? `INCOMPLETE (${reason})` : s.usersDiffering === 0 ? "PASS" : "FAIL"}`,
   ];
 }
 
-/** 0 when no user differs unexpectedly, 1 otherwise. */
-export const exitCodeOf = (s: ZeroDiffSummary) => (s.usersDiffering === 0 ? 0 : 1);
+/** 2 when the run cannot be trusted, else 0 when no user differs
+ * unexpectedly and 1 when one does. */
+export const exitCodeOf = (s: ZeroDiffSummary, minUsers: number) =>
+  incompleteReason(s, minUsers) ? 2 : s.usersDiffering === 0 ? 0 : 1;
+
+/** The command's arguments: nothing, or `--expect-users-at-least N` with N
+ * in digits. The least it accepts is 1: a run that read no user proves
+ * nothing. Null for anything else. */
+export function parseArgs(args: readonly string[]): { minUsers: number } | null {
+  if (args.length === 0) return { minUsers: 1 };
+  if (args.length === 2 && args[0] === "--expect-users-at-least" && /^\d{1,9}$/.test(args[1])) {
+    return { minUsers: Math.max(1, Number(args[1])) };
+  }
+  return null;
+}
 
 /** Where the command writes: the summary to `log`, a failed run's one line
  * to `error`. */
@@ -266,13 +318,20 @@ export type CommandOutput = { log: (line: string) => void; error: (line: string)
 
 /**
  * The command: run, print the summary, and answer the exit code; 2 when the
- * run itself fails, with one line naming only the error's class (a driver
- * message can quote a statement).
+ * arguments are not understood, when the run itself fails (one line naming
+ * only the error's class; a driver message can quote a statement), or when
+ * its result cannot be trusted (`incompleteReason`).
  */
 export async function zeroDiffCommand(
   db: Database,
+  args: readonly string[] = [],
   out: CommandOutput = { log: (l) => console.log(l), error: (l) => console.error(l) }
 ): Promise<number> {
+  const parsed = parseArgs(args);
+  if (!parsed) {
+    out.error("access zero-diff: bad arguments (use --expect-users-at-least <digits>)");
+    return 2;
+  }
   let summary: ZeroDiffSummary;
   try {
     summary = await runZeroDiff(db);
@@ -280,6 +339,6 @@ export async function zeroDiffCommand(
     out.error(`access zero-diff: failed (${errorClass(e)})`);
     return 2;
   }
-  for (const line of formatSummary(summary)) out.log(line);
-  return exitCodeOf(summary);
+  for (const line of formatSummary(summary, parsed.minUsers)) out.log(line);
+  return exitCodeOf(summary, parsed.minUsers);
 }

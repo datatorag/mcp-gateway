@@ -3,7 +3,7 @@
  * rules of the code before the access view, for every user in the database
  * (`zero-diff.ts`). Read only; prints counts only; exits 0 when no user
  * differs unexpectedly, 1 when one does, and 2 when the run itself fails or
- * cannot be trusted.
+ * cannot be trusted. Takes `--expect-users-at-least N`.
  *
  * Nothing it prints can carry the database credential. The URL is checked
  * before anything else runs, and refused with a fixed line when unset, empty
@@ -45,7 +45,7 @@ async function main(): Promise<number> {
   // `getDb` builds the client from the same variable just checked.
   const { getDb } = await import("@/lib/db");
   const { zeroDiffCommand } = await import("./zero-diff");
-  return zeroDiffCommand(getDb(), {
+  return zeroDiffCommand(getDb(), process.argv.slice(2), {
     log: (line) => write(1, line),
     error: (line) => write(2, line),
   });
