@@ -157,8 +157,9 @@ export const TRANSFER_TIMEOUT_MS = 60_000;
  * resolution (another refresh). */
 export const PRE_TRANSFER_MARGIN_MS = 30_000;
 
-/** The timeout of an in-process tool call (the tool tester, the agent, the
- * test runner). It outlasts a crossing's own deadline, so a slow crossing
+/** The timeout of an in-process tool call that moves a file (the tool
+ * tester's every call, and the agent's and test runner's crossing calls,
+ * `crossingCallOptions`). It outlasts a crossing's own deadline, so a slow crossing
  * answers in its own words (which say whether the file may already have
  * arrived) rather than as a timeout of the call while the upload is still
  * going, which a retry would duplicate. */

@@ -1,5 +1,6 @@
 /**
- * The runner's in-process calls outlast a file crossing's own deadline.
+ * The runner's in-process calls that move a file outlast a file crossing's
+ * own deadline; every other call keeps the SDK's default.
  *
  * With the SDK's default (60 s), the call's clock started before the
  * crossing's (also 60 s), so a slow upload came back as a timeout of the
@@ -28,7 +29,7 @@ const { createRunnerClient } = await import("./execute");
 const { CROSSING_CALL_TIMEOUT_MS, TRANSFER_TIMEOUT_MS } = await import("../file-crossing");
 
 describe("the runner's client", () => {
-  it("calls every tool with the timeout that outlasts a crossing's deadline", async () => {
+  it("gives a call that moves a file the timeout that outlasts a crossing's deadline", async () => {
     const client = await createRunnerClient({} as Database, {} as ConnectionPool, "user-1", "run-1");
     await client.callTool("gws-mcp__drive_upload_file", { file: { type: "upload", upload_id: "u" } });
     expect(callTool).toHaveBeenCalledWith(
@@ -37,5 +38,11 @@ describe("the runner's client", () => {
       { timeout: CROSSING_CALL_TIMEOUT_MS }
     );
     expect(CROSSING_CALL_TIMEOUT_MS).toBeGreaterThan(TRANSFER_TIMEOUT_MS);
+  });
+
+  it("leaves every other call on the SDK's default", async () => {
+    const client = await createRunnerClient({} as Database, {} as ConnectionPool, "user-1", "run-1");
+    await client.callTool("gws-mcp__gmail_search", { query: "x" });
+    expect(callTool).toHaveBeenLastCalledWith({ name: "gws-mcp__gmail_search", arguments: { query: "x" } }, undefined, undefined);
   });
 });

@@ -1,32 +1,38 @@
 /**
- * A tool call from the agent outlasts a file crossing's own deadline, and a
- * write that timed out is never run again by the agent layer.
+ * The agent's tool calls: a call that moves a file outlasts the crossing's
+ * own deadline, every other call keeps the SDK's default, and a write that
+ * timed out is never run again by the agent layer.
  *
- * With the SDK's default (60 s), the call's clock started before the
- * crossing's (also 60 s), so a slow upload came back as a timeout while the
- * file could still land. The agent now calls with the timeout the tool
- * tester uses.
+ * With the SDK's default (60 s), a crossing call's clock started before the
+ * crossing's own 60 s deadline, so a slow upload came back as a timeout
+ * while the file could still land.
  *
  * What retries a tool call: nothing in the agent layer. Mastra's tool step
  * catches what a tool's execute throws and hands it to the model as that
  * call's error (no step retries, no workflow retry), and `wrapMcpTools`
- * calls once. The last test pins that through a real agent turn: a write
- * whose call times out crosses the boundary exactly once.
+ * calls once. The last test pins that on the production agent: the agent
+ * built by `createDatatoragAgent` with the production tool resolver
+ * (`resolveUserPluginTools`), run as the chat route runs a skill turn
+ * (`handleChatStream` with the route's stream version, reasoning, request
+ * context, step budget and provider options). Only the model is stubbed, at
+ * the provider boundary (the Anthropic HTTP call), and the gateway's own MCP
+ * server behind the in-process client, whose upload call times out.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { Agent } from "@mastra/core/agent";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Mastra } from "@mastra/core/mastra";
 import { InMemoryStore } from "@mastra/core/storage";
-import { Memory } from "@mastra/memory";
-import { MockLanguageModelV3 } from "ai/test";
+import { handleChatStream } from "@mastra/ai-sdk";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
-const callTool = vi.fn(async () => ({ content: [{ type: "text", text: "ok" }] }));
+const UPLOAD = "gws-mcp__drive_upload_file";
+const SEARCH = "gws-mcp__gmail_search";
+
+const callTool = vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ content: [{ type: "text", text: "ok" }] }));
 vi.mock("@/gateway/in-process-client", () => ({
   connectInProcess: vi.fn(async () => ({
-    callTool,
+    callTool: (...a: unknown[]) => callTool(...a),
     listTools: async () => ({
-      tools: [{ name: "gws-mcp__drive_upload_file", description: "upload", inputSchema: { type: "object", properties: {} } }],
+      tools: [UPLOAD, SEARCH].map((name) => ({ name, description: name, inputSchema: { type: "object", properties: {} } })),
     }),
   })),
 }));
@@ -36,88 +42,129 @@ vi.mock("@/gateway/mcp-server", async (orig) => ({
 }));
 vi.mock("@/gateway/service-launch", () => ({ offeredServiceIdsFor: vi.fn(async () => new Set()) }));
 vi.mock("@/lib/db", () => ({ getDb: () => ({}) }));
+vi.mock("@/lib/posthog-server", () => ({ getPosthog: () => null, shutdownPosthog: vi.fn() }));
+vi.mock("@/lib/skills", async (orig) => ({
+  ...(await orig<typeof import("@/lib/skills")>()),
+  getSkillBySlug: vi.fn(async () => ({ slug: "upload-skill", tools: ["drive_upload_file"] })),
+}));
 vi.mock("@datatorag-mcp/config", async (orig) => ({
   ...(await orig<typeof import("@datatorag-mcp/config")>()),
-  getEnv: () => ({ GATEWAY_BASE_URL: "https://gw.example.test" }),
+  getEnv: () => ({ GATEWAY_BASE_URL: "https://gw.example.test", ANTHROPIC_API_KEY: "test-key", PLAYGROUND_MODEL: "claude-haiku-4-5" }),
 }));
 
-const { buildPluginRequestContext, resolveUserPluginTools, wrapMcpTools } = await import("./client");
+const { buildPluginRequestContext, resolveUserPluginTools, SKILL_RUN_CONTEXT_KEY } = await import("./client");
 const { CROSSING_CALL_TIMEOUT_MS, TRANSFER_TIMEOUT_MS } = await import("@/gateway/file-crossing");
+const { createDatatoragAgent, DATATORAG_AGENT_ID } = await import("../agents/datatorag");
+const { RUN_ID_CONTEXT_KEY } = await import("../llm-usage");
+const { SKILL_RUN_MAX_STEPS } = await import("../run-steps");
+const { skillRunProviderOptions } = await import("../run-effort");
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
+
+type Executable = { execute: (input: unknown) => Promise<unknown> };
 
 describe("the agent's tool calls", () => {
-  it("are made with the timeout that outlasts a crossing's deadline", async () => {
+  it("give a call that moves a file the timeout that outlasts a crossing's deadline", async () => {
     const tools = await resolveUserPluginTools({ requestContext: buildPluginRequestContext({ userId: "user-1" }) });
-    const upload = tools["gws-mcp__drive_upload_file"] as { execute: (input: unknown) => Promise<unknown> };
-    await upload.execute({ file: { type: "upload", upload_id: "u" } });
+    await (tools[UPLOAD] as Executable).execute({ file: { type: "upload", upload_id: "u" } });
     expect(callTool).toHaveBeenCalledWith(
-      { name: "gws-mcp__drive_upload_file", arguments: { file: { type: "upload", upload_id: "u" } } },
+      { name: UPLOAD, arguments: { file: { type: "upload", upload_id: "u" } } },
       undefined,
       { timeout: CROSSING_CALL_TIMEOUT_MS }
     );
     expect(CROSSING_CALL_TIMEOUT_MS).toBeGreaterThan(TRANSFER_TIMEOUT_MS);
   });
+
+  it("leave every other call on the SDK's default", async () => {
+    const tools = await resolveUserPluginTools({ requestContext: buildPluginRequestContext({ userId: "user-1" }) });
+    await (tools[SEARCH] as Executable).execute({ query: "x" });
+    expect(callTool).toHaveBeenCalledWith({ name: SEARCH, arguments: { query: "x" } }, undefined, undefined);
+  });
 });
 
-/** A model that calls one tool, then answers in text whatever came back. */
-function modelCallingOnce(toolName: string) {
-  let step = 0;
-  return new MockLanguageModelV3({
-    doStream: async () => {
-      step += 1;
-      const first = step === 1;
-      const parts: unknown[] = [{ type: "stream-start", warnings: [] }];
-      if (first) parts.push({ type: "tool-call", toolCallId: "call-1", toolName, input: "{}" });
-      else parts.push({ type: "text-start", id: "t0" }, { type: "text-delta", id: "t0", delta: "done" }, { type: "text-end", id: "t0" });
-      parts.push({
-        type: "finish",
-        finishReason: first ? "tool-calls" : "stop",
-        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
-      });
-      return {
-        stream: new ReadableStream({
-          start(controller) {
-            for (const part of parts) controller.enqueue(part);
-            controller.close();
-          },
-        }),
-      } as never;
-    },
-  });
+/** An Anthropic stream: one tool call with empty input, or a short text. */
+function anthropicResponse(toolName: string | null): Response {
+  const event = (o: unknown) => `event: ${(o as { type: string }).type}\ndata: ${JSON.stringify(o)}\n\n`;
+  const block = toolName
+    ? [
+        event({ type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_1", name: toolName, input: {} } }),
+        event({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "{}" } }),
+      ]
+    : [
+        event({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }),
+        event({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "done" } }),
+      ];
+  const body = [
+    event({
+      type: "message_start",
+      message: {
+        id: "m1", type: "message", role: "assistant", model: "test", content: [],
+        stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 },
+      },
+    }),
+    ...block,
+    event({ type: "content_block_stop", index: 0 }),
+    event({
+      type: "message_delta",
+      delta: { stop_reason: toolName ? "tool_use" : "end_turn", stop_sequence: null },
+      usage: { output_tokens: 1 },
+    }),
+    event({ type: "message_stop" }),
+  ].join("");
+  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
 }
 
-describe("a write whose call timed out", () => {
-  it("crosses the boundary once, and its error goes back to the model", async () => {
-    const name = "gws-mcp__drive_upload_file";
-    const crossed: string[] = [];
-    // A skill run, so nothing waits for an approval and the write runs.
-    const tools = wrapMcpTools(
-      [{ name, description: "upload", inputSchema: { type: "object", properties: {} } }],
-      async (tool) => {
-        crossed.push(tool);
-        throw new McpError(ErrorCode.RequestTimeout, "Request timed out");
-      },
-      { skillRun: true }
-    );
-    const storage = new InMemoryStore();
-    const agent = new Agent({
-      id: "retry-agent",
-      name: "retry",
-      instructions: "retry",
-      model: () => modelCallingOnce(name) as never,
-      tools: () => tools,
-      memory: new Memory({ storage, options: { lastMessages: 5 } }),
-    });
-    const mastra = new Mastra({ storage, agents: { "retry-agent": agent }, logger: false });
-    const stream = await mastra.getAgent("retry-agent").stream("go", {
-      requestContext: buildPluginRequestContext({ userId: "retry-user" }),
-      memory: { thread: "t-retry", resource: "retry-user" },
-    });
-    const errors: unknown[] = [];
-    for await (const part of stream.fullStream) if (part.type === "tool-error") errors.push(part);
+describe("a write whose call timed out, on the production agent", () => {
+  const providerCalls: unknown[] = [];
 
-    expect(crossed).toEqual([name]);
-    expect(errors).toHaveLength(1);
+  beforeEach(() => {
+    providerCalls.length = 0;
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(url).includes("api.anthropic.com")) return realFetch(url, init);
+      providerCalls.push(JSON.parse(String(init?.body ?? "{}")));
+      return anthropicResponse(providerCalls.length === 1 ? UPLOAD : null);
+    });
+  });
+
+  it("crosses the boundary once, and its error goes back to the model", async () => {
+    callTool.mockRejectedValue(new McpError(ErrorCode.RequestTimeout, "Request timed out"));
+    const storage = new InMemoryStore();
+    const mastra = new Mastra({
+      storage,
+      agents: { [DATATORAG_AGENT_ID]: createDatatoragAgent(storage, resolveUserPluginTools) },
+      logger: false,
+    });
+    // As the chat route builds a skill turn: who, the run id, the skill.
+    const requestContext = buildPluginRequestContext({ userId: "retry-user" });
+    requestContext.set(RUN_ID_CONTEXT_KEY, "run-retry-1");
+    requestContext.set(SKILL_RUN_CONTEXT_KEY, "upload-skill");
+    const stream = await handleChatStream({
+      mastra,
+      agentId: DATATORAG_AGENT_ID,
+      version: "v6",
+      sendReasoning: true,
+      params: {
+        messages: [{ id: "u1", role: "user", parts: [{ type: "text", text: "upload it" }] }],
+        requestContext,
+        memory: { thread: "t-retry", resource: "retry-user" },
+        runId: "run-retry-1",
+        maxSteps: SKILL_RUN_MAX_STEPS,
+        providerOptions: skillRunProviderOptions({}),
+      } as never,
+    });
+    const reader = (stream as ReadableStream<unknown>).getReader();
+    for (;;) if ((await reader.read()).done) break;
+
+    // The skill run handed the model the upload tool.
+    expect(JSON.stringify(providerCalls[0])).toContain(UPLOAD);
+    const uploads = callTool.mock.calls.filter((c) => (c[0] as { name: string }).name === UPLOAD);
+    expect(uploads).toHaveLength(1);
+    // The model was asked again, once, with the call's error in front of it.
+    expect(providerCalls).toHaveLength(2);
+    expect(JSON.stringify(providerCalls[1])).toContain("Request timed out");
   });
 });

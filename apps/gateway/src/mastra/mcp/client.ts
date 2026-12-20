@@ -3,7 +3,7 @@ import type { ToolsInput } from "@mastra/core/agent";
 import { jsonSchema, type JSONSchema7 } from "ai";
 import { createMcpServer, BUILT_IN_TOOLS } from "@/gateway/mcp-server";
 import { connectInProcess } from "@/gateway/in-process-client";
-import { CROSSING_CALL_TIMEOUT_MS } from "@/gateway/file-crossing";
+import { crossingCallOptions } from "@/gateway/crossing-call";
 import { NAMESPACE_SEPARATOR } from "@/gateway/plugin-manager";
 import { getSkillBySlug } from "@/lib/skills";
 import { ConnectionPool } from "@/gateway/pool";
@@ -260,9 +260,9 @@ export async function resolveUserPluginTools({
     : (tools as McpToolDef[]);
   const wrapped = wrapMcpTools(
     offered,
-    // Outlasts a file crossing's own deadline, so a slow upload answers in
-    // the crossing's words instead of timing out while the file lands.
-    (name, args) => client.callTool({ name, arguments: args }, undefined, { timeout: CROSSING_CALL_TIMEOUT_MS }),
+    // A call that moves a file outlasts the crossing's own deadline; every
+    // other call keeps the SDK's default (`crossingCallOptions`).
+    (name, args) => client.callTool({ name, arguments: args }, undefined, crossingCallOptions(name, args)),
     { skillRun }
   );
 
