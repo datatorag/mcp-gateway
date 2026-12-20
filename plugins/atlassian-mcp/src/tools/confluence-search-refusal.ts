@@ -10,11 +10,11 @@ import { AtlassianHttpError, type AtlassianClient } from "../atlassian-client.js
  *   query; any other 400 (a refused limit) is only a refused search. Either
  *   way Atlassian's message, which names the cause, follows.
  * - 404: read against the site list accessible-resources returned for the
- *   token (`confluenceAccess`). A site listed with no Confluence scope has no
- *   Confluence for this connection; when another listed site has one, that is
- *   named too, because the connector calls only the first site. A site listed
- *   with Confluence access, or a list without scopes, gets no claim beyond
- *   the 404 itself.
+ *   token (`confluenceAccess`). Only when that list positively shows no
+ *   Confluence scope on the site called AND one on another site does the
+ *   answer say this connection has no Confluence access there and name the
+ *   other site, because the connector calls only the first site. Every other
+ *   404 gets the plain words, which claim nothing beyond the 404.
  * - Anything else stays as it was.
  *
  * Atlassian's text is relayed capped at `RELAY_MAX` characters. The error
@@ -54,19 +54,13 @@ export async function confluenceSearchRefusal(client: AtlassianClient, err: unkn
     return err;
   }
   const site = `${access.site.name} (${access.site.url})`;
-  if (access.confluence === false) {
-    const elsewhere = access.other
-      ? `${access.other.name} (${access.other.url}), another site this connection reaches, has Confluence; this connector calls only the first site Atlassian lists. `
-      : "";
+  if (access.confluence === false && access.other) {
     return new AtlassianHttpError(
-      `The Atlassian site ${site} has no Confluence for this connection: Atlassian lists no Confluence access for it, ` +
-        `so there is no Confluence to search. ${elsewhere}${atlassian}`,
+      `This connection has no Confluence access on ${site}. ` +
+        `${access.other.name} (${access.other.url}), another site it reaches, has Confluence; ` +
+        `this connector calls only the first site Atlassian lists. ${atlassian}`,
       err.status
     );
   }
-  const listed = access.confluence === true ? ", a site it lists with Confluence access" : "";
-  return new AtlassianHttpError(
-    `Atlassian answered 404 for the Confluence search path on ${site}${listed}. ${atlassian}`,
-    err.status
-  );
+  return new AtlassianHttpError(`Atlassian answered 404 for the Confluence search path on ${site}. ${atlassian}`, err.status);
 }

@@ -523,12 +523,17 @@ gateway deploy carries it. What goes with it:
   possible places (`text` under replaceAllText) is left out. The
   "(Google: ...)" ending is `googleTail` (`src/tools/google-tail.ts`). In
   atlassian-mcp, `confluenceSearchRefusal`
-  (`src/tools/confluence-search-refusal.ts`) says a 400 rejected the CQL
-  query, with Atlassian's message naming the cause, and reads a 404
+  (`src/tools/confluence-search-refusal.ts`) words only the search's own
+  refusals (the site lookup runs first, outside it). A 400 says the CQL
+  query was rejected only when Atlassian's message is one of the recorded
+  CQL complaints (`CQL_REJECTED`), and otherwise that the search was
+  refused; Atlassian's text follows, capped at 500 characters. A 404 is read
   against the accessible-resources site list the client keeps
-  (`confluenceAccess`): no Confluence scope on the site means no Confluence
-  for this connection. V1 CQL search is not deprecated (Atlassian's OpenAPI
-  document, checked 2026-12-20) and v2 has none.
+  (`confluenceAccess`): only when that list shows no Confluence scope on
+  the site called and one on another site does the answer say this
+  connection has no Confluence access there and name the other site; every
+  other 404 gets the plain words. V1 CQL search is not deprecated
+  (Atlassian's OpenAPI document, checked 2026-12-20) and v2 has none.
 - **A raw call a named tool covers says so** (SCRUM-499). `NAMED_TOOL_FOR` in
   `src/tools/named-tool-hints.ts` maps a `service resource.method` to the named
   tool and the query parameters and body fields under which that tool returns

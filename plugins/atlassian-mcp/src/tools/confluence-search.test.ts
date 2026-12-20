@@ -105,27 +105,22 @@ describe("confluence_search refusals, by Atlassian's own answer (SCRUM-536)", ()
     expect(text.length).toBe(lead.length + 500 + "\u2026)".length);
   });
 
-  it("says the site has no Confluence when Atlassian lists no Confluence access for it", async () => {
-    atlassian(F.sites_jira_only, F.router_404);
-    const res = await search(CQL);
-    expect(res.content[0].text).toBe(
-      "Error: The Atlassian site Site name (https://your-domain.atlassian.net) has no Confluence for this connection: " +
-        "Atlassian lists no Confluence access for it, so there is no Confluence to search. " +
-        raw(404, F.router_404.body)
-    );
-    expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "http", status: 404 });
-  });
+  // A 404 is worded beyond itself only when the site list POSITIVELY shows
+  // Confluence on another site this connection reaches and not on the site
+  // the connector called. Every other 404 gets the plain words.
+  const PLAIN = (site: string) =>
+    `Error: Atlassian answered 404 for the Confluence search path on ${site}. ` + raw(404, F.router_404.body);
 
-  it("names the other site when Confluence is on a site this connection reaches but does not call", async () => {
+  it("names the other site when the list shows Confluence there and not on the site called", async () => {
     atlassian(F.sites_jira_first_then_confluence, F.router_404);
     const res = await search(CQL);
     expect(res.content[0].text).toBe(
-      "Error: The Atlassian site Site name 2 (https://your-domain2.atlassian.net) has no Confluence for this connection: " +
-        "Atlassian lists no Confluence access for it, so there is no Confluence to search. " +
-        "Site name 1 (https://your-domain1.atlassian.net), another site this connection reaches, has Confluence; " +
+      "Error: This connection has no Confluence access on Site name 2 (https://your-domain2.atlassian.net). " +
+        "Site name 1 (https://your-domain1.atlassian.net), another site it reaches, has Confluence; " +
         "this connector calls only the first site Atlassian lists. " +
         raw(404, F.router_404.body)
     );
+    expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "http", status: 404 });
   });
 
   it("names only the first other site with Confluence", async () => {
@@ -133,28 +128,31 @@ describe("confluence_search refusals, by Atlassian's own answer (SCRUM-536)", ()
     const third = { ...two[1], id: "third-site-id", name: "Site name 3", url: "https://your-domain3.atlassian.net" };
     atlassian({ body: [...two, third] }, F.router_404);
     const text = (await search(CQL)).content[0].text;
-    expect(text).toContain("Site name 1 (https://your-domain1.atlassian.net), another site this connection reaches");
+    expect(text).toContain("Site name 1 (https://your-domain1.atlassian.net), another site it reaches");
     expect(text).not.toContain("Site name 3");
   });
 
-  it("does not claim a missing Confluence on a site Atlassian lists with Confluence access", async () => {
-    atlassian(F.sites_confluence, F.router_404);
-    const res = await search(CQL);
-    expect(res.content[0].text).toBe(
-      "Error: Atlassian answered 404 for the Confluence search path on Site name (https://your-domain.atlassian.net), " +
-        "a site it lists with Confluence access. " +
-        raw(404, F.router_404.body)
-    );
+  it("gives a site with no Confluence scope and no other site the plain words", async () => {
+    atlassian(F.sites_jira_only, F.router_404);
+    expect((await search(CQL)).content[0].text).toBe(PLAIN("Site name (https://your-domain.atlassian.net)"));
   });
 
-  it("does not claim anything about Confluence when the site list carries no scopes", async () => {
+  it("gives a site the list shows with Confluence the plain words", async () => {
+    atlassian(F.sites_confluence, F.router_404);
+    expect((await search(CQL)).content[0].text).toBe(PLAIN("Site name (https://your-domain.atlassian.net)"));
+  });
+
+  it("gives the plain words when the list carries no scopes for the site called, even with another Confluence site", async () => {
+    const other = (F.sites_jira_first_then_confluence.body as Array<Record<string, unknown>>)[1];
+    const bare = { body: [{ id: "site-called", name: "Site name", url: "https://your-domain.atlassian.net" }, other] };
+    atlassian(bare, F.router_404);
+    expect((await search(CQL)).content[0].text).toBe(PLAIN("Site name (https://your-domain.atlassian.net)"));
+  });
+
+  it("gives the plain words when the list carries no scopes at all", async () => {
     const bare = { body: [{ id: "1324a887-45db-1bf4-1e99-ef0ff456d421", name: "Site name", url: "https://your-domain.atlassian.net" }] };
     atlassian(bare, F.router_404);
-    const res = await search(CQL);
-    expect(res.content[0].text).toBe(
-      "Error: Atlassian answered 404 for the Confluence search path on Site name (https://your-domain.atlassian.net). " +
-        raw(404, F.router_404.body)
-    );
+    expect((await search(CQL)).content[0].text).toBe(PLAIN("Site name (https://your-domain.atlassian.net)"));
   });
 
   it("leaves any other refusal as it was", async () => {
