@@ -64,7 +64,7 @@ import { msSince, poolStats, timed, timingProps, type PhaseTimings } from "./mcp
 import { checkCallAllowance } from "./billing/enforce";
 import { GWS_RUN_REFUSAL } from "./gws-run-access";
 import { accessFor } from "./access/access";
-import { isRestricted, type Entitlement, type Visibility, type VisibilityDecl } from "./access/visibility";
+import { isRestricted, type VisibilityDecl } from "./access/visibility";
 import {
   checkScopeForTool,
   missingScopeMessage,
@@ -264,8 +264,16 @@ export function isPublicBuiltin(t: VisibilityDecl & { surfaces?: readonly string
  * default. An entry added here inherits emission and non-metering by
  * construction, and mcp-server.builtins.test.ts iterates the registry, so a
  * new entry is covered without anyone remembering to cover it.
- */
-export const BUILT_IN_TOOLS: {
+ *
+ * `visibility` and `entitledTo` (from `VisibilityDecl`, `access/visibility.ts`)
+ * are who the tool is for. Absent is public, for everyone. `"restricted"`
+ * serves it only to users who match one of `entitledTo`; the runner and
+ * scrape tools are restricted to `staff`, `users.role = 'admin'`
+ * (SCRUM-302). Enforced in BOTH directions by `visibleBuiltins` and
+ * `findVisibleBuiltin` below: the listing filter is presentation, the call
+ * lookup is the guard, and a guard that lives only in the listing is not
+ * one. */
+export const BUILT_IN_TOOLS: (VisibilityDecl & {
   definition: {
     name: string;
     description: string;
@@ -279,15 +287,6 @@ export const BUILT_IN_TOOLS: {
    * test asserts every entry declares one. "read" runs unprompted; anything
    * that changes state declares "write" and gets the confirm card. */
   approval: "read" | "write";
-  /** Who the tool is for (`access/visibility.ts`). Absent is public, for
-   * everyone. `"restricted"` serves it only to users who match one of
-   * `entitledTo`; the runner and scrape tools are restricted to `staff`,
-   * `users.role = 'admin'` (SCRUM-302). Enforced in BOTH directions by
-   * `visibleBuiltins` and `findVisibleBuiltin` below: the listing filter is
-   * presentation, the call lookup is the guard, and a guard that lives only
-   * in the listing is not one. */
-  visibility?: Visibility;
-  entitledTo?: readonly Entitlement[];
   /** Counted as one call, like a plugin tool (SCRUM-420). Absent on every
    * entry but the one that moves a file through the gateway's memory. The
    * dispatch also reports a metered entry's own `isError`, so a refusal is
@@ -330,7 +329,7 @@ export const BUILT_IN_TOOLS: {
       connectLink: (service: string, prompt?: boolean) => Promise<string | null>;
     }
   ) => Promise<BuiltinResult>;
-}[] = [
+})[] = [
   /* THE TEST RUNNER, AS THREE TOOLS (SCRUM-303). Admin-only: they are
    * filtered out of tools/list for everyone else AND refused by the call
    * lookup, so a non-admin naming one gets the answer a name nobody ever
@@ -969,8 +968,9 @@ export async function visibleBuiltins(
  * The built-in this user may CALL, by name. Undefined for a user naming a
  * restricted tool they are not entitled to, which is the point: the caller
  * then falls through to the dispatch's existing unknown-tool branch and gets
- * the answer a name nobody has ever registered gets. The refusal is not written twice and cannot drift
- * from the real thing, because it IS the real thing.
+ * the answer a name nobody has ever registered gets. The refusal is not
+ * written twice and cannot drift from the real thing, because it IS the real
+ * thing.
  *
  * The access view decides (access/access.ts). The role read happens only
  * when the named tool is restricted to staff, so an ordinary call pays

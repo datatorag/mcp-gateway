@@ -25,9 +25,7 @@ import { upsertServiceAccount } from "../connected-accounts";
 import { trackOAuthCompleted } from "../track";
 import { skillSlugFromPath } from "../../lib/skills";
 import { CONNECT_ERROR_NOT_CONFIGURED, CONNECT_ERROR_NOT_LAUNCHED, postConnectDestination } from "../post-connect-destination";
-import { isServiceLaunched, serviceOfferedTo } from "../service-launch";
-import { connectorById } from "../connectors/registry";
-import { isRestricted } from "../access/visibility";
+import { serviceOfferedTo } from "../service-launch";
 import { CONNECT_LINK_COOKIE, type ConnectLink } from "../connect-links";
 import type { DuplicateProvider } from "../connect-duplicate";
 import type { ConnectConfig, ConnectContext, ConnectIdentity, ConnectorOAuth, ConnectTokens } from "./connector-oauth";
@@ -100,14 +98,9 @@ export function mountConnectFlow(router: Router, oauth: ConnectorOAuth, deps: Co
 
   /** True when the service may not be connected now, after answering. */
   async function refusedNotOffered(res: Response, userId: string, requestedPath: unknown): Promise<boolean> {
-    // A restricted connector asks who this is; a public one asks only
-    // whether it has launched.
-    const connector = connectorById(provider);
-    const offered = !oauth.gated
-      ? true
-      : connector && isRestricted(connector)
-        ? await serviceOfferedTo(db, provider, userId)
-        : await isServiceLaunched(db, provider);
+    // The access view asks whether it has launched, and who this is only
+    // for a restricted connector.
+    const offered = !oauth.gated || (await serviceOfferedTo(db, provider, userId));
     if (!offered) {
       if (oauth.notOffered === "404") res.status(404).end();
       else res.redirect(postConnectDestination({ requestedPath, error: CONNECT_ERROR_NOT_LAUNCHED }));

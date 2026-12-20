@@ -36,11 +36,10 @@ vi.mock("./connected-accounts", () => ({
   upsertServiceAccount: (...args: unknown[]) => upsertServiceAccount(...args),
   connectedElsewhere: async () => null,
 }));
-// The audience rule itself is pinned in service-launch.audience.test.ts;
+// The staff restriction itself is pinned in service-launch.visibility.test.ts;
 // here the route must ask it, for this user, and obey.
 const serviceOfferedTo = vi.fn(async (..._args: unknown[]) => true);
 vi.mock("./service-launch", () => ({
-  isServiceLaunched: vi.fn(async () => true),
   serviceOfferedTo: (...args: unknown[]) => serviceOfferedTo(...args),
 }));
 

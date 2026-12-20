@@ -18,7 +18,7 @@
  */
 import type { ConnectorCredentialPrefix } from "@datatorag-mcp/config";
 import type { AccountRole } from "../tests/types";
-import type { Entitlement, Visibility } from "../access/visibility";
+import type { VisibilityDecl } from "../access/visibility";
 
 /** A vendor's own MCP server. */
 export interface UpstreamServer {
@@ -28,7 +28,10 @@ export interface UpstreamServer {
   readonly slug: string;
 }
 
-export interface ConnectorRecord {
+/** `visibility` and `entitledTo` (from `VisibilityDecl`): `"restricted"` is
+ * offered only to users who match one of `entitledTo`, on every surface.
+ * Absent means public. See `access/visibility.ts`. */
+export interface ConnectorRecord extends VisibilityDecl {
   /** The service name: the `service` column of a connection, the provider
    * id in analytics, and the key of every per-connector map. */
   readonly id: string;
@@ -60,10 +63,6 @@ export interface ConnectorRecord {
   /** `"always"`: offered with no registry check. `"registry"`: hidden until
    * the plugin's `mcp_servers` row is active (see `service-launch.ts`). */
   readonly launch: "always" | "registry";
-  /** `"restricted"`: offered only to users who match one of `entitledTo`,
-   * on every surface. Absent means public. See `access/visibility.ts`. */
-  readonly visibility?: Visibility;
-  readonly entitledTo?: readonly Entitlement[];
   /** Whether the provider can be told to drop the grant on disconnect. */
   readonly revokes: boolean;
   /** Whether its plugin is handed context headers beside the token. */

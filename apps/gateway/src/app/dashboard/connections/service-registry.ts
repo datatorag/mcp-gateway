@@ -11,9 +11,16 @@
  * decorates it with the icons and capability copy only the dashboard needs.
  */
 import { CONNECTOR_REGISTRY, type ConnectorId } from "@/gateway/connectors/registry";
-import { isRestricted, type Entitlement, type Visibility } from "@/gateway/access/visibility";
+import { isRestricted, type VisibilityDecl } from "@/gateway/access/visibility";
 
-export interface ConnectableService {
+/** `visibility` and `entitledTo` (from `VisibilityDecl`) are who may be
+ * offered it (SCRUM-468), copied from the connector record. `"restricted"`
+ * offers it only to users who match one of `entitledTo`, on every surface and
+ * at its connect route, through `serviceOfferedTo`; absent means public,
+ * offered to everyone. Brevo is restricted to staff while its OAuth app is
+ * private to our own Brevo organisation, which nobody else can authorize.
+ * See `gateway/access/visibility.ts`. */
+export interface ConnectableService extends VisibilityDecl {
   id: ConnectorId;
   name: string;
   /** The Express OAuth route that starts this service's connect flow. */
@@ -26,14 +33,6 @@ export interface ConnectableService {
    * must never be able to connect a service that has nothing to call. The
    * check is `launchedServiceIds` in `src/gateway/service-launch.ts`. */
   launchPluginSlug?: string;
-  /** Who may be offered it (SCRUM-468), copied from the connector record.
-   * `"restricted"` offers it only to users who match one of `entitledTo`, on
-   * every surface and at its connect route, through `serviceOfferedTo`;
-   * absent means public, offered to everyone. Brevo is restricted to staff
-   * while its OAuth app is private to our own Brevo organisation, which
-   * nobody else can authorize. See `gateway/access/visibility.ts`. */
-  visibility?: Visibility;
-  entitledTo?: readonly Entitlement[];
 }
 
 /** From the connector registry, in its order. `launchPluginSlug` is the
