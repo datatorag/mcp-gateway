@@ -271,7 +271,15 @@ gateway deploy carries it. What goes with it:
   `crash` with that `reason`, the gateway does not meter it, and the reason
   reaches the `tool_call` event as `failure_reason`. A new reason goes in
   both lists, the plugin's and `FAILURE_REASONS` in the gateway's
-  `usage/classify.ts`, and is never words from Google.
+  `usage/classify.ts`, and is never words from Google. A refusal that
+  names the user's account as unable to serve the call at all is the other
+  kind of code (SCRUM-536): `fault` on the `http` meta, beside Google's
+  own `reason`, from the closed list `USER_FAULTS` in `error-meta.ts`
+  (`no_mailbox`, set when `isNoMailbox` in `src/tools/no-mailbox.ts`
+  matches). The gateway's `USER_FAULTS` holds the same list; it classifies
+  such a call as an unmetered user error, the not-connected class, and puts
+  the code on the event as `failure_reason`. A fault the gateway does not
+  know is dropped, so a new one goes in both lists.
 - **The plugin is told the account the gateway resolved** (GWS step 1).
   `pluginContextHeaders` sends gws-mcp `X-DataToRAG-Account` (the resolved
   row's address, percent-encoded) on every call, and
@@ -500,6 +508,33 @@ gateway deploy carries it. What goes with it:
   Google's own answer: a Gmail thread 404 asks whether the id is a message's,
   and a Docs, Sheets or Slides 404 asks Drive the file's type. A row is one
   entry in the table; the `_meta` error field is never changed.
+- **A provider's refusal is worded by its own answer** (SCRUM-536). Three
+  more cases in the same catch, each keyed on the failed request and the
+  provider's code, never the words alone, with the provider's answer after
+  ours and `_meta` unchanged. A Google account with no Gmail (Gmail's 400
+  `failedPrecondition` "Mail service not enabled", `noMailboxAnswer` in
+  `src/tools/no-mailbox.ts`) names the account from the gateway's
+  `X-DataToRAG-Account` header and makes no call; its `_meta` adds the
+  fault `no_mailbox`, which the gateway does not meter. A Docs batchUpdate field
+  one level too high keeps Google's message and gains one line per field
+  from `MISPLACED_FIELDS` in `src/tools/misplaced-field.ts`, a small map
+  checked against the Docs Discovery document (the plugin has no request
+  schema); a new entry is checked the same way, and a name with two
+  possible places (`text` under replaceAllText) is left out. The
+  "(Google: ...)" ending is `googleTail` (`src/tools/google-tail.ts`). In
+  atlassian-mcp, `confluenceSearchRefusal`
+  (`src/tools/confluence-search-refusal.ts`) words only the search's own
+  refusals (the site lookup runs first, outside it). A 400 says the CQL
+  query was rejected only when Atlassian's message is one of the recorded
+  CQL complaints (`CQL_REJECTED`), and otherwise that the search was
+  refused; the body's own message follows (never our request line), capped at
+  500 characters. A 404 is read
+  against the accessible-resources site list the client keeps
+  (`confluenceAccess`): only when that list shows no Confluence scope on
+  the site called and one on another site does the answer say this
+  connection has no Confluence access there and name the other site; every
+  other 404 gets the plain words. V1 CQL search is not deprecated
+  (Atlassian's OpenAPI document, checked 2026-12-20) and v2 has none.
 - **A raw call a named tool covers says so** (SCRUM-499). `NAMED_TOOL_FOR` in
   `src/tools/named-tool-hints.ts` maps a `service resource.method` to the named
   tool and the query parameters and body fields under which that tool returns

@@ -9,10 +9,12 @@ import { validateArgs } from "./tools/validate.js";
 import { errorMetaField, errorMetaFor } from "./error-meta.js";
 import { officeFileRefusal } from "./tools/office-files.js";
 import { notFoundAnswer } from "./tools/not-found.js";
+import { noMailboxAnswer } from "./tools/no-mailbox.js";
 import { withAliased, withFields } from "./tools/response.js";
 import { withNamedToolLine } from "./tools/named-tool-hints.js";
 import { ArgumentRefusal } from "./tools/argument-refusal.js";
 import { ResponseTooLargeError } from "./google-api/errors.js";
+import { misplacedFieldLines } from "./tools/misplaced-field.js";
 import { accountEcho, type CallContext } from "./call-context.js";
 
 export const gwsClient = new GwsClient();
@@ -84,17 +86,22 @@ export function createMcpServer(client?: GwsClient, context: CallContext = {}): 
       // SCRUM-455: a Sheets, Docs or Slides request on an Office file gets
       // words that name the conversion instead of Google's bare 400.
       const office = await officeFileRefusal(client, name, err);
+      // SCRUM-536: a Google account with no Gmail says so and names the account.
+      const noMailbox = office ?? noMailboxAnswer(err, context);
       // SCRUM-493, SCRUM-495: an id Google cannot find gets words an agent
       // can act on, with Google's code and reason after them.
-      const notFound = office ?? (await notFoundAnswer(client, err));
+      const notFound = noMailbox ?? (await notFoundAnswer(client, err));
       const advice = err instanceof ResponseTooLargeError ? ` ${tooLargeAdvice(name)}` : "";
+      // SCRUM-536: a Docs request field one level too high keeps Google's
+      // message and gains a line naming the field's place.
+      const placed = misplacedFieldLines(err);
       return {
         // An argument refusal is answered in its own words alone, so words
         // written to match the gateway's refusal reach the caller unchanged.
         content: [
           {
             type: "text" as const,
-            text: notFound ?? (err instanceof ArgumentRefusal ? err.message : `Error: ${errorMessage(err)}${advice}`),
+            text: notFound ?? (err instanceof ArgumentRefusal ? err.message : `Error: ${errorMessage(err)}${advice}${placed}`),
           },
         ],
         isError: true,

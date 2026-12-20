@@ -1,4 +1,4 @@
-import { classifyOutcome, failureReasonOf, pluginFailureOf, type FailureReason, type OutcomeStatus } from "../usage/classify";
+import { classifyOutcome, failureReasonOf, pluginFailureOf, type FailureReason, type OutcomeStatus, type UserFault } from "../usage/classify";
 import type { ToolResult } from "./types";
 
 /**
@@ -23,7 +23,7 @@ import type { ToolResult } from "./types";
 export function meteringOf(
   tool: string,
   result: ToolResult & { _meta?: unknown }
-): { status: OutcomeStatus; meter: boolean; failureReason: FailureReason | null } {
+): { status: OutcomeStatus; meter: boolean; failureReason: FailureReason | UserFault | null } {
   const failure = result.isError ? pluginFailureOf(result) : null;
   const { status, meter } = classifyOutcome({ thrown: false, isError: result.isError, source: "mcp", toolName: tool, failure });
   return { status, meter, failureReason: failureReasonOf(failure) };

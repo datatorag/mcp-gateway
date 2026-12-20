@@ -1,0 +1,136 @@
+{
+  "_about": "Atlassian's answers for confluence_search (SCRUM-536). Each entry says whether its body was recorded from Atlassian or written from Atlassian's documentation. No entry carries an account, a real site, or any other personal data.",
+  "router_404": {
+    "provenance": "Recorded from Atlassian on 2026-12-20: GET https://api.atlassian.com/ex/confluence/00000000-0000-0000-0000-000000000000/wiki/rest/api/search?cql=type%3Dpage with no credential. The all-zero cloud id names no site, so this is the answer api.atlassian.com gives when it routes the Confluence path to nothing. Body verbatim. A 404 from a real site whose grant has no Confluence access was not recorded.",
+    "status": 404,
+    "body": {
+      "timestamp": "2026-12-20T16:57:17.670466904Z",
+      "status": 404,
+      "error": "Not Found",
+      "message": "No message available",
+      "path": "/ex/confluence/00000000-0000-0000-0000-000000000000/wiki/rest/api/search"
+    }
+  },
+  "cql_400": {
+    "provenance": "Recorded from Atlassian on 2026-12-20, from a Confluence Cloud search for the CQL type=page AND (((. Body verbatim.",
+    "status": 400,
+    "body": {
+      "statusCode": 400,
+      "data": {
+        "authorized": true,
+        "valid": true,
+        "errors": [],
+        "successful": true
+      },
+      "message": "com.atlassian.confluence.api.service.exceptions.api.BadRequestException: Missing closing parenthesis near field (()"
+    }
+  },
+  "cql_400_unknown_field": {
+    "provenance": "Recorded from Atlassian on 2026-12-20, from a Confluence Cloud search for the CQL foo = bar. Body verbatim.",
+    "status": 400,
+    "body": {
+      "statusCode": 400,
+      "data": {
+        "authorized": true,
+        "valid": true,
+        "errors": [],
+        "successful": true
+      },
+      "message": "com.atlassian.confluence.api.service.exceptions.api.BadRequestException: No field exists with the name: 'foo' Did you mean one of : favorite, filesize, favourite, fileExtension"
+    }
+  },
+  "cql_400_bad_value": {
+    "provenance": "Recorded from Atlassian on 2026-12-20, from a Confluence Cloud search for the CQL type=page AND lastmodified >= \"garbage\". Body verbatim.",
+    "status": 400,
+    "body": {
+      "statusCode": 400,
+      "data": {
+        "authorized": true,
+        "valid": true,
+        "errors": [],
+        "successful": true
+      },
+      "message": "com.atlassian.confluence.api.service.exceptions.api.BadRequestException: Could not parse cql : "
+    }
+  },
+  "search_ok": {
+    "provenance": "Written from the 200 shape in Atlassian's documentation, reduced to the fields the tool reads. A search for the CQL type=page AND lastmodified >= now(\"-30d\") AND contributor = currentUser() was also recorded from Atlassian on 2026-12-20: 200 with no results and no error, so lastmodified with currentUser() is valid CQL on v1 search.",
+    "status": 200,
+    "body": {
+      "results": [
+        {
+          "content": {
+            "id": "123",
+            "title": "Onboarding",
+            "version": {
+              "number": 4
+            }
+          },
+          "title": "Onboarding",
+          "url": "/spaces/ENG/pages/123/Onboarding"
+        }
+      ],
+      "_links": {
+        "base": "https://example.atlassian.net/wiki"
+      }
+    }
+  },
+  "sites_jira_only": {
+    "provenance": "Written from Atlassian's documentation: its accessible-resources example for a Jira site (developer.atlassian.com, OAuth 2.0 (3LO) apps), names and ids as published there. Not recorded.",
+    "body": [
+      {
+        "id": "1324a887-45db-1bf4-1e99-ef0ff456d421",
+        "name": "Site name",
+        "url": "https://your-domain.atlassian.net",
+        "scopes": [
+          "write:jira-work",
+          "read:jira-user",
+          "manage:jira-configuration"
+        ],
+        "avatarUrl": "https://site-admin-avatar-cdn.prod.public.atl-paas.net/avatars/240/flag.png"
+      }
+    ]
+  },
+  "sites_confluence": {
+    "provenance": "Written from Atlassian's documentation: its accessible-resources example for a Confluence site (same page), names and ids as published there. Not recorded.",
+    "body": [
+      {
+        "id": "1324a887-45db-1bf4-1e99-ef0ff456d421",
+        "name": "Site name",
+        "url": "https://your-domain.atlassian.net",
+        "scopes": [
+          "write:confluence-content",
+          "read:confluence-content.all",
+          "manage:confluence-configuration"
+        ],
+        "avatarUrl": "https://site-admin-avatar-cdn.prod.public.atl-paas.net/avatars/240/flag.png"
+      }
+    ]
+  },
+  "sites_jira_first_then_confluence": {
+    "provenance": "Written from Atlassian's documentation: two of its accessible-resources examples together, in the shape of the page's multi-site example. The second site's scopes are the documented Confluence example's. Not recorded.",
+    "body": [
+      {
+        "id": "8594f221-9797-5f78-1fa4-485e198d7cd0",
+        "name": "Site name 2",
+        "url": "https://your-domain2.atlassian.net",
+        "scopes": [
+          "write:jira-work",
+          "read:jira-user"
+        ],
+        "avatarUrl": "https://site-admin-avatar-cdn.prod.public.atl-paas.net/avatars/240/koala.png"
+      },
+      {
+        "id": "1324a887-45db-1bf4-1e99-ef0ff456d421",
+        "name": "Site name 1",
+        "url": "https://your-domain1.atlassian.net",
+        "scopes": [
+          "write:confluence-content",
+          "read:confluence-content.all",
+          "search:confluence"
+        ],
+        "avatarUrl": "https://site-admin-avatar-cdn.prod.public.atl-paas.net/avatars/240/flag.png"
+      }
+    ]
+  }
+}
