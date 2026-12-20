@@ -2,6 +2,7 @@ import type { GwsClient } from "../gws-client.js";
 import { GwsApiError } from "../google-api/errors.js";
 import { getDriveFileMeta } from "./drive-ops.js";
 import { GOOGLE_DOC, GOOGLE_SHEET, GOOGLE_SLIDES } from "./office-files.js";
+import { googleTail } from "./google-tail.js";
 
 /**
  * SCRUM-493, SCRUM-495. When Google cannot find the thing an id names (or,
@@ -306,7 +307,7 @@ export async function notFoundAnswer(client: GwsClient, err: unknown): Promise<s
   if (!match) return null;
   const { row, id } = match;
   const request = err.request!;
-  const google = `(Google: ${err.status}${err.reason ? ` ${err.reason}` : ""}, ${err.message})`;
+  const google = googleTail(err);
   if (err.status === 400 && row.source) {
     // Not a miss: the service cannot read the string as an id at all, so no
     // account was searched and none is named.

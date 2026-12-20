@@ -510,9 +510,12 @@ gateway deploy carries it. What goes with it:
   one level too high keeps Google's message and gains one line per field
   from `MISPLACED_FIELDS` in `src/tools/misplaced-field.ts`, a small map
   checked against the Docs Discovery document (the plugin has no request
-  schema); a new entry is checked the same way. In atlassian-mcp,
-  `confluenceSearchRefusal` (`src/tools/confluence-search-refusal.ts`)
-  words a 400 as a CQL query Confluence cannot parse and reads a 404
+  schema); a new entry is checked the same way, and a name with two
+  possible places (`text` under replaceAllText) is left out. The
+  "(Google: ...)" ending is `googleTail` (`src/tools/google-tail.ts`). In
+  atlassian-mcp, `confluenceSearchRefusal`
+  (`src/tools/confluence-search-refusal.ts`) says a 400 rejected the CQL
+  query, with Atlassian's message naming the cause, and reads a 404
   against the accessible-resources site list the client keeps
   (`confluenceAccess`): no Confluence scope on the site means no Confluence
   for this connection. V1 CQL search is not deprecated (Atlassian's OpenAPI

@@ -1,3 +1,5 @@
+import { GwsApiError } from "../google-api/errors.js";
+
 /**
  * SCRUM-536. A Docs batchUpdate request with a field one level too high
  * (`matchCase` directly under `replaceAllText`) is refused by Google with
@@ -15,11 +17,13 @@
  *
  * Keyed by the request kind as Google reports it in the path (snake case),
  * then by the field name as the caller sent it, which is what Google quotes.
+ * A name with two possible places is left out: `text` directly under
+ * replaceAllText may be the text to find (containsText.text) or the
+ * replacement (replaceText), and the error cannot tell which was meant.
  */
 export const MISPLACED_FIELDS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   replace_all_text: {
     matchCase: "replaceAllText.containsText.matchCase",
-    text: "replaceAllText.containsText.text",
   },
   insert_text: {
     index: "insertText.location.index",
@@ -43,12 +47,13 @@ export const MISPLACED_FIELDS: Readonly<Record<string, Readonly<Record<string, s
  * reported deeper is not one of these misplacements. */
 const UNKNOWN_NAME = /Unknown name \\?"([A-Za-z_]+)\\?" at '(requests\[\d+\])\.([a-z_]+)'/g;
 
-/** The lines naming each misplaced field's place, once each, for a Docs
- * error's text; empty for any other service or any pair the map lacks. */
-export function misplacedFieldLines(service: string | undefined, message: string): string[] {
-  if (service !== "docs") return [];
+/** What follows Google's message for a Docs 400 naming misplaced fields:
+ * a newline and one line per field, once each. Empty for any other error,
+ * service, or status, and for any pair the map lacks. */
+export function misplacedFieldLines(err: unknown): string {
+  if (!(err instanceof GwsApiError) || err.status !== 400 || err.request?.service !== "docs") return "";
   const lines = new Set<string>();
-  for (const [, field, request, kind] of message.matchAll(UNKNOWN_NAME)) {
+  for (const [, field, request, kind] of err.message.matchAll(UNKNOWN_NAME)) {
     if (!Object.hasOwn(MISPLACED_FIELDS, kind)) continue;
     const fields = MISPLACED_FIELDS[kind];
     if (!Object.hasOwn(fields, field)) continue;
@@ -56,5 +61,5 @@ export function misplacedFieldLines(service: string | undefined, message: string
     const parent = place.split(".").at(-2);
     lines.add(`In ${request}, ${field} belongs at ${place}, inside ${parent}.`);
   }
-  return [...lines];
+  return lines.size > 0 ? `\n${[...lines].join("\n")}` : "";
 }

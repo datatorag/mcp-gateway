@@ -13,7 +13,7 @@ import { noMailboxAnswer } from "./tools/no-mailbox.js";
 import { withAliased, withFields } from "./tools/response.js";
 import { withNamedToolLine } from "./tools/named-tool-hints.js";
 import { ArgumentRefusal } from "./tools/argument-refusal.js";
-import { GwsApiError, ResponseTooLargeError } from "./google-api/errors.js";
+import { ResponseTooLargeError } from "./google-api/errors.js";
 import { misplacedFieldLines } from "./tools/misplaced-field.js";
 import { accountEcho, type CallContext } from "./call-context.js";
 
@@ -94,9 +94,7 @@ export function createMcpServer(client?: GwsClient, context: CallContext = {}): 
       const advice = err instanceof ResponseTooLargeError ? ` ${tooLargeAdvice(name)}` : "";
       // SCRUM-536: a Docs request field one level too high keeps Google's
       // message and gains a line naming the field's place.
-      const misplaced =
-        err instanceof GwsApiError && err.status === 400 ? misplacedFieldLines(err.request?.service, err.message) : [];
-      const placed = misplaced.length > 0 ? `\n${misplaced.join("\n")}` : "";
+      const placed = misplacedFieldLines(err);
       return {
         // An argument refusal is answered in its own words alone, so words
         // written to match the gateway's refusal reach the caller unchanged.

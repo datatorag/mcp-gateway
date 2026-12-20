@@ -1,5 +1,6 @@
 import { GwsApiError } from "../google-api/errors.js";
 import type { CallContext } from "../call-context.js";
+import { googleTail } from "./google-tail.js";
 
 /**
  * SCRUM-536. A Google account with no Gmail (a Workspace account whose admin
@@ -29,6 +30,6 @@ export function noMailboxAnswer(err: unknown, context: CallContext): string | nu
     `${who} has no Gmail: Google answered that the mail service is not enabled for this account. ` +
     "That is a Google Workspace account whose admin has switched Gmail off, or a Google account made without Gmail. " +
     "The account argument runs the call as another connected Google account, and list_connected_accounts names the connected accounts. " +
-    `(Google: ${err.status} ${err.reason}, ${err.message})`
+    googleTail(err)
   );
 }

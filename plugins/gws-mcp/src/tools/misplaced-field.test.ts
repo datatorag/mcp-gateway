@@ -8,6 +8,7 @@ import { createMcpServer } from "../create-server.js";
 import { GwsClient } from "../gws-client.js";
 import { retryClock } from "../google-api/rate-limit-retry.js";
 import { ERROR_META_KEY } from "../error-meta.js";
+import { GwsApiError } from "../google-api/errors.js";
 import { MISPLACED_FIELDS, misplacedFieldLines } from "./misplaced-field.js";
 
 /* SCRUM-536: a Docs batchUpdate request with a field one level too high.
@@ -99,13 +100,30 @@ describe("a Docs request field in the wrong place (SCRUM-536)", () => {
     expect(res.content[0].text).toContain("matchCase belongs at replaceAllText.containsText.matchCase");
   });
 
+  // misplacedFieldLines is handed the error itself and decides everything.
+  const apiError = (service: string, message: string, status = 400) =>
+    new GwsApiError(message, status, "INVALID_ARGUMENT", { service, resource: "documents", pathParams: {} });
+
   it("adds nothing for the same words from another service", () => {
-    expect(misplacedFieldLines("sheets", unknownName("matchCase", "requests[0].replace_all_text").error.message)).toEqual([]);
+    expect(misplacedFieldLines(apiError("sheets", unknownName("matchCase", "requests[0].replace_all_text").error.message))).toBe("");
+  });
+
+  it("adds nothing for another status, or for an error that is not Google's", () => {
+    const message = unknownName("matchCase", "requests[0].replace_all_text").error.message;
+    expect(misplacedFieldLines(apiError("docs", message, 404))).toBe("");
+    expect(misplacedFieldLines(new Error(message))).toBe("");
+    expect(misplacedFieldLines(apiError("docs", message))).toBe(
+      "\nIn requests[0], matchCase belongs at replaceAllText.containsText.matchCase, inside containsText."
+    );
+  });
+
+  it("adds nothing for text directly under replaceAllText: it may be the text to find or the replacement", () => {
+    expect(misplacedFieldLines(apiError("docs", unknownName("text", "requests[0].replace_all_text").error.message))).toBe("");
   });
 
   it("reads only own entries of the map, so a key like constructor is no rule", () => {
-    expect(misplacedFieldLines("docs", unknownName("constructor", "requests[0].replace_all_text").error.message)).toEqual([]);
-    expect(misplacedFieldLines("docs", unknownName("matchCase", "requests[0].constructor").error.message)).toEqual([]);
+    expect(misplacedFieldLines(apiError("docs", unknownName("constructor", "requests[0].replace_all_text").error.message))).toBe("");
+    expect(misplacedFieldLines(apiError("docs", unknownName("matchCase", "requests[0].constructor").error.message))).toBe("");
   });
 
   // Each entry was checked by hand against the Docs API's Discovery document
