@@ -24,7 +24,7 @@ import { trackConnectLinkEvent, trackSkillApplied, trackSkillEvent, trackSkillSe
 import { gwsRunFields } from "./usage/gws-run-fields";
 import { argumentNames } from "./usage/argument-names";
 import { EVENTS } from "../lib/analytics";
-import { GENERIC_ERROR_MESSAGE } from "../lib/errors";
+import { GENERIC_ERROR_MESSAGE, UserFacingError } from "../lib/errors";
 import { createUserSkill, deleteUserSkill, forkSkill, updateUserSkill, type WriteResult } from "./skills/catalogue-store";
 import { eq, and } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
@@ -1158,18 +1158,39 @@ export type ToolTesterServerOptions = Pick<McpServerOptions, "surface" | "client
 
 /** What the tool tester's server does differently, beside not tracking: it
  * names itself to plugins as before it went through this dispatch, a plugin
- * call that throws answers a generic sentence instead of the transport
- * error, and a plugin with no service is refused rather than called through
- * the shared pool. */
+ * call that throws answers the generic sentence even when the throw carries
+ * words for the caller, and a plugin with no service is refused rather than
+ * called through the shared pool. */
 type TesterDispatch = {
   pluginClientName: string;
-  thrownErrorText: string;
 };
 
 const TOOL_TESTER_DISPATCH: TesterDispatch = {
   pluginClientName: "datatorag-playground",
-  thrownErrorText: GENERIC_ERROR_MESSAGE,
 };
+
+/** What the usage record keeps of a thrown internal error: a fixed note,
+ * never the error's own words, which can carry a host, a port or a driver's
+ * message. The server log keeps those. */
+export const INTERNAL_ERROR_MARKER = "[internal-error]";
+
+/** A thrown error's detail for the server log: its stack (which starts with
+ * its message) and its cause's message, where a fetch keeps the address it
+ * could not reach. Never the call's arguments. */
+function errorDetail(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const cause = error.cause instanceof Error ? ` (cause: ${error.cause.message})` : "";
+  return `${error.stack ?? error.message}${cause}`;
+}
+
+/** Logs a thrown error with its detail under `context` (the tool's name),
+ * and answers the words the caller may see: a `UserFacingError`'s message,
+ * or null for any other throw, which is internal and answered with
+ * `GENERIC_ERROR_MESSAGE`. */
+function thrownErrorWords(context: string, error: unknown): string | null {
+  console.error(`[route-error] ${context}:`, errorDetail(error));
+  return error instanceof UserFacingError ? error.message : null;
+}
 
 /** The tester's server never reaches a pool: every plugin it calls has a
  * service, and the route refuses built-ins. */
@@ -1343,7 +1364,11 @@ function buildMcpServer(
     return { tools: toolList };
   });
 
-  /** One tool call. */
+  /** One tool call. Nothing thrown inside it reaches the client: a throw the
+   * dispatch did not shape itself (a database read before the plugin call,
+   * say) answers the generic sentence as a failed result, and the server log
+   * keeps the detail. Without this the SDK answered a JSON-RPC error carrying
+   * the error's own words, a database host and port among them. */
   const callTool = async (request: CallToolRequest, extra: CallExtra) => {
     const { name, arguments: rawArgs } = request.params;
 
@@ -1366,6 +1391,33 @@ function buildMcpServer(
             testRunId,
             argumentNames: names,
           });
+
+    const startTime = Date.now();
+    try {
+      return await dispatchTool(request, extra, track);
+    } catch (error) {
+      const words = thrownErrorWords(name, error);
+      const note = words ?? INTERNAL_ERROR_MARKER;
+      void track({
+        toolName: name,
+        connectorType: null,
+        accountEmail: undefined,
+        latencyMs: Date.now() - startTime,
+        responseSizeBytes: null,
+        errorMessage: note,
+        outcome: { thrown: true, errorMessage: note, source: surface, toolName: name },
+      });
+      return { content: [{ type: "text" as const, text: words ?? GENERIC_ERROR_MESSAGE }], isError: true };
+    }
+  };
+
+  /** The dispatch of one tool call; see `callTool`, which wraps it. */
+  const dispatchTool = async (
+    request: CallToolRequest,
+    extra: CallExtra,
+    track: (props: TrackedCall) => Promise<void>
+  ) => {
+    const { name, arguments: rawArgs } = request.params;
 
     // SCRUM-420: the gateway does not carry its own download link. Before
     // any tool, built-in or plugin: arguments that hold a live link of this
@@ -1440,23 +1492,24 @@ function buildMcpServer(
         });
         return result;
       } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "Unknown error";
-        console.error(`[route-error] builtin ${name}:`, message);
+        // A built-in's deliberate refusals are results, never throws; a
+        // throw is internal unless its words were written for the caller.
+        const words = thrownErrorWords(`builtin ${name}`, error);
+        const note = words ?? INTERNAL_ERROR_MARKER;
         void track({
           toolName: name,
           connectorType: null,
           accountEmail: undefined,
           latencyMs: Date.now() - startTime,
           responseSizeBytes: null,
-          errorMessage: message,
-          outcome: { thrown: true, errorMessage: message, source: surface, toolName: name, builtin: true },
+          errorMessage: note,
+          outcome: { thrown: true, errorMessage: note, source: surface, toolName: name, builtin: true },
         });
         return {
           content: [
             {
               type: "text" as const,
-              text: `Error calling ${name}: ${message}`,
+              text: words === null ? GENERIC_ERROR_MESSAGE : `Error calling ${name}: ${words}`,
             },
           ],
           isError: true,
@@ -1918,12 +1971,13 @@ function buildMcpServer(
 
       return result;
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Unknown error";
-      console.error(
-        `[route-error] ${serverSlug}/${toolName} @ ${serverUrl}:`,
-        message
-      );
+      // A throw here is the transport's (a refused connection naming a
+      // loopback port, the pool's timeout naming a server id, a plugin's raw
+      // HTTP error body) or the file crossing's words for the caller. Only
+      // the latter is shown; a failed result the plugin returned is not a
+      // throw and never comes here.
+      const words = thrownErrorWords(`${serverSlug}/${toolName} @ ${serverUrl}`, error);
+      const note = words ?? INTERNAL_ERROR_MARKER;
 
       // Fire-and-forget (see the success path above): metering off the response
       // path, self-contained and never throwing.
@@ -1934,8 +1988,8 @@ function buildMcpServer(
         ...runFields,
         latencyMs: Date.now() - startTime,
         responseSizeBytes: null,
-        errorMessage: message,
-        outcome: { thrown: true, errorMessage: message, source: surface, toolName: name },
+        errorMessage: note,
+        outcome: { thrown: true, errorMessage: note, source: surface, toolName: name },
       });
 
       return {
@@ -1944,7 +1998,10 @@ function buildMcpServer(
             type: "text" as const,
             // The tool tester's page shows a person no transport detail
             // (a host, a port, a path); the log line above keeps it.
-            text: tester ? tester.thrownErrorText : `Error calling ${echoName(serverSlug)}/${echoName(toolName)}: ${message}`,
+            text:
+              tester || words === null
+                ? GENERIC_ERROR_MESSAGE
+                : `Error calling ${echoName(serverSlug)}/${echoName(toolName)}: ${words}`,
           },
         ],
         isError: true,

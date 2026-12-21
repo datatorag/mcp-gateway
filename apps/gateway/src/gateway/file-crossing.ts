@@ -19,6 +19,7 @@
  *   passed through; nothing here writes a log line.
  */
 
+import { UserFacingError } from "../lib/errors";
 import type { ResolvedServiceToken } from "./service-token";
 import { checkScopeForTool, type Surface } from "./scope-grant";
 import { echoName } from "./skills-catalogue";
@@ -943,7 +944,9 @@ async function crossPlanned(
             : `The transfer was abandoned after ${seconds} seconds, while the file was being handed to ${opts.toolName}. The file may or may not have been uploaded; check the destination before trying again.`
         );
       }
-      throw new Error(
+      // Words for the caller, shown as they are; any other throw from here
+      // is internal and reaches the caller as the generic sentence.
+      throw new UserFacingError(
         leg === "source"
           ? `the file's source could not be reached. ${words.sentence}`
           : `the connection to ${opts.toolName} failed while the file was being handed over. The file may or may not have been uploaded; check the destination before trying again.`
