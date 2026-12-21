@@ -21,14 +21,30 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+/** The waits a test shortens; null leaves the real one. */
+const limits = vi.hoisted(() => ({ slotWaitMs: null as number | null, lockTimeoutMs: null as number | null }));
+vi.mock("./refresh-limits", async (orig) => {
+  const real = await orig<typeof import("./refresh-limits")>();
+  return {
+    ...real,
+    get REFRESH_SLOT_WAIT_MS() {
+      return limits.slotWaitMs ?? real.REFRESH_SLOT_WAIT_MS;
+    },
+    get REFRESH_LOCK_TIMEOUT_MS() {
+      return limits.lockTimeoutMs ?? real.REFRESH_LOCK_TIMEOUT_MS;
+    },
+  };
+});
+
 const capture = vi.fn();
 vi.mock("../lib/posthog-server", () => ({ getPosthog: () => ({ capture }) }));
 vi.mock("@/lib/google-revoke", () => ({ revokeGoogleToken: vi.fn(async () => true) }));
 
 import { randomUUID } from "node:crypto";
+import postgres from "postgres";
 import { eq, sql } from "drizzle-orm";
 import { connectedAccounts, serviceConnections, type Database } from "@datatorag-mcp/db";
-import { getTestDb, stopTestDb, insertTestUser, isDockerAvailable } from "../test-utils/db";
+import { getTestDb, stopTestDb, insertTestUser, isDockerAvailable, testDbUrl } from "../test-utils/db";
 import { upsertServiceAccount } from "./connected-accounts";
 import { LOCKED_TOKEN_TIMEOUT_MS, resolveServiceToken } from "./service-token";
 import { refreshAtlassianToken } from "./connectors/atlassian/tokens";
@@ -152,6 +168,8 @@ describe.skipIf(!isDockerAvailable())("refreshAtlassianToken", () => {
 
   beforeEach(() => {
     capture.mockClear();
+    limits.slotWaitMs = null;
+    limits.lockTimeoutMs = null;
     process.env.ATLASSIAN_CLIENT_ID = "atl-cid";
     process.env.ATLASSIAN_CLIENT_SECRET = "atl-secret";
     atlassian = new FakeAtlassian();
@@ -285,7 +303,7 @@ describe.skipIf(!isDockerAvailable())("refreshAtlassianToken", () => {
       return { ...seen, anHourLater: atlassian.honors(tokenOf(next)) ? "refreshed" : "refused" };
     }
 
-    it.each([2, 3])("%i calls send the refresh token once, all get the working token, and no strike is recorded", async (callers) => {
+    it.each([2, 3, 30])("%i calls send the refresh token once, all get the working token, and no strike is recorded", async (callers) => {
       expect(await afterCallsAtOnce(callers)).toEqual({
         timesTheRefreshTokenWasSent: 1,
         callersHandedAWorkingToken: callers,
@@ -453,6 +471,151 @@ describe.skipIf(!isDockerAvailable())("refreshAtlassianToken", () => {
     // The lock went with the call: the next one refreshes.
     atlassian.neverAnswers = false;
     expect(await resolve(userId)).toMatchObject({ token: "access-2" });
+  });
+
+  describe("30 calls at once for one account", () => {
+    /** The bound on the provider call, cut short for a test. */
+    function shortProviderBound(ms: number) {
+      const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+      return vi
+        .spyOn(AbortSignal, "timeout")
+        .mockImplementation((asked: number) => realTimeout(asked === LOCKED_TOKEN_TIMEOUT_MS ? ms : asked));
+    }
+
+    /** What 30 calls at once left: at Atlassian, with the callers, on the
+     * row, and in analytics. */
+    async function afterThirtyCalls() {
+      const { userId, connId } = await connected();
+      const started = Date.now();
+      const results = await Promise.all(Array.from({ length: 30 }, () => resolve(userId)));
+      const elapsedMs = Date.now() - started;
+      await vi.waitFor(() => expect(failuresReported(userId).length).toBeGreaterThan(0));
+      await sleep(300);
+      const row = await stored(connId);
+      const told = (grantRefused: boolean, reconnectNeeded: boolean) =>
+        results.filter(
+          (r) => r && "refreshFailed" in r && r.grantRefused === grantRefused && r.reconnectNeeded === reconnectNeeded
+        ).length;
+      return {
+        elapsedMs,
+        seen: {
+          timesTheRefreshTokenWasSent: atlassian.requests.length,
+          strikes: row.permanentFailures,
+          lastRefreshError: row.lastRefreshError,
+          failuresReported: failuresReported(userId).length,
+          callersToldTheGrantWasRefusedOnce: told(true, false),
+          callersToldToReconnect: told(true, true),
+          callersToldItDidNotAnswer: told(false, false),
+        },
+      };
+    }
+
+    it("Atlassian refusing the grant: asked once, one strike, one event, and every caller told the same first refusal", async () => {
+      atlassian.force = INVALID_GRANT;
+      expect((await afterThirtyCalls()).seen).toEqual({
+        timesTheRefreshTokenWasSent: 1,
+        strikes: 1,
+        lastRefreshError: "invalid_grant",
+        failuresReported: 1,
+        callersToldTheGrantWasRefusedOnce: 30,
+        callersToldToReconnect: 0,
+        callersToldItDidNotAnswer: 0,
+      });
+    });
+
+    it("Atlassian hung: asked once, every caller told it did not answer at one bound, recorded once with no strike", async () => {
+      atlassian.neverAnswers = true;
+      const bound = 500;
+      const timeouts = shortProviderBound(bound);
+      try {
+        const { seen, elapsedMs } = await afterThirtyCalls();
+        expect({ ...seen, providerBoundsUntilAllWereAnswered: Math.round(elapsedMs / bound) }).toEqual({
+          timesTheRefreshTokenWasSent: 1,
+          strikes: 0,
+          lastRefreshError: "timeout",
+          failuresReported: 1,
+          callersToldTheGrantWasRefusedOnce: 0,
+          callersToldToReconnect: 0,
+          callersToldItDidNotAnswer: 30,
+          providerBoundsUntilAllWereAnswered: 1,
+        });
+      } finally {
+        timeouts.mockRestore();
+      }
+    });
+  });
+
+  describe("a call that never reached Atlassian", () => {
+    /** Told what a hung provider is told, with nothing put on the row and
+     * nothing sent to analytics: Atlassian was not asked, so its answer is
+     * not what failed. */
+    async function expectNothingRecorded(userId: string, connId: string, result: Resolved) {
+      expect(result).toEqual({
+        refreshFailed: true,
+        service: "atlassian",
+        accountEmail: ACCOUNT,
+        reconnectNeeded: false,
+        grantRefused: false,
+      });
+      expect(await stored(connId)).toMatchObject({
+        access: "access-1",
+        refresh: "refresh-1",
+        lastRefreshAt: null,
+        lastRefreshError: null,
+        permanentFailures: 0,
+      });
+      await sleep(150);
+      expect(failuresReported(userId)).toEqual([]);
+    }
+
+    it("its row held by another process past the bound: the transient outcome, no strike, nothing recorded", async () => {
+      const { userId, connId } = await connected();
+      limits.lockTimeoutMs = 400;
+      // The suite's own database, over a connection outside the pool.
+      const holder = postgres(testDbUrl(), { max: 1 });
+      let release!: () => void;
+      const released = new Promise<void>((r) => (release = r));
+      let gotLock!: () => void;
+      const locked = new Promise<void>((r) => (gotLock = r));
+      const held = holder.begin(async (tx) => {
+        await tx.unsafe("select id from service_connections where id = $1 for update", [connId]);
+        gotLock();
+        await released;
+      });
+      await locked;
+      try {
+        const started = Date.now();
+        const result = await resolve(userId);
+        expect(Date.now() - started).toBeLessThan(2_000);
+        expect(atlassian.requests).toHaveLength(0);
+        // Read while the row is still held: nothing waits on it to say so.
+        await expectNothingRecorded(userId, connId, result);
+      } finally {
+        release();
+        await held;
+        await holder.end();
+      }
+      expect(await resolve(userId)).toMatchObject({ token: "access-2" });
+    });
+
+    it("no place free within the bound: the transient outcome, no strike, nothing recorded", async () => {
+      // Four other accounts fill every place, each waiting on Atlassian.
+      atlassian.neverAnswers = true;
+      const others = await Promise.all(Array.from({ length: 4 }, () => connected()));
+      const inProgress = others.map((o) => resolve(o.userId));
+      await vi.waitFor(() => expect(atlassian.requests).toHaveLength(4));
+
+      limits.slotWaitMs = 300;
+      const { userId, connId } = await connected();
+      const started = Date.now();
+      const result = await resolve(userId);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(250);
+      expect(atlassian.requests).toHaveLength(4);
+      await expectNothingRecorded(userId, connId, result);
+
+      atlassian.hangUp();
+      await Promise.all(inProgress);
+    });
   });
 
   describe("what the lock assumes about the row", () => {
