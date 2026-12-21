@@ -1,12 +1,15 @@
 /**
  * The startup migration guard on a real Postgres: every migration replayed
  * by drizzle's own migrator, then the guard asked about the newest one in
- * the folder. Passes as migrated; after the newest row is deleted from
- * drizzle.__drizzle_migrations, reports that tag missing.
+ * the folder. Passes as migrated, and for the migration before the newest
+ * (an image rolled back after a migration); after the newest row is deleted
+ * from drizzle.__drizzle_migrations, reports that tag missing.
  *
  * Gated on a Docker daemon the way the other db suites are.
  */
 
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
@@ -39,6 +42,24 @@ describe.skipIf(!dockerAvailable)("migration guard on a migrated database", () =
     expect(exit).not.toHaveBeenCalled();
     expect(log).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("passes for an image built before the newest migration: an older image starts on a newer database", async () => {
+    const journal = JSON.parse(readFileSync(path.join(drizzleDir, "meta/_journal.json"), "utf8")) as {
+      entries: { tag: string; when: number }[];
+    };
+    const previous = journal.entries[journal.entries.length - 2];
+    const sqlText = readFileSync(path.join(drizzleDir, `${previous.tag}.sql`)).toString();
+    const expected = {
+      tag: previous.tag,
+      hash: createHash("sha256").update(sqlText).digest("hex"),
+      createdAt: previous.when,
+    };
+    const info = vi.fn();
+    const exit = vi.fn();
+    await guardMigrations({ db, expected, production: true, info, log: vi.fn(), warn: vi.fn(), exit });
+    expect(info).toHaveBeenCalledWith(`[db] migration ${previous.tag} is applied`);
+    expect(exit).not.toHaveBeenCalled();
   });
 
   it("reports the newest tag missing once its row is deleted", async () => {

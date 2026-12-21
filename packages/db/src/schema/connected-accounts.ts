@@ -35,12 +35,17 @@ export const connectedAccounts = pgTable(
       .defaultNow(),
   },
   (table) => [
-    // NULLS NOT DISTINCT: a null external id counts as one value, so two
-    // Google rows with the same email still collide; two Notion workspaces
-    // under one email do not.
-    unique("uq_user_connector_email_external")
+    // One row per account per space. NULLS NOT DISTINCT: a null counts as
+    // one value. For the organization that means two personal rows for the
+    // same account collide, while the same account in an organization is a
+    // row of its own. For the external id it means two Google rows with the
+    // same email collide; two Notion workspaces under one email do not.
+    // organization_id is second so a read by user and space can use the
+    // key's index.
+    unique("connected_accounts_space_account_unique")
       .on(
         table.userId,
+        table.organizationId,
         table.connectorType,
         table.accountEmail,
         table.externalAccountId

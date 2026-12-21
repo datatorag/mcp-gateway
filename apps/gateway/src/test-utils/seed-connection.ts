@@ -1,5 +1,12 @@
-import { randomUUID } from "node:crypto";
-import { connectedAccounts, organizations, serviceConnections, type Database } from "@datatorag-mcp/db";
+import { randomInt, randomUUID } from "node:crypto";
+import {
+  connectedAccounts,
+  organizations,
+  ORGANIZATION_SLUG_ALPHABET,
+  ORGANIZATION_SLUG_LENGTH,
+  serviceConnections,
+  type Database,
+} from "@datatorag-mcp/db";
 import { sealedColumns } from "../gateway/token-crypto";
 
 /**
@@ -55,9 +62,18 @@ export async function seedConnection(
   return { connectionId, accountId: account.id, accessToken };
 }
 
+/** A slug of the shape `organizations.slug` must have, drawn at random so
+ * two fixtures do not collide on its unique key. */
+export function fixtureOrganizationSlug(): string {
+  return Array.from(
+    { length: ORGANIZATION_SLUG_LENGTH },
+    () => ORGANIZATION_SLUG_ALPHABET[randomInt(ORGANIZATION_SLUG_ALPHABET.length)]
+  ).join("");
+}
+
 /** An organizations row, for a test that sets organization_id. */
 export async function seedOrganization(db: Database): Promise<string> {
   const id = randomUUID();
-  await db.insert(organizations).values({ id, kind: "company", name: "Fixture org", slug: `fixture-${id}` });
+  await db.insert(organizations).values({ id, kind: "company", name: "Fixture org", slug: fixtureOrganizationSlug() });
   return id;
 }
