@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { runEmail } from "./notify";
-import type { NotConnectedReason } from "../not-connected";
 
 /* SCRUM-225: the one email a scheduled run may send. Outbound copy, so the
  * house rules are assertions: no em-dashes, a lowercase subject, one link per
@@ -13,7 +12,6 @@ const base = {
   billingUrl: "https://example.com/dashboard/billing",
   skillsUrl: "https://example.com/dashboard/skills",
   service: null as string | null,
-  reason: null as NotConnectedReason | null,
   access: null as string | null,
   account: null as string | null,
   gaps: [] as Array<{ service: string; access: string | null; account: string | null }>,
@@ -21,11 +19,11 @@ const base = {
   resultText: "Three things need you today. Two invites unanswered.",
 };
 
-const ALL = ["succeeded", "refused", "reconnect", "failed"] as const;
+const ALL = ["succeeded", "refused", "reconnect", "missing_scope", "failed"] as const;
 
 describe("runEmail", () => {
   it("has no em or en dashes and a lowercase subject in every outcome", () => {
-    const missingScope = { ...base, status: "reconnect" as const, service: "google-workspace", reason: "missing_scope" as const };
+    const missingScope = { ...base, status: "missing_scope" as const, service: "google-workspace" };
     for (const input of [
       ...ALL.map((status) => ({ ...base, status })),
       missingScope,
@@ -63,9 +61,9 @@ describe("runEmail", () => {
     expect(email.text).toContain(base.skillsUrl);
   });
 
-  it("reconnect, for every reason but a missing scope: today's words, unchanged", () => {
-    for (const reason of [null, "not_connected", "no_such_account", "reconnect"] as const) {
-      const email = runEmail({ ...base, status: "reconnect", service: "google-workspace", reason });
+  it("reconnect: today's words, unchanged", () => {
+    {
+      const email = runEmail({ ...base, status: "reconnect", service: "google-workspace" });
       expect(email.subject).toBe("your schedule needs a reconnect: get a morning brief across your mail, calendar and tasks");
       expect(email.text).toBe(
         [
@@ -83,7 +81,7 @@ describe("runEmail", () => {
   });
 
   it("missing scope: names the access to grant and links the service's own page, never 'reconnect'", () => {
-    const email = runEmail({ ...base, status: "reconnect", service: "google-workspace", reason: "missing_scope", access: "Gmail" });
+    const email = runEmail({ ...base, status: "missing_scope", service: "google-workspace", access: "Gmail" });
     expect(email.subject).toBe("your schedule needs more access: get a morning brief across your mail, calendar and tasks");
     expect(email.text).toBe(
       [
@@ -105,9 +103,8 @@ describe("runEmail", () => {
   it("missing scope with the account known: names it, in the same sentence", () => {
     const email = runEmail({
       ...base,
-      status: "reconnect",
+      status: "missing_scope",
       service: "google-workspace",
-      reason: "missing_scope",
       access: "Gmail",
       account: "a@example.com",
     });
@@ -119,9 +116,8 @@ describe("runEmail", () => {
   it("escapes the account in the pause email's html part", () => {
     const email = runEmail({
       ...base,
-      status: "reconnect",
+      status: "missing_scope",
       service: "google-workspace",
-      reason: "missing_scope",
       access: "Gmail",
       account: "<i>a</i>@example.com",
     });
@@ -130,7 +126,7 @@ describe("runEmail", () => {
   });
 
   it("missing scope with no access named: says a permission is missing, still never 'reconnect'", () => {
-    const email = runEmail({ ...base, status: "reconnect", service: "google-workspace", reason: "missing_scope" });
+    const email = runEmail({ ...base, status: "missing_scope", service: "google-workspace" });
     expect(email.text.split("\n")[0]).toBe(
       'Your scheduled skill "Get a morning brief across your mail, calendar and tasks" stopped because your Google Workspace connection is missing a permission the skill needs, so the schedule is paused until you grant it.'
     );

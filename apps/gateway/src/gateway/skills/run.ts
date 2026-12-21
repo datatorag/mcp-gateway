@@ -76,7 +76,7 @@ export type RunDeps = {
 };
 
 export type Classified = {
-  status: "succeeded" | "reconnect";
+  status: "succeeded" | "reconnect" | "missing_scope";
   toolCalls: Record<string, number>;
   toolCallCount: number;
   selfDelivered: boolean;
@@ -146,7 +146,7 @@ export function classifyRun(result: EngineResult): Classified {
       continue;
     }
     return {
-      status: "reconnect",
+      status: mark.reason === "missing_scope" ? "missing_scope" : "reconnect",
       service: mark.service,
       reason: mark.reason,
       access: mark.access ?? null,
@@ -169,15 +169,8 @@ export type RunReport = {
 const PAUSE_FOR: Partial<Record<Exclude<RunStatus, "running">, PauseReason>> = {
   refused: "allowance",
   reconnect: "reconnect",
+  missing_scope: "missing_scope",
 };
-
-/** The pause a finished run asks for, before the failure count: a missing
- * scope is a reconnect outcome that pauses under its own reason, so the
- * dashboard asks for the access rather than a reconnect. */
-function pauseFor(status: Exclude<RunStatus, "running">, reason: NotConnectedReason | null): PauseReason | undefined {
-  if (status === "reconnect" && reason === "missing_scope") return "missing_scope";
-  return PAUSE_FOR[status];
-}
 
 export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: RunDeps): Promise<RunReport> {
   const { userId } = schedule;
@@ -196,7 +189,6 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
   let status: Exclude<RunStatus, "running">;
   let counts = { toolCalls: {} as Record<string, number>, toolCallCount: 0, selfDelivered: false };
   let service: string | null = null;
-  let reason: NotConnectedReason | null = null;
   let access: string | null = null;
   let account: string | null = null;
   let gaps: AccessGap[] = [];
@@ -220,7 +212,6 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
       const classified = classifyRun(result);
       status = classified.status;
       service = classified.service;
-      reason = classified.reason;
       access = classified.access;
       account = classified.account;
       gaps = classified.gaps;
@@ -245,7 +236,6 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
       status,
       threadId,
       service,
-      reason,
       access,
       account,
       gaps,
@@ -270,7 +260,7 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
   // failure counts toward the auto-pause; a success clears the count.
   const failures = status === "failed" ? schedule.consecutiveFailures + 1 : 0;
   const pauseReason: PauseReason | null =
-    pauseFor(status, reason) ?? (failures >= MAX_CONSECUTIVE_FAILURES ? "failures" : null);
+    PAUSE_FOR[status] ?? (failures >= MAX_CONSECUTIVE_FAILURES ? "failures" : null);
   await deps.store.patchSchedule(schedule.id, {
     consecutiveFailures: failures,
     lastRunAt: startedAt,
@@ -305,7 +295,6 @@ async function notify(
     status: Exclude<RunStatus, "running">;
     threadId: string;
     service: string | null;
-    reason: NotConnectedReason | null;
     access: string | null;
     account: string | null;
     gaps: AccessGap[];
@@ -323,7 +312,6 @@ async function notify(
     billingUrl: `${deps.baseUrl}/dashboard/billing`,
     skillsUrl: `${deps.baseUrl}/dashboard/skills`,
     service: input.service,
-    reason: input.reason,
     access: input.access,
     account: input.account,
     gaps: input.gaps,

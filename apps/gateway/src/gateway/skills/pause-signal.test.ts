@@ -260,7 +260,7 @@ describe("a missing scope pauses the schedule, with its own reason and the acces
   it("a connected account that did not grant the tool's access", async () => {
     resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com", scopes: IDENTITY_ONLY });
     const c = await decision("gws-mcp__drive_search", {});
-    expect(c).toMatchObject({ status: "reconnect", service: "google-workspace", reason: "missing_scope", access: "Drive" });
+    expect(c).toMatchObject({ status: "missing_scope", service: "google-workspace", reason: "missing_scope", access: "Drive" });
     expect(callPluginToolOnce).not.toHaveBeenCalled();
   });
 
@@ -268,7 +268,7 @@ describe("a missing scope pauses the schedule, with its own reason and the acces
     resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com", scopes: IDENTITY_ONLY });
     const { fromResult } = await scheduledTurn("gws-mcp__gmail_list", {});
     const { report, store, sendEmail } = await runWith(fromResult);
-    expect(report.status).toBe("reconnect");
+    expect(report.status).toBe("missing_scope");
     expect(store.schedules[0]).toMatchObject({ paused: true, pausedReason: "missing_scope" });
     expect(sendEmail).toHaveBeenCalledTimes(1);
     const email = sendEmail.mock.calls[0]![0] as { text: string };
@@ -392,7 +392,7 @@ describe("a missing scope pauses the schedule, with its own reason and the acces
       { toolName: "notion-mcp__notion_search", input: {} },
     ]);
     const { report, store } = await runWith(fromResult);
-    expect(report.status).toBe("reconnect");
+    expect(report.status).toBe("missing_scope");
     expect(store.schedules[0]).toMatchObject({ paused: true, pausedReason: "missing_scope" });
   });
 
@@ -404,7 +404,7 @@ describe("a missing scope pauses the schedule, with its own reason and the acces
       { toolName: "gws-mcp__gmail_list", input: { account: "b@example.com" } },
     ]);
     const { report, store } = await runWith(fromResult);
-    expect(report.status).toBe("reconnect");
+    expect(report.status).toBe("missing_scope");
     expect(store.schedules[0]).toMatchObject({ paused: true, pausedReason: "missing_scope" });
   });
 
@@ -422,7 +422,7 @@ describe("a missing scope pauses the schedule, with its own reason and the acces
     ]);
     expect(callPluginToolOnce).toHaveBeenCalledWith(expect.objectContaining({ userToken: "tok-b" }));
     const { report, store } = await runWith(fromResult);
-    expect(report.status).toBe("reconnect");
+    expect(report.status).toBe("missing_scope");
     expect(store.schedules[0]).toMatchObject({ paused: true, pausedReason: "missing_scope" });
   });
 
@@ -440,7 +440,7 @@ describe("a missing scope pauses the schedule, with its own reason and the acces
       { toolName: "gws-mcp__drive_search", input: {} },
     ]);
     const { report, store } = await runWith(fromResult);
-    expect(report.status).toBe("reconnect");
+    expect(report.status).toBe("missing_scope");
     expect(store.schedules[0]).toMatchObject({ paused: true, pausedReason: "missing_scope" });
   });
 });
@@ -493,7 +493,7 @@ describe("a file crossing whose source grant lacks the access pauses like the di
       issue_key: "FIX-1",
       file: { type: "gmail_message", message_id: "m1" },
     });
-    expect(c).toMatchObject({ status: "reconnect", service: "google-workspace", reason: "missing_scope", access: "Gmail" });
+    expect(c).toMatchObject({ status: "missing_scope", service: "google-workspace", reason: "missing_scope", access: "Gmail" });
     expect(callPluginToolOnce).not.toHaveBeenCalled();
   });
 });

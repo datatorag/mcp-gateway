@@ -3,7 +3,10 @@ import { users } from "./users";
 import { spaceOrganizationId } from "./organizations";
 import { skillSchedules } from "./skill-schedules";
 
-export const RUN_STATUSES = ["running", "succeeded", "refused", "reconnect", "failed"] as const;
+/** `missing_scope` is a run stopped by a connection that works but lacks a
+ * permission it needed, beside `reconnect` for one missing or dead. A plain
+ * text column, so a new status needs no migration. */
+export const RUN_STATUSES = ["running", "succeeded", "refused", "reconnect", "missing_scope", "failed"] as const;
 export type RunStatus = (typeof RUN_STATUSES)[number];
 
 /** What reached the user. `skill_email`: the skill mailed them itself.

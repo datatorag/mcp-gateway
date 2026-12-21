@@ -1,6 +1,5 @@
 import type { RunStatus } from "@datatorag-mcp/db";
 import { serviceName } from "../skills-catalogue";
-import type { NotConnectedReason } from "../not-connected";
 
 /**
  * The one email a scheduled run may send (SCRUM-225). Outbound copy: casual
@@ -18,9 +17,6 @@ export type RunEmailInput = {
   skillsUrl: string;
   /** The service to reconnect, for `reconnect`. */
   service: string | null;
-  /** Why, for `reconnect`. `missing_scope` asks for the access instead of a
-   * reconnect; every other reason keeps the reconnect words. */
-  reason: NotConnectedReason | null;
   /** The access to grant, for a missing scope, when it is known. */
   access: string | null;
   /** The account that lacks the access, for a missing scope, when known. */
@@ -96,26 +92,27 @@ export function runEmail(input: RunEmailInput): RunEmail {
       lines.push(`The allowance resets with your billing period. To raise it, or see where you are: ${input.billingUrl}`);
       lines.push(`When you are ready, resume the schedule here: ${input.skillsUrl}`);
       break;
+    case "missing_scope": {
+      // The connection works; it lacks a permission. The link is the
+      // service's own page, where the missing access is granted.
+      const known = input.service && input.service !== "unknown" ? input.service : null;
+      const grantUrl = known ? `${input.connectionsUrl}/${encodeURIComponent(known)}` : input.connectionsUrl;
+      ours.add(grantUrl);
+      subject = `your schedule needs more access: ${title.toLowerCase()}`;
+      lines.push(
+        `Your scheduled skill "${title}" stopped because your ${known ? `${serviceName(known)} ` : ""}connection ${
+          input.account ? `${input.account} ` : ""
+        }${
+          input.access ? `does not include access to ${input.access}` : "is missing a permission the skill needs"
+        }, so the schedule is paused until you grant it.`
+      );
+      lines.push("");
+      lines.push(`Grant it here: ${grantUrl}`);
+      lines.push(`Then resume the schedule here: ${input.skillsUrl}`);
+      lines.push(`What it managed before stopping is in the thread: ${input.threadUrl}`);
+      break;
+    }
     case "reconnect":
-      if (input.reason === "missing_scope" && input.service && input.service !== "unknown") {
-        // The connection works; it lacks a permission. The link is the
-        // service's own page, where the missing access is granted.
-        const grantUrl = `${input.connectionsUrl}/${encodeURIComponent(input.service)}`;
-        ours.add(grantUrl);
-        subject = `your schedule needs more access: ${title.toLowerCase()}`;
-        lines.push(
-          `Your scheduled skill "${title}" stopped because your ${serviceName(input.service)} connection ${
-            input.account ? `${input.account} ` : ""
-          }${
-            input.access ? `does not include access to ${input.access}` : "is missing a permission the skill needs"
-          }, so the schedule is paused until you grant it.`
-        );
-        lines.push("");
-        lines.push(`Grant it here: ${grantUrl}`);
-        lines.push(`Then resume the schedule here: ${input.skillsUrl}`);
-        lines.push(`What it managed before stopping is in the thread: ${input.threadUrl}`);
-        break;
-      }
       subject = `your schedule needs a reconnect: ${title.toLowerCase()}`;
       lines.push(
         `Your scheduled skill "${title}" stopped because ${

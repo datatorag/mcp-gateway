@@ -104,7 +104,8 @@ function whenLabel(iso: string | null): string {
   return new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
-const PAUSE_LABELS: Record<NonNullable<ScheduleView["pausedReason"]>, string> = {
+// A reason this bundle does not know (a newer server) reads "Paused".
+const PAUSE_LABELS: Record<NonNullable<ScheduleView["pausedReason"]>, string> & Partial<Record<string, string>> = {
   user: "Paused by you",
   allowance: "Paused: run allowance reached",
   reconnect: "Paused: reconnect needed",
@@ -114,7 +115,17 @@ const PAUSE_LABELS: Record<NonNullable<ScheduleView["pausedReason"]>, string> = 
 
 function stateLabel(s: ScheduleView): string {
   if (!s.paused) return "Active";
-  return s.pausedReason ? PAUSE_LABELS[s.pausedReason] : "Paused";
+  return (s.pausedReason && PAUSE_LABELS[s.pausedReason]) || "Paused";
+}
+
+/** A run's status in the history, in the schedule's words where they
+ * differ; any other status shows as it is. */
+const RUN_STATUS_LABELS: Partial<Record<string, string>> = {
+  missing_scope: "grant the missing access",
+};
+
+function runStatusLabel(status: string): string {
+  return RUN_STATUS_LABELS[status] ?? status;
 }
 
 const DELIVERED_LABELS: Record<string, string> = {
@@ -715,7 +726,7 @@ function ScheduleRow({
           {schedule.runs.map((run) => (
             <li key={run.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
               <span>
-                {whenLabel(run.startedAt)} &middot; <span className="font-medium">{run.status}</span>
+                {whenLabel(run.startedAt)} &middot; <span className="font-medium">{runStatusLabel(run.status)}</span>
                 {run.delivered && <> &middot; {DELIVERED_LABELS[run.delivered] ?? run.delivered}</>}
                 {run.error && <> &middot; {run.error}</>}
               </span>

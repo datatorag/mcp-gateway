@@ -101,7 +101,7 @@ describe("classifyRun", () => {
 
   it("is a reconnect outcome with the missing-scope reason and the access it names", () => {
     const c = classifyRun({ text: "", toolCalls: [missingScope("gws-mcp__gmail_search")] });
-    expect(c).toMatchObject({ status: "reconnect", service: "google-workspace", reason: "missing_scope", access: "Gmail" });
+    expect(c).toMatchObject({ status: "missing_scope", service: "google-workspace", reason: "missing_scope", access: "Gmail" });
   });
 
   // A missing-scope refusal pauses only when no call in the whole run, in
@@ -152,7 +152,7 @@ describe("classifyRun", () => {
         },
       ],
     ]) {
-      expect(classifyRun({ text: "", toolCalls })).toMatchObject({ status: "reconnect", reason: "missing_scope", access: "Gmail" });
+      expect(classifyRun({ text: "", toolCalls })).toMatchObject({ status: "missing_scope", reason: "missing_scope", access: "Gmail" });
     }
   });
 
@@ -195,7 +195,7 @@ describe("classifyRun", () => {
         missingScope("gws-mcp__drive_search", "Drive"),
       ],
     });
-    expect(c).toMatchObject({ status: "reconnect", reason: "missing_scope", access: "Drive" });
+    expect(c).toMatchObject({ status: "missing_scope", reason: "missing_scope", access: "Drive" });
   });
 
   it("is NOT a reconnect outcome for the not-connected words without the mark", () => {
@@ -296,8 +296,8 @@ describe("runSchedule: the outcome table", () => {
       engine: vi.fn().mockResolvedValue({ text: "I could not read your mail.", toolCalls: [missingScope("gws-mcp__gmail_search")] }),
     });
     const report = await runSchedule(schedule(), skill, d);
-    expect(report.status).toBe("reconnect");
-    expect(store.runs[0]).toMatchObject({ status: "reconnect" });
+    expect(report.status).toBe("missing_scope");
+    expect(store.runs[0]).toMatchObject({ status: "missing_scope" });
     expect(store.schedules[0]).toMatchObject({ paused: true, pausedReason: "missing_scope" });
     expect(track).toHaveBeenCalledWith(
       "skill_schedule_paused",
