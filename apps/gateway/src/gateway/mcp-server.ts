@@ -10,6 +10,7 @@ import {
   McpError,
   type CallToolRequest,
   type CallToolResult,
+  type GetPromptRequest,
 } from "@modelcontextprotocol/sdk/types.js";
 import { getAllSkills } from "@/lib/skills";
 import {
@@ -1203,16 +1204,37 @@ function thrownErrorWords(context: string, error: unknown): string | null {
   return null;
 }
 
+/** Runs one list or prompt request. A thrown `McpError` passes through as
+ * thrown (an unknown prompt's InvalidParams keeps its words); anything else
+ * is logged with its detail under `context` and rethrown as a plain Error
+ * with `GENERIC_ERROR_MESSAGE`, so a database read that throws never puts the
+ * driver's words (a host and port) in the JSON-RPC error. A plain Error, not
+ * an McpError: the SDK sends it with code -32603 and its message as is,
+ * where an McpError's message already carries "MCP error -32603: " and the
+ * client SDK adds that prefix a second time. */
+async function guardRequest<T>(context: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (error instanceof McpError) throw error;
+    console.error(`[route-error] ${context}:`, errorDetail(error));
+    throw new Error(GENERIC_ERROR_MESSAGE);
+  }
+}
+
 /** Network failures as Node names them on a system error or a fetch's cause. */
 const NETWORK_ERROR_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "ENOTFOUND", "EHOSTUNREACH", "EPIPE"]);
 
-/** The failure marker for a throw from a plugin call where nothing was
- * sent, in the kinds `upstream-call.ts` stamps on a vendor's: `transient`
- * for the pool's timeout, `unreachable` for a connection that failed (a
- * fetch's TypeError with its cause, a network code). Null for anything else:
- * a database error, and the SDK's request timeout, whose call may have
- * landed and which keeps its own words. The words stay the generic sentence;
- * the marker says what kind of failure it was. */
+/** The failure marker for a plugin call that threw without an answer, in
+ * the kinds `upstream-call.ts` stamps on a vendor's: `transient` for the
+ * pool's timeout (nothing was sent), `unreachable` for a connection that
+ * failed (a fetch's TypeError with its cause, or a network code). Most of
+ * those codes mean nothing was sent, but `ECONNRESET` and `EPIPE` can come
+ * after the request went out, so `unreachable` says the call got no answer,
+ * not that it never landed. Null for anything else: a database error, and
+ * the SDK's request timeout, whose call may have landed and which keeps its
+ * own words. The words stay the generic sentence; the marker says what kind
+ * of failure it was. */
 function transportFailureOf(error: unknown): PluginFailure | null {
   if (error instanceof PoolTimeoutError) return { kind: "transient" };
   if (!(error instanceof Error)) return null;
@@ -1323,11 +1345,15 @@ function buildMcpServer(
     return link?.url ?? null;
   };
 
-  server.setRequestHandler(ListPromptsRequestSchema, async () => ({
-    prompts: listedPrompts(await getAllSkills(userId)),
-  }));
+  // The three requests below each read the database; `guardRequest` keeps a
+  // throw's detail in the log and out of the JSON-RPC error.
+  server.setRequestHandler(ListPromptsRequestSchema, () =>
+    guardRequest("prompts/list", async () => ({
+      prompts: listedPrompts(await getAllSkills(userId)),
+    }))
+  );
 
-  server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+  const getPrompt = async (request: GetPromptRequest) => {
     const { name, arguments: args } = request.params;
     const skill = await findSkill(userId, name);
     if (!skill) {
@@ -1346,9 +1372,13 @@ function buildMcpServer(
       description: skill.title,
       messages: [{ role: "user" as const, content: { type: "text" as const, text: applied.text } }],
     };
-  });
+  };
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
+  server.setRequestHandler(GetPromptRequestSchema, (request) =>
+    guardRequest(`prompts/get ${JSON.stringify(request.params.name)}`, () => getPrompt(request))
+  );
+
+  const listTools = async () => {
     // Connect timings: timed from handler entry to the list handed back to the SDK,
     // with the pool as found at entry. Measuring changes no answer.
     const start = performance.now();
@@ -1391,7 +1421,9 @@ function buildMcpServer(
     });
 
     return { tools: toolList };
-  });
+  };
+
+  server.setRequestHandler(ListToolsRequestSchema, () => guardRequest("tools/list", listTools));
 
   /** One tool call. Nothing thrown inside it reaches the client: a throw the
    * dispatch did not shape itself (a database read before the plugin call,
