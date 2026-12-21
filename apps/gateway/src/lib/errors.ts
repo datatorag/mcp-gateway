@@ -15,6 +15,18 @@
 export const GENERIC_ERROR_MESSAGE =
   "Something went wrong while processing your request.";
 
+/** A thrown error whose message was written for the person who made the
+ * call, so it may be shown to them as it is. Any other thrown error is
+ * internal: its message can carry a host, a port or a driver's words, and the
+ * caller gets `GENERIC_ERROR_MESSAGE` instead (the tool-call dispatch in
+ * `gateway/mcp-server.ts`). */
+export class UserFacingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UserFacingError";
+  }
+}
+
 export function logAndGenericError(context: string, err: unknown): string {
   console.error(context, err);
   return GENERIC_ERROR_MESSAGE;

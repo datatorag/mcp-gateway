@@ -1,4 +1,4 @@
-import { AtlassianHttpError } from "./atlassian-client.js";
+import { AtlassianHttpError, AtlassianUnreachableError } from "./atlassian-client.js";
 
 /**
  * What a failed call says about whose failure it was, in the result's `_meta`
@@ -33,6 +33,7 @@ const CRASH_TYPES = [TypeError, ReferenceError, RangeError, SyntaxError, EvalErr
 
 export function errorMetaFor(err: unknown): ErrorMeta {
   if (err instanceof AtlassianHttpError) return { kind: "http", status: err.status };
+  if (err instanceof AtlassianUnreachableError) return { kind: "unreachable" };
   if (!(err instanceof Error)) return { kind: "crash" };
   if (err.name === "TimeoutError" || err.name === "AbortError") return { kind: "unreachable" };
   // `fetch` rejects with a TypeError that carries the network failure as its cause.

@@ -1,6 +1,14 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
+/** No pooled client came free in time: a transient failure, worth a retry. */
+export class PoolTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PoolTimeoutError";
+  }
+}
+
 interface PoolEntry {
   client: Client;
   transport: StreamableHTTPClientTransport;
@@ -67,7 +75,7 @@ export class ConnectionPool {
         const idx = queue.indexOf(resolve);
         if (idx !== -1) queue.splice(idx, 1);
         reject(
-          new Error(
+          new PoolTimeoutError(
             `Connection pool timeout after ${this.config.acquireTimeoutMs}ms for server ${serverId}`
           )
         );

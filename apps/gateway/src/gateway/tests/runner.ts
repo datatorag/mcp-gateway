@@ -1,4 +1,6 @@
 import type { TestCase, CaseContext } from "./types";
+import { pluginFailureOf } from "../usage/classify";
+import { classifyWrite } from "../playground/tools";
 
 /**
  * Running cases (SCRUM-303): one case, then many, with the rules that stop a
@@ -44,9 +46,19 @@ export const realClock: Clock = {
 
 /** A transient upstream failure, the only thing worth one retry. An
  * assertion failure is never transient, and neither is a refusal. */
-export function isTransient(err: unknown): boolean {
+export function isTransient(err: unknown, last?: { tool: string; result: unknown }): boolean {
   const message = err instanceof Error ? err.message : String(err);
   if (/assert|expected|refused|send refused/i.test(message)) return false;
+  // The gateway answers a thrown transport failure with the generic sentence,
+  // so its words no longer say what happened; the failure marker on the
+  // case's last answer does. Only for a read: a write that got no answer may
+  // have landed, and running the case again would make a second one. The
+  // classification is the agent's write gate's, which calls an unclassified
+  // tool a write.
+  if (last && !classifyWrite(last.tool)) {
+    const kind = pluginFailureOf(last.result)?.kind;
+    if (kind === "unreachable" || kind === "transient") return true;
+  }
   return /ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|\b5\d\d\b|temporarily|rate.?limit/i.test(
     message
   );
@@ -123,8 +135,16 @@ export async function runOneCase(
   const undos: { label: string; undo: () => Promise<void> }[] = [];
 
   const parts = opts.makeParts(testCase.id);
+  /** The case's most recent tool call and its answer in this attempt, read
+   * by `isTransient` when the attempt throws. */
+  let lastCall: { tool: string; result: unknown } | undefined;
   const ctx: CaseContext = {
     ...parts,
+    call: async (...args) => {
+      const result = await parts.call(...args);
+      lastCall = { tool: args[0], result };
+      return result;
+    },
     /* The note for a message there was nothing to trash, written here so no
      * caller has to remember it. A failed trash throws, and the undo that
      * called it is recorded as leaked like any other. */
@@ -152,8 +172,9 @@ export async function runOneCase(
   try {
     await withTimeout(`case ${testCase.id}`, timeoutMs, () => testCase.run(ctx));
   } catch (err) {
-    if (isTransient(err)) {
+    if (isTransient(err, lastCall)) {
       evidence.push(`first attempt failed transiently (${describe(err)}); retried once`);
+      lastCall = undefined;
       try {
         await withTimeout(`case ${testCase.id} retry`, timeoutMs, () => testCase.run(ctx));
       } catch (retryErr) {
