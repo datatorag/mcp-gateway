@@ -210,7 +210,7 @@ describe("the real access view", () => {
 });
 
 /*
- * HQ ruling: the crossing pauses a scheduled run only on the gateway's own
+ * The crossing pauses a scheduled run only on the gateway's own
  * not-connected outcome for the source: no connection, an account that is
  * not connected, or a grant the provider refused for good. Never for a
  * refresh the provider did not answer, an access view that switches the read

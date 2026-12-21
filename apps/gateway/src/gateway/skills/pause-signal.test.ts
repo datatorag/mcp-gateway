@@ -510,10 +510,10 @@ describe("the gateway answers that never paused a schedule still do not", () => 
     expect(c.status).toBe("succeeded");
   });
 
-  // HQ ruling: a 401 whose forced refresh settled nothing ("it may have
-  // been revoked") is not known to be a dead grant, so it never pauses. The
-  // three ways a refresh settles nothing: no token back, a provider that did
-  // not answer the refresh, and a refresh that threw.
+  // A 401 whose forced refresh settled nothing ("it may have been revoked")
+  // is not known to be a dead grant, so it never pauses. A refresh settles
+  // nothing three ways: no token back, a provider that did not answer the
+  // refresh, and a refresh that threw.
   const UNSETTLED: Array<[string, () => void]> = [
     ["no token back", () => resolveServiceToken.mockResolvedValueOnce(null)],
     [
