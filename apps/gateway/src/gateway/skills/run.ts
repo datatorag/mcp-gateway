@@ -227,9 +227,11 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
 
   // Delivery: the skill's own email is the delivery only for a run that
   // finished. A run that mailed and then failed still owes the user one
-  // message saying it failed, and only one.
+  // message saying it failed, and only one. A finished run that met a
+  // missing access another call covered also gets our summary, so the gap
+  // is said somewhere.
   let delivered: Delivery;
-  if (status === "succeeded" && counts.selfDelivered) {
+  if (status === "succeeded" && counts.selfDelivered && gaps.length === 0) {
     delivered = "skill_email";
   } else {
     delivered = (await notify(deps, userId, skill, {

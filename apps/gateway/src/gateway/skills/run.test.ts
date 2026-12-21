@@ -242,6 +242,23 @@ describe("runSchedule: the outcome table", () => {
     expect(store.runs[0]).toMatchObject({ status: "succeeded", delivered: "skill_email", toolCallCount: 1 });
   });
 
+  it("succeeded WITH self-delivery and a covered missing access: the summary goes out anyway, with the line", async () => {
+    for (const toolCalls of [
+      [missingScope("gws-mcp__gmail_list"), call("gws-mcp__gmail_send", "sent")],
+      [call("gws-mcp__gmail_send", "sent"), missingScope("gws-mcp__gmail_list")],
+    ]) {
+      const { d, store, sendEmail } = deps({ engine: vi.fn().mockResolvedValue({ text: "Sent you the brief.", toolCalls }) });
+      await runSchedule(schedule(), skill, d);
+      expect(sendEmail).toHaveBeenCalledTimes(1);
+      const email = sendEmail.mock.calls[0]![0];
+      expect(email.subject).toMatch(/^your scheduled skill ran:/);
+      expect(email.text).toContain(
+        "The run finished, but your Google Workspace account a@example.com does not include access to Gmail. Grant it here: https://example.com/dashboard/connections/google-workspace"
+      );
+      expect(store.runs[0]).toMatchObject({ status: "succeeded", delivered: "notification_email" });
+    }
+  });
+
   it("refused by the allowance: a row that says so, the schedule pauses, ONE email, no engine call", async () => {
     const { d, store, sendEmail, track } = deps({ claim: vi.fn().mockResolvedValue({ ok: false, used: 10 }) });
     const report = await runSchedule(schedule(), skill, d);

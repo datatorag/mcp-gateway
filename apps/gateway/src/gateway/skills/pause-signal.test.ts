@@ -396,6 +396,50 @@ describe("a missing scope pauses the schedule, with its own reason and the acces
     expect(store.schedules[0]).toMatchObject({ paused: true, pausedReason: "missing_scope" });
   });
 
+  // The skill mailed the user itself, so its usual summary would be skipped;
+  // a covered missing access is still said, in either order.
+  for (const [label, calls] of [
+    [
+      "refusal, then a self-delivering send on another account",
+      [
+        { toolName: "gws-mcp__gmail_list", input: {} },
+        { toolName: "gws-mcp__gmail_send", input: { account: "b@example.com" } },
+      ],
+    ],
+    [
+      "a self-delivering send on another account, then the refusal",
+      [
+        { toolName: "gws-mcp__gmail_send", input: { account: "b@example.com" } },
+        { toolName: "gws-mcp__gmail_list", input: {} },
+      ],
+    ],
+  ] as const) {
+    it(`self-delivered with a covered missing access (${label}): the summary goes out with the line`, async () => {
+      defaultLacksGmailSecondHasIt();
+      callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: "Sent." }] });
+      const { fromResult } = await scheduledTurnOf(calls.map((c) => ({ toolName: c.toolName, input: { ...c.input } })));
+      const { report, store, sendEmail } = await runWith(fromResult);
+      expect(report.status).toBe("succeeded");
+      expect(store.runs[0]).toMatchObject({ delivered: "notification_email" });
+      expect(sendEmail).toHaveBeenCalledTimes(1);
+      const email = sendEmail.mock.calls[0]![0] as { subject: string; text: string };
+      expect(email.subject).toMatch(/^your scheduled skill ran:/);
+      expect(email.text).toContain(
+        "The run finished, but your Google Workspace account a@example.com does not include access to Gmail. Grant it here: https://example.com/dashboard/connections/google-workspace"
+      );
+    });
+  }
+
+  it("self-delivered with no missing access: silent, as before", async () => {
+    resolveServiceToken.mockResolvedValue({ token: "tok-b", accountEmail: "b@example.com", scopes: GMAIL_GRANT });
+    callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: "Sent." }] });
+    const { fromResult } = await scheduledTurnOf([{ toolName: "gws-mcp__gmail_send", input: {} }]);
+    const { report, store, sendEmail } = await runWith(fromResult);
+    expect(report.status).toBe("succeeded");
+    expect(store.runs[0]).toMatchObject({ delivered: "skill_email" });
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
   it("a missing scope whose retry on another account also failed still pauses", async () => {
     defaultLacksGmailSecondHasIt();
     callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: "Gmail is down." }], isError: true });
