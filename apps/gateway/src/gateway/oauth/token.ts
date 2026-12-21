@@ -131,7 +131,10 @@ export function createTokenRouter(db: Database, opts: { salt?: string } = {}): R
     // conditional, so a code spent since it was read above (a second
     // exchange, or Remove on the Connections page) is refused here, and it
     // holds the code's row until the tokens are committed, so a Remove that
-    // waits on that row sees them and revokes them.
+    // waits on that row sees them and revokes them. Both tokens are issued
+    // in the space the code was issued in: a personal code gives personal
+    // tokens, and a code that names an organization gives that
+    // organization's.
     const issuedTokenId = await db.transaction(async (tx) => {
       const [claim] = await tx
         .update(oauthAuthorizationCodes)
@@ -154,6 +157,7 @@ export function createTokenRouter(db: Database, opts: { salt?: string } = {}): R
           tokenHash: hashToken(accessToken),
           clientId: client_id,
           userId: authCode.userId,
+          organizationId: authCode.organizationId,
           scope: authCode.scope,
           expiresAt: new Date(now + ACCESS_TOKEN_TTL_MS),
         })
@@ -162,6 +166,7 @@ export function createTokenRouter(db: Database, opts: { salt?: string } = {}): R
         tokenHash: refreshTokenHash,
         clientId: client_id,
         userId: authCode.userId,
+        organizationId: authCode.organizationId,
         scope: authCode.scope,
         expiresAt: new Date(now + REFRESH_TOKEN_TTL_MS),
         familyId,
@@ -241,8 +246,9 @@ async function handleRefreshGrant(
           );
         // A replayed (already-revoked) refresh token means the family is
         // compromised — also revoke any live access tokens for this client so a
-        // stolen bearer can't outlive the family.
-        await revokeAccessTokensForClient(tx, row.userId, row.clientId);
+        // stolen bearer can't outlive the family. Only in the family's own
+        // space: the same client's tokens in another space are another grant.
+        await revokeAccessTokensForClient(tx, row.userId, row.clientId, row.organizationId);
         return { kind: "replay", row };
       }
 
@@ -250,11 +256,14 @@ async function handleRefreshGrant(
       const newRefreshToken = randomBytes(32).toString("base64url");
       const now = Date.now();
 
+      // The rotated pair stays in the space of the token it replaces, so a
+      // refresh never moves a grant from one space to another.
       await tx.insert(oauthAccessTokens).values({
         token: newAccessToken,
         tokenHash: hashToken(newAccessToken),
         clientId: row.clientId,
         userId: row.userId,
+        organizationId: row.organizationId,
         scope: row.scope,
         expiresAt: new Date(now + ACCESS_TOKEN_TTL_MS),
       });
@@ -264,6 +273,7 @@ async function handleRefreshGrant(
           tokenHash: hashToken(newRefreshToken),
           clientId: row.clientId,
           userId: row.userId,
+          organizationId: row.organizationId,
           scope: row.scope,
           expiresAt: new Date(now + REFRESH_TOKEN_TTL_MS),
           familyId: row.familyId,

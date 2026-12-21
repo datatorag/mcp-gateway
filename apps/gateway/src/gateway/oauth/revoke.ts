@@ -61,8 +61,10 @@ export function createRevokeRouter(
 
       // Revoking the grant must also kill any live access tokens for this
       // client — otherwise an already-issued bearer keeps working for up to its
-      // full TTL after the client was revoked.
-      await revokeAccessTokensForClient(tx, row.userId, row.clientId);
+      // full TTL after the client was revoked. Only in the space of the
+      // token that was presented: the same client's tokens in another space
+      // are another grant and stay live.
+      await revokeAccessTokensForClient(tx, row.userId, row.clientId, row.organizationId);
 
       const ph = getPosthog();
       if (ph) {

@@ -5,6 +5,7 @@ import { oauthAccessTokens } from "@datatorag-mcp/db";
 import { hashToken } from "@datatorag-mcp/auth";
 import { isTokenLive } from "@/lib/token-liveness";
 import { WEB_SESSION_CLIENT_ID } from "@/lib/web-session";
+import { PERSONAL_SPACE, rowInSpace } from "./access/space";
 import { classifyAuthFailure, type AuthFailureReason } from "./mcp-analytics";
 import { safePoolStats, timed, type McpRequestTiming, type PoolStats } from "./mcp-timings";
 
@@ -27,12 +28,17 @@ export type BearerAuth =
  * fetched without liveness conditions so a refusal names the owner where the
  * row exists (a revoked or expired token still says whose it was) and the
  * failure event attributes; acceptance is exactly isTokenLive.
+ *
+ * This is the personal space's check. A token issued in an organization is
+ * not one of its tokens, whatever its state, so it resolves exactly as a
+ * token nobody issued: no owner named and no reason of its own.
  */
 export async function resolveBearer(db: Database, rawToken: string): Promise<BearerAuth> {
-  const [token] = await db
+  const [row] = await db
     .select({
       userId: oauthAccessTokens.userId,
       clientId: oauthAccessTokens.clientId,
+      organizationId: oauthAccessTokens.organizationId,
       revokedAt: oauthAccessTokens.revokedAt,
       expiresAt: oauthAccessTokens.expiresAt,
     })
@@ -40,6 +46,7 @@ export async function resolveBearer(db: Database, rawToken: string): Promise<Bea
     // SCRUM-443 release 2: matched by hash; the raw value is no longer read.
     .where(eq(oauthAccessTokens.tokenHash, hashToken(rawToken)))
     .limit(1);
+  const token = row && rowInSpace(row, PERSONAL_SPACE) ? row : undefined;
   // A dashboard session shares the table but is not a bearer (SCRUM-374): the
   // cookie that carries it is httpOnly and same-site, and a bearer has neither
   // protection, so a session token copied out of a browser does not open /mcp.

@@ -4,6 +4,7 @@ import { and, eq, gt, isNull } from "drizzle-orm";
 import type { Database, PendingConsentFlow } from "@datatorag-mcp/db";
 import { oauthAuthorizationCodes, oauthConsents, oauthPendingConsents } from "@datatorag-mcp/db";
 import { hashToken, safeStringEqual } from "@datatorag-mcp/auth";
+import { inSpace, PERSONAL_SPACE, type Space } from "../access/space";
 import { trackConsentDenied, trackOauthRefused, type OauthRefusalReason } from "./funnel-events";
 
 /**
@@ -124,23 +125,48 @@ export function renderConsentPage(opts: {
 </html>`;
 }
 
-/** Whether this user has approved this client before. */
-export async function hasConsent(db: Database, userId: string, clientId: string): Promise<boolean> {
+/** Whether this user has approved this client before, in `space`: the
+ * personal one unless named. A consent counts only in the space it was given
+ * in, so approving a client personally approves it for no organization, and
+ * approving it in an organization approves it nowhere else. */
+export async function hasConsent(
+  db: Database,
+  userId: string,
+  clientId: string,
+  space: Space = PERSONAL_SPACE
+): Promise<boolean> {
   const [row] = await db
     .select({ id: oauthConsents.id })
     .from(oauthConsents)
-    .where(and(eq(oauthConsents.userId, userId), eq(oauthConsents.clientId, clientId)))
+    .where(and(eq(oauthConsents.userId, userId), eq(oauthConsents.clientId, clientId), inSpace(oauthConsents, space)))
     .limit(1);
   return !!row;
 }
 
+/** Remember that this user approved this client in `space`, the personal one
+ * unless named. Approving twice keeps the first row. The table's key is the
+ * user and the client, so while a consent for the client exists in one space
+ * an approval in another is not stored, and `hasConsent` goes on answering
+ * false there: the page is shown again and nothing is granted by it. */
+export async function recordConsent(
+  db: Database,
+  userId: string,
+  clientId: string,
+  space: Space = PERSONAL_SPACE
+): Promise<void> {
+  await db.insert(oauthConsents).values({ userId, clientId, organizationId: space }).onConflictDoNothing();
+}
+
 /** Issue an authorization code for a validated flow and return the URL to
  * send the browser to. The one place a code is minted: the callback for a
- * remembered client, the consent POST on Approve. */
+ * remembered client, the consent POST on Approve. The code is issued in
+ * `space`, the personal one unless named, and the token endpoint issues its
+ * tokens in the same space. */
 export async function issueAuthorizationCode(
   db: Database,
   userId: string,
-  flow: PendingConsentFlow
+  flow: PendingConsentFlow,
+  space: Space = PERSONAL_SPACE
 ): Promise<string> {
   const authCode = randomBytes(32).toString("base64url");
   await db.insert(oauthAuthorizationCodes).values({
@@ -149,6 +175,7 @@ export async function issueAuthorizationCode(
     codeHash: hashToken(authCode),
     clientId: flow.clientId,
     userId,
+    organizationId: space,
     redirectUri: flow.redirectUri,
     codeChallenge: flow.codeChallenge,
     codeChallengeMethod: flow.codeChallengeMethod,
@@ -287,10 +314,7 @@ export function createConsentRouter(db: Database, config: { baseUrl: string; sal
       return;
     }
 
-    await db
-      .insert(oauthConsents)
-      .values({ userId: row.userId, clientId: flow.clientId })
-      .onConflictDoNothing();
+    await recordConsent(db, row.userId, flow.clientId);
     res.redirect(303, await issueAuthorizationCode(db, row.userId, flow));
   });
 
