@@ -206,7 +206,7 @@ describe("through the /mcp bearer gate", () => {
     app.use("/mcp", mcpBearerGate(validate, { authed: express.json(), unauthed: express.json() }, { poolStats: opts.poolStats }));
     app.all("/mcp", async (req, res) => {
       const timing = res.locals.mcpTiming as McpRequestTiming;
-      // What server.ts does at the hand-off: the event, then the answer.
+      // What mcp-endpoint.ts does at the hand-off: the event, then the answer.
       await trackMcpRequestReceived({} as Database, {
         userId: "u1",
         authenticated: true,
