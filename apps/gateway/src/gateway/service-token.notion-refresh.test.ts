@@ -219,7 +219,14 @@ describe.skipIf(!isDockerAvailable())("SCRUM-366: refreshNotionToken", () => {
     // SCRUM-190: a dead grant is now a classified failure, recorded by the
     // caller, rather than a bare null.
     const token = await refreshNotionToken(db, { id: connId, userId }, "refresh-1");
-    expect(token).toEqual({ failure: { kind: "permanent", reason: "invalid_grant" } });
+    expect(token).toEqual({
+      failure: {
+        kind: "permanent",
+        reason: "invalid_grant",
+        // The answer's shape, for the analytics event alone.
+        answer: { status: 400, error: "invalid_grant", description: "Invalid refresh token" },
+      },
+    });
     expect(await stored(connId)).toMatchObject({ access: "access-1", refresh: "refresh-1" });
   });
 

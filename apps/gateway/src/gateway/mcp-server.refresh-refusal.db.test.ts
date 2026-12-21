@@ -11,6 +11,11 @@
  * unclassified answer, a provider that did not answer, the second refusal and
  * Google's first refusal all keep their words.
  *
+ * Each provider is answered in its own shapes. Google refuses a dead grant
+ * with a 400 `invalid_grant`. Atlassian answers a dead refresh token in two
+ * ways: a 403 `invalid_grant`, and `unauthorized_client` with a description
+ * saying the refresh token is invalid. Both are refusals of the user's grant.
+ *
  * Only analytics, Slack, the internal-email check, the one-shot plugin call
  * and the provider's token endpoint are stand-ins. The registry rows, the
  * connection rows, the refresh record, the dead rule, the connect link and
@@ -60,9 +65,34 @@ const ATLASSIAN_TOOL = "atlassian-mcp__jira_search";
 const GOOGLE_TOOL = "gws-mcp__drive_search";
 
 type Answer = { status: number; body: unknown };
-const INVALID_GRANT: Answer = { status: 400, body: { error: "invalid_grant", error_description: "revoked" } };
+const GOOGLE_INVALID_GRANT: Answer = { status: 400, body: { error: "invalid_grant", error_description: "revoked" } };
+/** Atlassian's documented answer for a dead refresh token. */
+const ATLASSIAN_INVALID_GRANT: Answer = {
+  status: 403,
+  body: { error: "invalid_grant", error_description: "Unknown or invalid refresh token." },
+};
+/** The other answer Atlassian gives for a dead refresh token. */
+const ATLASSIAN_DEAD_AS_CLIENT: Answer = {
+  status: 400,
+  body: { error: "unauthorized_client", error_description: "refresh_token is invalid" },
+};
+/** Atlassian's two answers for a dead refresh token, by name. */
+const ATLASSIAN_GRANT_REFUSALS: Array<[string, Answer]> = [
+  ["the documented 403 invalid_grant", ATLASSIAN_INVALID_GRANT],
+  ["unauthorized_client naming the refresh token", ATLASSIAN_DEAD_AS_CLIENT],
+];
 const INVALID_CLIENT: Answer = { status: 401, body: { error: "invalid_client" } };
 const UNAUTHORIZED_CLIENT: Answer = { status: 400, body: { error: "unauthorized_client" } };
+const UNAUTHORIZED_CLIENT_DESCRIBED: Answer = {
+  status: 400,
+  body: { error: "unauthorized_client", error_description: "The client is not authorized." },
+};
+/** The near miss: the refresh token named as a grant type our client may not
+ * use, which no reconnect fixes. */
+const UNAUTHORIZED_GRANT_TYPE: Answer = {
+  status: 400,
+  body: { error: "unauthorized_client", error_description: "Grant type 'refresh_token' not allowed for the client." },
+};
 const UNCLASSIFIED: Answer = { status: 403, body: { error: "access_denied" } };
 const UNAVAILABLE: Answer = { status: 503, body: {} };
 const OK: Answer = { status: 200, body: { access_token: "access-new", refresh_token: "refresh-2", expires_in: 3600 } };
@@ -192,9 +222,10 @@ describe.skipIf(!dockerAvailable)("a refused refresh through the real dispatch (
   }
 
   describe("a first refusal of the user's grant, not yet dead", () => {
-    it("Atlassian: the stored-credential words, a connect link in the text, no prompt, no mark, no plugin", async () => {
-      const { userId } = await connected("atlassian");
-      answers = [INVALID_GRANT];
+    const firstStrike = "the stored-credential words, a connect link in the text, no prompt, no mark, no plugin";
+    it.each(ATLASSIAN_GRANT_REFUSALS)(`Atlassian, %s: ${firstStrike}`, async (_name, refusal) => {
+      const { userId, connId } = await connected("atlassian");
+      answers = [refusal];
       const { result, prompts } = await call(userId, ATLASSIAN_TOOL);
 
       // First: the call was refused, never dispatched.
@@ -224,11 +255,17 @@ describe.skipIf(!dockerAvailable)("a refused refresh through the real dispatch (
           properties: { provider: "atlassian", path: "tool_result", client_name: CLIENT_NAME },
         },
       ]);
+      // One strike, counted, under the reason every reader already knows.
+      const [row] = await db
+        .select({ error: serviceConnections.lastRefreshError, count: serviceConnections.refreshPermanentFailures })
+        .from(serviceConnections)
+        .where(eq(serviceConnections.id, connId));
+      expect(row).toEqual({ error: "invalid_grant", count: 1 });
     });
 
     it("tracked exactly as a 503: no usage row, no tool_call event, one service_refresh_failed", async () => {
       const refused = await connected("atlassian");
-      answers = [INVALID_GRANT];
+      answers = [ATLASSIAN_INVALID_GRANT];
       await call(refused.userId, ATLASSIAN_TOOL);
       expect(await usageRows(refused.userId)).toEqual([]);
       expect(eventsNamed("tool_call")).toEqual([]);
@@ -239,6 +276,31 @@ describe.skipIf(!dockerAvailable)("a refused refresh through the real dispatch (
           kind: "permanent",
           consecutive_permanent: 1,
           reconnect_needed: false,
+          http_status: 403,
+          provider_error: "invalid_grant",
+          error_description: "Unknown or invalid refresh token.",
+        }),
+      ]);
+
+      capture.mockClear();
+      const refusedAsClient = await connected("atlassian");
+      answers = [ATLASSIAN_DEAD_AS_CLIENT];
+      await call(refusedAsClient.userId, ATLASSIAN_TOOL);
+      expect(await usageRows(refusedAsClient.userId)).toEqual([]);
+      expect(eventsNamed("tool_call")).toEqual([]);
+      // What Atlassian said stays readable on the event: its status, its own
+      // error code, and its description beside the reason the refusal was
+      // classed as.
+      expect(eventsNamed("service_refresh_failed").map((e) => e.properties)).toEqual([
+        expect.objectContaining({
+          service: "atlassian",
+          reason: "invalid_grant",
+          kind: "permanent",
+          consecutive_permanent: 1,
+          reconnect_needed: false,
+          http_status: 400,
+          provider_error: "unauthorized_client",
+          error_description: "refresh_token is invalid",
         }),
       ]);
 
@@ -255,15 +317,19 @@ describe.skipIf(!dockerAvailable)("a refused refresh through the real dispatch (
           kind: "transient",
           consecutive_permanent: 0,
           reconnect_needed: false,
+          http_status: 503,
+          provider_error: null,
+          error_description: null,
         }),
       ]);
     });
   });
 
   describe("everything else keeps main's answer", () => {
-    it("Atlassian's second invalid_grant: needs reconnecting, the link, a prompt, and the mark", async () => {
+    const secondStrike = "needs reconnecting, the link, a prompt, and the mark";
+    it.each(ATLASSIAN_GRANT_REFUSALS)(`Atlassian's second refusal, %s: ${secondStrike}`, async (_name, refusal) => {
       const { userId, connId } = await connected("atlassian");
-      answers = [INVALID_GRANT, INVALID_GRANT];
+      answers = [refusal, refusal];
       await call(userId, ATLASSIAN_TOOL);
       await expire(connId);
       const { result, prompts } = await call(userId, ATLASSIAN_TOOL);
@@ -282,7 +348,7 @@ describe.skipIf(!dockerAvailable)("a refused refresh through the real dispatch (
 
     it("Google's first invalid_grant: needs reconnecting, with the mark", async () => {
       const { userId } = await connected("google-workspace");
-      answers = [INVALID_GRANT];
+      answers = [GOOGLE_INVALID_GRANT];
       const { result } = await call(userId, GOOGLE_TOOL);
 
       // First: the call was refused, never dispatched.
@@ -307,10 +373,20 @@ describe.skipIf(!dockerAvailable)("a refused refresh through the real dispatch (
       expectMainTransientAnswer(await call(userId, ATLASSIAN_TOOL), "Atlassian");
     });
 
-    it("Atlassian's first unauthorized_client: the transient words, nothing else", async () => {
-      const { userId } = await connected("atlassian");
-      answers = [UNAUTHORIZED_CLIENT];
+    it.each([
+      ["with no description", UNAUTHORIZED_CLIENT],
+      ["described as anything but the refresh token", UNAUTHORIZED_CLIENT_DESCRIBED],
+      ["naming the refresh token as a grant type it may not use", UNAUTHORIZED_GRANT_TYPE],
+    ])("Atlassian's first unauthorized_client %s: the transient words, nothing else", async (_name, refusal) => {
+      const { userId, connId } = await connected("atlassian");
+      answers = [refusal];
       expectMainTransientAnswer(await call(userId, ATLASSIAN_TOOL), "Atlassian");
+      // Still a permanent refusal of our client: counted, under its own reason.
+      const [row] = await db
+        .select({ error: serviceConnections.lastRefreshError, count: serviceConnections.refreshPermanentFailures })
+        .from(serviceConnections)
+        .where(eq(serviceConnections.id, connId));
+      expect(row).toEqual({ error: "unauthorized_client", count: 1 });
     });
 
     it("an unclassified answer (reason unexpected): the transient words, nothing else", async () => {
@@ -346,7 +422,7 @@ describe.skipIf(!dockerAvailable)("a refused refresh through the real dispatch (
     const { userId, connId } = await connected("atlassian");
     // The resolution a scheduled run's call would get is not a not-connected
     // outcome.
-    answers = [INVALID_GRANT];
+    answers = [ATLASSIAN_INVALID_GRANT];
     const resolution = await resolveServiceToken(db, userId, "atlassian");
     expect(resolution).toMatchObject({ refreshFailed: true, reconnectNeeded: false });
     expect(notConnectedReasonFor(resolution, false)).toBeNull();
@@ -358,7 +434,7 @@ describe.skipIf(!dockerAvailable)("a refused refresh through the real dispatch (
       .set({ refreshPermanentFailures: 0, lastRefreshError: null })
       .where(eq(serviceConnections.id, connId));
     await expire(connId);
-    answers = [INVALID_GRANT];
+    answers = [ATLASSIAN_INVALID_GRANT];
     const { result } = await call(userId, ATLASSIAN_TOOL, { surface: "agent" });
     expect(textOf(result)).toBe(refusedCredentialMessage("atlassian", ACCOUNT));
     const record = callRecordOf(ATLASSIAN_TOOL, { query: "q" }, result);

@@ -10,6 +10,7 @@ import { CONNECTOR_REGISTRY, isConnectorId, type ConnectorId, type ContextConnec
 import { openToken, sealedColumns, TokenOpenError, type TokenRow } from "./token-crypto";
 import {
   classifyRefreshFailure,
+  providerAnswer,
   recordRefreshFailure,
   refusesGrant,
   refreshSucceededFields,
@@ -47,15 +48,30 @@ function openPair(row: TokenRow, sealed: SealedPair): { accessToken: string | nu
 export type RefreshOutcome = { token: string } | { failure: RefreshFailure } | null;
 
 /** A refused refresh's classification, from the answer's status and its
- * OAuth `error` field alone. */
-export async function refusedRefresh(res: Response): Promise<{ failure: RefreshFailure }> {
+ * OAuth `error` field alone unless the provider has a rule of its own, with
+ * the answer's shape beside it for the analytics event. */
+export async function refusedRefresh(
+  res: Response,
+  classify: (status: number, body: unknown) => RefreshFailure = classifyRefreshFailure
+): Promise<{ failure: RefreshFailure }> {
   const body = (await res.json().catch(() => null)) as unknown;
-  return { failure: classifyRefreshFailure(res.status, body) };
+  return { failure: { ...classify(res.status, body), answer: providerAnswer(res.status, body) } };
+}
+
+/** A refresh the provider never answered: `thrown` is what fetch threw. */
+export function unansweredRefresh(thrown: unknown): { failure: RefreshFailure } {
+  return { failure: { ...classifyRefreshFailure(null, thrown), answer: providerAnswer(null, thrown) } };
 }
 
 /** A success that could not be read or written: transient, so the count is
  * left alone and the next call tries again. */
 export const UNEXPECTED: { failure: RefreshFailure } = { failure: { kind: "transient", reason: "unexpected" } };
+
+/** A 2xx answer with no access token in it: `UNEXPECTED`, with the answer's
+ * shape, since a provider can refuse this way (Slack does). */
+export function unusableRefresh(status: number, body: unknown): { failure: RefreshFailure } {
+  return { failure: { ...UNEXPECTED.failure, answer: providerAnswer(status, body) } };
+}
 
 /** Mapping from plugin slug to the service connection it needs, from the
  * connector registry. */
@@ -180,10 +196,14 @@ export async function refreshRotatingToken(
      * classified, or null when the body is a success. A permanent one is
      * checked against the row again like `invalid_grant`. */
     refusalIn?: (data: Record<string, unknown>) => RefreshFailure | null;
+    /** For a provider whose refusal body is not only the OAuth one (Notion's
+     * `code`): how an answer that is not a 2xx is classified. Without it,
+     * `classifyRefreshFailure`. */
+    classify?: (status: number, body: unknown) => RefreshFailure;
   }
 ): Promise<RefreshOutcome> {
   const connectionId = conn.id;
-  type Outcome = { token: string } | { rejected: string } | { failure: RefreshFailure };
+  type Outcome = { token: string } | { rejected: RefreshFailure } | { failure: RefreshFailure };
   let outcome: Outcome;
   try {
     outcome = await db.transaction(async (tx): Promise<Outcome> => {
@@ -209,17 +229,20 @@ export async function refreshRotatingToken(
       try {
         res = await provider.call(presentedRefreshToken, AbortSignal.timeout(LOCKED_TOKEN_TIMEOUT_MS));
       } catch (err) {
-        return { failure: classifyRefreshFailure(null, err) };
+        return unansweredRefresh(err);
       }
       if (!res.ok) {
-        const refused = await refusedRefresh(res);
+        const refused = await refusedRefresh(res, provider.classify);
         // invalid_grant is looked at again below, after the lock is let go.
-        return refused.failure.reason === "invalid_grant" ? { rejected: "invalid_grant" } : refused;
+        return refused.failure.reason === "invalid_grant" ? { rejected: refused.failure } : refused;
       }
       const data = (await res.json()) as Record<string, unknown>;
       const refusal = provider.refusalIn?.(data) ?? null;
-      if (refusal) return refusal.kind === "permanent" ? { rejected: refusal.reason } : { failure: refusal };
-      if (typeof data.access_token !== "string") return UNEXPECTED;
+      if (refusal) {
+        const failure = { ...refusal, answer: providerAnswer(res.status, data) };
+        return refusal.kind === "permanent" ? { rejected: failure } : { failure };
+      }
+      if (typeof data.access_token !== "string") return unusableRefresh(res.status, data);
 
       const rotated = {
         accessToken: data.access_token,
@@ -264,8 +287,8 @@ export async function refreshRotatingToken(
   } catch {
     return UNEXPECTED;
   }
-  console.warn(`[service-token] ${provider.label} refresh refused (${outcome.rejected}); the account needs reconnecting`);
-  return { failure: { kind: "permanent", reason: outcome.rejected } };
+  console.warn(`[service-token] ${provider.label} refresh refused (${outcome.rejected.reason}); the account needs reconnecting`);
+  return { failure: { ...outcome.rejected, kind: "permanent" } };
 }
 
 /** Service-specific refresh function lookup: one per connector, so a

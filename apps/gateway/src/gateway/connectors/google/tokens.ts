@@ -7,8 +7,17 @@ import type { Database } from "@datatorag-mcp/db";
 import { serviceConnections } from "@datatorag-mcp/db";
 import { revokeGoogleToken } from "@/lib/google-revoke";
 import { credentialsFor } from "../credentials";
-import { classifyRefreshFailure, refreshSucceededFields } from "../../refresh-failure";
-import { refusedRefresh, sealedFor, UNEXPECTED, type ConnectionRef, type RefreshOutcome, type RevokeTokens } from "../../service-token";
+import { refreshSucceededFields } from "../../refresh-failure";
+import {
+  refusedRefresh,
+  sealedFor,
+  unansweredRefresh,
+  UNEXPECTED,
+  unusableRefresh,
+  type ConnectionRef,
+  type RefreshOutcome,
+  type RevokeTokens,
+} from "../../service-token";
 import { GOOGLE_TOKEN_URL } from "./oauth";
 
 /**
@@ -35,7 +44,7 @@ export async function refreshGoogleToken(
       }),
     });
   } catch (err) {
-    return { failure: classifyRefreshFailure(null, err) };
+    return unansweredRefresh(err);
   }
   if (!res.ok) return refusedRefresh(res);
 
@@ -44,7 +53,7 @@ export async function refreshGoogleToken(
       access_token?: unknown;
       expires_in?: number;
     };
-    if (typeof data.access_token !== "string") return UNEXPECTED;
+    if (typeof data.access_token !== "string") return unusableRefresh(res.status, data);
 
     // An expiry only for a positive number of seconds, as for every connector.
     const expiresAt =

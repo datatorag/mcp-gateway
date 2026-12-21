@@ -212,7 +212,7 @@ edit means the design-time check was skipped.
 | Untrusted display names from another system (a Notion workspace name): cleaned and capped where stored and where rendered to the model, `WORKSPACE_NAME_MAX` | `apps/gateway/src/gateway/untrusted-text.ts` |
 | The connectors, one record each; every per-connector map derives from it | `apps/gateway/src/gateway/connectors/registry.ts` |
 | Per-user service token resolution + refresh (`PLUGIN_SERVICE_MAP`, `REFRESH_FN`) | `apps/gateway/src/gateway/service-token.ts` |
-| Refresh failures: classify, record, dead rule (`connectionDead`), `service_refresh_failed` (SCRUM-190) | `apps/gateway/src/gateway/refresh-failure.ts` |
+| Refresh failures: classify (generic, plus Atlassian's, Notion's, and Slack's own rules), record, dead rule (`connectionDead`), `service_refresh_failed` (SCRUM-190) | `apps/gateway/src/gateway/refresh-failure.ts` |
 | Session starts per default account + the shape alert query (`quietConnections`, SCRUM-164) | `apps/gateway/src/gateway/session-starts.ts` |
 | Multi-account list/default/disconnect | `apps/gateway/src/gateway/connected-accounts.ts` |
 | Dashboard page gating (`dtrmcp_session`) | `apps/gateway/src/proxy.ts` |
