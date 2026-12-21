@@ -5,6 +5,8 @@ import { capStoredErrorMessage } from "../usage/write";
 import { deriveThreadId, mintRunId } from "../playground/run-ownership";
 import { runEmail } from "./notify";
 import type { NotConnectedMark, NotConnectedReason } from "../not-connected";
+import { CONNECTOR_REGISTRY } from "../connectors/registry";
+import { requiredScopeForTool } from "../scope-grant";
 import type { ScheduleRow, ScheduleStore } from "./store";
 
 /**
@@ -101,18 +103,45 @@ export function countTools(calls: EngineToolCall[]): {
   return { toolCalls, toolCallCount: calls.length, selfDelivered };
 }
 
+/** The connector a namespaced tool name belongs to, from its plugin slug. */
+function serviceOfTool(toolName: string): string | null {
+  const i = toolName.indexOf("__");
+  if (i === -1) return null;
+  const slug = toolName.slice(0, i);
+  return CONNECTOR_REGISTRY.find((c) => c.pluginSlug === slug)?.id ?? null;
+}
+
+/** Whether a call after a missing-scope refusal did what the refusal
+ * stopped: it succeeded, for the same service and, when the mark names the
+ * access, a tool that needs that same access. The refusal names another
+ * connected account that holds the access, so the agent retries there, and a
+ * retry that worked means the run did not need the user. A success that
+ * needed other access says nothing about the missing one. */
+function clearedLater(mark: NotConnectedMark, later: EngineToolCall[]): boolean {
+  return later.some(
+    (c) =>
+      !c.isError &&
+      !c.notConnected &&
+      serviceOfTool(c.toolName) === mark.service &&
+      (!mark.access || requiredScopeForTool(c.toolName)?.displayName === mark.access)
+  );
+}
+
 /** Reads a finished turn into an outcome. A tool answer carrying the
  * gateway's not-connected mark makes the run a reconnect outcome whatever the
  * model said after it, for the first marked call's service and reason. The
- * mark, never the text: a plugin or a vendor can write any words, and only
- * the gateway writes the mark. */
+ * one exception is a missing scope that a later call cleared
+ * (`clearedLater`): that refusal is skipped, and the next mark, if any,
+ * decides. The mark, never the text: a plugin or a vendor can write any
+ * words, and only the gateway writes the mark. */
 export function classifyRun(result: EngineResult): Classified {
   const counts = countTools(result.toolCalls);
-  for (const c of result.toolCalls) {
-    const mark = c.notConnected;
-    if (mark) {
-      return { status: "reconnect", service: mark.service, reason: mark.reason, access: mark.access ?? null, ...counts };
-    }
+  const calls = result.toolCalls;
+  for (let i = 0; i < calls.length; i++) {
+    const mark = calls[i]!.notConnected;
+    if (!mark) continue;
+    if (mark.reason === "missing_scope" && clearedLater(mark, calls.slice(i + 1))) continue;
+    return { status: "reconnect", service: mark.service, reason: mark.reason, access: mark.access ?? null, ...counts };
   }
   return { status: "succeeded", service: null, reason: null, access: null, ...counts };
 }

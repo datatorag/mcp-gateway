@@ -100,6 +100,53 @@ describe("classifyRun", () => {
     expect(c).toMatchObject({ status: "reconnect", service: "google-workspace", reason: "missing_scope", access: "Gmail" });
   });
 
+  it("is not a pause when a later call of the same service and access succeeded (a retry on another account)", () => {
+    const c = classifyRun({
+      text: "",
+      toolCalls: [missingScope("gws-mcp__gmail_list"), call("gws-mcp__gmail_search", "3 messages")],
+    });
+    expect(c).toMatchObject({ status: "succeeded", service: null, reason: null });
+  });
+
+  it("is still a pause when the later success was another service, another access, an error, or came first", () => {
+    for (const toolCalls of [
+      [missingScope("gws-mcp__gmail_list"), call("notion-mcp__notion_search")],
+      [missingScope("gws-mcp__gmail_list"), call("gws-mcp__drive_search")],
+      [missingScope("gws-mcp__gmail_list"), call("gws-mcp__gmail_list", "Gmail is down.", true)],
+      [call("gws-mcp__gmail_list"), missingScope("gws-mcp__gmail_list")],
+    ]) {
+      expect(classifyRun({ text: "", toolCalls })).toMatchObject({ status: "reconnect", reason: "missing_scope" });
+    }
+  });
+
+  it("with no access named, any later success of the same service clears a missing scope", () => {
+    const c = classifyRun({
+      text: "",
+      toolCalls: [missingScope("gws-mcp__gmail_list", ""), call("gws-mcp__drive_search")],
+    });
+    expect(c.status).toBe("succeeded");
+  });
+
+  it("keeps the first-mark rule for every other reason, a later success or not", () => {
+    const c = classifyRun({
+      text: "",
+      toolCalls: [notConnected("gws-mcp__gmail_list"), call("gws-mcp__gmail_list", "3 messages")],
+    });
+    expect(c).toMatchObject({ status: "reconnect", reason: "not_connected" });
+  });
+
+  it("pauses on a later missing scope that no success cleared, after one that was cleared", () => {
+    const c = classifyRun({
+      text: "",
+      toolCalls: [
+        missingScope("gws-mcp__gmail_list"),
+        call("gws-mcp__gmail_list", "3 messages"),
+        missingScope("gws-mcp__drive_search", "Drive"),
+      ],
+    });
+    expect(c).toMatchObject({ status: "reconnect", reason: "missing_scope", access: "Drive" });
+  });
+
   it("is NOT a reconnect outcome for the not-connected words without the mark", () => {
     const c = classifyRun({ text: "", toolCalls: [call("gws-mcp__gmail_search", NOT_CONNECTED, true)] });
     expect(c).toMatchObject({ status: "succeeded", service: null });

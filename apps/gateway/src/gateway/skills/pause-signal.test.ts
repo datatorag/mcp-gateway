@@ -67,30 +67,30 @@ const poolMock = { acquire: vi.fn(), release: vi.fn() } as unknown as Connection
 const GWS = { id: "srv-1", slug: "gws-mcp", containerPort: 40000, githubRepoUrl: null };
 const NOTION = { id: "srv-2", slug: "notion-mcp", containerPort: 40001, githubRepoUrl: null };
 
-/** A model that calls one tool, then says it is done, through either of
- * the runtime's two model calls. */
-function modelCallingOnce(toolName: string, input: Record<string, unknown>) {
+/** A model that makes the given tool calls, one per step, then says it is
+ * done, through either of the runtime's two model calls. */
+function modelCalling(calls: Array<{ toolName: string; input: Record<string, unknown> }>) {
   let step = 0;
   const usage = { inputTokens: { total: 1 }, outputTokens: { total: 1 } };
   return new MockLanguageModelV3({
     doGenerate: (async () => {
       step += 1;
-      const isFirst = step === 1;
+      const call = calls[step - 1];
       return {
-        content: isFirst
-          ? [{ type: "tool-call", toolCallId: `call-${step}`, toolName, input: JSON.stringify(input) }]
+        content: call
+          ? [{ type: "tool-call", toolCallId: `call-${step}`, toolName: call.toolName, input: JSON.stringify(call.input) }]
           : [{ type: "text", text: "done" }],
-        finishReason: isFirst ? "tool-calls" : "stop",
+        finishReason: call ? "tool-calls" : "stop",
         usage,
         warnings: [],
       };
     }) as never,
     doStream: async () => {
       step += 1;
-      const isFirst = step === 1;
+      const call = calls[step - 1];
       const parts: unknown[] = [{ type: "stream-start", warnings: [] }];
-      if (isFirst) {
-        parts.push({ type: "tool-call", toolCallId: `call-${step}`, toolName, input: JSON.stringify(input) });
+      if (call) {
+        parts.push({ type: "tool-call", toolCallId: `call-${step}`, toolName: call.toolName, input: JSON.stringify(call.input) });
       } else {
         parts.push({ type: "text-start", id: "t0" });
         parts.push({ type: "text-delta", id: "t0", delta: "done" });
@@ -98,7 +98,7 @@ function modelCallingOnce(toolName: string, input: Record<string, unknown>) {
       }
       parts.push({
         type: "finish",
-        finishReason: isFirst ? "tool-calls" : "stop",
+        finishReason: call ? "tool-calls" : "stop",
         usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
       });
       return {
@@ -124,11 +124,16 @@ afterEach(async () => {
  * them. Both are returned so a test can see the mark survive either shape.
  */
 async function scheduledTurn(toolName: string, args: Record<string, unknown>) {
+  return scheduledTurnOf([{ toolName, input: args }]);
+}
+
+async function scheduledTurnOf(calls: Array<{ toolName: string; input: Record<string, unknown> }>) {
+  const names = [...new Set(calls.map((c) => c.toolName))];
   const server = createMcpServer("user-1", dbMock, poolMock, { surface: "agent", unattended: true });
   const client = await connectInProcess(server, { name: "datatorag-agent", version: "1.0.0" }, {});
   closers.push(() => client.close());
   const tools = wrapMcpTools(
-    [{ name: toolName, description: "t", inputSchema: { type: "object", properties: {} } }],
+    names.map((name) => ({ name, description: "t", inputSchema: { type: "object", properties: {} } })),
     (name, a) => client.callTool({ name, arguments: a }),
     { skillRun: true }
   );
@@ -137,7 +142,7 @@ async function scheduledTurn(toolName: string, args: Record<string, unknown>) {
     id: "sched-agent",
     name: "sched",
     instructions: "sched",
-    model: () => modelCallingOnce(toolName, args) as never,
+    model: () => modelCalling(calls) as never,
     tools: () => tools,
   });
   const mastra = new Mastra({ storage, agents: { "sched-agent": agent }, logger: false });
@@ -253,35 +258,7 @@ describe("a missing scope pauses the schedule, with its own reason and the acces
   it("the run pauses the schedule as missing_scope and its one email asks for that access", async () => {
     resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com", scopes: IDENTITY_ONLY });
     const { fromResult } = await scheduledTurn("gws-mcp__gmail_list", {});
-    const skill = readSkillFiles().find((s) => s.slug === "morning-brief")!;
-    const now = new Date("2026-12-21T15:00:00Z");
-    const row: ScheduleRow = {
-      id: "sched-1",
-      userId: "user-1",
-      skillSlug: skill.slug,
-      cadence: "daily",
-      hour: 7,
-      minute: 0,
-      weekday: null,
-      timezone: "America/Los_Angeles",
-      paused: false,
-      pausedReason: null,
-      consecutiveFailures: 0,
-      lastRunAt: null,
-      nextRunAt: now,
-    };
-    const store = memoryScheduleStore([row]);
-    const sendEmail = vi.fn().mockResolvedValue(true);
-    const report = await runSchedule(row, skill, {
-      store,
-      engine: async () => fromResult,
-      claim: async () => ({ ok: true, used: 1, remaining: 9 }) as never,
-      user: async () => ({ email: "member@example.com", name: null }),
-      sendEmail,
-      track: vi.fn(),
-      baseUrl: "https://example.com",
-      now: () => now,
-    });
+    const { report, store, sendEmail } = await runWith(fromResult);
     expect(report.status).toBe("reconnect");
     expect(store.schedules[0]).toMatchObject({ paused: true, pausedReason: "missing_scope" });
     expect(sendEmail).toHaveBeenCalledTimes(1);
@@ -289,7 +266,109 @@ describe("a missing scope pauses the schedule, with its own reason and the acces
     expect(email.text).toContain("does not include access to Gmail");
     expect(email.text).toContain("Grant it here: https://example.com/dashboard/connections/google-workspace");
   });
+
+  // The refusal names another connected account that holds the access, so
+  // the agent retries on it. A retry that worked is a run that worked.
+  const GMAIL_GRANT = "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.modify";
+  function defaultLacksGmailSecondHasIt() {
+    resolveServiceToken.mockImplementation(async (_db: unknown, _user: unknown, _service: unknown, account?: string) =>
+      account === "b@example.com"
+        ? { token: "tok-b", accountEmail: "b@example.com", scopes: GMAIL_GRANT }
+        : { token: "tok-a", accountEmail: "a@example.com", scopes: IDENTITY_ONLY }
+    );
+  }
+
+  it("a missing scope, then a successful retry of the same access on another account: succeeded, no pause", async () => {
+    defaultLacksGmailSecondHasIt();
+    callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: "3 messages" }] });
+    const { fromResult } = await scheduledTurnOf([
+      { toolName: "gws-mcp__gmail_list", input: {} },
+      { toolName: "gws-mcp__gmail_list", input: { account: "b@example.com" } },
+    ]);
+    // The first call was the gateway's marked refusal, the second reached
+    // the plugin as the second account.
+    expect(fromResult.toolCalls.map((c) => c.notConnected?.reason ?? null)).toEqual(["missing_scope", null]);
+    expect(callPluginToolOnce).toHaveBeenCalledTimes(1);
+    expect(callPluginToolOnce).toHaveBeenCalledWith(expect.objectContaining({ userToken: "tok-b" }));
+
+    const { report, store, sendEmail, track } = await runWith(fromResult);
+    expect(report.status).toBe("succeeded");
+    expect(store.runs[0]).toMatchObject({ status: "succeeded" });
+    expect(store.schedules[0]).toMatchObject({ paused: false, pausedReason: null });
+    expect(track).not.toHaveBeenCalledWith("skill_schedule_paused", expect.anything(), expect.anything());
+    // The one email is the run's ordinary summary, never the pause email.
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    const email = sendEmail.mock.calls[0]![0] as { subject: string; text: string };
+    expect(email.subject).toMatch(/^your scheduled skill ran:/);
+    expect(email.text).not.toContain("Grant it here");
+  });
+
+  it("a missing scope whose retry on another account also failed still pauses", async () => {
+    defaultLacksGmailSecondHasIt();
+    callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: "Gmail is down." }], isError: true });
+    const { fromResult } = await scheduledTurnOf([
+      { toolName: "gws-mcp__gmail_list", input: {} },
+      { toolName: "gws-mcp__gmail_list", input: { account: "b@example.com" } },
+    ]);
+    const { report, store } = await runWith(fromResult);
+    expect(report.status).toBe("reconnect");
+    expect(store.schedules[0]).toMatchObject({ paused: true, pausedReason: "missing_scope" });
+  });
+
+  it("a missing scope followed only by a success that needs other access still pauses", async () => {
+    // Gmail was never granted on the default; a Drive read working says
+    // nothing about the Gmail half of the skill.
+    resolveServiceToken.mockResolvedValue({
+      token: "tok-a",
+      accountEmail: "a@example.com",
+      scopes: "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/drive",
+    });
+    callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: "2 files" }] });
+    const { fromResult } = await scheduledTurnOf([
+      { toolName: "gws-mcp__gmail_list", input: {} },
+      { toolName: "gws-mcp__drive_search", input: {} },
+    ]);
+    const { report, store } = await runWith(fromResult);
+    expect(report.status).toBe("reconnect");
+    expect(store.schedules[0]).toMatchObject({ paused: true, pausedReason: "missing_scope" });
+  });
 });
+
+/** One scheduled run whose model turn was the given one: the real outcome
+ * table, the in-memory store, a recorded mail. */
+async function runWith(fromResult: EngineResult) {
+  const skill = readSkillFiles().find((s) => s.slug === "morning-brief")!;
+  const now = new Date("2026-12-21T15:00:00Z");
+  const row: ScheduleRow = {
+    id: "sched-1",
+    userId: "user-1",
+    skillSlug: skill.slug,
+    cadence: "daily",
+    hour: 7,
+    minute: 0,
+    weekday: null,
+    timezone: "America/Los_Angeles",
+    paused: false,
+    pausedReason: null,
+    consecutiveFailures: 0,
+    lastRunAt: null,
+    nextRunAt: now,
+  };
+  const store = memoryScheduleStore([row]);
+  const sendEmail = vi.fn().mockResolvedValue(true);
+  const track = vi.fn();
+  const report = await runSchedule(row, skill, {
+    store,
+    engine: async () => fromResult,
+    claim: async () => ({ ok: true, used: 1, remaining: 9 }) as never,
+    user: async () => ({ email: "member@example.com", name: null }),
+    sendEmail,
+    track,
+    baseUrl: "https://example.com",
+    now: () => now,
+  });
+  return { report, store, sendEmail, track };
+}
 
 describe("the gateway answers that never paused a schedule still do not", () => {
   it("a provider that did not answer a refresh", async () => {
