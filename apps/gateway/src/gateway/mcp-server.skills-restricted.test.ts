@@ -10,6 +10,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { Database } from "@datatorag-mcp/db";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { GENERIC_ERROR_MESSAGE } from "../lib/errors";
 
 vi.mock("./track", () => ({
   trackToolCall: vi.fn().mockResolvedValue(undefined),
@@ -108,6 +109,11 @@ describe("the skills' connected set and a restricted service", () => {
     const viaTool = await client.callTool({ name: "skills_get", arguments: { slug: "slack-digest" } });
     expect(viaTool.isError).toBe(true);
     expect(textOf(viaTool)).not.toContain("This skill needs");
-    await expect(client.getPrompt({ name: "slack-digest" })).rejects.toThrow("role read failed");
+    // prompts/get fails as an InternalError with the generic sentence; the
+    // cause stays in the server log, never on the wire.
+    const refused = client.getPrompt({ name: "slack-digest" });
+    await expect(refused).rejects.toMatchObject({ code: -32603 });
+    await expect(refused).rejects.toThrow(GENERIC_ERROR_MESSAGE);
+    await expect(refused).rejects.not.toThrow("role read failed");
   });
 });
