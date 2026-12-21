@@ -9,8 +9,11 @@
  * (`disconnectAccount`, which promotes another when the default goes). Each
  * takes one advisory lock for the login and service, and moves the flag by
  * clearing it before setting it. A disconnect of the whole service
- * (`disconnectService`) sets no flag: it removes every account, the
- * default among them, and is run here against a connect at the same time.
+ * (`disconnectService`) sets no flag, but it removes the default with the
+ * rest, so it takes the same lock: a connect at the same moment either
+ * commits first and is removed too, or runs after and starts the service
+ * again as its default. Those two orders are driven one at a time, by
+ * holding one writer at its commit while the other starts.
  *
  * The same harness runs twice on a real Postgres: on the table as it is, and
  * with a unique index that allows one default row per login, space, and
@@ -134,6 +137,102 @@ describe.skipIf(!isDockerAvailable())("the default account flag", () => {
     return allowed.includes(defaults[0]) ? [] : [`the default is ${defaults[0]}`];
   };
 
+  /** The nine writes of the sequence test, for a login from `threeAccounts`,
+   * each with the default it leaves when they run in this order. */
+  function nineWrites(userId: string, ids: { a: string; b: string; c: string }): Array<[string, () => Promise<unknown>, string]> {
+    const { a, b, c } = ids;
+    return [
+      ["set-default to b", () => setDefaultAccount(db, userId, GWS, b), "b@example.test"],
+      ["set-default to b again", () => setDefaultAccount(db, userId, GWS, b), "b@example.test"],
+      ["set-default to c", () => setDefaultAccount(db, userId, GWS, c), "c@example.test"],
+      ["set-default to an account that is gone", () => setDefaultAccount(db, userId, GWS, randomUUID()), "c@example.test"],
+      ["a reconnect of a", () => connect(userId, "a@example.test"), "c@example.test"],
+      ["a connect of d", () => connect(userId, "d@example.test"), "c@example.test"],
+      ["a disconnect of the default, c", () => disconnectAccount(db, userId, c, "dashboard_button"), "a@example.test"],
+      ["a disconnect of b, not the default", () => disconnectAccount(db, userId, b, "dashboard_button"), "a@example.test"],
+      ["a disconnect of the default, a", () => disconnectAccount(db, userId, a, "dashboard_button"), "d@example.test"],
+    ];
+  }
+
+  /** How many sessions are waiting for an advisory lock right now. */
+  const waitingForALock = async (): Promise<number> =>
+    Number([...(await db.execute(sql`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`))][0].n);
+
+  async function until(what: string, reached: () => Promise<boolean>): Promise<void> {
+    const deadline = Date.now() + 10_000;
+    while (!(await reached())) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+
+  /** `call`, with whether it has finished yet. */
+  function watched<T>(call: Promise<T>) {
+    const state = { settled: false };
+    const done = call.finally(() => {
+      state.settled = true;
+    });
+    done.catch(() => undefined);
+    return { state, done };
+  }
+
+  /**
+   * Holds the next transaction of `userId` that inserts (or deletes) an
+   * account at its COMMIT, until `resume` is called: everything it wrote is
+   * done, none of it is visible to anyone else, and it still holds every
+   * lock it took. That is the moment a second writer has to be kept out of.
+   *
+   * A deferred constraint trigger, which runs at commit, takes an advisory
+   * lock that a transaction opened here already holds. No product code
+   * knows about it. `remove` drops the trigger.
+   */
+  async function holdAtCommit(userId: string, write: "INSERT" | "DELETE") {
+    const key = 730_021;
+    const trigger = `test_hold_at_commit_${write.toLowerCase()}`;
+    await db.execute(
+      sql.raw(
+        `CREATE OR REPLACE FUNCTION test_hold_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(${key}); RETURN NULL; END $$`
+      )
+    );
+    await db.execute(
+      sql.raw(
+        `CREATE CONSTRAINT TRIGGER ${trigger} AFTER ${write} ON connected_accounts DEFERRABLE INITIALLY DEFERRED ` +
+          `FOR EACH ROW WHEN (${write === "INSERT" ? "NEW" : "OLD"}.user_id = '${userId}') EXECUTE FUNCTION test_hold_at_commit()`
+      )
+    );
+    let letGo!: () => void;
+    const until_resumed = new Promise<void>((r) => (letGo = r));
+    let holding!: () => void;
+    const held = new Promise<void>((r) => (holding = r));
+    const holder = db.transaction(async (tx) => {
+      await tx.execute(sql.raw(`SELECT pg_advisory_xact_lock(${key})`));
+      holding();
+      await until_resumed;
+    });
+    await held;
+    return {
+      resume: async () => {
+        letGo();
+        await holder;
+      },
+      remove: async () => {
+        letGo();
+        await holder;
+        await db.execute(sql.raw(`DROP TRIGGER IF EXISTS ${trigger} ON connected_accounts`));
+      },
+    };
+  }
+
+  /** A login with accounts a (the default) and b. */
+  async function twoAccounts(): Promise<string> {
+    const userId = await insertTestUser(db);
+    await seedConnection(db, { userId, service: GWS, email: "a@example.test", isDefault: true, scopes: FULL_GRANT, connectedAt: connectTime(1) });
+    await seedConnection(db, { userId, service: GWS, email: "b@example.test", isDefault: false, scopes: FULL_GRANT, connectedAt: connectTime(2) });
+    return userId;
+  }
+
+  const serviceState = async (userId: string) => ({ accounts: await accountsOf(userId), defaults: await defaultsOf(userId) });
+
   describe("the rules a writer follows", () => {
     async function underPlan<T>(settings: readonly string[], write: (planned: Database) => Promise<T>): Promise<T> {
       return db.transaction(async (tx) => {
@@ -201,21 +300,68 @@ describe.skipIf(!isDockerAvailable())("the default account flag", () => {
     });
 
     it("the writers, one after another, each leave one default", async () => {
-      const { userId, a, b, c } = await threeAccounts();
-      const steps: Array<[string, () => Promise<unknown>, string]> = [
-        ["set-default to b", () => setDefaultAccount(db, userId, GWS, b), "b@example.test"],
-        ["set-default to b again", () => setDefaultAccount(db, userId, GWS, b), "b@example.test"],
-        ["set-default to c", () => setDefaultAccount(db, userId, GWS, c), "c@example.test"],
-        ["set-default to an account that is gone", () => setDefaultAccount(db, userId, GWS, randomUUID()), "c@example.test"],
-        ["a reconnect of a", () => connect(userId, "a@example.test"), "c@example.test"],
-        ["a connect of d", () => connect(userId, "d@example.test"), "c@example.test"],
-        ["a disconnect of the default, c", () => disconnectAccount(db, userId, c, "dashboard_button"), "a@example.test"],
-        ["a disconnect of b, not the default", () => disconnectAccount(db, userId, b, "dashboard_button"), "a@example.test"],
-        ["a disconnect of the default, a", () => disconnectAccount(db, userId, a, "dashboard_button"), "d@example.test"],
-      ];
-      for (const [step, write, expected] of steps) {
+      const { userId, ...ids } = await threeAccounts();
+      for (const [step, write, expected] of nineWrites(userId, ids)) {
         await write();
         expect(await defaultsOf(userId), step).toEqual([expected]);
+      }
+    });
+
+    it("with a disconnect of the whole service at any point in that sequence, a service with accounts always has one default", async () => {
+      const broken: string[] = [];
+      // Before the first write, between each two, and after the last.
+      for (let at = 0; at <= 9; at++) {
+        const { userId, ...ids } = await threeAccounts();
+        const writes = nineWrites(userId, ids).map(([step, write]) => [step, write] as const);
+        writes.splice(at, 0, ["a disconnect of the whole service", () => disconnectService(db, userId, GWS, "service_wide")]);
+        for (const [step, write] of writes) {
+          await write();
+          const { accounts, defaults } = await serviceState(userId);
+          if (accounts.length > 0 && defaults.length !== 1) {
+            broken.push(`whole-service disconnect at ${at}, after "${step}": ${accounts.length} accounts, ${defaults.length} defaults`);
+          }
+        }
+        // The disconnect removed every account there was when it ran.
+        if (at === 9 && (await accountsOf(userId)).length !== 0) broken.push("accounts left after a final whole-service disconnect");
+      }
+      expect(broken).toEqual([]);
+    });
+
+    it("a disconnect of the whole service waits for a connect that is about to commit, and removes its account with the rest", async () => {
+      const userId = await twoAccounts();
+      const hold = await holdAtCommit(userId, "INSERT");
+      try {
+        // The connect has seen a and b and written its account, not the default.
+        const connecting = watched(connect(userId, "new@example.test"));
+        await until("the connect to reach its commit", async () => (await waitingForALock()) === 1);
+        const disconnecting = watched(disconnectService(db, userId, GWS, "service_wide"));
+        await until("the disconnect to finish or to wait", async () => disconnecting.state.settled || (await waitingForALock()) === 2);
+        const waited = !disconnecting.state.settled;
+        await hold.resume();
+        await Promise.all([connecting.done, disconnecting.done]);
+        // Never the new account alone with no default.
+        expect(await serviceState(userId)).toEqual({ accounts: [], defaults: [] });
+        expect(waited).toBe(true);
+      } finally {
+        await hold.remove();
+      }
+    });
+
+    it("a connect waits for a disconnect of the whole service that is about to commit, and starts the service again as its default", async () => {
+      const userId = await twoAccounts();
+      const hold = await holdAtCommit(userId, "DELETE");
+      try {
+        const disconnecting = watched(disconnectService(db, userId, GWS, "service_wide"));
+        await until("the disconnect to reach its commit", async () => (await waitingForALock()) === 1);
+        const connecting = watched(connect(userId, "new@example.test"));
+        await until("the connect to finish or to wait", async () => connecting.state.settled || (await waitingForALock()) === 2);
+        const waited = !connecting.state.settled;
+        await hold.resume();
+        await Promise.all([connecting.done, disconnecting.done]);
+        expect(await serviceState(userId)).toEqual({ accounts: ["new@example.test"], defaults: ["new@example.test"] });
+        expect(waited).toBe(true);
+      } finally {
+        await hold.remove();
       }
     });
 
@@ -318,6 +464,26 @@ describe.skipIf(!isDockerAvailable())("the default account flag", () => {
         const rejected = await together([connect(userId, "d@example.test"), disconnectService(db, userId, GWS, "service_wide")]);
         const accounts = await accountsOf(userId);
         return [...rejected, ...(accounts.length === 0 ? [] : await oneDefaultAmong(userId, ["d@example.test"]))];
+      });
+      expect(wrong).toEqual([]);
+    });
+
+    it("a set-default and a disconnect of the whole service at once end with no account, 20 times of 20", async () => {
+      const wrong = await rounds(20, async () => {
+        const { userId, b } = await threeAccounts();
+        const rejected = await together([setDefaultAccount(db, userId, GWS, b), disconnectService(db, userId, GWS, "service_wide")]);
+        const accounts = await accountsOf(userId);
+        return [...rejected, ...(accounts.length === 0 ? [] : [`${accounts.length} accounts`])];
+      });
+      expect(wrong).toEqual([]);
+    });
+
+    it("a disconnect of the default and a disconnect of the whole service at once end with no account, 20 times of 20", async () => {
+      const wrong = await rounds(20, async () => {
+        const { userId, a } = await threeAccounts();
+        const rejected = await together([disconnectAccount(db, userId, a, "dashboard_button"), disconnectService(db, userId, GWS, "service_wide")]);
+        const accounts = await accountsOf(userId);
+        return [...rejected, ...(accounts.length === 0 ? [] : [`${accounts.length} accounts`])];
       });
       expect(wrong).toEqual([]);
     });

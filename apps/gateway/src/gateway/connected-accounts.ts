@@ -154,9 +154,11 @@ type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
  * Every write of the flag (a connect, a set-default, a promotion after a
  * disconnect) reads the accounts and then writes one of them, and two of
  * those interleaved each wrote a default: two connects at once both saw no
- * account and both inserted a default. Each writer takes this lock first,
- * inside its transaction, so its read and its write are one step to every
- * other writer. An advisory lock, because there may be no row yet to lock,
+ * account and both inserted a default. A removal of the default row, alone
+ * or with its whole service, is a writer too: a connect that read the old
+ * accounts must not commit after they are gone. Each writer takes this lock
+ * first, inside its transaction, so its read and its write are one step to
+ * every other writer. An advisory lock, because there may be no row yet to lock,
  * and a transaction-scoped one, so it holds on a pooled connection. It is
  * released when the transaction ends, and a statement that waited for it
  * sees what the holder committed.
@@ -657,6 +659,19 @@ export async function disconnectAccount(
  * SCOPED BY THE SESSION USER, and the service is the only thing the caller
  * chooses. Deliberately not an account id: an id is a global handle that could
  * name somebody else's row, and this is reachable by a model.
+ *
+ * EVERY ACCOUNT THE SERVICE HAS WHEN THE ROWS ARE REMOVED. The removal is
+ * one transaction under `lockDefaultOf`, like every other writer of the
+ * default, so it never interleaves with a connect. A connect that committed
+ * just before it is removed with the rest, and the service ends with no
+ * account; a connect that comes just after finds none and is the service's
+ * first account, the default. Without the lock, a connect that had read the
+ * old accounts, and so written its own as not the default, could commit
+ * after the old ones were removed: one account, and no default.
+ *
+ * The provider is told, and the events are sent, outside that transaction,
+ * for the connections read at the start: the lock is never held across a
+ * call to a provider.
  */
 export async function disconnectService(
   db: Database,
@@ -706,20 +721,24 @@ export async function disconnectService(
   );
   const kept = outcomes.map((o) => o.shared);
 
-  const removed = await db
-    .delete(connectedAccounts)
-    .where(
-      and(
-        personalAccountsOf(userId),
-        eq(connectedAccounts.connectorType, service)
+  const removed = await db.transaction(async (tx) => {
+    await lockDefaultOf(tx, userId, service);
+    const gone = await tx
+      .delete(connectedAccounts)
+      .where(
+        and(
+          personalAccountsOf(userId),
+          eq(connectedAccounts.connectorType, service)
+        )
       )
-    )
-    .returning({ id: connectedAccounts.id });
-  await db
-    .delete(serviceConnections)
-    .where(
-      and(personalConnectionsOf(userId), eq(serviceConnections.service, service))
-    );
+      .returning({ id: connectedAccounts.id });
+    await tx
+      .delete(serviceConnections)
+      .where(
+        and(personalConnectionsOf(userId), eq(serviceConnections.service, service))
+      );
+    return gone;
+  });
   await Promise.all(outcomes.map((o) => o.report()));
   return { disconnected: removed.length, ...(kept.some(Boolean) ? { note: keptForOthersNote(service) } : {}) };
 }
