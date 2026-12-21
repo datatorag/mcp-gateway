@@ -1,5 +1,5 @@
 ---
-title: "A scheduled skill run uses a set list of tools"
+title: "A skill run uses a set list of tools"
 date: "2026-10-26"
 tags: ["skills", "agent"]
 ---
