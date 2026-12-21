@@ -94,6 +94,10 @@ Schema is one table per file under `packages/db/src/schema/`, drizzle-orm `pgTab
 4. Apply it: `pnpm --filter @datatorag-mcp/db db:migrate`.
 5. Watch for the `0004` numbering collision already in this repo (`packages/db/drizzle/0004_leads.sql` is hand-written and outside the journal, alongside journaled `0004_smiling_hercules.sql`) — don't assume every file matching the next-expected prefix is un-applied; check the journal, not just the filename.
 
+### Add a config value
+
+A value the gateway reads is declared in four places, and two tests fail until they agree (`compose-env.test.ts`, `render-env.test.ts`): the schema in `packages/config/src/index.ts` (the gateway reads the package's built `dist`, so rebuild it before running anything), the `environment` list in `docker/docker-compose.prod.yml` (a fallback there overrides the schema's default in production, so write the schema's own default or nothing), the declared names in `scripts/render-env.sh`, and `.env.example`. Read it through `getEnv()` or `envValue()`, never `process.env`.
+
 ## Testing patterns
 
 Test files sit next to the module they cover (`*.test.ts`, e.g. `apps/gateway/src/gateway/lifecycle.test.ts`, `apps/gateway/src/gateway/track.firstcall.test.ts`, `apps/gateway/src/gateway/billing/plans.test.ts`, `apps/gateway/src/app/api/leads/route.slack.test.ts`) — no separate `__tests__` tree.

@@ -142,6 +142,11 @@ const envSchema = z.object({
    * for the registry ground-truth check. */
   PLUGIN_MCP_URLS: z.string().default(""),
   INTERNAL_EXCLUDE_IDS: z.string().default(""),
+  /** The organization codes whose addresses are open, comma-separated.
+   * Empty, the default, opens none. A plain string on purpose: the gateway's
+   * `access/org-gate.ts` parses it and drops an entry that is not a code, so
+   * no value here can make the environment invalid and stop a start. */
+  ORGANIZATION_ADDRESSES: z.string().default(""),
   /** Scraping (SCRUM-510): the company's Apify token, sent only to Apify's
    * API host. Optional: without it, or without the host hash key below, the
    * scrape tools are neither listed nor callable. */
