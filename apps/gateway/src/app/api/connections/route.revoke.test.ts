@@ -30,6 +30,8 @@ function chainable(result: unknown) {
   return p;
 }
 const tx = {
+  // The lock a disconnect takes before it removes the rows.
+  execute: async () => [],
   delete: (table: unknown) => {
     deleteCalls.push(table);
     return chainable([]);

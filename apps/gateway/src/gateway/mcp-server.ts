@@ -46,6 +46,7 @@ import {
   PLUGIN_SERVICE_MAP,
   ambiguousAccountMessage,
   resolveServiceToken,
+  defaultAccountOf,
   pluginContextHeaders,
   countServiceAccounts,
 } from "./service-token";
@@ -925,6 +926,15 @@ async function applySkillFor(
     listConnectedAccounts(db, userId).then((rows) => usableAccounts(rows, view)),
   ]);
   const summary = skillSummary(skill, connected);
+  // The account the preface names is the one the dispatch will pick, asked
+  // of the dispatch's own function for each service the skill can use.
+  const runsAs = new Map(
+    await Promise.all(
+      summary.needs
+        .filter((need) => need.connected)
+        .map(async (need) => [need.service, (await defaultAccountOf(db, userId, need.service))?.accountEmail ?? null] as const)
+    )
+  );
   const text = skillApplyText(skill, {
     connected,
     accounts: accounts.map((a) => ({
@@ -932,6 +942,7 @@ async function applySkillFor(
       accountEmail: a.accountEmail,
       isDefault: a.isDefault,
     })),
+    runsAs,
     account: typeof account === "string" ? account : null,
     connectionsUrl,
     // SCRUM-242: the server's time; an MCP client offers no zone.

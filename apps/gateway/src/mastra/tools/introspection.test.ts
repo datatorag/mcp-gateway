@@ -195,7 +195,9 @@ describe("request_connection (SCRUM-78)", () => {
     const db = {
       select: () => {
         const rows = call++ === 0 ? connectedRows : (scopesRows ?? connectedRows);
-        const where = () => ({ limit: async () => rows });
+        // The default account's grant is read in connect order.
+        const limit = async () => rows;
+        const where = () => ({ limit, orderBy: () => ({ limit }) });
         return { from: () => ({ where, innerJoin: () => ({ where }) }) };
       },
     } as never;

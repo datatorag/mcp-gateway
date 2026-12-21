@@ -1,7 +1,7 @@
 import { eq, and, desc, sql } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { serviceConnections, connectedAccounts } from "@datatorag-mcp/db";
-import { personalAccountsOf, personalConnectionsOf } from "./access/space";
+import { accountsInConnectOrder, personalAccountsOf, personalConnectionsOf } from "./access/space";
 import { CONNECTOR_TOKENS } from "./connectors/token-calls";
 import type { AtlassianRevokeOutcome } from "./connectors/atlassian/tokens";
 import { posthogHost } from "./connectors/posthog/oauth";
@@ -397,6 +397,94 @@ export type RefreshFailed = {
 
 export { ambiguousAccountMessage, type AccountChoice, type AmbiguousAccount } from "./account-choice";
 
+/** A stored connection as a call reads it: its sealed tokens and the
+ * account it belongs to. */
+type ConnRow = {
+  id: string;
+  accessTokenSealed: string | null;
+  refreshTokenSealed: string | null;
+  tokenExpiresAt: Date | null;
+  scopes: string | null;
+  /** Null only for a connection with no connected_accounts row, where there
+   * is genuinely no account identity to report. */
+  accountEmail: string | null;
+  externalAccountId: string | null;
+};
+
+const connColumns = {
+  id: serviceConnections.id,
+  accessTokenSealed: serviceConnections.accessTokenSealed,
+  refreshTokenSealed: serviceConnections.refreshTokenSealed,
+  tokenExpiresAt: serviceConnections.tokenExpiresAt,
+  scopes: serviceConnections.scopes,
+  accountEmail: connectedAccounts.accountEmail,
+  externalAccountId: connectedAccounts.externalAccountId,
+};
+
+/**
+ * The connection a call that names no account runs as. The one pick: the
+ * dispatch, a file crossing's source, and anything that says beforehand
+ * which account a call will use (`defaultAccountOf`) all go through here.
+ *
+ * It is the account marked default. No writer leaves two rows marked
+ * default for one login and service (connected-accounts.ts), but the table
+ * does not forbid it, so among several the earliest connected is taken,
+ * then the lowest id: never whichever row the plan returns first, which
+ * would let the same call run as a different account from one day to the
+ * next.
+ *
+ * With no row marked default, the connection is read directly: the widest
+ * grant, then the most recent, then id. That covers a connection with no
+ * account row, and it names no account.
+ */
+async function defaultConnection(db: Database, userId: string, service: string): Promise<ConnRow | undefined> {
+  const [marked] = await db
+    .select(connColumns)
+    .from(connectedAccounts)
+    .innerJoin(serviceConnections, eq(connectedAccounts.serviceConnectionId, serviceConnections.id))
+    .where(and(personalAccountsOf(userId), eq(connectedAccounts.connectorType, service), eq(connectedAccounts.isDefault, true)))
+    .orderBy(...accountsInConnectOrder)
+    .limit(1);
+  if (marked) return marked;
+
+  const [direct] = await db
+    .select({
+      id: serviceConnections.id,
+      accessTokenSealed: serviceConnections.accessTokenSealed,
+      refreshTokenSealed: serviceConnections.refreshTokenSealed,
+      tokenExpiresAt: serviceConnections.tokenExpiresAt,
+      scopes: serviceConnections.scopes,
+    })
+    .from(serviceConnections)
+    .where(and(personalConnectionsOf(userId), eq(serviceConnections.service, service)))
+    // A token lookup must never depend on heap order (SCRUM-145): widest
+    // grant first, then most recent, then id so the pick can never flap
+    // between two calls for the same user.
+    .orderBy(
+      sql`length(${serviceConnections.scopes}) DESC NULLS LAST`,
+      desc(serviceConnections.connectedAt),
+      serviceConnections.id
+    )
+    .limit(1);
+  return direct ? { ...direct, accountEmail: null, externalAccountId: null } : undefined;
+}
+
+/**
+ * The account a call to `service` that names no account will run as, for a
+ * surface that says so before the call is made. It is the dispatch's own
+ * pick (`defaultConnection`), so the two cannot disagree. `accountEmail` is
+ * null when the call would name no account; the answer is null when the
+ * service is not connected.
+ */
+export async function defaultAccountOf(
+  db: Database,
+  userId: string,
+  service: string
+): Promise<{ accountEmail: string | null } | null> {
+  const conn = await defaultConnection(db, userId, service);
+  return conn ? { accountEmail: conn.accountEmail } : null;
+}
+
 /**
  * Get a valid access token for a user's service connection, together with the
  * account it was resolved for.
@@ -418,34 +506,12 @@ export async function resolveServiceToken(
    * from a revoked grant. A refused refresh is recorded like any other. */
   opts?: { forceRefresh?: boolean }
 ): Promise<ResolvedServiceToken | AmbiguousAccount | RefreshFailed | null> {
-  type ConnRow = {
-    id: string;
-    accessTokenSealed: string | null;
-    refreshTokenSealed: string | null;
-    tokenExpiresAt: Date | null;
-    scopes: string | null;
-    /** Null only on the legacy path, where no connected_accounts row exists
-     * and there is genuinely no account identity to report. */
-    accountEmail: string | null;
-    externalAccountId: string | null;
-  };
-
-  const connColumns = {
-    id: serviceConnections.id,
-    accessTokenSealed: serviceConnections.accessTokenSealed,
-    refreshTokenSealed: serviceConnections.refreshTokenSealed,
-    tokenExpiresAt: serviceConnections.tokenExpiresAt,
-    scopes: serviceConnections.scopes,
-    accountEmail: connectedAccounts.accountEmail,
-    externalAccountId: connectedAccounts.externalAccountId,
-  };
-  const forUser = [personalAccountsOf(userId), eq(connectedAccounts.connectorType, service)];
-
   let conn: ConnRow | undefined;
   if (accountEmail) {
     // Every account the user holds for this service, so a value can be
     // judged ambiguous and each choice offered by a value that is not. A
-    // user's accounts for one service are a handful of rows.
+    // user's accounts for one service are a handful of rows. In connect
+    // order, which is the order a refusal lists the choices in.
     const rows = await db
       .select({
         ...connColumns,
@@ -456,7 +522,8 @@ export async function resolveServiceToken(
         serviceConnections,
         eq(connectedAccounts.serviceConnectionId, serviceConnections.id)
       )
-      .where(and(...forUser));
+      .where(and(personalAccountsOf(userId), eq(connectedAccounts.connectorType, service)))
+      .orderBy(...accountsInConnectOrder);
     const asAccount = (r: (typeof rows)[number]): AccountRow => ({
       email: r.accountEmail,
       label: r.label,
@@ -472,43 +539,7 @@ export async function resolveServiceToken(
     }
     conn = matches[0];
   } else {
-    conn = (
-      await db
-        .select(connColumns)
-        .from(connectedAccounts)
-        .innerJoin(
-          serviceConnections,
-          eq(connectedAccounts.serviceConnectionId, serviceConnections.id)
-        )
-        .where(and(...forUser, eq(connectedAccounts.isDefault, true)))
-        .limit(1)
-    )[0];
-  }
-
-  // Fallback: direct lookup for un-migrated rows (no explicit account requested)
-  if (!conn && !accountEmail) {
-    const [legacy] = await db
-      .select({
-        id: serviceConnections.id,
-        accessTokenSealed: serviceConnections.accessTokenSealed,
-        refreshTokenSealed: serviceConnections.refreshTokenSealed,
-        tokenExpiresAt: serviceConnections.tokenExpiresAt,
-        scopes: serviceConnections.scopes,
-      })
-      .from(serviceConnections)
-      .where(
-        and(personalConnectionsOf(userId), eq(serviceConnections.service, service))
-      )
-      // A token lookup must never depend on heap order (SCRUM-145): widest
-      // grant first, then most recent, then id so the pick can never flap
-      // between two calls for the same user.
-      .orderBy(
-        sql`length(${serviceConnections.scopes}) DESC NULLS LAST`,
-        desc(serviceConnections.connectedAt),
-        serviceConnections.id
-      )
-      .limit(1);
-    if (legacy) conn = { ...legacy, accountEmail: null, externalAccountId: null };
+    conn = await defaultConnection(db, userId, service);
   }
 
   if (!conn) return null;
