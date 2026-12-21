@@ -272,7 +272,7 @@ describe("a missing scope pauses the schedule, with its own reason and the acces
     expect(store.schedules[0]).toMatchObject({ paused: true, pausedReason: "missing_scope" });
     expect(sendEmail).toHaveBeenCalledTimes(1);
     const email = sendEmail.mock.calls[0]![0] as { text: string };
-    expect(email.text).toContain("does not include access to Gmail");
+    expect(email.text).toContain("your Google Workspace connection a@example.com does not include access to Gmail");
     expect(email.text).toContain("Grant it here: https://example.com/dashboard/connections/google-workspace");
   });
 

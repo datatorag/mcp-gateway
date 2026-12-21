@@ -86,6 +86,8 @@ export type Classified = {
   reason: NotConnectedReason | null;
   /** The access to grant, for a missing scope, when the mark names it. */
   access: string | null;
+  /** The account that lacks it, for a missing scope, when the mark names it. */
+  account: string | null;
   /** Missing scopes the run met that did NOT pause it (another call
    * covered the access), once each, for a line in the summary email. */
   gaps: AccessGap[];
@@ -143,9 +145,17 @@ export function classifyRun(result: EngineResult): Classified {
       if (!gaps.some((g) => g.service === gap.service && g.access === gap.access && g.account === gap.account)) gaps.push(gap);
       continue;
     }
-    return { status: "reconnect", service: mark.service, reason: mark.reason, access: mark.access ?? null, gaps, ...counts };
+    return {
+      status: "reconnect",
+      service: mark.service,
+      reason: mark.reason,
+      access: mark.access ?? null,
+      account: mark.account ?? null,
+      gaps,
+      ...counts,
+    };
   }
-  return { status: "succeeded", service: null, reason: null, access: null, gaps, ...counts };
+  return { status: "succeeded", service: null, reason: null, access: null, account: null, gaps, ...counts };
 }
 
 export type RunReport = {
@@ -188,6 +198,7 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
   let service: string | null = null;
   let reason: NotConnectedReason | null = null;
   let access: string | null = null;
+  let account: string | null = null;
   let gaps: AccessGap[] = [];
   let error: string | null = null;
   let resultText = "";
@@ -211,6 +222,7 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
       service = classified.service;
       reason = classified.reason;
       access = classified.access;
+      account = classified.account;
       gaps = classified.gaps;
       counts = classified;
       resultText = result.text;
@@ -235,6 +247,7 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
       service,
       reason,
       access,
+      account,
       gaps,
       error,
       resultText,
@@ -294,6 +307,7 @@ async function notify(
     service: string | null;
     reason: NotConnectedReason | null;
     access: string | null;
+    account: string | null;
     gaps: AccessGap[];
     error: string | null;
     resultText: string;
@@ -311,6 +325,7 @@ async function notify(
     service: input.service,
     reason: input.reason,
     access: input.access,
+    account: input.account,
     gaps: input.gaps,
     error: input.error,
     resultText: input.resultText,

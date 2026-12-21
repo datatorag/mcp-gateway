@@ -15,6 +15,7 @@ const base = {
   service: null as string | null,
   reason: null as NotConnectedReason | null,
   access: null as string | null,
+  account: null as string | null,
   gaps: [] as Array<{ service: string; access: string | null; account: string | null }>,
   error: null as string | null,
   resultText: "Three things need you today. Two invites unanswered.",
@@ -99,6 +100,33 @@ describe("runEmail", () => {
     expect(email.text.toLowerCase()).not.toContain("reconnect");
     // Our own link, so it is an anchor.
     expect(email.html).toContain('<a href="https://example.com/dashboard/connections/google-workspace">');
+  });
+
+  it("missing scope with the account known: names it, in the same sentence", () => {
+    const email = runEmail({
+      ...base,
+      status: "reconnect",
+      service: "google-workspace",
+      reason: "missing_scope",
+      access: "Gmail",
+      account: "a@example.com",
+    });
+    expect(email.text.split("\n")[0]).toBe(
+      'Your scheduled skill "Get a morning brief across your mail, calendar and tasks" stopped because your Google Workspace connection a@example.com does not include access to Gmail, so the schedule is paused until you grant it.'
+    );
+  });
+
+  it("escapes the account in the pause email's html part", () => {
+    const email = runEmail({
+      ...base,
+      status: "reconnect",
+      service: "google-workspace",
+      reason: "missing_scope",
+      access: "Gmail",
+      account: "<i>a</i>@example.com",
+    });
+    expect(email.html).not.toContain("<i>a</i>");
+    expect(email.html).toContain("&lt;i&gt;a&lt;/i&gt;@example.com");
   });
 
   it("missing scope with no access named: says a permission is missing, still never 'reconnect'", () => {

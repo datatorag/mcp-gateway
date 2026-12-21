@@ -306,7 +306,7 @@ describe("runSchedule: the outcome table", () => {
     );
     expect(sendEmail).toHaveBeenCalledTimes(1);
     const email = sendEmail.mock.calls[0]![0];
-    expect(email.text).toContain("does not include access to Gmail");
+    expect(email.text).toContain("your Google Workspace connection a@example.com does not include access to Gmail");
     expect(email.text).toContain("Grant it here: https://example.com/dashboard/connections/google-workspace");
     expect(email.text).not.toContain("no longer connected");
   });

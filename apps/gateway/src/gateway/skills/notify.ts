@@ -23,6 +23,8 @@ export type RunEmailInput = {
   reason: NotConnectedReason | null;
   /** The access to grant, for a missing scope, when it is known. */
   access: string | null;
+  /** The account that lacks the access, for a missing scope, when known. */
+  account: string | null;
   /** For `succeeded`: accounts the run found without an access that another
    * call had, one line each. */
   gaps: Array<{ service: string; access: string | null; account: string | null }>;
@@ -103,6 +105,8 @@ export function runEmail(input: RunEmailInput): RunEmail {
         subject = `your schedule needs more access: ${title.toLowerCase()}`;
         lines.push(
           `Your scheduled skill "${title}" stopped because your ${serviceName(input.service)} connection ${
+            input.account ? `${input.account} ` : ""
+          }${
             input.access ? `does not include access to ${input.access}` : "is missing a permission the skill needs"
           }, so the schedule is paused until you grant it.`
         );
