@@ -86,6 +86,14 @@ describe("spaceFromRequest", () => {
     ["a well-known name with a malformed code", `/.well-known/oauth-protected-resource/o/${CODE}b/mcp`],
     ["a well-known name further down the path", `/x/.well-known/oauth-protected-resource/o/${CODE}/mcp`],
     ["a well-known name that only starts the same", `/.well-known/oauth-protected-resource-x/o/${CODE}/mcp`],
+    ["a letter in place of the well-known dot", `/Xwell-known/oauth-protected-resource/o/${CODE}/mcp`],
+    ["an underscore in place of the well-known dot", `/_well-known/oauth-authorization-server/o/${CODE}`],
+    ["a slash in place of the well-known dot", `//well-known/oauth-protected-resource/o/${CODE}/mcp`],
+    ["a hyphen in place of the well-known dot", `/-well-known/oauth-authorization-server/o/${CODE}/`],
+    ["a space in place of the well-known dot", `/ well-known/oauth-protected-resource/o/${CODE}/mcp`],
+    ["an escaped well-known dot", `/%2ewell-known/oauth-protected-resource/o/${CODE}/mcp`],
+    ["an uppercase well-known name", `/.WELL-KNOWN/oauth-protected-resource/o/${CODE}/mcp`],
+    ["a well-known name with no slash before the prefix", `/.well-known/oauth-protected-resourceo/${CODE}/mcp`],
   ])("reads %s as the personal space", (_name, url) => {
     expect(at(url)).toEqual(PERSONAL);
   });

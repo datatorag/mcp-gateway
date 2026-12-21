@@ -85,6 +85,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * row's JSON form, where a column the table does not have is absent and so
  * null: the condition holds on a database without the column, where no row
  * can be deleted, and is the plain check on one that has it.
+ *
+ * The key is the column's database name, written here because the schema
+ * does not declare the column. Once it does, this is replaced by
+ * `isNull(organizations.deletedAt)`; until then a test holds any such column
+ * in the schema to this name, because under another name this condition
+ * would be true for every row.
  */
 const notDeleted = sql`(to_jsonb(${organizations}) ->> 'deleted_at') is null`;
 

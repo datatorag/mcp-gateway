@@ -30,11 +30,12 @@ const PROTECTED_RESOURCE = "/.well-known/oauth-protected-resource";
 const AUTHORIZATION_SERVER = "/.well-known/oauth-authorization-server";
 
 /**
- * A path addressed to an organization: the prefix first, or first after one
- * of the two well-known names, then one segment. The segment is captured
- * whatever it holds; whether it is a code is the shape pattern's to say.
+ * How a path addressed to an organization opens: the prefix first, or first
+ * after one of the two well-known names. Each is compared as plain text. No
+ * pattern is built from them, so no character in a name (the dot in
+ * `.well-known`) can stand for another.
  */
-const ORGANIZATION_PATH = new RegExp(`^(?:${PROTECTED_RESOURCE}|${AUTHORIZATION_SERVER})?${PREFIX}/([^/]*)(?:/|$)`);
+const OPENINGS = [`${PREFIX}/`, `${PROTECTED_RESOURCE}${PREFIX}/`, `${AUTHORIZATION_SERVER}${PREFIX}/`];
 
 /**
  * The space a request is addressed to. It reads the request's path and
@@ -56,8 +57,12 @@ export function spaceFromRequest(req: { originalUrl: string }): RequestSpace {
   const target: unknown = req?.originalUrl;
   if (typeof target !== "string") return PERSONAL;
   const path = target.split(/[?#]/, 1)[0];
-  const segment = ORGANIZATION_PATH.exec(path)?.[1];
-  if (segment === undefined || !ORGANIZATION_CODE_PATTERN.test(segment)) return PERSONAL;
+  const opening = OPENINGS.find((candidate) => path.startsWith(candidate));
+  if (opening === undefined) return PERSONAL;
+  // The one segment after the opening, whatever it holds; whether it is a
+  // code is the shape pattern's to say.
+  const segment = path.slice(opening.length).split("/", 1)[0];
+  if (!ORGANIZATION_CODE_PATTERN.test(segment)) return PERSONAL;
   return { kind: "organization", code: segment };
 }
 

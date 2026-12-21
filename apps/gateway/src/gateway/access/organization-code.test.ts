@@ -58,6 +58,10 @@ describe("the pattern", () => {
   it("is the alphabet and the length in the plain form a database check can carry", () => {
     expect(ORGANIZATION_CODE_PATTERN.source).toBe("^[256789bcdfghjkmnpqrstvwxz]{12}$");
     expect(ORGANIZATION_CODE_PATTERN.source).toBe(`^[${ORGANIZATION_CODE_ALPHABET}]{${ORGANIZATION_CODE_LENGTH}}$`);
+    // The pattern is built from the alphabet and the length, so neither may
+    // hold a character with a meaning of its own in a pattern.
+    expect(ORGANIZATION_CODE_ALPHABET).toMatch(/^[a-z0-9]+$/);
+    expect(Number.isInteger(ORGANIZATION_CODE_LENGTH) && ORGANIZATION_CODE_LENGTH > 0).toBe(true);
     // No flag: not `i` (one spelling), not `m` (`$` is the end of the input),
     // not `g` or `y` (`test` would keep a position between calls).
     expect(ORGANIZATION_CODE_PATTERN.flags).toBe("");
