@@ -7,6 +7,7 @@
 
 import { describe, it, expect, vi } from "vitest";
 import { NOT_CONNECTED_META_KEY, notConnectedServiceOf } from "./not-connected";
+import { UserFacingError } from "../lib/errors";
 import { beginReceive, createUploadLink, resetDownloadLinks, takeUpload, UPLOAD_PATH } from "./file-download";
 import {
   crossFile,
@@ -679,7 +680,9 @@ describe("the destination fails", () => {
       () => null,
       (e: Error) => e
     );
-    expect(error).toBeInstanceOf(Error);
+    // Words for the caller: the dispatch shows a UserFacingError's message
+    // and answers any other throw with the generic sentence.
+    expect(error).toBeInstanceOf(UserFacingError);
     expect(error!.message).toContain("may or may not");
     expect(error!.message).not.toContain(DEST_TOKEN);
     expect(transfersInFlight()).toEqual(idle);
