@@ -71,16 +71,7 @@ export function runEmail(input: RunEmailInput): RunEmail {
       lines.push("");
       lines.push(excerpt(input.resultText) || "(the run finished without a summary)");
       lines.push("");
-      for (const gap of input.gaps) {
-        // A missing scope that did not pause the run: another call had the
-        // access. Said once, so the account can be fixed before it matters.
-        const grantUrl = `${input.connectionsUrl}/${encodeURIComponent(gap.service)}`;
-        ours.add(grantUrl);
-        const name = serviceName(gap.service);
-        const who = gap.account ? `your ${name} account ${gap.account}` : `one of your ${name} accounts`;
-        const what = gap.access ? `does not include access to ${gap.access}` : "is missing a permission the skill needs";
-        lines.push(`The run finished, but ${who} ${what}. Grant it here: ${grantUrl}`);
-      }
+      for (const gap of input.gaps) lines.push(gapLine(gap, input.connectionsUrl, ours));
       lines.push(`The full thread, with every step it took: ${input.threadUrl}`);
       break;
     case "refused":
@@ -108,6 +99,8 @@ export function runEmail(input: RunEmailInput): RunEmail {
       );
       lines.push("");
       lines.push(`Grant it here: ${grantUrl}`);
+      // A missing access another call covered, said as in the summary.
+      for (const gap of input.gaps) lines.push(gapLine(gap, input.connectionsUrl, ours));
       lines.push(`Then resume the schedule here: ${input.skillsUrl}`);
       lines.push(`What it managed before stopping is in the thread: ${input.threadUrl}`);
       break;
@@ -150,6 +143,22 @@ export function runEmail(input: RunEmailInput): RunEmail {
     .map((l) => (l === "" ? "<br>" : `<p style="margin:0 0 4px">${linkify(escapeHtml(l), ours)}</p>`))
     .join("")}</div>`;
   return { subject, text, html };
+}
+
+/** The line for a missing scope that did not pause the run: another call
+ * had the access. One sentence, in the summary and in a pause email; its
+ * grant link is ours, so it is added to the links that become anchors. */
+function gapLine(
+  gap: { service: string; access: string | null; account: string | null },
+  connectionsUrl: string,
+  ours: Set<string>
+): string {
+  const grantUrl = `${connectionsUrl}/${encodeURIComponent(gap.service)}`;
+  ours.add(grantUrl);
+  const name = serviceName(gap.service);
+  const who = gap.account ? `your ${name} account ${gap.account}` : `one of your ${name} accounts`;
+  const what = gap.access ? `does not include access to ${gap.access}` : "is missing a permission the skill needs";
+  return `The run finished, but ${who} ${what}. Grant it here: ${grantUrl}`;
 }
 
 /** Turns OUR links into anchors and nothing else. The result excerpt is

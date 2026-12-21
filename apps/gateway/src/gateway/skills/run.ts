@@ -136,15 +136,19 @@ function coveredInRun(mark: NotConnectedMark, calls: EngineToolCall[]): boolean 
 export function classifyRun(result: EngineResult): Classified {
   const counts = countTools(result.toolCalls);
   const calls = result.toolCalls;
+  // Every covered missing scope in the run, wherever it falls, so a pause
+  // for another access can still name them.
   const gaps: AccessGap[] = [];
   for (const c of calls) {
     const mark = c.notConnected;
+    if (!mark || mark.reason !== "missing_scope" || !coveredInRun(mark, calls)) continue;
+    const gap = { service: mark.service, access: mark.access ?? null, account: mark.account ?? null };
+    if (!gaps.some((g) => g.service === gap.service && g.access === gap.access && g.account === gap.account)) gaps.push(gap);
+  }
+  for (const c of calls) {
+    const mark = c.notConnected;
     if (!mark) continue;
-    if (mark.reason === "missing_scope" && coveredInRun(mark, calls)) {
-      const gap = { service: mark.service, access: mark.access ?? null, account: mark.account ?? null };
-      if (!gaps.some((g) => g.service === gap.service && g.access === gap.access && g.account === gap.account)) gaps.push(gap);
-      continue;
-    }
+    if (mark.reason === "missing_scope" && coveredInRun(mark, calls)) continue;
     return {
       status: mark.reason === "missing_scope" ? "missing_scope" : "reconnect",
       service: mark.service,

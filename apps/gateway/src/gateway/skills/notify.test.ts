@@ -113,6 +113,31 @@ describe("runEmail", () => {
     );
   });
 
+  it("a missing-scope pause with a covered gap: the summary line after the grant link, in text and html", () => {
+    const email = runEmail({
+      ...base,
+      status: "missing_scope",
+      service: "google-workspace",
+      access: "Drive",
+      account: "a@example.com",
+      gaps: [{ service: "google-workspace", access: "Gmail", account: "<i>a</i>@example.com" }],
+    });
+    const lines = email.text.split("\n");
+    const grant = lines.indexOf("Grant it here: https://example.com/dashboard/connections/google-workspace");
+    expect(grant).toBe(2);
+    expect(lines[grant + 1]).toBe(
+      "The run finished, but your Google Workspace account <i>a</i>@example.com does not include access to Gmail. Grant it here: https://example.com/dashboard/connections/google-workspace"
+    );
+    expect(lines[grant + 2]).toBe(`Then resume the schedule here: ${base.skillsUrl}`);
+    const html = email.html;
+    const grantAt = html.indexOf("Grant it here:");
+    const gapAt = html.indexOf("The run finished, but your Google Workspace account &lt;i&gt;a&lt;/i&gt;@example.com");
+    expect(grantAt).toBeGreaterThan(-1);
+    expect(gapAt).toBeGreaterThan(grantAt);
+    expect(gapAt).toBeLessThan(html.indexOf("Then resume the schedule here:"));
+    expect(html).not.toContain("<i>a</i>");
+  });
+
   it("escapes the account in the pause email's html part", () => {
     const email = runEmail({
       ...base,

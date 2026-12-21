@@ -440,6 +440,30 @@ describe("a missing scope pauses the schedule, with its own reason and the acces
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
+  it("a pause for Drive while Gmail was covered: the pause email carries the Gmail line after the grant link", async () => {
+    // A lacks Gmail and Drive; B has Gmail. Gmail is covered, Drive is not.
+    resolveServiceToken.mockImplementation(async (_db: unknown, _user: unknown, _service: unknown, account?: string) =>
+      account === "b@example.com"
+        ? { token: "tok-b", accountEmail: "b@example.com", scopes: GMAIL_GRANT }
+        : { token: "tok-a", accountEmail: "a@example.com", scopes: IDENTITY_ONLY }
+    );
+    callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: "3 messages" }] });
+    const { fromResult } = await scheduledTurnOf([
+      { toolName: "gws-mcp__gmail_list", input: {} },
+      { toolName: "gws-mcp__gmail_list", input: { account: "b@example.com" } },
+      { toolName: "gws-mcp__drive_search", input: {} },
+    ]);
+    const { report, store, sendEmail } = await runWith(fromResult);
+    expect(report.status).toBe("missing_scope");
+    expect(store.schedules[0]).toMatchObject({ paused: true, pausedReason: "missing_scope" });
+    const lines = (sendEmail.mock.calls[0]![0] as { text: string }).text.split("\n");
+    const grant = lines.indexOf("Grant it here: https://example.com/dashboard/connections/google-workspace");
+    expect(lines[0]).toContain("does not include access to Drive");
+    expect(lines[grant + 1]).toBe(
+      "The run finished, but your Google Workspace account a@example.com does not include access to Gmail. Grant it here: https://example.com/dashboard/connections/google-workspace"
+    );
+  });
+
   it("a missing scope whose retry on another account also failed still pauses", async () => {
     defaultLacksGmailSecondHasIt();
     callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: "Gmail is down." }], isError: true });

@@ -170,6 +170,19 @@ describe("classifyRun", () => {
     expect(classifyRun({ text: "", toolCalls: [call("gws-mcp__gmail_list")] }).gaps).toEqual([]);
   });
 
+  it("a pause still names every covered gap, wherever it falls in the run", () => {
+    for (const toolCalls of [
+      [missingScope("gws-mcp__drive_search", "Drive"), missingScope("gws-mcp__gmail_list"), call("gws-mcp__gmail_list", "3")],
+      [missingScope("gws-mcp__gmail_list"), call("gws-mcp__gmail_list", "3"), missingScope("gws-mcp__drive_search", "Drive")],
+    ]) {
+      expect(classifyRun({ text: "", toolCalls })).toMatchObject({
+        status: "missing_scope",
+        access: "Drive",
+        gaps: [{ service: "google-workspace", access: "Gmail", account: "a@example.com" }],
+      });
+    }
+  });
+
   it("with no access named, any success of the same service covers a missing scope", () => {
     const c = classifyRun({
       text: "",
