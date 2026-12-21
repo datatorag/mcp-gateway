@@ -169,8 +169,10 @@ describe(`migration ${KEYS_MIGRATION_TAG}`, () => {
     expect(journal.entries[at].when).toBeGreaterThan(previous.when);
   });
 
-  // The order is the design. The two timeouts come first so they bound
-  // every statement after them. On each table the new key is added before
+  // The order is the design. The three timeouts come first so they bound
+  // every statement after them: how long an ALTER waits for its lock, how
+  // long one statement runs, and how long a stalled connection can sit
+  // between statements while it holds the locks. On each table the new key is added before
   // the old one is dropped. connected_accounts comes last because every
   // tool call reads it and each ALTER holds its lock until the commit.
   it("runs exactly these statements, in this order", () => {
@@ -185,6 +187,7 @@ describe(`migration ${KEYS_MIGRATION_TAG}`, () => {
     expect(statements).toEqual([
       `SET LOCAL lock_timeout = '3s';`,
       `SET LOCAL statement_timeout = '30s';`,
+      `SET LOCAL idle_in_transaction_session_timeout = '10s';`,
       `ALTER TABLE "organizations" ADD COLUMN "deleted_at" timestamp with time zone;`,
       `ALTER TABLE "organizations" ADD CONSTRAINT "organizations_slug_shape" CHECK ("organizations"."slug" ~ '^[256789bcdfghjkmnpqrstvwxz]{12}$');`,
       `ALTER TABLE "oauth_consents" ADD CONSTRAINT "oauth_consents_space_client_unique" UNIQUE NULLS NOT DISTINCT("user_id","organization_id","client_id");`,

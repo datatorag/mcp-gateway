@@ -6,6 +6,8 @@
 -- rolls back every statement, and the migration is run again.
 SET LOCAL lock_timeout = '3s';--> statement-breakpoint
 SET LOCAL statement_timeout = '30s';--> statement-breakpoint
+-- A connection that stalls between statements is ended after ten seconds, and its transaction rolled back, so it cannot go on holding the locks.
+SET LOCAL idle_in_transaction_session_timeout = '10s';--> statement-breakpoint
 ALTER TABLE "organizations" ADD COLUMN "deleted_at" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "organizations" ADD CONSTRAINT "organizations_slug_shape" CHECK ("organizations"."slug" ~ '^[256789bcdfghjkmnpqrstvwxz]{12}$');--> statement-breakpoint
 -- On each table the new unique key is added before the old one is dropped.

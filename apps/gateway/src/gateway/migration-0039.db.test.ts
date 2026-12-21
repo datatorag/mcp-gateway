@@ -14,7 +14,8 @@
  * insert and its connect are replayed here against the migrated schema.
  *
  * The last block applies the migration alone to a database that stops at
- * the migration before it, through the same migrator, with a reader holding
+ * the migration before it. Its three timeouts are read back inside its own
+ * transaction. Then, through the same migrator, with a reader holding
  * `connected_accounts`: the migration gives up on the lock within seconds
  * and leaves nothing behind, then applies cleanly once the reader is gone.
  *
@@ -536,6 +537,34 @@ describe.skipIf(!dockerAvailable)("the organization keys migration", () => {
     it("starts with the old keys and without the column or the check", async () => {
       expect(await constraintNames(before, swappedTables)).toEqual(namesBefore);
       expect(await columnExists("organizations", "deleted_at")).toBe(false);
+    });
+
+    it("sets its three timeouts for its own transaction, and for nothing after it", async () => {
+      const timeouts = () =>
+        sql`SELECT current_setting('lock_timeout') AS lock,
+                   current_setting('statement_timeout') AS statement,
+                   current_setting('idle_in_transaction_session_timeout') AS idle`;
+      // The file's statements, split the way the migrator splits them, run
+      // in one transaction that reads the settings after the last statement
+      // and is then rolled back.
+      const statements = readFileSync(path.join(drizzleDir, `${MIGRATION_TAG}.sql`), "utf8").split(
+        "--> statement-breakpoint"
+      );
+      const rolledBack = new Error("rolled back on purpose");
+      let inside: Record<string, unknown> | undefined;
+      await expect(
+        before.transaction(async (tx) => {
+          for (const statement of statements) await tx.execute(sql.raw(statement));
+          [inside] = await tx.execute(timeouts());
+          throw rolledBack;
+        })
+      ).rejects.toBe(rolledBack);
+      expect(inside).toEqual({ lock: "3s", statement: "30s", idle: "10s" });
+
+      // SET LOCAL ends with the transaction: a later one has the defaults.
+      const [after] = await before.transaction((tx) => tx.execute(timeouts()));
+      expect(after).toEqual({ lock: "0", statement: "0", idle: "0" });
+      expect(await constraintNames(before, swappedTables)).toEqual(namesBefore);
     });
 
     it(
