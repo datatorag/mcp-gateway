@@ -30,7 +30,7 @@ import { eq, and } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { mcpServers, tools } from "@datatorag-mcp/db";
 import { argumentRefusalText, validateArguments } from "./argument-validation";
-import type { ConnectionPool } from "./pool";
+import { PoolTimeoutError, type ConnectionPool } from "./pool";
 import { NAMESPACE_SEPARATOR } from "./plugin-manager";
 import { callUpstreamTool, upstreamErrorNote } from "./upstream-call";
 import {
@@ -74,7 +74,7 @@ import {
   GOOGLE_WORKSPACE_SERVICE,
   MISSING_SCOPE_ERROR_MARKER,
 } from "./scope-grant";
-import { pluginFailureOf } from "./usage/classify";
+import { PLUGIN_ERROR_META_KEY, pluginFailureOf, type PluginFailure } from "./usage/classify";
 import { grantLine, type ConnectedAccountLine } from "./account-grant-line";
 import { cleanWorkspaceName } from "./untrusted-text";
 import { getConnectableService, PUBLIC_SERVICE_IDS } from "@/app/dashboard/connections/service-registry";
@@ -1192,6 +1192,24 @@ function thrownErrorWords(context: string, error: unknown): string | null {
   return error instanceof UserFacingError ? error.message : null;
 }
 
+/** Network failures as Node names them on a system error or a fetch's cause. */
+const NETWORK_ERROR_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "ENOTFOUND", "EHOSTUNREACH", "EPIPE"]);
+
+/** The failure marker for a throw from a plugin call that never got an
+ * answer, in the kinds `upstream-call.ts` stamps on a vendor's: `transient`
+ * for a timeout (the SDK's request timeout, the pool's), `unreachable` for a
+ * connection that failed (a fetch's TypeError with its cause, a network
+ * code). Null for anything else, a database error among them. The words stay
+ * the generic sentence; the marker says what kind of failure it was. */
+function transportFailureOf(error: unknown): PluginFailure | null {
+  if (error instanceof PoolTimeoutError) return { kind: "transient" };
+  if (error instanceof McpError && error.code === ErrorCode.RequestTimeout) return { kind: "transient" };
+  if (!(error instanceof Error)) return null;
+  if (error instanceof TypeError && error.cause !== undefined) return { kind: "unreachable" };
+  const code = (error as { code?: unknown }).code ?? (error.cause as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" && NETWORK_ERROR_CODES.has(code) ? { kind: "unreachable" } : null;
+}
+
 /** The tester's server never reaches a pool: every plugin it calls has a
  * service, and the route refuses built-ins. */
 const NO_POOL = {
@@ -1978,6 +1996,7 @@ function buildMcpServer(
       // throw and never comes here.
       const words = thrownErrorWords(`${serverSlug}/${toolName} @ ${serverUrl}`, error);
       const note = words ?? INTERNAL_ERROR_MARKER;
+      const failure = transportFailureOf(error);
 
       // Fire-and-forget (see the success path above): metering off the response
       // path, self-contained and never throwing.
@@ -2005,6 +2024,9 @@ function buildMcpServer(
           },
         ],
         isError: true,
+        // A transport failure carries its kind, so a caller can tell a retry
+        // from an error without the words (the test runner retries on it).
+        ...(words === null && failure ? { _meta: { [PLUGIN_ERROR_META_KEY]: failure } } : {}),
       };
     }
   };

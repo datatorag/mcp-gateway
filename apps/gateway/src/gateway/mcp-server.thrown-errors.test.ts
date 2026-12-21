@@ -43,7 +43,9 @@ vi.mock("./service-token", () => ({
   resolveServiceToken: (...args: unknown[]) => resolveServiceToken(...args),
 }));
 
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { createMcpServer, INTERNAL_ERROR_MARKER } from "./mcp-server";
+import { PoolTimeoutError } from "./pool";
 import type { ConnectionPool } from "./pool";
 import { GENERIC_ERROR_MESSAGE, UserFacingError } from "../lib/errors";
 
@@ -78,10 +80,16 @@ async function call(name: string, args: Record<string, unknown>): Promise<unknow
 const text = (result: unknown): string =>
   ((result as { content?: Array<{ text?: string }> }).content ?? []).map((c) => c.text ?? "").join(" ");
 
+const MARKER = "datatorag.com/error";
+/** The failure marker a result carries, or undefined. */
+const markerOf = (result: unknown) => (result as { _meta?: Record<string, unknown> })._meta?.[MARKER];
+
 function expectGeneric(result: unknown) {
   expect(result).toMatchObject({ isError: true });
   expect(text(result)).toBe(GENERIC_ERROR_MESSAGE);
-  const wire = JSON.stringify(result);
+  // Everything on the wire but the marker's own key, which is ours and fixed.
+  const { _meta, ...rest } = result as { _meta?: Record<string, unknown> };
+  const wire = JSON.stringify({ ...rest, _meta: _meta ? Object.values(_meta) : undefined });
   for (const leak of LEAKS) expect(wire).not.toContain(leak);
 }
 
@@ -109,7 +117,10 @@ describe("a database failure before dispatch", () => {
   });
 
   it("answers an isError result with the generic sentence, never the driver text", async () => {
-    expectGeneric(await call(TOOL, { issue_key: "FIX-1" }));
+    const result = await call(TOOL, { issue_key: "FIX-1" });
+    expectGeneric(result);
+    // A database failure is no transport failure: no kind for a retry.
+    expect(markerOf(result)).toBeUndefined();
     expect(callPluginToolOnce).not.toHaveBeenCalled();
   });
 
@@ -136,7 +147,9 @@ describe("a database failure inside a built-in", () => {
   });
 
   it("answers the generic sentence and keeps the detail in the log", async () => {
-    expectGeneric(await call("list_connected_accounts", {}));
+    const result = await call("list_connected_accounts", {});
+    expectGeneric(result);
+    expect(markerOf(result)).toBeUndefined();
     expect(logged()).toContain(DB_DETAIL);
     expect(logged()).toContain("list_connected_accounts");
   });
@@ -151,14 +164,41 @@ describe("a database failure inside a built-in", () => {
   });
 });
 
+/** What fetch rejects with when the port is closed: a TypeError whose cause
+ * is the system error naming the address. */
+const refused = () =>
+  new TypeError("fetch failed", { cause: Object.assign(new Error(PLUGIN_DETAIL), { code: "ECONNREFUSED" }) });
+
 describe("a plugin call that rejects with a transport error", () => {
   beforeEach(() => {
-    callPluginToolOnce.mockRejectedValue(new Error(PLUGIN_DETAIL));
+    callPluginToolOnce.mockRejectedValue(refused());
   });
 
-  it("answers the generic sentence and keeps the detail in the log", async () => {
-    expectGeneric(await call(TOOL, { issue_key: "FIX-1" }));
+  it("answers the generic sentence, marked unreachable, and keeps the detail in the log", async () => {
+    const result = await call(TOOL, { issue_key: "FIX-1" });
+    expectGeneric(result);
+    expect(markerOf(result)).toEqual({ kind: "unreachable" });
     expect(logged()).toContain(PLUGIN_DETAIL);
+  });
+
+  it("marks a request timeout and a pool timeout transient", async () => {
+    for (const error of [
+      new McpError(ErrorCode.RequestTimeout, "Request timed out"),
+      new PoolTimeoutError("Connection pool timeout after 5000ms for server srv-2"),
+    ]) {
+      selectLimit.mockResolvedValueOnce([SERVER_ROW]).mockResolvedValueOnce([]);
+      callPluginToolOnce.mockRejectedValueOnce(error);
+      const result = await call(TOOL, { issue_key: "FIX-1" });
+      expectGeneric(result);
+      expect(markerOf(result), error.name).toEqual({ kind: "transient" });
+    }
+  });
+
+  it("gives a database error thrown from the plugin call no transport kind", async () => {
+    callPluginToolOnce.mockRejectedValue(new Error(DB_DETAIL));
+    const result = await call(TOOL, { issue_key: "FIX-1" });
+    expectGeneric(result);
+    expect(markerOf(result)).toBeUndefined();
   });
 
   it("stores the fixed note, tracked as thrown", async () => {

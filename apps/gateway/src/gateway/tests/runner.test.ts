@@ -175,6 +175,65 @@ describe("the one retry", () => {
     expect(out.evidence.join(" ")).toContain("retried once");
   });
 
+  /* The gateway answers a thrown transport failure with the generic sentence
+   * and the failure marker in `_meta`, so the words no longer say "fetch
+   * failed": the marker on the case's last answer is what says it. */
+  const GENERIC = "Something went wrong while processing your request.";
+  const answering = (result: unknown) => () => ({ ...parts(), call: vi.fn().mockResolvedValue(result) });
+  const failingCase = (id: string, counter: { attempts: number }) =>
+    testCase({
+      id,
+      run: async (ctx) => {
+        counter.attempts += 1;
+        const result = await ctx.call("atlassian-mcp__jira_get_issue", { issue_key: "FIX-1" });
+        if (result.isError && counter.attempts === 1) {
+          throw new Error(`the issue read failed: ${result.content.map((c) => c.text ?? "").join(" ")}`);
+        }
+      },
+    });
+
+  it("retries once when the last answer carries the unreachable or transient marker", async () => {
+    for (const kind of ["unreachable", "transient"]) {
+      const counter = { attempts: 0 };
+      const out = await runOneCase(failingCase(`C2-${kind}`, counter), {
+        runId: "run-0123456789",
+        makeParts: answering({
+          content: [{ type: "text", text: GENERIC }],
+          isError: true,
+          _meta: { "datatorag.com/error": { kind } },
+        }),
+      });
+      expect(counter.attempts, kind).toBe(2);
+      expect(out.status, kind).toBe("pass");
+      expect(out.evidence.join(" "), kind).toContain("retried once");
+    }
+  });
+
+  it("does not retry the generic sentence with no transport marker", async () => {
+    const counter = { attempts: 0 };
+    const out = await runOneCase(failingCase("C2-db", counter), {
+      runId: "run-0123456789",
+      makeParts: answering({ content: [{ type: "text", text: GENERIC }], isError: true }),
+    });
+    expect(counter.attempts).toBe(1);
+    expect(out.status).toBe("fail");
+  });
+
+  it.each([
+    ["unreachable", { kind: "unreachable" }, true],
+    ["transient", { kind: "transient" }, true],
+    ["an http 404", { kind: "http", status: 404 }, false],
+    ["no marker", undefined, false],
+  ])("reads a last answer marked %s", (_label, failure, transient) => {
+    const result = { content: [], isError: true, ...(failure ? { _meta: { "datatorag.com/error": failure } } : {}) };
+    expect(isTransient(new Error(`the read failed: ${GENERIC}`), result)).toBe(transient);
+  });
+
+  it("still never retries an assertion, whatever the last answer carried", () => {
+    const result = { content: [], isError: true, _meta: { "datatorag.com/error": { kind: "unreachable" } } };
+    expect(isTransient(new Error("expected 3, got 2"), result)).toBe(false);
+  });
+
   it("NEVER retries an assertion failure", async () => {
     // Retrying an assertion until it passes is how a suite stops meaning
     // anything, so this is the load-bearing negative.
