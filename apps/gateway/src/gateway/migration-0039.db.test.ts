@@ -494,6 +494,10 @@ describe.skipIf(!dockerAvailable)("the organization keys migration", () => {
       expect(rows).toEqual([{ organization_id: null }]);
     });
 
+    // The two cases below are inserts made with no lock between the look
+    // and the write, which is what an image from before the writers' lock
+    // does when two connects arrive together. Today's writers take that
+    // lock and never reach these keys (`default-account.writers.db.test.ts`).
     it.each([
       ["no external id", "google-workspace", null],
       ["an external id", "notion", "workspace-1"],
@@ -509,7 +513,7 @@ describe.skipIf(!dockerAvailable)("the organization keys migration", () => {
       expect(await accountRows(userId)).toBe(1);
     });
 
-    it("two first connects of different accounts of one service that both saw no row: the second insert is refused, where before it left two defaults", async () => {
+    it("two first connects of different accounts of one service that both saw no row: the second insert is refused, where without the index it left two defaults", async () => {
       const userId = await insertTestUser(db);
       await insertAccount(userId, "google-workspace", accountEmail(userId), null);
       const error = await pgErrorOf(insertAccount(userId, "google-workspace", `other-${userId}@example.test`, null));

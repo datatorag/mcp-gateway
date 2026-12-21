@@ -12,12 +12,18 @@
  * (`disconnectService`) sets no flag: it removes every account, the
  * default among them, and is run here against a connect at the same time.
  *
- * The same harness runs twice on a real Postgres: on the table as it is, and
- * with a unique index that allows one default row per login, space, and
- * service. Postgres checks a unique index row by row, so the second run
- * also proves no writer holds two default rows for a moment, even inside
- * one statement. A writer that lost a race would show here as a rejected
- * call or as a second default row.
+ * The same harness runs twice on a real Postgres. First with the unique
+ * index the migrations create, which allows one default row per login,
+ * space, and service: the index is the migration's own, never made here.
+ * Postgres checks a unique index row by row, so that run also proves no
+ * writer holds two default rows for a moment, even inside one statement.
+ * Then with the index dropped, which is a database before that migration,
+ * so the writers are shown to keep one default without it. A writer that
+ * lost a race would show as a rejected call or as a second default row.
+ *
+ * The rules a writer follows run last, without the index: one of them
+ * starts from two default rows, a state the index does not let a test
+ * plant.
  */
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -61,11 +67,11 @@ const PLANS = [
 const connectTime = (n: number) => new Date(Date.UTC(2026, 0, 5, 9, n, 0));
 const idRanked = (n: number) => `${String(n).padStart(8, "0")}-${randomUUID().slice(9)}`;
 
-/** One default per login, space, and service. Postgres 15 and later take
- * NULLS NOT DISTINCT on an index, which makes the personal space (a null
+/** The index the migrations create: one default per login, space, and
+ * service. NULLS NOT DISTINCT makes the personal space (a null
  * organization_id) one value. */
-const ONE_DEFAULT_INDEX = "connected_accounts_one_default_test_uq";
-const CREATE_ONE_DEFAULT_INDEX = `CREATE UNIQUE INDEX ${ONE_DEFAULT_INDEX} ON connected_accounts (user_id, organization_id, connector_type) NULLS NOT DISTINCT WHERE is_default`;
+const ONE_DEFAULT_INDEX = "connected_accounts_one_default_uq";
+const ONE_DEFAULT_INDEX_DEFINITION = `CREATE UNIQUE INDEX ${ONE_DEFAULT_INDEX} ON public.connected_accounts USING btree (user_id, organization_id, connector_type) NULLS NOT DISTINCT WHERE is_default`;
 
 describe.skipIf(!isDockerAvailable())("the default account flag", () => {
   let db: Database;
@@ -134,70 +140,33 @@ describe.skipIf(!isDockerAvailable())("the default account flag", () => {
     return allowed.includes(defaults[0]) ? [] : [`the default is ${defaults[0]}`];
   };
 
-  describe("the rules a writer follows", () => {
-    async function underPlan<T>(settings: readonly string[], write: (planned: Database) => Promise<T>): Promise<T> {
-      return db.transaction(async (tx) => {
-        for (const setting of settings) await tx.execute(sql.raw(`SET LOCAL ${setting}`));
-        return write(tx as unknown as Database);
-      });
-    }
+  const indexDefinitions = async () =>
+    (
+      await db.execute(sql`SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = ${ONE_DEFAULT_INDEX}`)
+    ).map((r) => r.indexdef);
 
-    describe.each(PLANS)("under $plan", ({ settings }) => {
-      it("a connect that meets two default rows keeps the earlier connected and clears the other", async () => {
-        const userId = await insertTestUser(db);
-        // Seeded directly: no writer leaves this state.
-        await seedConnection(db, { userId, service: GWS, email: "a-later@example.test", isDefault: true, scopes: FULL_GRANT, connectedAt: connectTime(2) });
-        await seedConnection(db, { userId, service: GWS, email: "z-earlier@example.test", isDefault: true, scopes: FULL_GRANT, connectedAt: connectTime(1) });
-        await underPlan(settings, (planned) => ensureUsableDefault(planned, userId, GWS));
-        expect(await defaultsOf(userId)).toEqual(["z-earlier@example.test"]);
-      });
-
-      it("a promotion between two accounts connected at the same instant goes to the lower id", async () => {
-        const userId = await insertTestUser(db);
-        const tie = connectTime(1);
-        // The default was just removed: two candidates, neither default. The
-        // higher id is inserted first and sorts first by address.
-        await seedConnection(db, { userId, service: GWS, email: "a-higher-id@example.test", isDefault: false, scopes: FULL_GRANT, connectedAt: tie, accountId: idRanked(2) });
-        await seedConnection(db, { userId, service: GWS, email: "z-lower-id@example.test", isDefault: false, scopes: FULL_GRANT, connectedAt: tie, accountId: idRanked(1) });
-        await underPlan(settings, (planned) => promoteNextDefault(planned, userId, GWS));
-        expect(await defaultsOf(userId)).toEqual(["z-lower-id@example.test"]);
-      });
-
-      it("a default that grants nothing yields to the lower id of two equal grants changed at the same instant", async () => {
-        const userId = await insertTestUser(db);
-        await seedConnection(db, { userId, service: GWS, email: "m-identity@example.test", isDefault: true, scopes: IDENTITY_ONLY, connectedAt: connectTime(1) });
-        await seedConnection(db, { userId, service: GWS, email: "a-higher-id@example.test", isDefault: false, scopes: FULL_GRANT, connectedAt: connectTime(2), accountId: idRanked(2) });
-        await seedConnection(db, { userId, service: GWS, email: "z-lower-id@example.test", isDefault: false, scopes: FULL_GRANT, connectedAt: connectTime(3), accountId: idRanked(1) });
-        await db.update(serviceConnections).set({ updatedAt: connectTime(9) }).where(eq(serviceConnections.userId, userId));
-        await underPlan(settings, (planned) => ensureUsableDefault(planned, userId, GWS));
-        expect(await defaultsOf(userId)).toEqual(["z-lower-id@example.test"]);
-      });
-    });
-
-    it("a promotion still prefers a usable grant, then the earlier connected", async () => {
-      const userId = await insertTestUser(db);
-      const gone = await seedConnection(db, { userId, service: GWS, email: "default@example.test", isDefault: true, scopes: FULL_GRANT, connectedAt: connectTime(1) });
-      await seedConnection(db, { userId, service: GWS, email: "identity@example.test", isDefault: false, scopes: IDENTITY_ONLY, connectedAt: connectTime(2) });
-      await seedConnection(db, { userId, service: GWS, email: "later-full@example.test", isDefault: false, scopes: FULL_GRANT, connectedAt: connectTime(4) });
-      await seedConnection(db, { userId, service: GWS, email: "earlier-full@example.test", isDefault: false, scopes: FULL_GRANT, connectedAt: connectTime(3) });
-      await disconnectAccount(db, userId, gone.accountId, "dashboard_button");
-      expect(await defaultsOf(userId)).toEqual(["earlier-full@example.test"]);
-    });
+  // First in the file, while the index is still there.
+  it("the migrations' index refuses a second default row written directly, so a second default below would be a rejected call", async () => {
+    expect(await indexDefinitions()).toEqual([ONE_DEFAULT_INDEX_DEFINITION]);
+    const userId = await insertTestUser(db);
+    await seedConnection(db, { userId, service: GWS, email: "a@example.test", isDefault: true, scopes: FULL_GRANT });
+    await expect(
+      seedConnection(db, { userId, service: GWS, email: "b@example.test", isDefault: true, scopes: FULL_GRANT })
+    ).rejects.toMatchObject({ code: "23505", constraint_name: ONE_DEFAULT_INDEX });
   });
 
   describe.each([
-    { table: "on the table as it is", index: false },
-    { table: "with one default per login, space, and service enforced by a unique index", index: true },
+    { table: "with one default per login, space, and service enforced by the migrations' unique index", index: true },
+    { table: "with that index dropped, as a database is before its migration", index: false },
   ])("$table", ({ index }) => {
     beforeAll(async () => {
-      if (!index) return;
-      // The rows above include two-default states seeded on purpose.
-      await db.delete(serviceConnections);
-      await db.execute(sql.raw(CREATE_ONE_DEFAULT_INDEX));
-    });
-
-    afterAll(async () => {
-      if (index) await db.execute(sql.raw(`DROP INDEX IF EXISTS ${ONE_DEFAULT_INDEX}`));
+      if (index) {
+        // Not created here: it must be the one the migrations made.
+        expect(await indexDefinitions()).toEqual([ONE_DEFAULT_INDEX_DEFINITION]);
+        return;
+      }
+      await db.execute(sql.raw(`DROP INDEX ${ONE_DEFAULT_INDEX}`));
+      expect(await indexDefinitions()).toEqual([]);
     });
 
     it("the writers, one after another, each leave one default", async () => {
@@ -330,6 +299,61 @@ describe.skipIf(!isDockerAvailable())("the default account flag", () => {
         return [...rejected, ...(await oneDefaultAmong(userId, ["new@example.test"]))];
       });
       expect(wrong).toEqual([]);
+    });
+  });
+
+  describe("the rules a writer follows", () => {
+    beforeAll(async () => {
+      await db.execute(sql.raw(`DROP INDEX IF EXISTS ${ONE_DEFAULT_INDEX}`));
+    });
+
+    async function underPlan<T>(settings: readonly string[], write: (planned: Database) => Promise<T>): Promise<T> {
+      return db.transaction(async (tx) => {
+        for (const setting of settings) await tx.execute(sql.raw(`SET LOCAL ${setting}`));
+        return write(tx as unknown as Database);
+      });
+    }
+
+    describe.each(PLANS)("under $plan", ({ settings }) => {
+      it("a connect that meets two default rows keeps the earlier connected and clears the other", async () => {
+        const userId = await insertTestUser(db);
+        // Seeded directly: no writer leaves this state.
+        await seedConnection(db, { userId, service: GWS, email: "a-later@example.test", isDefault: true, scopes: FULL_GRANT, connectedAt: connectTime(2) });
+        await seedConnection(db, { userId, service: GWS, email: "z-earlier@example.test", isDefault: true, scopes: FULL_GRANT, connectedAt: connectTime(1) });
+        await underPlan(settings, (planned) => ensureUsableDefault(planned, userId, GWS));
+        expect(await defaultsOf(userId)).toEqual(["z-earlier@example.test"]);
+      });
+
+      it("a promotion between two accounts connected at the same instant goes to the lower id", async () => {
+        const userId = await insertTestUser(db);
+        const tie = connectTime(1);
+        // The default was just removed: two candidates, neither default. The
+        // higher id is inserted first and sorts first by address.
+        await seedConnection(db, { userId, service: GWS, email: "a-higher-id@example.test", isDefault: false, scopes: FULL_GRANT, connectedAt: tie, accountId: idRanked(2) });
+        await seedConnection(db, { userId, service: GWS, email: "z-lower-id@example.test", isDefault: false, scopes: FULL_GRANT, connectedAt: tie, accountId: idRanked(1) });
+        await underPlan(settings, (planned) => promoteNextDefault(planned, userId, GWS));
+        expect(await defaultsOf(userId)).toEqual(["z-lower-id@example.test"]);
+      });
+
+      it("a default that grants nothing yields to the lower id of two equal grants changed at the same instant", async () => {
+        const userId = await insertTestUser(db);
+        await seedConnection(db, { userId, service: GWS, email: "m-identity@example.test", isDefault: true, scopes: IDENTITY_ONLY, connectedAt: connectTime(1) });
+        await seedConnection(db, { userId, service: GWS, email: "a-higher-id@example.test", isDefault: false, scopes: FULL_GRANT, connectedAt: connectTime(2), accountId: idRanked(2) });
+        await seedConnection(db, { userId, service: GWS, email: "z-lower-id@example.test", isDefault: false, scopes: FULL_GRANT, connectedAt: connectTime(3), accountId: idRanked(1) });
+        await db.update(serviceConnections).set({ updatedAt: connectTime(9) }).where(eq(serviceConnections.userId, userId));
+        await underPlan(settings, (planned) => ensureUsableDefault(planned, userId, GWS));
+        expect(await defaultsOf(userId)).toEqual(["z-lower-id@example.test"]);
+      });
+    });
+
+    it("a promotion still prefers a usable grant, then the earlier connected", async () => {
+      const userId = await insertTestUser(db);
+      const gone = await seedConnection(db, { userId, service: GWS, email: "default@example.test", isDefault: true, scopes: FULL_GRANT, connectedAt: connectTime(1) });
+      await seedConnection(db, { userId, service: GWS, email: "identity@example.test", isDefault: false, scopes: IDENTITY_ONLY, connectedAt: connectTime(2) });
+      await seedConnection(db, { userId, service: GWS, email: "later-full@example.test", isDefault: false, scopes: FULL_GRANT, connectedAt: connectTime(4) });
+      await seedConnection(db, { userId, service: GWS, email: "earlier-full@example.test", isDefault: false, scopes: FULL_GRANT, connectedAt: connectTime(3) });
+      await disconnectAccount(db, userId, gone.accountId, "dashboard_button");
+      expect(await defaultsOf(userId)).toEqual(["earlier-full@example.test"]);
     });
   });
 });

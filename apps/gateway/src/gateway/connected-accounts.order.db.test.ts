@@ -218,6 +218,47 @@ describe.skipIf(!isDockerAvailable())("connected accounts are read in connect or
       expect(resolved && "accountEmail" in resolved ? resolved.accountEmail : null).toBe("m-default@example.test");
     });
 
+    it("the other holder named for an account already connected elsewhere is decided by id on a tie", async () => {
+      const email = `held-${randomUUID()}@example.test`;
+      const tie = connectTime(1);
+      const holder = async (signIn: string, rank: number) => {
+        const id = randomUUID();
+        await db.insert(users).values({ id, email: signIn, emailVerified: true });
+        await seedConnection(db, { userId: id, service: GWS, email, connectedAt: tie, accountId: idRanked(rank) });
+      };
+      // The lower id is inserted second.
+      await holder(`higher-${randomUUID()}@example.test`, 2);
+      const lower = `lower-${randomUUID()}@example.test`;
+      await holder(lower, 1);
+      const me = await insertTestUser(db);
+      const found = await underPlan(settings, (planned) => connectedElsewhere(planned, me, GWS, email, null));
+      expect(found).toEqual({ otherSignIn: maskEmail(lower) });
+    });
+  });
+
+  it("a reconnect does not move an account in the order", async () => {
+    const { upsertServiceAccount } = await import("./connected-accounts");
+    const userId = await insertTestUser(db);
+    const connect = (email: string) => upsertServiceAccount(db, userId, GWS, email, { access_token: `t-${email}`, refresh_token: "r" }, null, null);
+    await connect("first@example.test");
+    await connect("second@example.test");
+    const [before] = await db.select({ at: connectedAccounts.createdAt }).from(connectedAccounts).where(eq(connectedAccounts.userId, userId)).orderBy(connectedAccounts.createdAt);
+    await connect("first@example.test");
+    const rows = await listConnectedAccounts(db, userId);
+    expect(rows.map((r) => r.accountEmail)).toEqual(["first@example.test", "second@example.test"]);
+    expect(rows[0].createdAt).toEqual(before.at);
+  });
+
+  // Two default rows for one login and service is a state the migrations'
+  // unique index refuses, so no test can plant it while the index is there.
+  // A database before that migration can hold it, and these reads must
+  // still choose one row the same way every time. They run last, with the
+  // index dropped.
+  describe.each(PLANS)("with two rows marked default, as a database before the one-default index can hold, under $plan", ({ settings }) => {
+    beforeAll(async () => {
+      await db.execute(sql.raw("DROP INDEX IF EXISTS connected_accounts_one_default_uq"));
+    });
+
     it("with two rows marked default, a call runs as the earlier connected of them", async () => {
       const userId = await insertTestUser(db);
       // Seeded directly: no writer leaves this state. The earlier connected
@@ -266,35 +307,5 @@ describe.skipIf(!isDockerAvailable())("connected accounts are read in connect or
       expect(runsAs).toBe("z-earlier-default@example.test");
       expect(text).toContain(`This run will use ${runsAs}; you also have 2 other Google Workspace accounts connected`);
     });
-
-    it("the other holder named for an account already connected elsewhere is decided by id on a tie", async () => {
-      const email = `held-${randomUUID()}@example.test`;
-      const tie = connectTime(1);
-      const holder = async (signIn: string, rank: number) => {
-        const id = randomUUID();
-        await db.insert(users).values({ id, email: signIn, emailVerified: true });
-        await seedConnection(db, { userId: id, service: GWS, email, connectedAt: tie, accountId: idRanked(rank) });
-      };
-      // The lower id is inserted second.
-      await holder(`higher-${randomUUID()}@example.test`, 2);
-      const lower = `lower-${randomUUID()}@example.test`;
-      await holder(lower, 1);
-      const me = await insertTestUser(db);
-      const found = await underPlan(settings, (planned) => connectedElsewhere(planned, me, GWS, email, null));
-      expect(found).toEqual({ otherSignIn: maskEmail(lower) });
-    });
-  });
-
-  it("a reconnect does not move an account in the order", async () => {
-    const { upsertServiceAccount } = await import("./connected-accounts");
-    const userId = await insertTestUser(db);
-    const connect = (email: string) => upsertServiceAccount(db, userId, GWS, email, { access_token: `t-${email}`, refresh_token: "r" }, null, null);
-    await connect("first@example.test");
-    await connect("second@example.test");
-    const [before] = await db.select({ at: connectedAccounts.createdAt }).from(connectedAccounts).where(eq(connectedAccounts.userId, userId)).orderBy(connectedAccounts.createdAt);
-    await connect("first@example.test");
-    const rows = await listConnectedAccounts(db, userId);
-    expect(rows.map((r) => r.accountEmail)).toEqual(["first@example.test", "second@example.test"]);
-    expect(rows[0].createdAt).toEqual(before.at);
   });
 });
