@@ -66,6 +66,55 @@ describe("a failed call names its kind in _meta", () => {
     expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "unreachable" });
   });
 
+  it("a read whose fetch rejects says no answer came back, in the words the other plugins use", async () => {
+    jira(() => {
+      throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+    });
+    const res = (await getIssue()) as { isError?: boolean; content?: Array<{ text?: string }>; _meta?: Record<string, unknown> };
+    expect(res.isError).toBe(true);
+    expect(res.content?.[0]?.text).toBe(
+      "Error: No answer came back from Atlassian for GET /issue/PROJ-1 (fetch failed). It was not sent again."
+    );
+    expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "unreachable" });
+  });
+
+  it("a site lookup whose fetch rejects says the same, and is unreachable", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("fetch failed");
+      })
+    );
+    const res = (await getIssue()) as { content?: Array<{ text?: string }>; _meta?: Record<string, unknown> };
+    expect(res.content?.[0]?.text).toBe(
+      "Error: No answer came back from Atlassian for GET /oauth/token/accessible-resources (fetch failed). It was not sent again."
+    );
+    expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "unreachable" });
+  });
+
+  it("a write whose fetch rejects says the change may or may not have been applied", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.endsWith("/oauth/token/accessible-resources")) {
+          return json([{ id: CLOUD, name: "example", url: "https://example.atlassian.net" }]);
+        }
+        throw new TypeError("fetch failed");
+      })
+    );
+    const error = await new AtlassianClient({ accessToken: "t" })
+      .jiraPost("/issue/PROJ-1/comment?expand=renderedBody", { body: "x" })
+      .then(
+        () => null,
+        (e: Error) => e
+      );
+    expect(error?.message).toBe(
+      "No answer came back from Atlassian for POST /issue/PROJ-1/comment (fetch failed). The change may or may not have been applied; it was not sent again."
+    );
+    expect(errorMetaFor(error)).toEqual({ kind: "unreachable" });
+  });
+
   it("a call with no token is the plugin's own refusal", async () => {
     const res = await getIssue(new AtlassianClient());
     expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "refused" });

@@ -37,6 +37,16 @@ export class AtlassianHttpError extends Error {
   }
 }
 
+/** A request to Atlassian that got no answer (a dropped connection, a host
+ * that could not be reached). A write in this state may or may not have been
+ * applied. */
+export class AtlassianUnreachableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AtlassianUnreachableError";
+  }
+}
+
 /** A write's success answer as JSON, or {} when there is none.
  *
  * Some Atlassian writes succeed with no body at all: 204, and also a 201 with
@@ -48,6 +58,24 @@ export async function successBody(res: Response): Promise<unknown> {
   if (res.status === 204) return {};
   const text = await res.text();
   return text.trim() === "" ? {} : JSON.parse(text);
+}
+
+/** One request to Atlassian. A request that got no answer is said to be
+ * exactly that, by method and path (never the query, which can carry a
+ * search), in the words the Notion, Brevo and Slack plugins use; nothing is
+ * sent again. */
+async function send(method: string, path: string, url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    const where = `${method} ${path.split("?")[0]}`;
+    throw new AtlassianUnreachableError(
+      method === "GET"
+        ? `No answer came back from Atlassian for ${where} (${reason}). It was not sent again.`
+        : `No answer came back from Atlassian for ${where} (${reason}). The change may or may not have been applied; it was not sent again.`
+    );
+  }
 }
 
 /** One entry of accessible-resources: a site the token reaches and the
@@ -106,7 +134,9 @@ export class AtlassianClient {
       );
     }
 
-    const res = await fetch(
+    const res = await send(
+      "GET",
+      "/oauth/token/accessible-resources",
       "https://api.atlassian.com/oauth/token/accessible-resources",
       {
         headers: { Authorization: `Bearer ${this.accessToken}` },
@@ -208,7 +238,7 @@ export class AtlassianClient {
   async jiraGet(path: string): Promise<unknown> {
     const cloudId = await this.ensureCloudId();
     const url = `https://api.atlassian.com/ex/jira/${cloudId}/rest/api/3${path}`;
-    const res = await fetch(url, { headers: this.headers() });
+    const res = await send("GET", path, url, { headers: this.headers() });
     if (!res.ok) {
       const body = await res.text();
       throw new AtlassianHttpError(`Jira GET ${path} failed (${res.status}): ${body}`, res.status);
@@ -219,7 +249,7 @@ export class AtlassianClient {
   async jiraPost(path: string, body: unknown): Promise<unknown> {
     const cloudId = await this.ensureCloudId();
     const url = `https://api.atlassian.com/ex/jira/${cloudId}/rest/api/3${path}`;
-    const res = await fetch(url, {
+    const res = await send("POST", path, url, {
       method: "POST",
       headers: this.headers(),
       body: JSON.stringify(body),
@@ -249,7 +279,7 @@ export class AtlassianClient {
       );
     }
     const url = `https://api.atlassian.com/ex/jira/${cloudId}/rest/api/3${path}`;
-    const res = await fetch(url, {
+    const res = await send("POST", path, url, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${this.accessToken}`,
@@ -271,7 +301,7 @@ export class AtlassianClient {
   async jiraPut(path: string, body: unknown): Promise<unknown> {
     const cloudId = await this.ensureCloudId();
     const url = `https://api.atlassian.com/ex/jira/${cloudId}/rest/api/3${path}`;
-    const res = await fetch(url, {
+    const res = await send("PUT", path, url, {
       method: "PUT",
       headers: this.headers(),
       body: JSON.stringify(body),
@@ -286,7 +316,7 @@ export class AtlassianClient {
   async jiraDelete(path: string): Promise<void> {
     const cloudId = await this.ensureCloudId();
     const url = `https://api.atlassian.com/ex/jira/${cloudId}/rest/api/3${path}`;
-    const res = await fetch(url, {
+    const res = await send("DELETE", path, url, {
       method: "DELETE",
       headers: this.headers(),
     });
@@ -301,7 +331,7 @@ export class AtlassianClient {
   async confluenceV2Get(path: string): Promise<unknown> {
     const cloudId = await this.ensureCloudId();
     const url = `https://api.atlassian.com/ex/confluence/${cloudId}/wiki/api/v2${path}`;
-    const res = await fetch(url, { headers: this.headers() });
+    const res = await send("GET", path, url, { headers: this.headers() });
     if (!res.ok) {
       const body = await res.text();
       throw new AtlassianHttpError(
@@ -315,7 +345,7 @@ export class AtlassianClient {
   async confluenceV2Post(path: string, body: unknown): Promise<unknown> {
     const cloudId = await this.ensureCloudId();
     const url = `https://api.atlassian.com/ex/confluence/${cloudId}/wiki/api/v2${path}`;
-    const res = await fetch(url, {
+    const res = await send("POST", path, url, {
       method: "POST",
       headers: this.headers(),
       body: JSON.stringify(body),
@@ -333,7 +363,7 @@ export class AtlassianClient {
   async confluenceV2Put(path: string, body: unknown): Promise<unknown> {
     const cloudId = await this.ensureCloudId();
     const url = `https://api.atlassian.com/ex/confluence/${cloudId}/wiki/api/v2${path}`;
-    const res = await fetch(url, {
+    const res = await send("PUT", path, url, {
       method: "PUT",
       headers: this.headers(),
       body: JSON.stringify(body),
@@ -351,7 +381,7 @@ export class AtlassianClient {
   async confluenceV2Delete(path: string): Promise<void> {
     const cloudId = await this.ensureCloudId();
     const url = `https://api.atlassian.com/ex/confluence/${cloudId}/wiki/api/v2${path}`;
-    const res = await fetch(url, {
+    const res = await send("DELETE", path, url, {
       method: "DELETE",
       headers: this.headers(),
     });
@@ -389,7 +419,7 @@ export class AtlassianClient {
   async confluenceV1Get(path: string): Promise<unknown> {
     const cloudId = await this.ensureCloudId();
     const url = `https://api.atlassian.com/ex/confluence/${cloudId}/wiki/rest/api${path}`;
-    const res = await fetch(url, { headers: this.headers() });
+    const res = await send("GET", path, url, { headers: this.headers() });
     if (!res.ok) {
       const body = await res.text();
       throw new AtlassianHttpError(
