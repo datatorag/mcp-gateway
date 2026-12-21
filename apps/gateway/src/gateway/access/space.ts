@@ -21,10 +21,11 @@ export function inSpace(table: { organizationId: AnyPgColumn }, space: Space): S
 }
 
 /** `inSpace` for a row already fetched. Keep the two in lockstep: they are
- * the same rule in SQL and in JS. A row read without its organization counts
- * as naming none. */
-export function rowInSpace(row: { organizationId?: string | null }, space: Space): boolean {
-  return (row.organizationId ?? null) === space;
+ * the same rule in SQL and in JS. Only an exact null is the personal space.
+ * A row read without its organization is in no space, so a query that leaves
+ * the column out has every row refused instead of every row let through. */
+export function rowInSpace(row: { organizationId: string | null }, space: Space): boolean {
+  return row.organizationId === space;
 }
 
 /**

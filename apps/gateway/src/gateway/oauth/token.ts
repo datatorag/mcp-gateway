@@ -12,6 +12,7 @@ import { hashToken, safeStringEqual } from "@datatorag-mcp/auth";
 import { getPosthog } from "../../lib/posthog-server";
 import { EVENTS } from "../../lib/analytics";
 import { resolveUserEmail, identityProps } from "../user-email";
+import { inSpace, PERSONAL_SPACE, type Space } from "../access/space";
 import { revokeAccessTokensForClient } from "./grants";
 import { trackClientConnected } from "./funnel-events";
 
@@ -36,9 +37,15 @@ type RefreshResult =
  *
  * POST /oauth/token — exchange authorization code for access token,
  * or rotate a refresh token. Requires PKCE for authorization_code.
+ *
+ * The endpoint serves one space, the personal one unless `space` names
+ * another. A code or a refresh token of any other space is unknown to it:
+ * the lookup does not find the row, so the answer is the one a value nobody
+ * issued gets, and nothing is locked or written.
  */
-export function createTokenRouter(db: Database, opts: { salt?: string } = {}): Router {
+export function createTokenRouter(db: Database, opts: { salt?: string; space?: Space } = {}): Router {
   const router = Router();
+  const space = opts.space ?? PERSONAL_SPACE;
 
   router.post("/oauth/token", async (req, res) => {
     const {
@@ -50,7 +57,7 @@ export function createTokenRouter(db: Database, opts: { salt?: string } = {}): R
     } = req.body ?? {};
 
     if (grant_type === "refresh_token") {
-      await handleRefreshGrant(db, req, res);
+      await handleRefreshGrant(db, req, res, space);
       return;
     }
 
@@ -78,6 +85,7 @@ export function createTokenRouter(db: Database, opts: { salt?: string } = {}): R
         and(
           // SCRUM-443 release 2: matched by hash; the raw value is no longer read.
           eq(oauthAuthorizationCodes.codeHash, hashToken(code)),
+          inSpace(oauthAuthorizationCodes, space),
           isNull(oauthAuthorizationCodes.usedAt)
         )
       )
@@ -205,7 +213,8 @@ export function createTokenRouter(db: Database, opts: { salt?: string } = {}): R
 async function handleRefreshGrant(
   db: Database,
   req: Request,
-  res: Response
+  res: Response,
+  space: Space
 ): Promise<void> {
   const { refresh_token, client_id } = req.body ?? {};
 
@@ -224,7 +233,9 @@ async function handleRefreshGrant(
       const [row] = await tx
         .select()
         .from(oauthRefreshTokens)
-        .where(eq(oauthRefreshTokens.tokenHash, hash))
+        // A refresh token of another space is not found, spent or not, so it
+        // is never read as a replay of one of this space's families.
+        .where(and(eq(oauthRefreshTokens.tokenHash, hash), inSpace(oauthRefreshTokens, space)))
         .for("update")
         .limit(1);
 

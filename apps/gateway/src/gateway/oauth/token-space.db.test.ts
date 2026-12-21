@@ -2,11 +2,14 @@
  * The personal space on a real Postgres, for the rows a sign-in leaves:
  * access tokens, refresh tokens, authorization codes, and consents. Nothing
  * issues a row with organization_id set, so each test plants its own, and
- * shows that the plain endpoints keep to the space of the row they were
- * given: `/mcp` does not accept a token from outside the personal space, a
- * refresh or a code exchange issues tokens in the space it started in, a
- * revoke ends nothing in another space, a consent counts only where it was
- * given, and the two listings read personal rows alone.
+ * shows that each endpoint keeps to the space it serves: `/mcp`, the plain
+ * token and revoke endpoints, and the dashboard session serve the personal
+ * space, and a row of another space is unknown to them, answered as a value
+ * nobody issued and left as it was. The token and revoke routers are also
+ * built for an organization here, on a path of the test's own, to show that
+ * a refresh or a code exchange issues tokens in the space it started in and
+ * that a revoke ends nothing in another space. A consent counts only where
+ * it was given, and the two listings read personal rows alone.
  */
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
@@ -25,7 +28,7 @@ import {
 } from "@datatorag-mcp/db";
 import { hashToken } from "@datatorag-mcp/auth";
 import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb } from "@/test-utils/db";
-import { WEB_SESSION_CLIENT_ID } from "@/lib/web-session";
+import { liveWebSessionUserId, WEB_SESSION_CLIENT_ID } from "@/lib/web-session";
 
 vi.mock("../../lib/posthog-server", () => ({ getPosthog: () => null }));
 
@@ -61,6 +64,9 @@ const REDIRECT = "http://127.0.0.1:9999/callback";
 /** A space as these rows hold it: an organization's id, or null for personal. */
 type Space = string | null;
 const PERSONAL: Space = null;
+
+/** Where the test mounts the token and revoke routers built for Household A. */
+const IN_HOUSEHOLD_A = "/household-a";
 
 /** An address code in the shape an organization's `slug` holds. */
 const CODE_ALPHABET = "256789bcdfghjkmnpqrstvwxz";
@@ -106,6 +112,14 @@ describe.skipIf(!isDockerAvailable())("sign-in rows stay in their space (real db
     app.use("/oauth", express.json(), express.urlencoded({ extended: true }));
     app.use(createTokenRouter(db));
     app.use(createRevokeRouter(db, { onRevoked: revokedFor }));
+    // The same two routers built to serve Household A. Nothing in the product
+    // mounts them this way; the prefix exists only in this test.
+    app.use(
+      IN_HOUSEHOLD_A,
+      express.json(),
+      createTokenRouter(db, { space: householdA }),
+      createRevokeRouter(db, { space: householdA, onRevoked: revokedFor })
+    );
     server = createServer(app);
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     const addr = server.address();
@@ -247,20 +261,57 @@ describe.skipIf(!isDockerAvailable())("sign-in rows stay in their space (real db
       body: JSON.stringify(body),
     });
     const text = await res.text();
-    return { status: res.status, body: (text ? JSON.parse(text) : {}) as Record<string, string | undefined> };
+    return {
+      status: res.status,
+      body: (text ? JSON.parse(text) : {}) as Record<string, string | undefined>,
+      /** Everything a caller can tell two answers apart by. */
+      wire: { status: res.status, contentType: res.headers.get("content-type"), text },
+    };
   }
 
-  const refreshGrant = (refresh: string, clientId: string) =>
-    post("/oauth/token", { grant_type: "refresh_token", refresh_token: refresh, client_id: clientId });
+  /** `at` is the mount: "" for the plain endpoints, or `IN_HOUSEHOLD_A`. */
+  const refreshGrant = (refresh: string, clientId: string, at = "") =>
+    post(`${at}/oauth/token`, { grant_type: "refresh_token", refresh_token: refresh, client_id: clientId });
 
-  const exchange = (issued: { code: string; verifier: string; clientId: string }) =>
-    post("/oauth/token", {
+  const exchange = (issued: { code: string; verifier: string; clientId: string }, at = "") =>
+    post(`${at}/oauth/token`, {
       grant_type: "authorization_code",
       code: issued.code,
       redirect_uri: REDIRECT,
       client_id: issued.clientId,
       code_verifier: issued.verifier,
     });
+
+  const revoke = (token: string, clientId: string, at = "") =>
+    post(`${at}/oauth/revoke`, { token, client_id: clientId });
+
+  /** Every sign-in row of a user, as ids and the columns an endpoint could
+   * change, so a test can show that a refused request wrote nothing. */
+  async function signInRows(userId: string) {
+    const [access, refresh, codes] = await Promise.all([
+      db
+        .select({ id: oauthAccessTokens.id, space: oauthAccessTokens.organizationId, revokedAt: oauthAccessTokens.revokedAt })
+        .from(oauthAccessTokens)
+        .where(eq(oauthAccessTokens.userId, userId))
+        .orderBy(oauthAccessTokens.id),
+      db
+        .select({
+          id: oauthRefreshTokens.id,
+          space: oauthRefreshTokens.organizationId,
+          revokedAt: oauthRefreshTokens.revokedAt,
+          replacedBy: oauthRefreshTokens.replacedByTokenId,
+        })
+        .from(oauthRefreshTokens)
+        .where(eq(oauthRefreshTokens.userId, userId))
+        .orderBy(oauthRefreshTokens.id),
+      db
+        .select({ id: oauthAuthorizationCodes.id, space: oauthAuthorizationCodes.organizationId, usedAt: oauthAuthorizationCodes.usedAt })
+        .from(oauthAuthorizationCodes)
+        .where(eq(oauthAuthorizationCodes.userId, userId))
+        .orderBy(oauthAuthorizationCodes.id),
+    ]);
+    return { access, refresh, codes };
+  }
 
   /** What a caller of `/mcp` sees for one bearer. */
   async function mcpAnswer(bearer: string) {
@@ -319,12 +370,12 @@ describe.skipIf(!isDockerAvailable())("sign-in rows stay in their space (real db
   });
 
   describe("the refresh grant", () => {
-    it("rotates an organization's refresh token into tokens of the same organization", async () => {
+    it("rotates an organization's refresh token into tokens of the same organization, at that organization's endpoint", async () => {
       const userId = await insertTestUser(db);
       const clientId = await client();
       const old = await grant(userId, clientId, householdA);
 
-      const res = await refreshGrant(old.refresh, clientId);
+      const res = await refreshGrant(old.refresh, clientId, IN_HOUSEHOLD_A);
 
       expect(res.status).toBe(200);
       expect((await accessRow(res.body.access_token!)).space).toBe(householdA);
@@ -346,14 +397,59 @@ describe.skipIf(!isDockerAvailable())("sign-in rows stay in their space (real db
       expect((await refreshRow(res.body.refresh_token!)).space).toBeNull();
       expect(await resolveBearer(db, res.body.access_token!)).toEqual({ ok: true, userId, clientId });
     });
+
+    it("at the plain endpoint answers an organization's refresh token as one nobody issued, and writes nothing", async () => {
+      const userId = await insertTestUser(db);
+      const clientId = await client();
+      const theirs = await grant(userId, clientId, householdA);
+      const before = await signInRows(userId);
+
+      const unknown = await refreshGrant(neverIssued(), clientId);
+      const refused = await refreshGrant(theirs.refresh, clientId);
+
+      expect(unknown.status).toBe(400);
+      expect(unknown.body.error).toBe("invalid_grant");
+      expect(refused.wire).toEqual(unknown.wire);
+      expect(await signInRows(userId)).toEqual(before);
+    });
+
+    it("at the plain endpoint does not treat an organization's spent refresh token as a replay", async () => {
+      const userId = await insertTestUser(db);
+      const clientId = await client();
+      const spent = await grant(userId, clientId, householdA, { revoked: true });
+      await grant(userId, clientId, householdA);
+      await grant(userId, clientId, PERSONAL);
+      const before = await signInRows(userId);
+
+      const unknown = await refreshGrant(neverIssued(), clientId);
+      const refused = await refreshGrant(spent.refresh, clientId);
+
+      expect(refused.wire).toEqual(unknown.wire);
+      expect(await signInRows(userId)).toEqual(before);
+    });
+
+    it("at an organization's endpoint answers a personal refresh token, and another organization's, as one nobody issued", async () => {
+      const userId = await insertTestUser(db);
+      const clientId = await client();
+      const mine = await grant(userId, clientId, PERSONAL);
+      const others = await grant(userId, clientId, householdB);
+      const before = await signInRows(userId);
+
+      const unknown = await refreshGrant(neverIssued(), clientId, IN_HOUSEHOLD_A);
+      expect(unknown.status).toBe(400);
+      for (const tokens of [mine, others]) {
+        expect((await refreshGrant(tokens.refresh, clientId, IN_HOUSEHOLD_A)).wire).toEqual(unknown.wire);
+      }
+      expect(await signInRows(userId)).toEqual(before);
+    });
   });
 
   describe("the code exchange", () => {
-    it("issues tokens in the organization the code was issued in", async () => {
+    it("issues tokens in the organization the code was issued in, at that organization's endpoint", async () => {
       const userId = await insertTestUser(db);
       const clientId = await client();
 
-      const res = await exchange(await plantCode(userId, clientId, householdA));
+      const res = await exchange(await plantCode(userId, clientId, householdA), IN_HOUSEHOLD_A);
 
       expect(res.status).toBe(200);
       expect((await accessRow(res.body.access_token!)).space).toBe(householdA);
@@ -370,32 +466,65 @@ describe.skipIf(!isDockerAvailable())("sign-in rows stay in their space (real db
       expect((await accessRow(res.body.access_token!)).space).toBeNull();
       expect((await refreshRow(res.body.refresh_token!)).space).toBeNull();
     });
+
+    it("at the plain endpoint answers an organization's code as one nobody issued, and writes nothing", async () => {
+      const userId = await insertTestUser(db);
+      const clientId = await client();
+      const theirs = await plantCode(userId, clientId, householdA);
+      const before = await signInRows(userId);
+
+      const unknown = await exchange({ ...theirs, code: neverIssued() });
+      const refused = await exchange(theirs);
+
+      expect(unknown.status).toBe(400);
+      expect(unknown.body.error).toBe("invalid_grant");
+      expect(refused.wire).toEqual(unknown.wire);
+      expect(await signInRows(userId)).toEqual(before);
+      expect(before.codes).toHaveLength(1);
+      expect(before.access).toHaveLength(0);
+    });
+
+    it("at an organization's endpoint answers a personal code, and another organization's, as one nobody issued", async () => {
+      const userId = await insertTestUser(db);
+      const clientId = await client();
+      const mine = await plantCode(userId, clientId, PERSONAL);
+      const others = await plantCode(userId, clientId, householdB);
+      const before = await signInRows(userId);
+
+      const unknown = await exchange({ ...mine, code: neverIssued() }, IN_HOUSEHOLD_A);
+      expect(unknown.status).toBe(400);
+      for (const issued of [mine, others]) {
+        expect((await exchange(issued, IN_HOUSEHOLD_A)).wire).toEqual(unknown.wire);
+      }
+      expect(await signInRows(userId)).toEqual(before);
+    });
   });
 
-  describe("a revoke at /oauth/revoke", () => {
+  describe("a revoke at the revoke endpoint", () => {
     it("of a personal refresh token leaves the same client's organization tokens live", async () => {
       const userId = await insertTestUser(db);
       const clientId = await client();
       const mine = await grant(userId, clientId, PERSONAL);
       const theirs = await grant(userId, clientId, householdA);
 
-      const res = await post("/oauth/revoke", { token: mine.refresh, client_id: clientId });
+      const res = await revoke(mine.refresh, clientId);
 
       expect(res.status).toBe(200);
       expect((await accessRow(mine.access)).revokedAt).not.toBeNull();
       expect((await refreshRow(mine.refresh)).revokedAt).not.toBeNull();
       expect((await accessRow(theirs.access)).revokedAt).toBeNull();
       expect((await refreshRow(theirs.refresh)).revokedAt).toBeNull();
+      expect(revokedFor.mock.calls).toEqual([[userId]]);
     });
 
-    it("of an organization's refresh token leaves the same client's personal tokens live", async () => {
+    it("of an organization's refresh token, at that organization's endpoint, leaves the same client's personal tokens live", async () => {
       const userId = await insertTestUser(db);
       const clientId = await client();
       const mine = await grant(userId, clientId, PERSONAL);
       const theirs = await grant(userId, clientId, householdA);
       const others = await grant(userId, clientId, householdB);
 
-      const res = await post("/oauth/revoke", { token: theirs.refresh, client_id: clientId });
+      const res = await revoke(theirs.refresh, clientId, IN_HOUSEHOLD_A);
 
       expect(res.status).toBe(200);
       expect((await accessRow(theirs.access)).revokedAt).not.toBeNull();
@@ -405,6 +534,38 @@ describe.skipIf(!isDockerAvailable())("sign-in rows stay in their space (real db
       expect(await resolveBearer(db, mine.access)).toEqual({ ok: true, userId, clientId });
       // Nor another organization's.
       expect((await accessRow(others.access)).revokedAt).toBeNull();
+    });
+
+    it("at the plain endpoint answers an organization's refresh token as one nobody issued, and revokes nothing", async () => {
+      const userId = await insertTestUser(db);
+      const clientId = await client();
+      await grant(userId, clientId, PERSONAL);
+      const theirs = await grant(userId, clientId, householdA);
+      const before = await signInRows(userId);
+
+      const unknown = await revoke(neverIssued(), clientId);
+      const refused = await revoke(theirs.refresh, clientId);
+
+      expect(unknown.status).toBe(200);
+      expect(refused.wire).toEqual(unknown.wire);
+      expect(await signInRows(userId)).toEqual(before);
+      // Nor does it reach the side effects of a revoke.
+      expect(revokedFor).not.toHaveBeenCalled();
+    });
+
+    it("at an organization's endpoint answers a personal refresh token, and another organization's, as one nobody issued", async () => {
+      const userId = await insertTestUser(db);
+      const clientId = await client();
+      const mine = await grant(userId, clientId, PERSONAL);
+      const others = await grant(userId, clientId, householdB);
+      const before = await signInRows(userId);
+
+      const unknown = await revoke(neverIssued(), clientId, IN_HOUSEHOLD_A);
+      for (const tokens of [mine, others]) {
+        expect((await revoke(tokens.refresh, clientId, IN_HOUSEHOLD_A)).wire).toEqual(unknown.wire);
+      }
+      expect(await signInRows(userId)).toEqual(before);
+      expect(revokedFor).not.toHaveBeenCalled();
     });
   });
 
@@ -424,7 +585,7 @@ describe.skipIf(!isDockerAvailable())("sign-in rows stay in their space (real db
       expect((await accessRow(theirs.access)).revokedAt).toBeNull();
     });
 
-    it("that was an organization's ends that organization's access tokens and no personal one", async () => {
+    it("that was an organization's, at that organization's endpoint, ends its access tokens and no personal one", async () => {
       const userId = await insertTestUser(db);
       const clientId = await client();
       const spent = await grant(userId, clientId, householdA, { revoked: true });
@@ -432,12 +593,35 @@ describe.skipIf(!isDockerAvailable())("sign-in rows stay in their space (real db
       const theirs = await grant(userId, clientId, householdA);
       const others = await grant(userId, clientId, householdB);
 
-      const res = await refreshGrant(spent.refresh, clientId);
+      const res = await refreshGrant(spent.refresh, clientId, IN_HOUSEHOLD_A);
 
       expect(res.status).toBe(400);
+      expect(res.body.error_description).toBe("Refresh token revoked");
       expect((await accessRow(theirs.access)).revokedAt).not.toBeNull();
       expect((await accessRow(mine.access)).revokedAt).toBeNull();
       expect((await accessRow(others.access)).revokedAt).toBeNull();
+    });
+  });
+
+  describe("the dashboard session", () => {
+    async function webRow(userId: string, space: Space): Promise<string> {
+      const token = randomBytes(16).toString("base64url");
+      await db.insert(oauthAccessTokens).values({
+        token,
+        tokenHash: hashToken(token),
+        clientId: WEB_SESSION_CLIENT_ID,
+        userId,
+        organizationId: space,
+        expiresAt: new Date(Date.now() + HOUR),
+      });
+      return token;
+    }
+
+    it("is not a live session row that names an organization", async () => {
+      const userId = await insertTestUser(db);
+
+      expect(await liveWebSessionUserId(db, await webRow(userId, householdA))).toBeNull();
+      expect(await liveWebSessionUserId(db, await webRow(userId, PERSONAL))).toBe(userId);
     });
   });
 
