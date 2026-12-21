@@ -136,7 +136,7 @@ describe.skipIf(!isDockerAvailable())("SCRUM-190: refresh failures are recorded 
         const { userId, connId } = await connected(service);
         answers = [INVALID_GRANT];
         const r = await resolveServiceToken(db, userId, service);
-        expect(r).toMatchObject({ refreshFailed: true, service, accountEmail: ACCOUNT, kind: "permanent" });
+        expect(r).toMatchObject({ refreshFailed: true, service, accountEmail: ACCOUNT, grantRefused: true });
         expect(r).not.toHaveProperty("token");
         const h = await health(connId);
         expect(h.error).toBe("invalid_grant");
@@ -155,7 +155,7 @@ describe.skipIf(!isDockerAvailable())("SCRUM-190: refresh failures are recorded 
         await expire(connId);
         const r = await resolveServiceToken(db, userId, service);
         // One permanent failure then a transient one: dead for no provider.
-        expect(r).toMatchObject({ refreshFailed: true, reconnectNeeded: false, kind: "transient" });
+        expect(r).toMatchObject({ refreshFailed: true, reconnectNeeded: false, grantRefused: false });
         expect(await health(connId)).toMatchObject({ error: reason, count: 1 });
       });
 

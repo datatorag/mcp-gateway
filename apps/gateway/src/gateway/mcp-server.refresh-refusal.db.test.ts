@@ -2,16 +2,19 @@
  * A refresh the provider refused, said truthfully through the real dispatch
  * (real Postgres, real token resolution, a stubbed provider token endpoint).
  *
- * A provider that refuses a refresh for good has answered. On the first
+ * A provider that refuses the user's GRANT has answered. On the first such
  * refusal for a provider other than Google the connection is not yet dead
  * (two strikes), so the call is answered with the stored-credential words and
- * a connect link, and carries no not-connected mark, so nothing pauses on one
- * strike. The second refusal, a provider that did not answer, and Google's
- * first refusal keep their words.
+ * a connect link in the text, with no connect prompt and no not-connected
+ * mark: one strike informs, it neither pauses a schedule nor pushes a consent
+ * flow. A refusal of our own client (invalid_client, unauthorized_client), an
+ * unclassified answer, a provider that did not answer, the second refusal and
+ * Google's first refusal all keep their words.
  *
- * Only analytics, Slack, the internal-email check and the provider's token
- * endpoint are stand-ins. The registry rows, the connection rows, the refresh
- * record, the dead rule, the connect link and the dispatch are the real ones.
+ * Only analytics, Slack, the internal-email check, the one-shot plugin call
+ * and the provider's token endpoint are stand-ins. The registry rows, the
+ * connection rows, the refresh record, the dead rule, the connect link and
+ * the dispatch are the real ones.
  */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +23,7 @@ import type { Database } from "@datatorag-mcp/db";
 import { mcpServers, serviceConnections } from "@datatorag-mcp/db";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb } from "../test-utils/db";
 
 const capture = vi.fn();
@@ -30,6 +34,13 @@ vi.mock("../lib/posthog-server", () => ({
 vi.mock("../lib/slack", () => ({ sendSlack: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../lib/brevo", () => ({ isInternalEmail: () => false }));
 vi.mock("@/lib/google-revoke", () => ({ revokeGoogleToken: vi.fn(async () => true) }));
+// What a service-mapped call reaches once it has a token: the one-shot
+// plugin client. Everything else in the module is the real one.
+const callPluginToolOnce = vi.fn();
+vi.mock("./user-tools", async (orig) => ({
+  ...(await orig<typeof import("./user-tools")>()),
+  callPluginToolOnce: (...a: unknown[]) => callPluginToolOnce(...a),
+}));
 
 const { createMcpServer, refusedCredentialMessage } = await import("./mcp-server");
 const { upsertServiceAccount } = await import("./connected-accounts");
@@ -43,20 +54,28 @@ const dockerAvailable = isDockerAvailable();
 
 const BASE = "https://gw.example.test";
 const ACCOUNT = "person@example.com";
+const CLIENT_NAME = "test-client";
 const TOKEN_URLS = ["https://oauth2.googleapis.com/token", "https://auth.atlassian.com/oauth/token"];
 const ATLASSIAN_TOOL = "atlassian-mcp__jira_search";
 const GOOGLE_TOOL = "gws-mcp__drive_search";
 
 type Answer = { status: number; body: unknown };
 const INVALID_GRANT: Answer = { status: 400, body: { error: "invalid_grant", error_description: "revoked" } };
+const INVALID_CLIENT: Answer = { status: 401, body: { error: "invalid_client" } };
+const UNAUTHORIZED_CLIENT: Answer = { status: 400, body: { error: "unauthorized_client" } };
+const UNCLASSIFIED: Answer = { status: 403, body: { error: "access_denied" } };
 const UNAVAILABLE: Answer = { status: 503, body: {} };
+const OK: Answer = { status: 200, body: { access_token: "access-new", refresh_token: "refresh-2", expires_in: 3600 } };
 
-const pluginCall = vi.fn();
 const poolMock = { acquire: vi.fn(), release: vi.fn() } as unknown as ConnectionPool;
 
 function textOf(result: unknown): string {
   return ((result as { content: Array<{ text?: string }> }).content ?? []).map((c) => c.text).join(" ");
 }
+
+/** The transient words, exactly as main answers them. */
+const didNotRespond = (name: string) =>
+  `${name} did not respond to a token refresh just now. Try the call again in a moment.`;
 
 describe.skipIf(!dockerAvailable)("a refused refresh through the real dispatch (real Postgres)", () => {
   let db: Database;
@@ -76,7 +95,8 @@ describe.skipIf(!dockerAvailable)("a refused refresh through the real dispatch (
 
   beforeEach(() => {
     capture.mockClear();
-    pluginCall.mockReset();
+    callPluginToolOnce.mockReset();
+    callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: "plugin answered" }] });
     process.env.GOOGLE_GWS_CLIENT_ID = "g-cid";
     process.env.GOOGLE_GWS_CLIENT_SECRET = "g-secret";
     process.env.ATLASSIAN_CLIENT_ID = "a-cid";
@@ -125,109 +145,204 @@ describe.skipIf(!dockerAvailable)("a refused refresh through the real dispatch (
       .where(eq(serviceConnections.id, connId));
   }
 
+  /** One call on a fresh session. The MCP client declares URL elicitation,
+   * so any connect prompt the gateway sends is recorded in `prompts`. */
   async function call(userId: string, name: string, opts: { surface?: "agent" } = {}) {
+    const prompts: unknown[] = [];
     const server = createMcpServer(
       userId,
       db,
       poolMock,
       opts.surface ? { surface: opts.surface, unattended: true } : { baseUrl: BASE }
     );
-    const client = new Client({ name: "test-client", version: "0.0.0" });
+    const client = new Client({ name: CLIENT_NAME, version: "0.0.0" }, { capabilities: { elicitation: { url: {} } } });
+    client.setRequestHandler(ElicitRequestSchema, async (req) => {
+      prompts.push(req.params);
+      return { action: "decline" };
+    });
     const [ct, st] = InMemoryTransport.createLinkedPair();
     await server.connect(st);
     await client.connect(ct);
-    return client.callTool({ name, arguments: { query: "q" } });
+    const result = await client.callTool({ name, arguments: { query: "q" } });
+    // A prompt is sent without being awaited; let it arrive before reading.
+    await new Promise((r) => setTimeout(r, 50));
+    await client.close();
+    return { result, prompts };
   }
 
-  async function usageRows(userId: string): Promise<number> {
-    // The write is fire and forget; give it time to land before counting.
+  const eventsNamed = (event: string) => capture.mock.calls.map((c) => c[0]).filter((e) => e.event === event);
+
+  /** Everything this user's call left in usage_events, once a fire-and-forget
+   * write has had time to land. */
+  async function usageRows(userId: string) {
     await new Promise((r) => setTimeout(r, 300));
-    const rows = await db.execute<{ n: number }>(
-      sql`SELECT count(*)::int AS n FROM usage_events WHERE user_id = ${userId}`
-    );
-    return rows[0].n;
+    return db.execute(sql`SELECT tool_name, status, connector FROM usage_events WHERE user_id = ${userId}`);
   }
 
-  it("Atlassian's first invalid_grant: the stored-credential words, a connect link, and no mark", async () => {
-    const { userId } = await connected("atlassian");
-    answers = [INVALID_GRANT];
-    const result = await call(userId, ATLASSIAN_TOOL);
+  /** Main's answer for a refusal it does not call dead: the transient words
+   * alone, no link, no structured content, no mark, no prompt, no plugin. */
+  function expectMainTransientAnswer(out: { result: Awaited<ReturnType<Client["callTool"]>>; prompts: unknown[] }, name: string) {
+    // First: the call was refused, never dispatched.
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
+    expect(out.result.isError).toBe(true);
+    expect(textOf(out.result)).toBe(didNotRespond(name));
+    expect(out.result.structuredContent).toBeUndefined();
+    expect(out.result._meta).toBeUndefined();
+    expect(out.prompts).toEqual([]);
+  }
 
-    expect(result.isError).toBe(true);
-    const text = textOf(result);
-    expect(text.startsWith(refusedCredentialMessage("atlassian", ACCOUNT))).toBe(true);
-    expect(text).toContain(
-      "The stored Atlassian credential for person@example.com stopped working; it may have been revoked. Reconnect it."
-    );
-    expect(text).not.toContain("did not respond");
-    expect(text).not.toContain("needs reconnecting");
-    expect(text).toMatch(new RegExp(`Connect it here: ${BASE}/connect/[A-Za-z0-9_-]+$`));
-    // The same structured fields the forced-refresh 401 path gives it.
-    expect(result.structuredContent).toMatchObject({
-      error: "not_connected",
-      reason: "reconnect",
-      provider: "atlassian",
-      next: "connect",
+  describe("a first refusal of the user's grant, not yet dead", () => {
+    it("Atlassian: the stored-credential words, a connect link in the text, no prompt, no mark, no plugin", async () => {
+      const { userId } = await connected("atlassian");
+      answers = [INVALID_GRANT];
+      const { result, prompts } = await call(userId, ATLASSIAN_TOOL);
+
+      // First: the call was refused, never dispatched.
+      expect(callPluginToolOnce).not.toHaveBeenCalled();
+      expect(result.isError).toBe(true);
+      const text = textOf(result);
+      expect(text).toMatch(
+        new RegExp(
+          `^The stored Atlassian credential for person@example\\.com stopped working; it may have been revoked\\. Reconnect it\\. Connect it here: ${BASE}/connect/[A-Za-z0-9_-]+$`
+        )
+      );
+      expect(text.startsWith(refusedCredentialMessage("atlassian", ACCOUNT))).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: "not_connected",
+        reason: "reconnect",
+        provider: "atlassian",
+        next: "connect",
+      });
+      expect(result._meta?.[NOT_CONNECTED_META_KEY]).toBeUndefined();
+      // One strike informs; it does not push a consent flow.
+      expect(prompts).toEqual([]);
+      // The link was issued, as a link in the result, not as a prompt.
+      expect(eventsNamed("connect_link_issued")).toEqual([
+        {
+          distinctId: userId,
+          event: "connect_link_issued",
+          properties: { provider: "atlassian", path: "tool_result", client_name: CLIENT_NAME },
+        },
+      ]);
     });
-    // No mark: one strike pauses nothing.
-    expect(result._meta?.[NOT_CONNECTED_META_KEY]).toBeUndefined();
-    expect(pluginCall).not.toHaveBeenCalled();
-  });
 
-  it("Atlassian's second invalid_grant: needs reconnecting, with the mark (unchanged)", async () => {
-    const { userId, connId } = await connected("atlassian");
-    answers = [INVALID_GRANT, INVALID_GRANT];
-    await call(userId, ATLASSIAN_TOOL);
-    await expire(connId);
-    const result = await call(userId, ATLASSIAN_TOOL);
+    it("tracked exactly as a 503: no usage row, no tool_call event, one service_refresh_failed", async () => {
+      const refused = await connected("atlassian");
+      answers = [INVALID_GRANT];
+      await call(refused.userId, ATLASSIAN_TOOL);
+      expect(await usageRows(refused.userId)).toEqual([]);
+      expect(eventsNamed("tool_call")).toEqual([]);
+      expect(eventsNamed("service_refresh_failed").map((e) => e.properties)).toEqual([
+        expect.objectContaining({
+          service: "atlassian",
+          reason: "invalid_grant",
+          kind: "permanent",
+          consecutive_permanent: 1,
+          reconnect_needed: false,
+        }),
+      ]);
 
-    const text = textOf(result);
-    expect(text).toContain(
-      `Your Atlassian account ${ACCOUNT} needs reconnecting: Atlassian no longer accepts the access it granted.`
-    );
-    expect(text).toMatch(new RegExp(`Connect it here: ${BASE}/connect/`));
-    expect(result._meta).toEqual({ [NOT_CONNECTED_META_KEY]: { service: "atlassian", reason: "reconnect" } });
-  });
-
-  it("a 503: did not respond, no link and no mark (unchanged)", async () => {
-    const { userId } = await connected("atlassian");
-    answers = [UNAVAILABLE];
-    const result = await call(userId, ATLASSIAN_TOOL);
-
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(
-      "Atlassian did not respond to a token refresh just now. Try the call again in a moment."
-    );
-    expect(result.structuredContent).toBeUndefined();
-    expect(result._meta).toBeUndefined();
-  });
-
-  it("the first refusal is tracked exactly as a refresh that did not answer", async () => {
-    const refused = await connected("atlassian");
-    answers = [INVALID_GRANT];
-    await call(refused.userId, ATLASSIAN_TOOL);
-    const unanswered = await connected("atlassian");
-    answers = [UNAVAILABLE];
-    await call(unanswered.userId, ATLASSIAN_TOOL);
-
-    expect(await usageRows(refused.userId)).toBe(await usageRows(unanswered.userId));
-  });
-
-  it("Google's first invalid_grant: needs reconnecting, with the mark (unchanged)", async () => {
-    const { userId } = await connected("google-workspace");
-    answers = [INVALID_GRANT];
-    const result = await call(userId, GOOGLE_TOOL);
-
-    const text = textOf(result);
-    expect(text).toContain(
-      `Your Google Workspace account ${ACCOUNT} needs reconnecting: Google Workspace no longer accepts the access it granted.`
-    );
-    expect(result._meta).toEqual({
-      [NOT_CONNECTED_META_KEY]: { service: "google-workspace", reason: "reconnect" },
+      capture.mockClear();
+      const unanswered = await connected("atlassian");
+      answers = [UNAVAILABLE];
+      await call(unanswered.userId, ATLASSIAN_TOOL);
+      expect(await usageRows(unanswered.userId)).toEqual([]);
+      expect(eventsNamed("tool_call")).toEqual([]);
+      expect(eventsNamed("service_refresh_failed").map((e) => e.properties)).toEqual([
+        expect.objectContaining({
+          service: "atlassian",
+          reason: "http_5xx",
+          kind: "transient",
+          consecutive_permanent: 0,
+          reconnect_needed: false,
+        }),
+      ]);
     });
   });
 
-  it("a scheduled run's first refusal pauses nothing", async () => {
+  describe("everything else keeps main's answer", () => {
+    it("Atlassian's second invalid_grant: needs reconnecting, the link, a prompt, and the mark", async () => {
+      const { userId, connId } = await connected("atlassian");
+      answers = [INVALID_GRANT, INVALID_GRANT];
+      await call(userId, ATLASSIAN_TOOL);
+      await expire(connId);
+      const { result, prompts } = await call(userId, ATLASSIAN_TOOL);
+
+      // First: the call was refused, never dispatched.
+      expect(callPluginToolOnce).not.toHaveBeenCalled();
+      const text = textOf(result);
+      expect(text).toContain(
+        `Your Atlassian account ${ACCOUNT} needs reconnecting: Atlassian no longer accepts the access it granted.`
+      );
+      expect(text).toMatch(new RegExp(`Connect it here: ${BASE}/connect/`));
+      expect(result._meta).toEqual({ [NOT_CONNECTED_META_KEY]: { service: "atlassian", reason: "reconnect" } });
+      // The prompt this client would get, which the first strike withholds.
+      expect(prompts).toHaveLength(1);
+    });
+
+    it("Google's first invalid_grant: needs reconnecting, with the mark", async () => {
+      const { userId } = await connected("google-workspace");
+      answers = [INVALID_GRANT];
+      const { result } = await call(userId, GOOGLE_TOOL);
+
+      // First: the call was refused, never dispatched.
+      expect(callPluginToolOnce).not.toHaveBeenCalled();
+      expect(textOf(result)).toContain(
+        `Your Google Workspace account ${ACCOUNT} needs reconnecting: Google Workspace no longer accepts the access it granted.`
+      );
+      expect(result._meta).toEqual({
+        [NOT_CONNECTED_META_KEY]: { service: "google-workspace", reason: "reconnect" },
+      });
+    });
+
+    it("Google's first invalid_client: the transient words, nothing else", async () => {
+      const { userId } = await connected("google-workspace");
+      answers = [INVALID_CLIENT];
+      expectMainTransientAnswer(await call(userId, GOOGLE_TOOL), "Google Workspace");
+    });
+
+    it("Atlassian's first invalid_client: the transient words, nothing else", async () => {
+      const { userId } = await connected("atlassian");
+      answers = [INVALID_CLIENT];
+      expectMainTransientAnswer(await call(userId, ATLASSIAN_TOOL), "Atlassian");
+    });
+
+    it("Atlassian's first unauthorized_client: the transient words, nothing else", async () => {
+      const { userId } = await connected("atlassian");
+      answers = [UNAUTHORIZED_CLIENT];
+      expectMainTransientAnswer(await call(userId, ATLASSIAN_TOOL), "Atlassian");
+    });
+
+    it("an unclassified answer (reason unexpected): the transient words, nothing else", async () => {
+      const { userId, connId } = await connected("atlassian");
+      answers = [UNCLASSIFIED];
+      expectMainTransientAnswer(await call(userId, ATLASSIAN_TOOL), "Atlassian");
+      const [row] = await db
+        .select({ error: serviceConnections.lastRefreshError })
+        .from(serviceConnections)
+        .where(eq(serviceConnections.id, connId));
+      expect(row.error).toBe("unexpected");
+    });
+
+    it("a 503: the transient words, nothing else", async () => {
+      const { userId } = await connected("atlassian");
+      answers = [UNAVAILABLE];
+      expectMainTransientAnswer(await call(userId, ATLASSIAN_TOOL), "Atlassian");
+    });
+  });
+
+  it("control: a refresh that succeeds reaches the plugin with the new token", async () => {
+    // Proves the plugin assertions above can fail: the same call, with the
+    // refusal taken away, is dispatched.
+    const { userId } = await connected("atlassian");
+    answers = [OK];
+    const { result } = await call(userId, ATLASSIAN_TOOL);
+    expect(textOf(result)).toBe("plugin answered");
+    expect(callPluginToolOnce).toHaveBeenCalledTimes(1);
+    expect(callPluginToolOnce.mock.calls[0][0]).toMatchObject({ userToken: "access-new" });
+  });
+
+  it("a scheduled run's first grant refusal pauses nothing", async () => {
     const { userId, connId } = await connected("atlassian");
     // The resolution a scheduled run's call would get is not a not-connected
     // outcome.
@@ -244,7 +359,7 @@ describe.skipIf(!dockerAvailable)("a refused refresh through the real dispatch (
       .where(eq(serviceConnections.id, connId));
     await expire(connId);
     answers = [INVALID_GRANT];
-    const result = await call(userId, ATLASSIAN_TOOL, { surface: "agent" });
+    const { result } = await call(userId, ATLASSIAN_TOOL, { surface: "agent" });
     expect(textOf(result)).toBe(refusedCredentialMessage("atlassian", ACCOUNT));
     const record = callRecordOf(ATLASSIAN_TOOL, { query: "q" }, result);
     expect(record.mark).toBeNull();

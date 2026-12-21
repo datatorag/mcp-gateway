@@ -69,6 +69,18 @@ export function classifySlackRefusal(error: unknown): RefreshFailure {
   return { kind: "transient", reason: "unexpected" };
 }
 
+/** The permanent refusals that name the user's own grant, from either
+ * classifier. `invalid_client` and `unauthorized_client` are left out: they
+ * name OUR client, so the user's connection is not what failed and a
+ * reconnect cannot fix it. */
+const GRANT_REFUSALS = new Set(["invalid_grant", "invalid_refresh_token", "token_revoked"]);
+
+/** Whether the provider refused the user's grant itself, as against our
+ * client or not answering at all. */
+export function refusesGrant(failure: RefreshFailure): boolean {
+  return failure.kind === "permanent" && GRANT_REFUSALS.has(failure.reason);
+}
+
 const GOOGLE_WORKSPACE = "google-workspace";
 
 /**

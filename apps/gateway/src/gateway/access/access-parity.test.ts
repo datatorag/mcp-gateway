@@ -85,8 +85,8 @@ type ConnectorId = import("../connectors/registry").ConnectorId;
 type ConnectionRef = import("../service-token").ConnectionRef;
 type RefreshOutcome = import("../service-token").RefreshOutcome;
 type ResolvedServiceToken = import("../service-token").ResolvedServiceToken;
-// The oracle predates the refusal's `kind`, so its answer is typed without it.
-type RefreshFailed = Omit<import("../service-token").RefreshFailed, "kind">;
+// The oracle predates `grantRefused`, so its answer is typed without it.
+type RefreshFailed = Omit<import("../service-token").RefreshFailed, "grantRefused">;
 type AmbiguousAccount = import("../account-choice").AmbiguousAccount;
 type AccountRow = import("../account-choice").AccountRow;
 type SealedPair = { accessTokenSealed?: string | null; refreshTokenSealed?: string | null };
