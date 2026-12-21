@@ -86,7 +86,13 @@ export type Classified = {
   reason: NotConnectedReason | null;
   /** The access to grant, for a missing scope, when the mark names it. */
   access: string | null;
+  /** Missing scopes the run met that did NOT pause it (another call
+   * covered the access), once each, for a line in the summary email. */
+  gaps: AccessGap[];
 };
+
+/** An account the run found without an access, while another call had it. */
+export type AccessGap = { service: string; access: string | null; account: string | null };
 
 function bareName(toolName: string): string {
   const i = toolName.indexOf("__");
@@ -128,13 +134,18 @@ function coveredInRun(mark: NotConnectedMark, calls: EngineToolCall[]): boolean 
 export function classifyRun(result: EngineResult): Classified {
   const counts = countTools(result.toolCalls);
   const calls = result.toolCalls;
+  const gaps: AccessGap[] = [];
   for (const c of calls) {
     const mark = c.notConnected;
     if (!mark) continue;
-    if (mark.reason === "missing_scope" && coveredInRun(mark, calls)) continue;
-    return { status: "reconnect", service: mark.service, reason: mark.reason, access: mark.access ?? null, ...counts };
+    if (mark.reason === "missing_scope" && coveredInRun(mark, calls)) {
+      const gap = { service: mark.service, access: mark.access ?? null, account: mark.account ?? null };
+      if (!gaps.some((g) => g.service === gap.service && g.access === gap.access && g.account === gap.account)) gaps.push(gap);
+      continue;
+    }
+    return { status: "reconnect", service: mark.service, reason: mark.reason, access: mark.access ?? null, gaps, ...counts };
   }
-  return { status: "succeeded", service: null, reason: null, access: null, ...counts };
+  return { status: "succeeded", service: null, reason: null, access: null, gaps, ...counts };
 }
 
 export type RunReport = {
@@ -177,6 +188,7 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
   let service: string | null = null;
   let reason: NotConnectedReason | null = null;
   let access: string | null = null;
+  let gaps: AccessGap[] = [];
   let error: string | null = null;
   let resultText = "";
   let turnStarted = false;
@@ -199,6 +211,7 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
       service = classified.service;
       reason = classified.reason;
       access = classified.access;
+      gaps = classified.gaps;
       counts = classified;
       resultText = result.text;
     } catch (err) {
@@ -222,6 +235,7 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
       service,
       reason,
       access,
+      gaps,
       error,
       resultText,
     }))
@@ -280,6 +294,7 @@ async function notify(
     service: string | null;
     reason: NotConnectedReason | null;
     access: string | null;
+    gaps: AccessGap[];
     error: string | null;
     resultText: string;
   }
@@ -296,6 +311,7 @@ async function notify(
     service: input.service,
     reason: input.reason,
     access: input.access,
+    gaps: input.gaps,
     error: input.error,
     resultText: input.resultText,
   });

@@ -85,6 +85,21 @@ describe("normalizeToolResult", () => {
     });
   });
 
+  it("reads a missing scope's account, and only one with no space or control character", () => {
+    const of = (account: unknown) =>
+      normalizeToolResult({
+        toolName: "t",
+        result: {
+          content: [],
+          _meta: { [NOT_CONNECTED_META_KEY]: { service: "google-workspace", reason: "missing_scope", access: "Gmail", account } },
+        },
+      })?.notConnected;
+    expect(of("a@example.com")).toEqual({ service: "google-workspace", reason: "missing_scope", access: "Gmail", account: "a@example.com" });
+    for (const bad of ["", "a b@example.com", "a\n@example.com", 7, "x".repeat(255)]) {
+      expect(of(bad)).toEqual({ service: "google-workspace", reason: "missing_scope", access: "Gmail" });
+    }
+  });
+
   it("keeps an access name only for a missing scope, and only one that reads as a name", () => {
     const of = (mark: unknown) =>
       normalizeToolResult({ toolName: "t", result: { content: [], _meta: { [NOT_CONNECTED_META_KEY]: mark } } })

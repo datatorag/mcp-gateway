@@ -93,7 +93,15 @@ export const NOT_CONNECTED_META_KEY = "datatorag.com/not-connected";
 
 /** What the mark says: the service, why, and for a missing scope the access
  * the user is asked to grant, when it is known. */
-export type NotConnectedMark = { service: string; reason: NotConnectedReason; access?: string };
+export type NotConnectedMark = {
+  service: string;
+  reason: NotConnectedReason;
+  /** For a missing scope: the access to grant, our display name for it. */
+  access?: string;
+  /** For a missing scope: the account the gateway resolved for the call,
+   * never text from a result. */
+  account?: string;
+};
 
 type ToolResultLike = { _meta?: Record<string, unknown>; [key: string]: unknown };
 
@@ -102,9 +110,14 @@ export function markNotConnected<T extends ToolResultLike>(
   result: T,
   service: string,
   reason: NotConnectedReason,
-  access?: string
+  /** For a missing scope only: the access and the resolved account. */
+  scope: { access?: string; account?: string | null } = {}
 ): T {
-  const mark: NotConnectedMark = { service, reason, ...(reason === "missing_scope" && access ? { access } : {}) };
+  const extra =
+    reason === "missing_scope"
+      ? { ...(scope.access ? { access: scope.access } : {}), ...(scope.account ? { account: scope.account } : {}) }
+      : {};
+  const mark: NotConnectedMark = { service, reason, ...extra };
   return { ...result, _meta: { ...(result._meta ?? {}), [NOT_CONNECTED_META_KEY]: mark } };
 }
 
@@ -123,6 +136,9 @@ const SERVICE_ID = /^[a-z0-9-]+$/;
  * value that does not read as one is dropped, and the words fall back to
  * "a permission". */
 const ACCESS_NAME = /^[A-Za-z][A-Za-z ]{0,39}$/;
+/** An account as the gateway stores one: an address, no space and no
+ * control character. Whatever renders it still escapes it. */
+const ACCOUNT_NAME = /^[^\s\p{Cc}\p{Cf}]{1,254}$/u;
 
 /** The mark a tool result carries, or null. A mark with no reason this
  * module knows reads as a reconnect, which is what a mark naming only a
@@ -135,7 +151,12 @@ export function notConnectedMarkOf(result: unknown): NotConnectedMark | null {
   if (!meta || typeof meta !== "object" || !Object.hasOwn(meta, NOT_CONNECTED_META_KEY)) return null;
   const mark = (meta as Record<string, unknown>)[NOT_CONNECTED_META_KEY];
   if (!mark || typeof mark !== "object") return null;
-  const { service, reason, access } = mark as { service?: unknown; reason?: unknown; access?: unknown };
+  const { service, reason, access, account } = mark as {
+    service?: unknown;
+    reason?: unknown;
+    access?: unknown;
+    account?: unknown;
+  };
   if (typeof service !== "string" || !SERVICE_ID.test(service)) return null;
   const known = (NOT_CONNECTED_REASONS as readonly unknown[]).includes(reason)
     ? (reason as NotConnectedReason)
@@ -144,6 +165,7 @@ export function notConnectedMarkOf(result: unknown): NotConnectedMark | null {
     service,
     reason: known,
     ...(known === "missing_scope" && typeof access === "string" && ACCESS_NAME.test(access) ? { access } : {}),
+    ...(known === "missing_scope" && typeof account === "string" && ACCOUNT_NAME.test(account) ? { account } : {}),
   };
 }
 

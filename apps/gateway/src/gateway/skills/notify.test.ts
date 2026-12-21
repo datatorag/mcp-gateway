@@ -15,6 +15,7 @@ const base = {
   service: null as string | null,
   reason: null as NotConnectedReason | null,
   access: null as string | null,
+  gaps: [] as Array<{ service: string; access: string | null; account: string | null }>,
   error: null as string | null,
   resultText: "Three things need you today. Two invites unanswered.",
 };
@@ -106,6 +107,48 @@ describe("runEmail", () => {
       'Your scheduled skill "Get a morning brief across your mail, calendar and tasks" stopped because your Google Workspace connection is missing a permission the skill needs, so the schedule is paused until you grant it.'
     );
     expect(email.text).toContain("Grant it here: https://example.com/dashboard/connections/google-workspace");
+  });
+
+  it("succeeded with a covered missing scope: one line naming the account and the access, with the grant link", () => {
+    const email = runEmail({
+      ...base,
+      status: "succeeded",
+      gaps: [{ service: "google-workspace", access: "Gmail", account: "a@example.com" }],
+    });
+    expect(email.text.split("\n")).toEqual([
+      'Your scheduled skill "Get a morning brief across your mail, calendar and tasks" just ran. Here is how it ended:',
+      "",
+      "Three things need you today. Two invites unanswered.",
+      "",
+      "The run finished, but your Google Workspace account a@example.com does not include access to Gmail. Grant it here: https://example.com/dashboard/connections/google-workspace",
+      `The full thread, with every step it took: ${base.threadUrl}`,
+      "",
+      "Cheers,",
+      "DataToRAG",
+    ]);
+    expect(email.html).toContain('<a href="https://example.com/dashboard/connections/google-workspace">');
+  });
+
+  it("the gap line without a known account or access says so plainly", () => {
+    const email = runEmail({ ...base, status: "succeeded", gaps: [{ service: "google-workspace", access: null, account: null }] });
+    expect(email.text).toContain(
+      "The run finished, but one of your Google Workspace accounts is missing a permission the skill needs. Grant it here: https://example.com/dashboard/connections/google-workspace"
+    );
+  });
+
+  it("escapes the account in the html part", () => {
+    const email = runEmail({
+      ...base,
+      status: "succeeded",
+      gaps: [{ service: "google-workspace", access: "Gmail", account: "<b>x</b>@example.com" }],
+    });
+    expect(email.html).not.toContain("<b>x</b>");
+    expect(email.html).toContain("&lt;b&gt;x&lt;/b&gt;@example.com");
+  });
+
+  it("a succeeded run with no gap is word for word what it was", () => {
+    const email = runEmail({ ...base, status: "succeeded" });
+    expect(email.text).not.toContain("The run finished, but");
   });
 
   it("failed: says it did not finish, carries the capped reason, links the thread", () => {

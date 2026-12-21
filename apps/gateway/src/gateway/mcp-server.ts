@@ -1600,8 +1600,9 @@ function buildMcpServer(
       reason: NotConnectedReason,
       sentence: string,
       errorMessage = `${NOT_CONNECTED_ERROR_MARKER} ${reason}`,
-      /** For a missing scope: the access the user is asked to grant. */
-      access?: string
+      /** For a missing scope: the access the user is asked to grant, and
+       * the account the gateway resolved for the call. */
+      scope: { access?: string; account?: string | null } = {}
     ): Promise<CallToolResult> => {
       void track({
         toolName: usageName,
@@ -1624,7 +1625,7 @@ function buildMcpServer(
       // SCRUM-225: the mark a scheduled run pauses on. A missing scope
       // carries it too, with its own reason: a schedule that needs the
       // access would fail on every run until the user grants it.
-      return markNotConnected(refusal, service, reason, access);
+      return markNotConnected(refusal, service, reason, scope);
     };
     // Whether the account holds every scope we request (SCRUM-154): a scope
     // refusal on a complete grant is for a scope we never asked for.
@@ -1749,7 +1750,7 @@ function buildMcpServer(
           "missing_scope",
           refusalText,
           `${MISSING_SCOPE_ERROR_MARKER} ${scopeCheck.missing.displayName} not granted`,
-          scopeCheck.missing.displayName
+          { access: scopeCheck.missing.displayName, account: resolved?.accountEmail ?? null }
         );
       }
     }

@@ -445,7 +445,10 @@ async function resolveSource(
   if (!scope.ok) {
     return {
       ok: false,
-      result: markNotConnected(refuse(scope.message), refType.service, "missing_scope", scope.missing.displayName),
+      result: markNotConnected(refuse(scope.message), refType.service, "missing_scope", {
+        access: scope.missing.displayName,
+        account: source.accountEmail,
+      }),
     };
   }
 

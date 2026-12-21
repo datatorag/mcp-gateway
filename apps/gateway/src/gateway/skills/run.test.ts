@@ -64,11 +64,12 @@ const call = (toolName: string, resultText = "ok", isError = false, notConnected
 const notConnected = (toolName: string) =>
   call(toolName, NOT_CONNECTED, true, { service: "google-workspace", reason: "not_connected" });
 /** A tool answer carrying the gateway's missing-scope mark for Google's Gmail. */
-const missingScope = (toolName: string, access: string | undefined = "Gmail") =>
+const missingScope = (toolName: string, access: string | undefined = "Gmail", account = "a@example.com") =>
   call(toolName, "Gmail access not granted.", true, {
     service: "google-workspace",
     reason: "missing_scope",
     ...(access ? { access } : {}),
+    ...(account ? { account } : {}),
   });
 
 beforeEach(() => vi.clearAllMocks());
@@ -153,6 +154,20 @@ describe("classifyRun", () => {
     ]) {
       expect(classifyRun({ text: "", toolCalls })).toMatchObject({ status: "reconnect", reason: "missing_scope", access: "Gmail" });
     }
+  });
+
+  it("names each covered missing scope once, with its account, so the summary can say so", () => {
+    const c = classifyRun({
+      text: "",
+      toolCalls: [
+        missingScope("gws-mcp__gmail_list"),
+        missingScope("gws-mcp__gmail_search"),
+        call("gws-mcp__gmail_list", "3 messages"),
+      ],
+    });
+    expect(c.status).toBe("succeeded");
+    expect(c.gaps).toEqual([{ service: "google-workspace", access: "Gmail", account: "a@example.com" }]);
+    expect(classifyRun({ text: "", toolCalls: [call("gws-mcp__gmail_list")] }).gaps).toEqual([]);
   });
 
   it("with no access named, any success of the same service covers a missing scope", () => {
@@ -258,6 +273,22 @@ describe("runSchedule: the outcome table", () => {
     expect(email.text).toContain("https://example.com/dashboard/connections");
     expect(email.text).toContain("Google Workspace");
     expect(email.text).toContain("is no longer connected");
+  });
+
+  it("a covered missing scope: the run succeeds, and its summary names the account and the access, once", async () => {
+    const { d, store, sendEmail } = deps({
+      engine: vi.fn().mockResolvedValue({
+        text: "Brief sent.",
+        toolCalls: [missingScope("gws-mcp__gmail_list"), call("gws-mcp__gmail_list", "3 messages")],
+      }),
+    });
+    const report = await runSchedule(schedule(), skill, d);
+    expect(report.status).toBe("succeeded");
+    expect(store.schedules[0]).toMatchObject({ paused: false });
+    const email = sendEmail.mock.calls[0]![0];
+    expect(email.text).toContain(
+      "The run finished, but your Google Workspace account a@example.com does not include access to Gmail. Grant it here: https://example.com/dashboard/connections/google-workspace"
+    );
   });
 
   it("missing scope: pauses the schedule with its own reason, ONE email naming the access to grant", async () => {

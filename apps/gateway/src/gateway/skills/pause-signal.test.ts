@@ -305,11 +305,14 @@ describe("a missing scope pauses the schedule, with its own reason and the acces
     expect(store.runs[0]).toMatchObject({ status: "succeeded" });
     expect(store.schedules[0]).toMatchObject({ paused: false, pausedReason: null });
     expect(track).not.toHaveBeenCalledWith("skill_schedule_paused", expect.anything(), expect.anything());
-    // The one email is the run's ordinary summary, never the pause email.
+    // The one email is the run's ordinary summary, never the pause email,
+    // with one line naming the account that lacks the access.
     expect(sendEmail).toHaveBeenCalledTimes(1);
     const email = sendEmail.mock.calls[0]![0] as { subject: string; text: string };
     expect(email.subject).toMatch(/^your scheduled skill ran:/);
-    expect(email.text).not.toContain("Grant it here");
+    expect(email.text).toContain(
+      "The run finished, but your Google Workspace account a@example.com does not include access to Gmail. Grant it here: https://example.com/dashboard/connections/google-workspace"
+    );
   });
 
   it("the other order: a success on another account first, then the missing scope: succeeded, no pause", async () => {

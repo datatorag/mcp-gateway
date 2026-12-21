@@ -120,7 +120,7 @@ describe("a not-connected refusal on the MCP surface", () => {
       expect(result._meta).toEqual({
         [NOT_CONNECTED_META_KEY]:
           c.reason === "missing_scope"
-            ? { service: "google-workspace", reason: "missing_scope", access: "Drive" }
+            ? { service: "google-workspace", reason: "missing_scope", access: "Drive", account: "a@example.com" }
             : { service: "google-workspace", reason: c.reason },
       });
       expect(result.structuredContent).toEqual({

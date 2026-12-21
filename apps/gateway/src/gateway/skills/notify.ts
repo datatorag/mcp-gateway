@@ -23,6 +23,9 @@ export type RunEmailInput = {
   reason: NotConnectedReason | null;
   /** The access to grant, for a missing scope, when it is known. */
   access: string | null;
+  /** For `succeeded`: accounts the run found without an access that another
+   * call had, one line each. */
+  gaps: Array<{ service: string; access: string | null; account: string | null }>;
   /** The capped failure reason, for `failed`. */
   error: string | null;
   /** The turn's final text, for `succeeded`. Excerpted, never the whole brief. */
@@ -70,6 +73,16 @@ export function runEmail(input: RunEmailInput): RunEmail {
       lines.push("");
       lines.push(excerpt(input.resultText) || "(the run finished without a summary)");
       lines.push("");
+      for (const gap of input.gaps) {
+        // A missing scope that did not pause the run: another call had the
+        // access. Said once, so the account can be fixed before it matters.
+        const grantUrl = `${input.connectionsUrl}/${encodeURIComponent(gap.service)}`;
+        ours.add(grantUrl);
+        const name = serviceName(gap.service);
+        const who = gap.account ? `your ${name} account ${gap.account}` : `one of your ${name} accounts`;
+        const what = gap.access ? `does not include access to ${gap.access}` : "is missing a permission the skill needs";
+        lines.push(`The run finished, but ${who} ${what}. Grant it here: ${grantUrl}`);
+      }
       lines.push(`The full thread, with every step it took: ${input.threadUrl}`);
       break;
     case "refused":
