@@ -17,11 +17,11 @@ vi.mock("./admin", () => ({ isAdmin: () => isAdmin() }));
 
 const { loadConnectionsView } = await import("./connections-view");
 
-/** The legacy read: select().from().where() resolving no rows, with the
- * subquery's own select().from().where() answering a builder. */
+/** The legacy read: select().from().where().orderBy() resolving no rows,
+ * with the subquery's own select().from().where() answering a builder. */
 const db = {
   select: () => ({
-    from: () => ({ where: () => Promise.resolve([]) }),
+    from: () => ({ where: () => ({ orderBy: () => Promise.resolve([]) }) }),
   }),
 } as unknown as Database;
 

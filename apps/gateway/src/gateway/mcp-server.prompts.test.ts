@@ -45,6 +45,12 @@ const trackSkillEvent = vi.fn().mockResolvedValue(undefined);
 vi.mock("./connected-services", () => ({
   listConnectedServiceIds: (...args: unknown[]) => listConnectedServiceIds(...args),
 }));
+// The account a call runs as is the dispatch's pick, read from the database.
+const defaultAccountOf = vi.fn();
+vi.mock("./service-token", async (orig) => ({
+  ...(await orig<typeof import("./service-token")>()),
+  defaultAccountOf: (...args: unknown[]) => defaultAccountOf(...args),
+}));
 vi.mock("./user-tools", () => ({
   listUserToolRows: vi.fn().mockResolvedValue([]),
   buildPluginServerUrl: () => "http://127.0.0.1:40000/mcp",
@@ -87,6 +93,7 @@ const ACCOUNTS = [
 beforeEach(() => {
   vi.clearAllMocks();
   listConnectedAccounts.mockResolvedValue(ACCOUNTS);
+  defaultAccountOf.mockResolvedValue({ accountEmail: "work@example.com" });
   listConnectedServiceIds.mockResolvedValue(new Set(["google-workspace"]));
 });
 
@@ -142,6 +149,7 @@ describe("prompts: the catalogue for clients that render prompts", () => {
           accountEmail: a.accountEmail,
           isDefault: a.isDefault,
         })),
+        runsAs: new Map([["google-workspace", "work@example.com"]]),
         account: null,
         connectionsUrl: `${BASE}/dashboard/connections`,
       })

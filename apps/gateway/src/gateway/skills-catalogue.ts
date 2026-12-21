@@ -104,6 +104,11 @@ export function skillApplyText(
   opts: {
     connected: ReadonlySet<string>;
     accounts: ConnectedAccountLite[];
+    /** The address a call that names no account runs as, for each connected
+     * service the skill needs, as the dispatch picks it (`defaultAccountOf`
+     * in service-token.ts); null where such a call names no account. The
+     * preface repeats that pick and never makes one of its own. */
+    runsAs: ReadonlyMap<string, string | null>;
     /** The account the client asked for, if any. Honoured only when it is
      * one of the user's connected accounts. */
     account?: string | null;
@@ -135,11 +140,11 @@ export function skillApplyText(
     const requested = opts.account
       ? forService.find((a) => a.accountEmail.toLowerCase() === opts.account!.trim().toLowerCase())
       : undefined;
-    const chosen = requested ?? forService.find((a) => a.isDefault) ?? forService[0];
+    const chosen = requested?.accountEmail ?? opts.runsAs.get(need.service) ?? null;
     if (chosen) {
       const others = forService.length - 1;
       lines.push(
-        `${need.name} is connected. This run will use ${chosen.accountEmail}` +
+        `${need.name} is connected. This run will use ${chosen}` +
           (others > 0
             ? `; you also have ${others} other ${need.name} account${others === 1 ? "" : "s"} connected, so pass account explicitly where the skill says to.`
             : ".")
