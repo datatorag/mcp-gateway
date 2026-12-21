@@ -1206,16 +1206,19 @@ function thrownErrorWords(context: string, error: unknown): string | null {
 
 /** Runs one list or prompt request. A thrown `McpError` passes through as
  * thrown (an unknown prompt's InvalidParams keeps its words); anything else
- * is logged with its detail under `context` and answered as an InternalError
+ * is logged with its detail under `context` and rethrown as a plain Error
  * with `GENERIC_ERROR_MESSAGE`, so a database read that throws never puts the
- * driver's words (a host and port) in the JSON-RPC error. */
+ * driver's words (a host and port) in the JSON-RPC error. A plain Error, not
+ * an McpError: the SDK sends it with code -32603 and its message as is,
+ * where an McpError's message already carries "MCP error -32603: " and the
+ * client SDK adds that prefix a second time. */
 async function guardRequest<T>(context: string, fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (error) {
     if (error instanceof McpError) throw error;
     console.error(`[route-error] ${context}:`, errorDetail(error));
-    throw new McpError(ErrorCode.InternalError, GENERIC_ERROR_MESSAGE);
+    throw new Error(GENERIC_ERROR_MESSAGE);
   }
 }
 

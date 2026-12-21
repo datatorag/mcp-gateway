@@ -3,7 +3,10 @@
  * an MCP client with its detail. The request stays a JSON-RPC error with
  * code -32603, as before, but its message is the generic sentence; the
  * server log keeps the detail. A deliberate McpError (an unknown prompt)
- * keeps its own code and words.
+ * keeps its own code and words. A plain Error thrown from a handler is sent
+ * by the SDK's protocol layer with code -32603 (it has no numeric `code`)
+ * and `error.message` as the message, so the wire carries exactly the
+ * generic sentence.
  *
  * Same harness as the thrown-errors test: a real MCP client over an
  * in-memory transport, the reads behind each handler mocked.
@@ -48,38 +51,47 @@ const poolMock = { acquire: vi.fn(), release: vi.fn() } as unknown as Connection
 const DB_DETAIL = "write CONNECT_TIMEOUT db.internal:5432";
 const LEAKS = ["5432", "db.internal", "127.0.0.1", "/"];
 
+type WireError = { code: number; message: string; data?: unknown };
+
+/** A connected client, and the JSON-RPC errors the server put on the wire,
+ * read from the server transport's sends before the client SDK wraps them. */
 async function connectedClient() {
   const server = createMcpServer("user-1", dbMock, poolMock, { baseUrl: "https://gw.example.test" });
   const client = new Client({ name: "test-client", version: "0.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const wireErrors: WireError[] = [];
+  const send = serverTransport.send.bind(serverTransport);
+  serverTransport.send = (message, options) => {
+    if ("error" in message) wireErrors.push(message.error as WireError);
+    return send(message, options);
+  };
   await server.connect(serverTransport);
   await client.connect(clientTransport);
-  return client;
+  return { client, wireErrors };
 }
 
-/** The JSON-RPC error a request was refused with, or a failure if it was
- * answered. */
-async function refusal(request: (client: Client) => Promise<unknown>): Promise<McpError> {
-  const client = await connectedClient();
+/** The JSON-RPC error a request was refused with, as sent on the wire and as
+ * the client holds it; a failure if the request was answered. */
+async function refusal(request: (client: Client) => Promise<unknown>): Promise<{ wire: WireError; error: McpError }> {
+  const { client, wireErrors } = await connectedClient();
   const outcome = await request(client).then(
     (answer) => ({ answer }),
     (error: unknown) => ({ error })
   );
   if (!("error" in outcome)) throw new Error(`expected a JSON-RPC error, got ${JSON.stringify(outcome.answer)}`);
   expect(outcome.error).toBeInstanceOf(McpError);
-  return outcome.error as McpError;
+  expect(wireErrors).toHaveLength(1);
+  return { wire: wireErrors[0], error: outcome.error as McpError };
 }
 
-/** What the client holds for a server's McpError: the SDK prefixes "MCP
- * error <code>: " on each side, so the server's own McpError message (already
- * prefixed once) arrives prefixed again. */
-const received = (code: ErrorCode, message: string) => `MCP error ${code}: ${new McpError(code, message).message}`;
-
-function expectGeneric(error: McpError) {
-  expect(error.code).toBe(ErrorCode.InternalError);
-  expect(error.message).toBe(received(ErrorCode.InternalError, GENERIC_ERROR_MESSAGE));
-  const wire = JSON.stringify({ message: error.message, data: error.data });
-  for (const leak of LEAKS) expect(wire).not.toContain(leak);
+/** On the wire: code -32603 and exactly the generic sentence, nothing else.
+ * The client SDK prefixes "MCP error <code>: " once. */
+function expectGeneric({ wire, error }: { wire: WireError; error: McpError }) {
+  expect(wire).toEqual({ code: -32603, message: GENERIC_ERROR_MESSAGE });
+  expect(error.code).toBe(-32603);
+  expect(error.message).toBe(`MCP error -32603: ${GENERIC_ERROR_MESSAGE}`);
+  const seen = JSON.stringify({ wire, message: error.message, data: error.data });
+  for (const leak of LEAKS) expect(seen).not.toContain(leak);
 }
 
 let errorLog: ReturnType<typeof vi.spyOn>;
@@ -137,9 +149,11 @@ describe("the prompt name the caller sent", () => {
 
 describe("a deliberate McpError is unchanged", () => {
   it("an unknown prompt stays InvalidParams with its own words", async () => {
-    const error = await refusal((c) => c.getPrompt({ name: "no-such-skill" }));
+    const { wire, error } = await refusal((c) => c.getPrompt({ name: "no-such-skill" }));
+    // The McpError is sent as thrown: its message already carries the SDK's
+    // prefix, as it did before the guard existed.
+    expect(wire).toEqual({ code: ErrorCode.InvalidParams, message: `MCP error -32602: Unknown prompt: "no-such-skill"` });
     expect(error.code).toBe(ErrorCode.InvalidParams);
-    expect(error.message).toBe(received(ErrorCode.InvalidParams, 'Unknown prompt: "no-such-skill"'));
     expect(logged()).toBe("");
   });
 });

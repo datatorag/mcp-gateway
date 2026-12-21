@@ -109,11 +109,12 @@ describe("the skills' connected set and a restricted service", () => {
     const viaTool = await client.callTool({ name: "skills_get", arguments: { slug: "slack-digest" } });
     expect(viaTool.isError).toBe(true);
     expect(textOf(viaTool)).not.toContain("This skill needs");
-    // prompts/get fails as an InternalError with the generic sentence; the
-    // cause stays in the server log, never on the wire.
-    const refused = client.getPrompt({ name: "slack-digest" });
-    await expect(refused).rejects.toMatchObject({ code: -32603 });
-    await expect(refused).rejects.toThrow(GENERIC_ERROR_MESSAGE);
-    await expect(refused).rejects.not.toThrow("role read failed");
+    // prompts/get fails with code -32603 and exactly the generic sentence
+    // (the client SDK adds its prefix once); the cause stays in the server
+    // log, never on the wire.
+    await expect(client.getPrompt({ name: "slack-digest" })).rejects.toMatchObject({
+      code: -32603,
+      message: `MCP error -32603: ${GENERIC_ERROR_MESSAGE}`,
+    });
   });
 });
