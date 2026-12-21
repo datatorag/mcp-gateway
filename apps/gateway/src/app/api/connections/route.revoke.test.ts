@@ -29,9 +29,10 @@ function chainable(result: unknown) {
   }
   return p;
 }
+// The lock a writer takes first in its transaction; a test makes it time out.
+const takeLock = vi.fn(async () => [] as unknown[]);
 const tx = {
-  // The lock a disconnect takes before it removes the rows.
-  execute: async () => [],
+  execute: () => takeLock(),
   delete: (table: unknown) => {
     deleteCalls.push(table);
     return chainable([]);
@@ -54,7 +55,8 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
-import { DELETE } from "./route";
+import { DELETE, PATCH } from "./route";
+import { GENERIC_ERROR_MESSAGE } from "@/lib/errors";
 import { sealedColumns } from "@/gateway/token-crypto";
 
 /** A token row as the disconnect reads it: sealed (SCRUM-442), bound to the
@@ -203,5 +205,44 @@ describe("DELETE ?service= (whole service)", () => {
     expect(res.status).toBe(200);
     expect(revokeGoogleToken).not.toHaveBeenCalled();
     expect(deleteCalls).toHaveLength(2);
+  });
+});
+
+/* A writer that cannot get its lock in time is refused by the database, and
+ * its transaction rolls back. The routes answer that as they answer any
+ * failed write: a 500 with the generic message, never `ok`. */
+describe("a write that times out waiting for its lock", () => {
+  const lockTimeout = () => Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" });
+
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    takeLock.mockRejectedValueOnce(lockTimeout());
+  });
+
+  it("DELETE ?accountId= answers the generic failure and deletes nothing", async () => {
+    selectResults.push([{ id: "acct-1", serviceConnectionId: "conn-1", connectorType: "atlassian", accountEmail: "a@example.test", externalAccountId: null }]);
+    selectResults.push([]);
+    selectResults.push([sealed("conn-1", "access-1", null)]);
+    const res = await DELETE(request("accountId=acct-1"));
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: GENERIC_ERROR_MESSAGE });
+    expect(deleteCalls).toHaveLength(0);
+  });
+
+  it("DELETE ?service= answers the generic failure and deletes nothing", async () => {
+    const res = await DELETE(request("service=atlassian"));
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: GENERIC_ERROR_MESSAGE });
+    expect(deleteCalls).toHaveLength(0);
+  });
+
+  it("PATCH setDefault answers the generic failure", async () => {
+    selectResults.push([{ id: "acct-1", connectorType: "atlassian" }]);
+    const res = await PATCH({
+      nextUrl: new URL("http://localhost/api/connections"),
+      json: async () => ({ accountId: "acct-1", setDefault: true }),
+    } as unknown as NextRequest);
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: GENERIC_ERROR_MESSAGE });
   });
 });

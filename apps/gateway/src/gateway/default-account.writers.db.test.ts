@@ -37,8 +37,16 @@ vi.mock("./service-token", async (orig) => ({
   attemptAtlassianRevokeUpstream: vi.fn(async () => "no_token"),
 }));
 
-const { disconnectAccount, disconnectService, ensureUsableDefault, promoteNextDefault, setDefaultAccount, upsertServiceAccount } =
-  await import("./connected-accounts");
+const {
+  DEFAULT_WRITER_LOCK_TIMEOUT_MS,
+  disconnectAccount,
+  disconnectService,
+  ensureUsableDefault,
+  lockDefaultOf,
+  promoteNextDefault,
+  setDefaultAccount,
+  upsertServiceAccount,
+} = await import("./connected-accounts");
 const { resolveServiceToken } = await import("./service-token");
 
 const GWS = "google-workspace";
@@ -232,6 +240,107 @@ describe.skipIf(!isDockerAvailable())("the default account flag", () => {
   }
 
   const serviceState = async (userId: string) => ({ accounts: await accountsOf(userId), defaults: await defaultsOf(userId) });
+
+  describe("a writer that cannot get a lock", () => {
+    /** Every row of the login's accounts and connections, as stored. */
+    const rowsOf = async (userId: string) => ({
+      accounts: await db.select().from(connectedAccounts).where(eq(connectedAccounts.userId, userId)).orderBy(connectedAccounts.id),
+      connections: await db.select().from(serviceConnections).where(eq(serviceConnections.userId, userId)).orderBy(serviceConnections.id),
+    });
+
+    /** The Postgres error code of a rejected call, through any wrapper. */
+    const codeOf = (reason: unknown): unknown => {
+      for (let e = reason as { code?: unknown; cause?: unknown } | undefined; e; e = e.cause as typeof e) {
+        if (e.code !== undefined) return e.code;
+      }
+      return undefined;
+    };
+
+    it("gives up at the lock timeout, changes nothing, and succeeds once the lock is free", async () => {
+      // One login for each writer, all held at once, so the suite waits for
+      // the timeout once and not once for each of them.
+      type Login = Awaited<ReturnType<typeof threeAccounts>>;
+      const writers: Array<{ writer: string; holds: "the writers' lock" | "a connection row"; write: (u: Login) => Promise<unknown> }> = [
+        { writer: "a connect", holds: "the writers' lock", write: (u) => connect(u.userId, "d@example.test") },
+        { writer: "the default check after a connect", holds: "the writers' lock", write: (u) => ensureUsableDefault(db, u.userId, GWS) },
+        { writer: "a set-default", holds: "the writers' lock", write: (u) => setDefaultAccount(db, u.userId, GWS, u.b) },
+        { writer: "a promotion", holds: "the writers' lock", write: (u) => promoteNextDefault(db, u.userId, GWS) },
+        { writer: "a disconnect of one account", holds: "the writers' lock", write: (u) => disconnectAccount(db, u.userId, u.a, "dashboard_button") },
+        { writer: "a disconnect of the whole service", holds: "the writers' lock", write: (u) => disconnectService(db, u.userId, GWS, "service_wide") },
+        // The lock is free; the row a reconnect writes its tokens to is not.
+        { writer: "a reconnect", holds: "a connection row", write: (u) => connect(u.userId, "a@example.test") },
+      ];
+      const logins: Login[] = [];
+      for (let i = 0; i < writers.length; i++) logins.push(await threeAccounts());
+      const before = await Promise.all(logins.map((u) => rowsOf(u.userId)));
+
+      // A second connection holds each login's lock, or one of its rows.
+      let letGo!: () => void;
+      const released = new Promise<void>((r) => (letGo = r));
+      let holding!: () => void;
+      const held = new Promise<void>((r) => (holding = r));
+      const holder = db.transaction(async (tx) => {
+        for (const [i, w] of writers.entries()) {
+          if (w.holds === "the writers' lock") await lockDefaultOf(tx, logins[i].userId, GWS);
+          else await tx.execute(sql`SELECT id FROM service_connections WHERE user_id = ${logins[i].userId} FOR UPDATE`);
+        }
+        holding();
+        await released;
+      });
+      await held;
+
+      const started = Date.now();
+      const calls = writers.map((w, i) => {
+        const call = { reason: undefined as unknown, fulfilled: false, ms: -1 };
+        const settled = w.write(logins[i]).then(
+          () => {
+            call.fulfilled = true;
+            call.ms = Date.now() - started;
+          },
+          (reason: unknown) => {
+            call.reason = reason;
+            call.ms = Date.now() - started;
+          }
+        );
+        return { call, settled };
+      });
+      // Well past the timeout: a writer still waiting now is waiting on the holder.
+      const BOUND_MS = 8_000;
+      await Promise.race([Promise.all(calls.map((c) => c.settled)), new Promise((r) => setTimeout(r, BOUND_MS))]);
+      const report = writers.map((w, i) => ({
+        writer: w.writer,
+        outcome: calls[i].call.ms < 0 ? `still waiting after ${BOUND_MS} ms` : calls[i].call.fulfilled ? "succeeded" : `refused, ${String(codeOf(calls[i].call.reason))}`,
+        withinTheBound: calls[i].call.ms >= DEFAULT_WRITER_LOCK_TIMEOUT_MS - 250 && calls[i].call.ms < BOUND_MS,
+      }));
+      const after = await Promise.all(logins.map((u) => rowsOf(u.userId)));
+      letGo();
+      await holder;
+      await Promise.all(calls.map((c) => c.settled));
+
+      // 55P03 is lock_not_available: what a lock timeout raises.
+      expect(report).toEqual(writers.map((w) => ({ writer: w.writer, outcome: "refused, 55P03", withinTheBound: true })));
+      expect(after).toEqual(before);
+
+      // The same writes, with nothing held.
+      for (const [i, w] of writers.entries()) {
+        await w.write(logins[i]);
+        const { accounts, defaults } = await serviceState(logins[i].userId);
+        expect(accounts.length === 0 || defaults.length === 1, `${w.writer}, retried`).toBe(true);
+      }
+      expect((await accountsOf(logins[0].userId)).sort()).toEqual(["a@example.test", "b@example.test", "c@example.test", "d@example.test"]);
+      expect(await defaultsOf(logins[2].userId)).toEqual(["b@example.test"]);
+      expect(await defaultsOf(logins[4].userId)).toEqual(["b@example.test"]);
+      expect(await accountsOf(logins[5].userId)).toEqual([]);
+    }, 40_000);
+  });
+
+  it("a writer's lock timeout ends with its transaction", async () => {
+    const { userId, b } = await threeAccounts();
+    await setDefaultAccount(db, userId, GWS, b);
+    // Asked on several pooled connections, whichever the writer used.
+    const shown = await Promise.all(Array.from({ length: 12 }, () => db.execute(sql`SHOW lock_timeout`)));
+    expect(shown.map((rows) => [...rows][0].lock_timeout)).toEqual(Array.from({ length: 12 }, () => "0"));
+  });
 
   describe("the rules a writer follows", () => {
     async function underPlan<T>(settings: readonly string[], write: (planned: Database) => Promise<T>): Promise<T> {

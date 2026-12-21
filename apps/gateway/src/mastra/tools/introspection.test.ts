@@ -509,3 +509,21 @@ describe("disconnect_service and the staff-only services (SCRUM-454)", () => {
     expect(schema.safeParse({ service: "slack" }).success).toBe(true);
   });
 });
+
+/* The disconnect tool has no words of its own for a failed write: a database
+ * error, a lock timeout among them, leaves the tool as a thrown error, and
+ * no result that says anything was disconnected. */
+describe("disconnect_service when the write fails", () => {
+  it("throws what the database threw and answers nothing", async () => {
+    const lockTimeout = Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" });
+    const db = {
+      select: () => {
+        throw lockTimeout;
+      },
+    };
+    const execute = buildIntrospectionTools({ db: db as never, userId: "user-1" }).disconnect_service.execute as unknown as (input: {
+      service: string;
+    }) => Promise<unknown>;
+    await expect(execute({ service: "atlassian" })).rejects.toBe(lockTimeout);
+  });
+});
