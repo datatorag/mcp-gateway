@@ -44,8 +44,9 @@ vi.mock("./service-token", () => ({
 }));
 
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
-import { createMcpServer, INTERNAL_ERROR_MARKER } from "./mcp-server";
+import { createMcpServer, INTERNAL_ERROR_MARKER, UNRESOLVED_TOOL_NAME } from "./mcp-server";
 import { PoolTimeoutError } from "./pool";
+import { checkCallAllowance } from "./billing/enforce";
 import type { ConnectionPool } from "./pool";
 import { GENERIC_ERROR_MESSAGE, UserFacingError } from "../lib/errors";
 
@@ -130,14 +131,34 @@ describe("a database failure before dispatch", () => {
     expect(logged()).toContain(TOOL);
   });
 
-  it("is tracked as our own failure with a fixed note", async () => {
+  it("is tracked as our own failure with a fixed note, under a fixed name while the tool is unresolved", async () => {
     await call(TOOL, { issue_key: "FIX-1" });
     expect(trackToolCall).toHaveBeenCalledTimes(1);
     const event = trackToolCall.mock.calls[0][1] as { toolName: string; errorMessage: string; outcome: { thrown: boolean; errorMessage?: string } };
-    expect(event.toolName).toBe(TOOL);
+    expect(event.toolName).toBe(UNRESOLVED_TOOL_NAME);
     expect(event.outcome.thrown).toBe(true);
     expect(event.errorMessage).toBe(INTERNAL_ERROR_MARKER);
     expect(event.outcome.errorMessage).toBe(INTERNAL_ERROR_MARKER);
+  });
+});
+
+describe("the tool name the caller sent", () => {
+  const FORGED = "x\n[route-error] forged line";
+
+  it("is logged JSON-encoded, so it cannot start a log line of its own", async () => {
+    // The allowance read comes before the name is parsed.
+    vi.mocked(checkCallAllowance).mockRejectedValueOnce(new Error(DB_DETAIL));
+    await call(FORGED, {});
+    expect(logged()).toContain(JSON.stringify(FORGED));
+    expect(logged()).not.toContain(FORGED);
+    expect(trackToolCall.mock.calls[0][1]).toMatchObject({ toolName: UNRESOLVED_TOOL_NAME });
+  });
+
+  it("is tracked once the server is found, as the plugin path tracks it", async () => {
+    resolveServiceToken.mockRejectedValue(new Error(DB_DETAIL));
+    const result = await call(TOOL, { issue_key: "FIX-1" });
+    expectGeneric(result);
+    expect(trackToolCall.mock.calls[0][1]).toMatchObject({ toolName: TOOL, outcome: { thrown: true } });
   });
 });
 
@@ -181,17 +202,19 @@ describe("a plugin call that rejects with a transport error", () => {
     expect(logged()).toContain(PLUGIN_DETAIL);
   });
 
-  it("marks a request timeout and a pool timeout transient", async () => {
-    for (const error of [
-      new McpError(ErrorCode.RequestTimeout, "Request timed out"),
-      new PoolTimeoutError("Connection pool timeout after 5000ms for server srv-2"),
-    ]) {
-      selectLimit.mockResolvedValueOnce([SERVER_ROW]).mockResolvedValueOnce([]);
-      callPluginToolOnce.mockRejectedValueOnce(error);
-      const result = await call(TOOL, { issue_key: "FIX-1" });
-      expectGeneric(result);
-      expect(markerOf(result), error.name).toEqual({ kind: "transient" });
-    }
+  it("marks a pool timeout transient: nothing was sent, and its message names a server id", async () => {
+    callPluginToolOnce.mockRejectedValue(new PoolTimeoutError("Connection pool timeout after 5000ms for server srv-2"));
+    const result = await call(TOOL, { issue_key: "FIX-1" });
+    expectGeneric(result);
+    expect(markerOf(result)).toEqual({ kind: "transient" });
+  });
+
+  it("keeps a request timeout's words and no kind: the call may still be running", async () => {
+    callPluginToolOnce.mockRejectedValue(new McpError(ErrorCode.RequestTimeout, "Request timed out"));
+    const result = await call(TOOL, { issue_key: "FIX-1" });
+    expect(result).toMatchObject({ isError: true });
+    expect(text(result)).toBe("Error calling atlassian-mcp/jira_get_issue: MCP error -32001: Request timed out");
+    expect(markerOf(result)).toBeUndefined();
   });
 
   it("gives a database error thrown from the plugin call no transport kind", async () => {

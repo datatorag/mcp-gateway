@@ -1178,6 +1178,10 @@ const TOOL_TESTER_DISPATCH: TesterDispatch = {
  * message. The server log keeps those. */
 export const INTERNAL_ERROR_MARKER = "[internal-error]";
 
+/** The tool name a thrown call is tracked under while the dispatch has not
+ * yet found the tool's server: the name is still only the caller's text. */
+export const UNRESOLVED_TOOL_NAME = "[unresolved-tool]";
+
 /** A thrown error's detail for the server log: its stack (which starts with
  * its message) and its cause's message, where a fetch keeps the address it
  * could not reach. Never the call's arguments. */
@@ -1189,25 +1193,28 @@ function errorDetail(error: unknown): string {
 
 /** Logs a thrown error with its detail under `context` (the tool's name),
  * and answers the words the caller may see: a `UserFacingError`'s message,
- * or null for any other throw, which is internal and answered with
- * `GENERIC_ERROR_MESSAGE`. */
+ * the SDK's request timeout (it names nothing of ours, and says the call may
+ * still be running, a write included), or null for any other throw, which is
+ * internal and answered with `GENERIC_ERROR_MESSAGE`. */
 function thrownErrorWords(context: string, error: unknown): string | null {
   console.error(`[route-error] ${context}:`, errorDetail(error));
-  return error instanceof UserFacingError ? error.message : null;
+  if (error instanceof UserFacingError) return error.message;
+  if (error instanceof McpError && error.code === ErrorCode.RequestTimeout) return error.message;
+  return null;
 }
 
 /** Network failures as Node names them on a system error or a fetch's cause. */
 const NETWORK_ERROR_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "ENOTFOUND", "EHOSTUNREACH", "EPIPE"]);
 
-/** The failure marker for a throw from a plugin call that never got an
- * answer, in the kinds `upstream-call.ts` stamps on a vendor's: `transient`
- * for a timeout (the SDK's request timeout, the pool's), `unreachable` for a
- * connection that failed (a fetch's TypeError with its cause, a network
- * code). Null for anything else, a database error among them. The words stay
- * the generic sentence; the marker says what kind of failure it was. */
+/** The failure marker for a throw from a plugin call where nothing was
+ * sent, in the kinds `upstream-call.ts` stamps on a vendor's: `transient`
+ * for the pool's timeout, `unreachable` for a connection that failed (a
+ * fetch's TypeError with its cause, a network code). Null for anything else:
+ * a database error, and the SDK's request timeout, whose call may have
+ * landed and which keeps its own words. The words stay the generic sentence;
+ * the marker says what kind of failure it was. */
 function transportFailureOf(error: unknown): PluginFailure | null {
   if (error instanceof PoolTimeoutError) return { kind: "transient" };
-  if (error instanceof McpError && error.code === ErrorCode.RequestTimeout) return { kind: "transient" };
   if (!(error instanceof Error)) return null;
   if (error instanceof TypeError && error.cause !== undefined) return { kind: "unreachable" };
   const code = (error as { code?: unknown }).code ?? (error.cause as { code?: unknown } | undefined)?.code;
@@ -1415,19 +1422,23 @@ function buildMcpServer(
           });
 
     const startTime = Date.now();
+    // The name the dispatch tracks the call under, once it has found the
+    // tool's server or built-in; until then the name is only the caller's
+    // text, which is neither tracked nor logged raw.
+    const resolved: { toolName: string | null } = { toolName: null };
     try {
-      return await dispatchTool(request, extra, track);
+      return await dispatchTool(request, extra, track, resolved);
     } catch (error) {
-      const words = thrownErrorWords(name, error);
+      const words = thrownErrorWords(JSON.stringify(name), error);
       const note = words ?? INTERNAL_ERROR_MARKER;
       void track({
-        toolName: name,
+        toolName: resolved.toolName ?? UNRESOLVED_TOOL_NAME,
         connectorType: null,
         accountEmail: undefined,
         latencyMs: Date.now() - startTime,
         responseSizeBytes: null,
         errorMessage: note,
-        outcome: { thrown: true, errorMessage: note, source: surface, toolName: name },
+        outcome: { thrown: true, errorMessage: note, source: surface, toolName: resolved.toolName ?? UNRESOLVED_TOOL_NAME },
       });
       return { content: [{ type: "text" as const, text: words ?? GENERIC_ERROR_MESSAGE }], isError: true };
     }
@@ -1437,7 +1448,8 @@ function buildMcpServer(
   const dispatchTool = async (
     request: CallToolRequest,
     extra: CallExtra,
-    track: (props: TrackedCall) => Promise<void>
+    track: (props: TrackedCall) => Promise<void>,
+    resolved: { toolName: string | null }
   ) => {
     const { name, arguments: rawArgs } = request.params;
 
@@ -1464,6 +1476,7 @@ function buildMcpServer(
 
     const builtin = await findVisibleBuiltin(db, userId, name, builtinEntries);
     if (builtin) {
+      resolved.toolName = name;
       // A metered built-in is counted like a plugin call, so it stops where
       // a plugin call stops: at the plan's allowance, before it runs.
       if (builtin.metered) {
@@ -1604,6 +1617,8 @@ function buildMcpServer(
       .limit(1);
 
     if (!mcpServer || hidden) return unknownServerResult(serverSlug);
+    // Tracked under this name from here, as the plugin path's own catch does.
+    resolved.toolName = usageName;
 
     // The tool tester calls only a plugin with a service, as it always
     // did; a plugin without one would go through the shared pool, which
