@@ -63,6 +63,99 @@ describe("validateSkillInput (pure)", () => {
   });
 });
 
+/* A skill that saves today must still save. The skill secret check reads the
+ * shared credential list, but only its marked entries, so it refuses exactly
+ * what the list it replaced refused. That older list is copied here verbatim
+ * as the reference, and every input below must get the same answer from both.
+ * Fixtures are joined at run time so no line holds a prefix glued to a body. */
+const OLD_SKILL_SECRET_PATTERNS: RegExp[] = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /\bsk_(live|test)_[A-Za-z0-9]{8,}/,
+  /\bxox[abprs]-[A-Za-z0-9-]{8,}/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/,
+  /\beyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\./,
+  /\bpostgres(ql)?:\/\/[^\s:]+:[^\s@]+@/,
+  /\bhooks\.slack\.com\/services\//,
+];
+
+const j = (...parts: string[]) => parts.join("");
+const BODY = "FAKE0123456789abcdefFAKE0123456789";
+
+/** Shapes only the redaction list knows: each still saves in a skill. */
+const STILL_SAVES = [
+  j("ya", "29.", "a0", BODY),
+  j("ntn", "_", BODY),
+  j("xkeysib", "-", BODY, "-FAKE0123"),
+  j("phx", "_", BODY),
+  j("xox", "e-1-", BODY),
+  j("sk-dtrmcp", "_", BODY),
+];
+
+/** Shapes the old list refused, and the edges of the regexes widened for
+ * redaction (a PEM header alone, a JWT with an empty signature, a webhook
+ * with no path), plus near misses on each side. */
+const PINNED_CORPUS = [
+  ...STILL_SAVES,
+  j("-----BEGIN PRIVATE ", "KEY-----"),
+  j("-----BEGIN RSA PRIVATE ", "KEY-----\nMIIFAKE\n-----END RSA PRIVATE KEY-----"),
+  "-----BEGIN CERTIFICATE-----",
+  j("sk_", "live_", BODY),
+  j("sk_", "test_", "abc"),
+  j("xox", "b-1234567890-", BODY),
+  j("xox", "e.xox", "p-1-", BODY),
+  j("xoxo", "-hugs-and-kisses"),
+  j("AK", "IAFAKEFAKEFAKE0123"),
+  "akia in prose",
+  j("gh", "p_", BODY),
+  j("gh", "p_short"),
+  j("eyJ", "hbGciOiJIUzI1NiJ9FAKE", ".", "eyJzdWIiOiJmYWtlIn0FAKE", ".", "sig"),
+  j("eyJ", "hbGciOiJIUzI1NiJ9FAKE", ".", "eyJzdWIiOiJmYWtlIn0FAKE", "."),
+  j("eyJ", "hbGciOiJIUzI1NiJ9FAKE", ".", "eyJzdWIiOiJmYWtlIn0FAKE"),
+  j("postgres", "://appuser:", "hunter2FAKE", "@db.example.test/app"),
+  j("postgres", "://db.example.test/app"),
+  j("https://hooks.slack.com/", "services/"),
+  j("https://hooks.slack.com/", "services/T000/B000/", BODY),
+  "https://hooks.slack.com/apps/A000",
+  "a skill about skills, tasks and sk-names",
+];
+
+describe("the skill secret check refuses exactly what it refused before", () => {
+  for (const input of PINNED_CORPUS) {
+    const refusedBefore = OLD_SKILL_SECRET_PATTERNS.some((p) => p.test(input));
+    it(`${refusedBefore ? "refuses" : "saves"}: ${JSON.stringify(input.slice(0, 24))}`, () => {
+      const r = validateSkillInput({ ...VALID, source: `${VALID.source}\n${input}\n` });
+      if (refusedBefore) {
+        expect(r).toMatchObject({ ok: false, field: "source" });
+      } else {
+        expect(r.ok).toBe(true);
+      }
+    });
+  }
+
+  // Two patterns were narrowed so a long input cannot make them slow. These
+  // are the only inputs the old list refused that now save; the check may
+  // refuse less than before, never more.
+  const NOW_SAVES = [
+    j("token-", "eyJ", "hbGciOiJIUzI1NiJ9FAKE", ".", "eyJzdWIiOiJmYWtlIn0FAKE", ".", "sig"),
+    j("postgres", "://appuser:", "pa/ss", "@db.example.test/app"),
+  ];
+
+  it("saves the two inputs a narrowed pattern no longer refuses, and the old list did", () => {
+    for (const input of NOW_SAVES) {
+      expect(OLD_SKILL_SECRET_PATTERNS.some((p) => p.test(input))).toBe(true);
+      expect(validateSkillInput({ ...VALID, source: `${VALID.source}\n${input}\n` }).ok).toBe(true);
+    }
+  });
+
+  it("saves a skill carrying each shape only the redaction list knows", () => {
+    for (const input of STILL_SAVES) {
+      expect(OLD_SKILL_SECRET_PATTERNS.some((p) => p.test(input))).toBe(false);
+      expect(validateSkillInput({ ...VALID, source: `${VALID.source}\n${input}\n` }).ok).toBe(true);
+    }
+  });
+});
+
 describe("slugFromTitle (pure)", () => {
   it("derives a slug from the title and suffixes on collision", () => {
     expect(slugFromTitle("Sweep my drafts folder with Claude", new Set())).toBe("sweep-my-drafts-folder");

@@ -2,8 +2,9 @@
  * Error-message redaction for the PostHog path, and only that path.
  *
  * This used to feed every sink (SCRUM-176). Since SCRUM-200 our own
- * usage_events row stores the message raw, because it is the user's own data
- * shown back only to them and they already received the whole error live.
+ * usage_events row keeps the message as the tool said it, because it is the
+ * user's own data shown back only to them and they already received the whole
+ * error live; only credential shapes are taken out of it (`usage/write.ts`).
  * The one consumer left is the tool_call capture in track.ts, where the rule
  * is real: PostHog is a third-party processor, and an error can quote the
  * text a tool choked on. Nothing here relaxes for that path.
@@ -24,21 +25,29 @@
  * blanket path unchanged: ambiguity resolves to content, and fails closed.
  */
 
+import { boundForScan, redactCredentials } from "../secret-patterns";
+
 const EMAIL_RE = /[\w.+-]+@[\w-]+\.[\w.-]+/g;
 const GOOGLE_ID_RE = /\b[A-Za-z0-9_-]{20,}\b/g;
 const LONG_QUOTED_RE = /(["'])([^"'\n]{41,})\1/g;
-/** An API key (SCRUM-245): a credential, masked wherever it appears. */
-const API_KEY_RE = /sk-dtrmcp_[A-Za-z0-9_-]*/g;
 
 const MAX_LEN = 500;
 
-/** The blanket scrubbers, applied in the original order. This is both the
- * fallback for unrecognised messages and the per-value scrub inside kept
- * diagnostic fields. */
+/** How much text the scrubbers see. Both outputs are capped well inside it
+ * (500 characters for an error message, 4 KB for test evidence), and without
+ * a bound a long input makes the email rule and some credential patterns
+ * take seconds. A credential cut at the limit is dropped by `boundForScan`. */
+const SCAN_LIMIT = 8_192;
+
+/** The blanket scrubbers. This is both the fallback for unrecognised
+ * messages and the per-value scrub inside kept diagnostic fields. */
 function scrubText(text: string): string {
-  let out = text;
+  let out = boundForScan(text, SCAN_LIMIT);
+  // Credentials first, from the one list the stored message and the skill
+  // secret check also read. The email rule would otherwise take the "@" of a
+  // connection string and leave the start of its password behind.
+  out = redactCredentials(out);
   out = out.replace(EMAIL_RE, "[redacted-email]");
-  out = out.replace(API_KEY_RE, "[redacted-key]");
   out = out.replace(LONG_QUOTED_RE, (_m, q) => `${q}[redacted-content]${q}`);
   out = out.replace(GOOGLE_ID_RE, "[redacted-id]");
   return out;

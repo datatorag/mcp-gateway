@@ -341,6 +341,19 @@ describe("runSchedule: the outcome table", () => {
     expect(email.text).not.toContain("no longer connected");
   });
 
+  it("a failed turn stores its error with a credential redacted and the rest intact", async () => {
+    const { d, store } = deps({
+      engine: vi
+        .fn()
+        .mockRejectedValue(new Error("upstream refused sk-dtrmcp_FAKE0123456789abcdef for ops@example.com")),
+    });
+    await runSchedule(schedule(), skill, d);
+    expect(store.runs[0]).toMatchObject({
+      status: "failed",
+      error: "upstream refused [redacted-key] for ops@example.com",
+    });
+  });
+
   it("a failed turn counts one failure and emails once; the third consecutive failure pauses the schedule", async () => {
     const { d, store, sendEmail, track } = deps({
       engine: vi.fn().mockRejectedValue(new Error("provider unavailable")),
