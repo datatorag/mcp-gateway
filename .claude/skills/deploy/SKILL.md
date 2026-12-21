@@ -111,7 +111,8 @@ gh workflow run release.yml --ref main -f surface=gateway -f sha=<full-sha> -f a
   filtering, and an exit counts only when it agrees. The deploy goes ahead
   only on exit 0 with `access zero-diff: PASS` as that line; a line printed
   after PASS, whatever it is, means no PASS. Exit 1 with
-  `access zero-diff: FAIL` last is a difference, and exit 2 with an
+  `access zero-diff: FAIL` last is a difference (or a connection row outside
+  the personal space that the check cannot explain), and exit 2 with an
   INCOMPLETE verdict last is an incomplete check. The verdict line is
   relayed only in those three agreeing cases. Every other outcome is a
   failed check, said with the fixed line alone and no verdict: node's own
