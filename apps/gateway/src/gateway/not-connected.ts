@@ -79,7 +79,9 @@ export function notConnectedResult(input: {
  * account named on the call that is not connected, a refresh the provider
  * refused for good (before the call, or after a provider 401), and a missing
  * scope, which also names the access to grant (`access`, our own display
- * name for the scope). It is not set for a 401 whose refresh settled nothing
+ * name for the scope) and the account the gateway resolved (`account`). A
+ * Google 403 after the call is marked as a missing scope only on our own
+ * plugin's structured failure, never on its words. It is not set for a 401 whose refresh settled nothing
  * (the grant may be fine) or for a refresh the provider did not answer. The
  * file crossing sets it on its source refusal when the gateway's resolution
  * says the source account is not connected or its grant is dead
