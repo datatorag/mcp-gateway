@@ -1,9 +1,11 @@
 /**
- * The Google and Atlassian refreshes, pinned as they are (the two providers
- * with no refresh suite of their own): what is sent, and what is stored from
- * the answer. Driven through `resolveServiceToken` on an expired connection,
- * the path every tool call takes. Real Postgres, because what is under test is
- * what reaches the row.
+ * The Google and Atlassian refreshes, pinned as they are: what is sent, and
+ * what is stored from the answer. Google has no refresh suite of its own.
+ * Atlassian's (`service-token.atlassian-refresh.test.ts`) covers its row
+ * lock; its request and its stored row stay pinned here beside Google's, the
+ * one refresh that takes no lock. Driven through `resolveServiceToken` on an
+ * expired connection, the path every tool call takes. Real Postgres, because
+ * what is under test is what reaches the row.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 

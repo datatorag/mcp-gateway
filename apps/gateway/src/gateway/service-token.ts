@@ -167,7 +167,10 @@ export const LOCKED_TOKEN_TIMEOUT_MS = 10_000;
  * token again SUCCEEDS and invalidates the newer, unused pair. Two calls
  * refreshing at once with the same refresh token therefore both succeed, and
  * one caller walks away with a token the provider has already killed. Brevo
- * may also return a new refresh token, so it takes the same lock. So:
+ * may also return a new refresh token, so it takes the same lock. Atlassian
+ * takes it too: it rotates on every refresh, and without the lock its second
+ * caller is either refused, a strike against a live grant, or handed a pair
+ * of its own, with the row keeping whichever pair was written last. So:
  *
  * - The row is read `FOR UPDATE` inside a transaction, and the stored refresh
  *   token is compared with the one this caller presented. If another caller
@@ -197,8 +200,9 @@ export async function refreshRotatingToken(
      * checked against the row again like `invalid_grant`. */
     refusalIn?: (data: Record<string, unknown>) => RefreshFailure | null;
     /** For a provider whose refusal body is not only the OAuth one (Notion's
-     * `code`): how an answer that is not a 2xx is classified. Without it,
-     * `classifyRefreshFailure`. */
+     * `code`), or whose dead-grant answer the generic rule misreads
+     * (Atlassian's): how an answer that is not a 2xx is classified. Without
+     * it, `classifyRefreshFailure`. */
     classify?: (status: number, body: unknown) => RefreshFailure;
   }
 ): Promise<RefreshOutcome> {
