@@ -69,12 +69,13 @@ import { isRestricted, type VisibilityDecl } from "./access/visibility";
 import {
   checkScopeForTool,
   missingScopeMessage,
+  requiredScopeForTool,
   rewriteScopeError,
   scopeDelta,
   GOOGLE_WORKSPACE_SERVICE,
   MISSING_SCOPE_ERROR_MARKER,
 } from "./scope-grant";
-import { pluginFailureOf } from "./usage/classify";
+import { isScopeRefusal, pluginFailureOf } from "./usage/classify";
 import { grantLine, type ConnectedAccountLine } from "./account-grant-line";
 import { cleanWorkspaceName } from "./untrusted-text";
 import { getConnectableService, PUBLIC_SERVICE_IDS } from "@/app/dashboard/connections/service-registry";
@@ -1630,6 +1631,9 @@ function buildMcpServer(
     // Whether the account holds every scope we request (SCRUM-154): a scope
     // refusal on a complete grant is for a scope we never asked for.
     let grantComplete = false;
+    // The account the gateway resolved for the call, for a missing-scope
+    // mark; never the caller's argument.
+    let resolvedAccount: string | null = null;
     // SCRUM-471: what the plugin is handed beside the token, from the same
     // account row the token came from.
     let contextHeaders: Record<string, string> = {};
@@ -1683,6 +1687,7 @@ function buildMcpServer(
       // so the two agree; the legacy path has no account and reports the
       // request as made.
       accountEmail = resolved?.accountEmail ?? requestedAccount;
+      resolvedAccount = resolved?.accountEmail ?? null;
       // GWS step 1: for Google, the resolved address, and when no account
       // was named, the count that says whether the default beat others.
       contextHeaders = await pluginContextHeaders(requiredService, resolved, {
@@ -1878,6 +1883,27 @@ function buildMcpServer(
       // its side). The plugin's words stand, followed by a connect link, in
       // the same shape as the gateway's own refusals; never metered.
       const failure = isError ? pluginFailureOf(result) : null;
+      // SCRUM-225: Google refused our own plugin's call for a scope the
+      // account lacks, said in the plugin's structured failure (status and
+      // reason), never in words. It pauses a schedule like the pre-check's
+      // refusal: marked missing_scope with the access our scope catalog
+      // names for the tool. Not when the grant holds every scope we request
+      // (granting again cannot help) or the catalog names none.
+      const scopeAccess = requiredScopeForTool(toolName)?.displayName;
+      if (
+        // Google's service is served by our own gws-mcp plugin and no
+        // vendor, whose error marker is stripped where its result enters.
+        !vendor &&
+        requiredService === GOOGLE_WORKSPACE_SERVICE &&
+        isScopeRefusal(failure) &&
+        !grantComplete &&
+        scopeAccess
+      ) {
+        result = markNotConnected(result as CallToolResult, requiredService, "missing_scope", {
+          access: scopeAccess,
+          account: resolvedAccount,
+        });
+      }
       // Never metered, whichever way the refresh below goes.
       const tokenRefused = !!requiredService && failure?.kind === "http" && failure.status === 401;
       if (tokenRefused && requiredService) {

@@ -324,3 +324,82 @@ describe("the not-connected mark is the gateway's to write (SCRUM-225)", () => {
     expect(result._meta).toBeUndefined();
   });
 });
+
+describe("a Google scope refusal after the call (the 403 rewrite)", () => {
+  // Marked missing_scope only on our own gws-mcp plugin's STRUCTURED failure
+  // (HTTP 403 with a scope reason in `datatorag.com/error`), never on words.
+  const SCOPE_TEXT = "Request had insufficient authentication scopes.";
+  const structured403 = (reason: string) => ({
+    content: [{ type: "text", text: SCOPE_TEXT }],
+    isError: true,
+    _meta: { "datatorag.com/error": { kind: "http", status: 403, reason } },
+  });
+  const ALL_SCOPES = [
+    "openid",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/calendar",
+    "https://www.googleapis.com/auth/documents",
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/presentations",
+    "https://www.googleapis.com/auth/contacts",
+    "https://www.googleapis.com/auth/tasks",
+  ].join(" ");
+
+  for (const reason of ["insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"]) {
+    it(`marks a structured 403 (${reason}) with the tool's access and the resolved account`, async () => {
+      // A grant the gateway cannot read fails open past the pre-check.
+      resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com", scopes: null });
+      callPluginToolOnce.mockResolvedValue(structured403(reason));
+      const client = await connectedClient();
+      const result = await client.callTool({ name: "gws-mcp__gmail_list", arguments: {} });
+      expect(result._meta).toEqual({
+        "datatorag.com/error": { kind: "http", status: 403, reason },
+        [NOT_CONNECTED_META_KEY]: { service: "google-workspace", reason: "missing_scope", access: "Gmail", account: "a@example.com" },
+      });
+    });
+  }
+
+  it("does not mark the same words without the structured failure", async () => {
+    resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com", scopes: null });
+    callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: SCOPE_TEXT }], isError: true });
+    const client = await connectedClient();
+    const result = await client.callTool({ name: "gws-mcp__gmail_list", arguments: {} });
+    expect(textOf(result)).toContain("Gmail access");
+    expect(notConnectedServiceOf(result)).toBeNull();
+  });
+
+  it("does not mark a 403 with another reason", async () => {
+    resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com", scopes: null });
+    callPluginToolOnce.mockResolvedValue(structured403("forbidden"));
+    const client = await connectedClient();
+    const result = await client.callTool({ name: "gws-mcp__gmail_list", arguments: {} });
+    expect(notConnectedServiceOf(result)).toBeNull();
+  });
+
+  it("does not mark a grant holding every scope we request: granting again cannot help", async () => {
+    resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com", scopes: ALL_SCOPES });
+    callPluginToolOnce.mockResolvedValue(structured403("insufficientPermissions"));
+    const client = await connectedClient();
+    const result = await client.callTool({ name: "gws-mcp__gmail_list", arguments: {} });
+    expect(notConnectedServiceOf(result)).toBeNull();
+  });
+
+  it("does not mark a tool our scope catalog does not map", async () => {
+    resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com", scopes: null });
+    callPluginToolOnce.mockResolvedValue(structured403("insufficientPermissions"));
+    const client = await connectedClient();
+    const result = await client.callTool({ name: "gws-mcp__gws_run", arguments: {} });
+    expect(notConnectedServiceOf(result)).toBeNull();
+  });
+
+  it("does not mark another plugin's structured 403", async () => {
+    selectLimit.mockResolvedValue([{ id: "srv-2", slug: "notion-mcp", containerPort: 40001, githubRepoUrl: null }]);
+    resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com", scopes: null });
+    callPluginToolOnce.mockResolvedValue(structured403("insufficientPermissions"));
+    const client = await connectedClient();
+    const result = await client.callTool({ name: "notion-mcp__notion_search", arguments: {} });
+    expect(notConnectedServiceOf(result)).toBeNull();
+  });
+});
