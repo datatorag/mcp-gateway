@@ -47,6 +47,29 @@ export class AtlassianUnreachableError extends Error {
   }
 }
 
+/** What a failed request is named by in the words: the error's code or its
+ * class, the way gws-mcp names one, never its message, which can echo the
+ * URL and its query. Only a value shaped like an error code is used. */
+function failureCode(err: unknown): string {
+  const e = err as { name?: unknown; code?: unknown; cause?: { code?: unknown } } | null;
+  const raw = e?.cause?.code ?? e?.code ?? e?.name;
+  return typeof raw === "string" && /^[A-Z][A-Za-z0-9_]{0,40}$/.test(raw) ? raw : "network error";
+}
+
+/** The words for a request to Atlassian that got no answer, or no whole
+ * answer, in the wording the Notion, Brevo and Slack plugins use; nothing is
+ * sent again. By method and path, never the query, which can carry a
+ * search. */
+function noAnswer(method: string, path: string, err: unknown): AtlassianUnreachableError {
+  const where = `${method} ${path.split("?")[0]}`;
+  const reason = failureCode(err);
+  return new AtlassianUnreachableError(
+    method === "GET"
+      ? `No answer came back from Atlassian for ${where} (${reason}). It was not sent again.`
+      : `No answer came back from Atlassian for ${where} (${reason}). The change may or may not have been applied; it was not sent again.`
+  );
+}
+
 /** A write's success answer as JSON, or {} when there is none.
  *
  * Some Atlassian writes succeed with no body at all: 204, and also a 201 with
@@ -54,27 +77,27 @@ export class AtlassianUnreachableError extends Error {
  * as JSON threw "Unexpected end of JSON input" AFTER the link was made, so
  * the call reported a failure for something that had happened (SCRUM-428).
  * The text is read first and parsed only when there is some. */
-export async function successBody(res: Response): Promise<unknown> {
+export async function successBody(res: Response, request?: { method: string; path: string }): Promise<unknown> {
   if (res.status === 204) return {};
-  const text = await res.text();
+  let text: string;
+  try {
+    text = await res.text();
+  } catch (err) {
+    // The write was answered with a success and the answer was cut off: it
+    // may well have been applied.
+    if (request) throw noAnswer(request.method, request.path, err);
+    throw err;
+  }
   return text.trim() === "" ? {} : JSON.parse(text);
 }
 
 /** One request to Atlassian. A request that got no answer is said to be
- * exactly that, by method and path (never the query, which can carry a
- * search), in the words the Notion, Brevo and Slack plugins use; nothing is
- * sent again. */
+ * exactly that (`noAnswer`). */
 async function send(method: string, path: string, url: string, init: RequestInit): Promise<Response> {
   try {
     return await fetch(url, init);
   } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
-    const where = `${method} ${path.split("?")[0]}`;
-    throw new AtlassianUnreachableError(
-      method === "GET"
-        ? `No answer came back from Atlassian for ${where} (${reason}). It was not sent again.`
-        : `No answer came back from Atlassian for ${where} (${reason}). The change may or may not have been applied; it was not sent again.`
-    );
+    throw noAnswer(method, path, err);
   }
 }
 
@@ -258,7 +281,7 @@ export class AtlassianClient {
       const text = await res.text();
       throw new AtlassianHttpError(`Jira POST ${path} failed (${res.status}): ${text}`, res.status);
     }
-    return successBody(res);
+    return successBody(res, { method: "POST", path });
   }
 
   /** POST a multipart form, for the endpoints that take a file.
@@ -310,7 +333,7 @@ export class AtlassianClient {
       const text = await res.text();
       throw new AtlassianHttpError(`Jira PUT ${path} failed (${res.status}): ${text}`, res.status);
     }
-    return successBody(res);
+    return successBody(res, { method: "PUT", path });
   }
 
   async jiraDelete(path: string): Promise<void> {
@@ -357,7 +380,7 @@ export class AtlassianClient {
         res.status
       );
     }
-    return successBody(res);
+    return successBody(res, { method: "POST", path });
   }
 
   async confluenceV2Put(path: string, body: unknown): Promise<unknown> {
@@ -375,7 +398,7 @@ export class AtlassianClient {
         res.status
       );
     }
-    return successBody(res);
+    return successBody(res, { method: "PUT", path });
   }
 
   async confluenceV2Delete(path: string): Promise<void> {

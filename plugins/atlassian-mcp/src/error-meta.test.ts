@@ -73,7 +73,7 @@ describe("a failed call names its kind in _meta", () => {
     const res = (await getIssue()) as { isError?: boolean; content?: Array<{ text?: string }>; _meta?: Record<string, unknown> };
     expect(res.isError).toBe(true);
     expect(res.content?.[0]?.text).toBe(
-      "Error: No answer came back from Atlassian for GET /issue/PROJ-1 (fetch failed). It was not sent again."
+      "Error: No answer came back from Atlassian for GET /issue/PROJ-1 (ECONNREFUSED). It was not sent again."
     );
     expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "unreachable" });
   });
@@ -87,7 +87,7 @@ describe("a failed call names its kind in _meta", () => {
     );
     const res = (await getIssue()) as { content?: Array<{ text?: string }>; _meta?: Record<string, unknown> };
     expect(res.content?.[0]?.text).toBe(
-      "Error: No answer came back from Atlassian for GET /oauth/token/accessible-resources (fetch failed). It was not sent again."
+      "Error: No answer came back from Atlassian for GET /oauth/token/accessible-resources (TypeError). It was not sent again."
     );
     expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "unreachable" });
   });
@@ -110,7 +110,52 @@ describe("a failed call names its kind in _meta", () => {
         (e: Error) => e
       );
     expect(error?.message).toBe(
-      "No answer came back from Atlassian for POST /issue/PROJ-1/comment (fetch failed). The change may or may not have been applied; it was not sent again."
+      "No answer came back from Atlassian for POST /issue/PROJ-1/comment (TypeError). The change may or may not have been applied; it was not sent again."
+    );
+    expect(errorMetaFor(error)).toEqual({ kind: "unreachable" });
+  });
+
+  it("names the failure by its code or class, never its message, which can echo the URL and its query", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("Failed to parse URL from https://api.example.test/search?jql=private-words");
+      })
+    );
+    const error = await new AtlassianClient({ accessToken: "t" }).jiraGet("/search/jql?jql=private-words").then(
+      () => null,
+      (e: Error) => e
+    );
+    expect(error?.message).toBe(
+      "No answer came back from Atlassian for GET /oauth/token/accessible-resources (TypeError). It was not sent again."
+    );
+    expect(error?.message).not.toContain("private-words");
+  });
+
+  it("a write whose answer was cut off after a 2xx says the change may or may not have been applied", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.endsWith("/oauth/token/accessible-resources")) {
+          return json([{ id: CLOUD, name: "example", url: "https://example.atlassian.net" }]);
+        }
+        const body = new ReadableStream({
+          start(controller) {
+            controller.error(Object.assign(new TypeError("terminated"), { cause: { code: "UND_ERR_SOCKET" } }));
+          },
+        });
+        return new Response(body, { status: 201 });
+      })
+    );
+    const error = await new AtlassianClient({ accessToken: "t" })
+      .jiraPost("/issue/PROJ-1/comment", { body: "x" })
+      .then(
+        () => null,
+        (e: Error) => e
+      );
+    expect(error?.message).toBe(
+      "No answer came back from Atlassian for POST /issue/PROJ-1/comment (UND_ERR_SOCKET). The change may or may not have been applied; it was not sent again."
     );
     expect(errorMetaFor(error)).toEqual({ kind: "unreachable" });
   });
