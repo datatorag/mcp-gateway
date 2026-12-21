@@ -37,6 +37,7 @@ export function normalizeToolResult(raw: unknown): EngineToolCall | null {
     toolName,
     resultText: resultToText(result),
     isError: isErrorResult(result),
+    outcomeKnown: result !== null && typeof result === "object",
     notConnected: notConnectedMarkOf(result),
   };
 }

@@ -55,6 +55,7 @@ const call = (toolName: string, resultText = "ok", isError = false, notConnected
   toolName,
   resultText,
   isError,
+  outcomeKnown: true,
   notConnected,
 });
 /** A tool answer carrying the gateway's not-connected mark for Google. */
@@ -108,12 +109,14 @@ describe("classifyRun", () => {
     expect(c).toMatchObject({ status: "succeeded", service: null, reason: null });
   });
 
-  it("is still a pause when the later success was another service, another access, an error, or came first", () => {
+  it("is still a pause when the later success was another service, another access, an error, capped text, or came first", () => {
     for (const toolCalls of [
       [missingScope("gws-mcp__gmail_list"), call("notion-mcp__notion_search")],
       [missingScope("gws-mcp__gmail_list"), call("gws-mcp__drive_search")],
       [missingScope("gws-mcp__gmail_list"), call("gws-mcp__gmail_list", "Gmail is down.", true)],
       [call("gws-mcp__gmail_list"), missingScope("gws-mcp__gmail_list")],
+      // Capped text: no error flag was read, so not a known success.
+      [missingScope("gws-mcp__gmail_list"), { ...call("gws-mcp__gmail_list", "x".repeat(100)), outcomeKnown: false }],
     ]) {
       expect(classifyRun({ text: "", toolCalls })).toMatchObject({ status: "reconnect", reason: "missing_scope" });
     }

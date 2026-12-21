@@ -33,6 +33,11 @@ export type EngineToolCall = {
   /** The tool's text result, when it had one. */
   resultText: string | null;
   isError: boolean;
+  /** Whether the result arrived as a tool result object, whose error flag
+   * could be read. A string (the agent's output cap collapses an oversized
+   * unmarked result to one) has no flag, so `isError: false` on it is not a
+   * known success. */
+  outcomeKnown: boolean;
   /** The gateway's own not-connected mark (`NOT_CONNECTED_META_KEY`):
    * the service, the reason and, for a missing scope, the access to grant.
    * Null when the result carries none. Never read from the text. */
@@ -112,7 +117,8 @@ function serviceOfTool(toolName: string): string | null {
 }
 
 /** Whether a call after a missing-scope refusal did what the refusal
- * stopped: it succeeded, for the same service and, when the mark names the
+ * stopped: it is known to have succeeded (a result whose error flag was
+ * read and is not set; capped text is never a known success), for the same service and, when the mark names the
  * access, a tool that needs that same access. The refusal names another
  * connected account that holds the access, so the agent retries there, and a
  * retry that worked means the run did not need the user. A success that
@@ -120,6 +126,7 @@ function serviceOfTool(toolName: string): string | null {
 function clearedLater(mark: NotConnectedMark, later: EngineToolCall[]): boolean {
   return later.some(
     (c) =>
+      c.outcomeKnown &&
       !c.isError &&
       !c.notConnected &&
       serviceOfTool(c.toolName) === mark.service &&

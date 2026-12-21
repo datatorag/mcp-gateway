@@ -12,7 +12,7 @@ describe("normalizeToolResult", () => {
         toolName: "gws-mcp__gmail_search",
         result: { content: [{ type: "text", text: "3 messages" }], isError: false },
       })
-    ).toEqual({ toolName: "gws-mcp__gmail_search", resultText: "3 messages", isError: false, notConnected: null });
+    ).toEqual({ toolName: "gws-mcp__gmail_search", resultText: "3 messages", isError: false, outcomeKnown: true, notConnected: null });
   });
 
   it("reads the payload-wrapped shape and the error flag", () => {
@@ -28,6 +28,7 @@ describe("normalizeToolResult", () => {
       toolName: "gws-mcp__gmail_send",
       resultText: "google-workspace is not connected.",
       isError: true,
+      outcomeKnown: true,
       // The words alone are no mark.
       notConnected: null,
     });
@@ -38,9 +39,15 @@ describe("normalizeToolResult", () => {
       toolName: "t",
       resultText: '{"ok":true}',
       isError: false,
+      outcomeKnown: true,
       notConnected: null,
     });
     expect(normalizeToolResult({ toolName: "t", result: "done" })?.resultText).toBe("done");
+  });
+
+  it("a string result, which is what the output cap leaves of an oversized one, has no known outcome", () => {
+    expect(normalizeToolResult({ toolName: "t", result: "capped text" })).toMatchObject({ isError: false, outcomeKnown: false });
+    expect(normalizeToolResult({ toolName: "t", result: null })?.outcomeKnown).toBe(false);
   });
 
   it("reads the gateway's not-connected mark from the result's _meta, in either shape", () => {

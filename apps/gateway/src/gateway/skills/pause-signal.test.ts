@@ -315,6 +315,24 @@ describe("a missing scope pauses the schedule, with its own reason and the acces
     expect(store.schedules[0]).toMatchObject({ paused: true, pausedReason: "missing_scope" });
   });
 
+  it("a missing scope whose retry came back as an oversized error still pauses", async () => {
+    // Over the agent's output cap an unmarked result reaches the engine as
+    // capped text, with no error flag left to read: never a known success.
+    defaultLacksGmailSecondHasIt();
+    callPluginToolOnce.mockResolvedValue({
+      content: [{ type: "text", text: `Gmail failed: ${"x".repeat(TOOL_OUTPUT_CAP + 5_000)}` }],
+      isError: true,
+    });
+    const { fromResult } = await scheduledTurnOf([
+      { toolName: "gws-mcp__gmail_list", input: {} },
+      { toolName: "gws-mcp__gmail_list", input: { account: "b@example.com" } },
+    ]);
+    expect(callPluginToolOnce).toHaveBeenCalledWith(expect.objectContaining({ userToken: "tok-b" }));
+    const { report, store } = await runWith(fromResult);
+    expect(report.status).toBe("reconnect");
+    expect(store.schedules[0]).toMatchObject({ paused: true, pausedReason: "missing_scope" });
+  });
+
   it("a missing scope followed only by a success that needs other access still pauses", async () => {
     // Gmail was never granted on the default; a Drive read working says
     // nothing about the Gmail half of the skill.
