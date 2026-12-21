@@ -130,6 +130,12 @@ function userFaultOf(failure: PluginFailure | null | undefined): UserFault | nul
  * error formats spell them. */
 const SCOPE_REASONS = new Set(["insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"]);
 
+/** A plugin's structured failure that says Google refused the call for a
+ * scope the token lacks: HTTP 403 with one of Google's scope reasons. */
+export function isScopeRefusal(f: PluginFailure | null | undefined): boolean {
+  return f?.kind === "http" && f.status === 403 && SCOPE_REASONS.has(f.reason ?? "");
+}
+
 /** A failure on our side or the provider's, never charged to the user: an
  * upstream 5xx or 429, a request that never arrived, a plugin that broke, a
  * tool the plugin does not serve, or a scope the gateway never requests. A
@@ -147,7 +153,7 @@ function ourFailure(input: ClassifyInput): boolean {
     case "http":
       if (f.status === undefined) return false;
       if (f.status === 429 || f.status >= 500) return true;
-      return f.status === 403 && input.grantComplete === true && SCOPE_REASONS.has(f.reason ?? "");
+      return input.grantComplete === true && isScopeRefusal(f);
     case "refused":
       return false;
   }

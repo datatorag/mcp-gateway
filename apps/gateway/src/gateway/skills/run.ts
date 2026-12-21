@@ -4,6 +4,8 @@ import type { ClaimResult } from "../usage/period";
 import { capStoredErrorMessage } from "../usage/write";
 import { deriveThreadId, mintRunId } from "../playground/run-ownership";
 import { runEmail } from "./notify";
+import type { NotConnectedMark, NotConnectedReason } from "../not-connected";
+import type { CallUse } from "./call-record";
 import type { ScheduleRow, ScheduleStore } from "./store";
 
 /**
@@ -30,9 +32,15 @@ export type EngineToolCall = {
   /** The tool's text result, when it had one. */
   resultText: string | null;
   isError: boolean;
-  /** The service the gateway's own not-connected mark names
-   * (`NOT_CONNECTED_META_KEY`), or null. Never read from the text. */
-  notConnectedService: string | null;
+  /** The call did what it was asked, read from the uncapped result
+   * (`CallRecord.succeeded`). */
+  succeeded: boolean;
+  /** The services and accesses the call exercised (`callUsesOf`). */
+  uses: CallUse[];
+  /** The gateway's own not-connected mark (`NOT_CONNECTED_META_KEY`):
+   * the service, the reason and, for a missing scope, the access to grant.
+   * Null when the result carries none. Never read from the text. */
+  notConnected: NotConnectedMark | null;
 };
 
 export type EngineResult = { text: string; toolCalls: EngineToolCall[] };
@@ -68,12 +76,25 @@ export type RunDeps = {
 };
 
 export type Classified = {
-  status: "succeeded" | "reconnect";
+  status: "succeeded" | "reconnect" | "missing_scope";
   toolCalls: Record<string, number>;
   toolCallCount: number;
   selfDelivered: boolean;
   service: string | null;
+  /** Why, for a reconnect outcome: `missing_scope` pauses as its own
+   * reason and asks for the access, every other reason as a reconnect. */
+  reason: NotConnectedReason | null;
+  /** The access to grant, for a missing scope, when the mark names it. */
+  access: string | null;
+  /** The account that lacks it, for a missing scope, when the mark names it. */
+  account: string | null;
+  /** Missing scopes the run met that did NOT pause it (another call
+   * covered the access), once each, for a line in the summary email. */
+  gaps: AccessGap[];
 };
+
+/** An account the run found without an access, while another call had it. */
+export type AccessGap = { service: string; access: string | null; account: string | null };
 
 function bareName(toolName: string): string {
   const i = toolName.indexOf("__");
@@ -94,16 +115,51 @@ export function countTools(calls: EngineToolCall[]): {
   return { toolCalls, toolCallCount: calls.length, selfDelivered };
 }
 
+/** Whether any call in the run succeeded for the mark's service and access
+ * (any service call, when the mark names no access). */
+function coveredInRun(mark: NotConnectedMark, calls: EngineToolCall[]): boolean {
+  return calls.some(
+    (c) =>
+      c.succeeded &&
+      c.uses.some((u) => u.service === mark.service && (!mark.access || u.access === mark.access))
+  );
+}
+
 /** Reads a finished turn into an outcome. A tool answer carrying the
  * gateway's not-connected mark makes the run a reconnect outcome whatever the
- * model said after it. The mark, never the text: a plugin or a vendor can
+ * model said after it, for the first such call's service and reason. A
+ * missing scope is the one exception: it pauses only when no call in the
+ * whole run, before or after it and on any account, succeeded for that same
+ * service and access (`coveredInRun`); a covered one is skipped and the next
+ * mark, if any, decides. The mark, never the text: a plugin or a vendor can
  * write any words, and only the gateway writes the mark. */
 export function classifyRun(result: EngineResult): Classified {
   const counts = countTools(result.toolCalls);
-  for (const c of result.toolCalls) {
-    if (c.notConnectedService) return { status: "reconnect", service: c.notConnectedService, ...counts };
+  const calls = result.toolCalls;
+  // Every covered missing scope in the run, wherever it falls, so a pause
+  // for another access can still name them.
+  const gaps: AccessGap[] = [];
+  for (const c of calls) {
+    const mark = c.notConnected;
+    if (!mark || mark.reason !== "missing_scope" || !coveredInRun(mark, calls)) continue;
+    const gap = { service: mark.service, access: mark.access ?? null, account: mark.account ?? null };
+    if (!gaps.some((g) => g.service === gap.service && g.access === gap.access && g.account === gap.account)) gaps.push(gap);
   }
-  return { status: "succeeded", service: null, ...counts };
+  for (const c of calls) {
+    const mark = c.notConnected;
+    if (!mark) continue;
+    if (mark.reason === "missing_scope" && coveredInRun(mark, calls)) continue;
+    return {
+      status: mark.reason === "missing_scope" ? "missing_scope" : "reconnect",
+      service: mark.service,
+      reason: mark.reason,
+      access: mark.access ?? null,
+      account: mark.account ?? null,
+      gaps,
+      ...counts,
+    };
+  }
+  return { status: "succeeded", service: null, reason: null, access: null, account: null, gaps, ...counts };
 }
 
 export type RunReport = {
@@ -117,6 +173,7 @@ export type RunReport = {
 const PAUSE_FOR: Partial<Record<Exclude<RunStatus, "running">, PauseReason>> = {
   refused: "allowance",
   reconnect: "reconnect",
+  missing_scope: "missing_scope",
 };
 
 export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: RunDeps): Promise<RunReport> {
@@ -136,6 +193,9 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
   let status: Exclude<RunStatus, "running">;
   let counts = { toolCalls: {} as Record<string, number>, toolCallCount: 0, selfDelivered: false };
   let service: string | null = null;
+  let access: string | null = null;
+  let account: string | null = null;
+  let gaps: AccessGap[] = [];
   let error: string | null = null;
   let resultText = "";
   let turnStarted = false;
@@ -156,6 +216,9 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
       const classified = classifyRun(result);
       status = classified.status;
       service = classified.service;
+      access = classified.access;
+      account = classified.account;
+      gaps = classified.gaps;
       counts = classified;
       resultText = result.text;
     } catch (err) {
@@ -168,15 +231,20 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
 
   // Delivery: the skill's own email is the delivery only for a run that
   // finished. A run that mailed and then failed still owes the user one
-  // message saying it failed, and only one.
+  // message saying it failed, and only one. A finished run that met a
+  // missing access another call covered also gets our summary, so the gap
+  // is said somewhere.
   let delivered: Delivery;
-  if (status === "succeeded" && counts.selfDelivered) {
+  if (status === "succeeded" && counts.selfDelivered && gaps.length === 0) {
     delivered = "skill_email";
   } else {
     delivered = (await notify(deps, userId, skill, {
       status,
       threadId,
       service,
+      access,
+      account,
+      gaps,
       error,
       resultText,
     }))
@@ -233,6 +301,9 @@ async function notify(
     status: Exclude<RunStatus, "running">;
     threadId: string;
     service: string | null;
+    access: string | null;
+    account: string | null;
+    gaps: AccessGap[];
     error: string | null;
     resultText: string;
   }
@@ -247,6 +318,9 @@ async function notify(
     billingUrl: `${deps.baseUrl}/dashboard/billing`,
     skillsUrl: `${deps.baseUrl}/dashboard/skills`,
     service: input.service,
+    access: input.access,
+    account: input.account,
+    gaps: input.gaps,
     error: input.error,
     resultText: input.resultText,
   });

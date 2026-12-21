@@ -53,6 +53,10 @@ function jsonResponse(body: unknown, status = 200) {
   return { ok: status < 400, status, json: async () => body } as Response;
 }
 const fetchMock = vi.fn();
+/** The run history row: the one with the thread link. */
+const runRow = (): HTMLLIElement =>
+  Array.from(container.querySelectorAll("li")).find((li) => li.textContent?.includes("Open the thread"))!;
+
 const buttonNamed = (name: string) =>
   Array.from(container.querySelectorAll("button")).find((b) => (b.textContent ?? "").trim() === name);
 
@@ -178,6 +182,74 @@ describe("schedules on the skills page (SCRUM-225)", () => {
       );
     });
     expect(container.textContent).toContain("Paused: reconnect needed");
+  });
+
+  it("asks for the missing access, not a reconnect, for a schedule paused on a missing scope", () => {
+    act(() => {
+      root.render(
+        <SkillsClient
+          connected={["google-workspace"]}
+          skills={SKILLS}
+          schedules={[{ ...SCHEDULE, paused: true, pausedReason: "missing_scope" }]}
+          schedulingUi
+        />
+      );
+    });
+    expect(container.textContent).toContain("Paused: grant the missing access");
+    expect(container.textContent).not.toContain("reconnect needed");
+  });
+
+  it("a missing-scope run row says the same thing as the schedule, never 'reconnect'", () => {
+    act(() => {
+      root.render(
+        <SkillsClient
+          connected={["google-workspace"]}
+          skills={SKILLS}
+          schedules={[
+            {
+              ...SCHEDULE,
+              paused: true,
+              pausedReason: "missing_scope",
+              runs: [{ ...SCHEDULE.runs[0]!, status: "missing_scope" as never }],
+            },
+          ]}
+          schedulingUi
+        />
+      );
+    });
+    const row = runRow();
+    expect(row.textContent).toContain("grant the missing access");
+    expect(row.textContent).not.toContain("missing_scope");
+    expect(container.textContent).not.toContain("reconnect");
+  });
+
+  it("every other run status still shows as it did", () => {
+    act(() => {
+      root.render(
+        <SkillsClient
+          connected={["google-workspace"]}
+          skills={SKILLS}
+          schedules={[{ ...SCHEDULE, runs: [{ ...SCHEDULE.runs[0]!, status: "reconnect" as const }] }]}
+          schedulingUi
+        />
+      );
+    });
+    expect(runRow().textContent).toContain("reconnect");
+  });
+
+  it("a pause reason this bundle does not know reads 'Paused', never a blank", () => {
+    act(() => {
+      root.render(
+        <SkillsClient
+          connected={["google-workspace"]}
+          skills={SKILLS}
+          schedules={[{ ...SCHEDULE, paused: true, pausedReason: "some_new_reason" as never }]}
+          schedulingUi
+        />
+      );
+    });
+    expect(container.textContent).toContain("Paused");
+    expect(container.textContent).not.toContain("undefined");
   });
 
   it("pauses through the API and re-renders from its answer", async () => {
