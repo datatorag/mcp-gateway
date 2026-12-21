@@ -68,8 +68,8 @@ import { GWS_RUN_TOOL } from "./access/restricted-tools";
 import { isRestricted, type VisibilityDecl } from "./access/visibility";
 import {
   checkScopeForTool,
+  missingAccessFor403,
   missingScopeMessage,
-  requiredScopeForTool,
   rewriteScopeError,
   scopeDelta,
   GOOGLE_WORKSPACE_SERVICE,
@@ -1634,6 +1634,8 @@ function buildMcpServer(
     // The account the gateway resolved for the call, for a missing-scope
     // mark; never the caller's argument.
     let resolvedAccount: string | null = null;
+    // The grant the call ran under, for naming a scope Google refused.
+    let resolvedScopes: string | null = null;
     // SCRUM-471: what the plugin is handed beside the token, from the same
     // account row the token came from.
     let contextHeaders: Record<string, string> = {};
@@ -1688,6 +1690,7 @@ function buildMcpServer(
       // request as made.
       accountEmail = resolved?.accountEmail ?? requestedAccount;
       resolvedAccount = resolved?.accountEmail ?? null;
+      resolvedScopes = resolved?.scopes ?? null;
       // GWS step 1: for Google, the resolved address, and when no account
       // was named, the count that says whether the default beat others.
       contextHeaders = await pluginContextHeaders(requiredService, resolved, {
@@ -1886,10 +1889,12 @@ function buildMcpServer(
       // SCRUM-225: Google refused our own plugin's call for a scope the
       // account lacks, said in the plugin's structured failure (status and
       // reason), never in words. It pauses a schedule like the pre-check's
-      // refusal: marked missing_scope with the access our scope catalog
-      // names for the tool. Not when the grant holds every scope we request
-      // (granting again cannot help) or the catalog names none.
-      const scopeAccess = requiredScopeForTool(toolName)?.displayName;
+      // refusal: marked missing_scope, but only with an access that can be
+      // named truthfully from the grant (`missingAccessFor403`: the tool's
+      // own scope when missing, else the one missing scope), never a guess
+      // from the tool's name. Not when the grant holds every scope we
+      // request (granting again cannot help).
+      const scopeAccess = missingAccessFor403(toolName, resolvedScopes);
       if (
         // Google's service is served by our own gws-mcp plugin and no
         // vendor, whose error marker is stripped where its result enters.

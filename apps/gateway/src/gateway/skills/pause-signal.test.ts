@@ -481,6 +481,57 @@ async function runWith(fromResult: EngineResult) {
   return { report, store, sendEmail, track };
 }
 
+describe("a structured Google 403 after the call names the access truthfully, and only that access covers it", () => {
+  // docs_delete deletes through Drive: with Docs granted and Drive not, the
+  // 403 names Drive, so a Docs success does not cover it and a Drive one does.
+  const ALL = [
+    "openid",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/calendar",
+    "https://www.googleapis.com/auth/documents",
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/presentations",
+    "https://www.googleapis.com/auth/contacts",
+    "https://www.googleapis.com/auth/tasks",
+  ];
+  const ALL_BUT_DRIVE = ALL.filter((s) => !s.endsWith("/drive")).join(" ");
+  const DRIVE_403 = {
+    content: [{ type: "text", text: "Request had insufficient authentication scopes." }],
+    isError: true,
+    _meta: { "datatorag.com/error": { kind: "http", status: 403, reason: "insufficientPermissions" } },
+  };
+  beforeEach(() => {
+    resolveServiceToken.mockImplementation(async (_db: unknown, _user: unknown, _service: unknown, account?: string) =>
+      account === "b@example.com"
+        ? { token: "tok-b", accountEmail: "b@example.com", scopes: ALL.join(" ") }
+        : { token: "tok-a", accountEmail: "a@example.com", scopes: ALL_BUT_DRIVE }
+    );
+  });
+
+  it("a Docs success after it does not cover it: the run pauses, asking for Drive", async () => {
+    callPluginToolOnce.mockResolvedValueOnce(DRIVE_403).mockResolvedValueOnce({ content: [{ type: "text", text: "Doc text" }] });
+    const { fromResult } = await scheduledTurnOf([
+      { toolName: "gws-mcp__docs_delete", input: {} },
+      { toolName: "gws-mcp__docs_read", input: {} },
+    ]);
+    expect(classifyRun(fromResult)).toMatchObject({ status: "missing_scope", access: "Drive", account: "a@example.com" });
+  });
+
+  it("a Drive success on another account covers it: no pause", async () => {
+    callPluginToolOnce.mockResolvedValueOnce(DRIVE_403).mockResolvedValueOnce({ content: [{ type: "text", text: "2 files" }] });
+    const { fromResult } = await scheduledTurnOf([
+      { toolName: "gws-mcp__docs_delete", input: {} },
+      { toolName: "gws-mcp__drive_search", input: { account: "b@example.com" } },
+    ]);
+    expect(classifyRun(fromResult)).toMatchObject({
+      status: "succeeded",
+      gaps: [{ service: "google-workspace", access: "Drive", account: "a@example.com" }],
+    });
+  });
+});
+
 describe("a file crossing whose source grant lacks the access pauses like the dispatch's own refusal", () => {
   it("attaching a Gmail message to Jira on a Google grant without Gmail", async () => {
     selectLimit.mockResolvedValue([{ id: "srv-3", slug: "atlassian-mcp", containerPort: 40002, githubRepoUrl: null }]);

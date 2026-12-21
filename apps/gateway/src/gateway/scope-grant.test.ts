@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  missingAccessFor403,
   GWS_SCOPE_LIST,
   GOOGLE_WORKSPACE_SERVICE,
   scopeDelta,
@@ -388,5 +389,45 @@ describe("grantedServiceCount", () => {
     );
     expect(grantedServiceCount(GOOGLE_WORKSPACE_SERVICE, null)).toBe(full);
     expect(grantedServiceCount("atlassian", "read:jira-work")).toBe(full);
+  });
+});
+
+describe("missingAccessFor403: the access a Google 403 after the call can truthfully name", () => {
+  const ALL = [
+    "openid",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/calendar",
+    "https://www.googleapis.com/auth/documents",
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/presentations",
+    "https://www.googleapis.com/auth/contacts",
+    "https://www.googleapis.com/auth/tasks",
+  ];
+  const without = (...urls: string[]) => ALL.filter((s) => !urls.some((u) => s.endsWith(u))).join(" ");
+
+  it("the tool's own scope, when the grant lacks it", () => {
+    expect(missingAccessFor403("gws-mcp__docs_read", without("/documents"))).toBe("Docs");
+    expect(missingAccessFor403("gws-mcp__docs_read", without("/documents", "/drive"))).toBe("Docs");
+  });
+
+  it("the one missing scope, when the tool's own is granted (docs_delete deletes through Drive)", () => {
+    expect(missingAccessFor403("gws-mcp__docs_delete", without("/drive"))).toBe("Drive");
+    expect(missingAccessFor403("gws-mcp__gmail_save_attachment_to_drive", without("/drive"))).toBe("Drive");
+  });
+
+  it("nothing, when the tool's own is granted and more than one other is missing", () => {
+    expect(missingAccessFor403("gws-mcp__docs_delete", without("/drive", "/tasks"))).toBeNull();
+  });
+
+  it("nothing, for a complete grant or a grant it cannot read", () => {
+    expect(missingAccessFor403("gws-mcp__docs_delete", ALL.join(" "))).toBeNull();
+    expect(missingAccessFor403("gws-mcp__docs_delete", null)).toBeNull();
+  });
+
+  it("for a tool the catalog does not map, only the one missing scope", () => {
+    expect(missingAccessFor403("gws-mcp__gws_run", without("/drive"))).toBe("Drive");
+    expect(missingAccessFor403("gws-mcp__gws_run", without("/drive", "/tasks"))).toBeNull();
   });
 });

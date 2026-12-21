@@ -249,6 +249,23 @@ export function requiredScopeForTool(toolName: string): MissingScope | null {
   return { scope: hit.scope, displayName: displayNameFor(hit.scope) ?? hit.scope };
 }
 
+/**
+ * The access a Google scope refusal AFTER the call can truthfully be said to
+ * lack, or null. The pre-call check already refuses a call whose own scope
+ * (`requiredScopeForTool`, by name prefix) the grant lacks, so a 403 after
+ * it is usually a DIFFERENT scope: `docs_delete` deletes through Drive. So:
+ * the tool's own scope when the grant lacks it; otherwise the one scope the
+ * grant lacks, when exactly one is missing; otherwise nothing. A grant this
+ * module cannot read names nothing.
+ */
+export function missingAccessFor403(toolName: string, granted: string | null | undefined): string | null {
+  if (granted == null) return null;
+  const { missing } = scopeDelta(GOOGLE_WORKSPACE_SERVICE, granted);
+  const own = requiredScopeForTool(toolName);
+  if (own && missing.some((m) => m.scope === own.scope)) return own.displayName;
+  return missing.length === 1 ? missing[0]!.displayName : null;
+}
+
 export type Surface = "mcp" | "agent";
 
 /**
