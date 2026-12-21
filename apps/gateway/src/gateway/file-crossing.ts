@@ -432,7 +432,9 @@ async function resolveSource(
   }
   // Same pre-check, same module and same fail-open rule as every other call:
   // a grant known to lack the scope is refused in words; one that cannot be
-  // read goes through.
+  // read goes through. A refusal carries the missing-scope mark with the
+  // access it names, as the dispatch's own scope refusal does, so a schedule
+  // pauses the same whichever side of the crossing lacks the access.
   const scope = checkScopeForTool({
     toolName: refType.scopeTool,
     service: refType.service,
@@ -440,7 +442,12 @@ async function resolveSource(
     surface: opts.surface,
     connectionsUrl: serviceUrl,
   });
-  if (!scope.ok) return { ok: false, result: refuse(scope.message) };
+  if (!scope.ok) {
+    return {
+      ok: false,
+      result: markNotConnected(refuse(scope.message), refType.service, "missing_scope", scope.missing.displayName),
+    };
+  }
 
   const sourceMcpUrl = await opts.resolvePluginUrl(refType.plugin);
   if (!sourceMcpUrl) {

@@ -84,7 +84,8 @@ export function notConnectedResult(input: {
  * file crossing sets it on its source refusal when the gateway's resolution
  * says the source account is not connected or its grant is dead
  * (`notConnectedReasonFor`, the decision the dispatch makes too), with or
- * without an account on the reference. Every
+ * without an account on the reference, and on its source scope refusal as a
+ * missing scope with the access. Every
  * result that came from somewhere else has the key taken out before it is
  * handed on (`withoutNotConnectedMark`), so no plugin or vendor can set it.
  */

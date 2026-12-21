@@ -35,7 +35,7 @@ vi.mock("../user-tools", () => ({
 vi.mock("../billing/enforce", () => ({ checkCallAllowance: vi.fn().mockResolvedValue({ allowed: true }) }));
 const resolveServiceToken = vi.fn();
 vi.mock("../service-token", async () => ({
-  PLUGIN_SERVICE_MAP: { "gws-mcp": "google-workspace", "notion-mcp": "notion" },
+  PLUGIN_SERVICE_MAP: { "gws-mcp": "google-workspace", "notion-mcp": "notion", "atlassian-mcp": "atlassian" },
   pluginContextHeaders: () => ({}),
   resolveServiceToken: (...args: unknown[]) => resolveServiceToken(...args),
   ambiguousAccountMessage: (await vi.importActual<typeof import("../service-token")>("../service-token"))
@@ -369,6 +369,23 @@ async function runWith(fromResult: EngineResult) {
   });
   return { report, store, sendEmail, track };
 }
+
+describe("a file crossing whose source grant lacks the access pauses like the dispatch's own refusal", () => {
+  it("attaching a Gmail message to Jira on a Google grant without Gmail", async () => {
+    selectLimit.mockResolvedValue([{ id: "srv-3", slug: "atlassian-mcp", containerPort: 40002, githubRepoUrl: null }]);
+    resolveServiceToken.mockImplementation(async (_db: unknown, _user: unknown, service: string) =>
+      service === "atlassian"
+        ? { token: "tok-jira", accountEmail: "a@example.com", scopes: null }
+        : { token: "tok-google", accountEmail: "a@example.com", scopes: "openid https://www.googleapis.com/auth/userinfo.email" }
+    );
+    const c = await decision("atlassian-mcp__jira_add_attachment", {
+      issue_key: "FIX-1",
+      file: { type: "gmail_message", message_id: "m1" },
+    });
+    expect(c).toMatchObject({ status: "reconnect", service: "google-workspace", reason: "missing_scope", access: "Gmail" });
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
+  });
+});
 
 describe("the gateway answers that never paused a schedule still do not", () => {
   it("a provider that did not answer a refresh", async () => {

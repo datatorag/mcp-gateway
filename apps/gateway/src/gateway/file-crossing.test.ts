@@ -316,6 +316,10 @@ describe("the happy path", () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain("Gmail access");
     expect(h.calls).toHaveLength(0);
+    // The same mark the dispatch puts on a destination-side scope refusal.
+    expect(result._meta).toEqual({
+      [NOT_CONNECTED_META_KEY]: { service: "google-workspace", reason: "missing_scope", access: "Gmail" },
+    });
   });
 
   it("returns a tool error the destination's tool reported, unchanged", async () => {
@@ -408,6 +412,9 @@ describe("refusals before any request", () => {
     expect(textOf(result)).toContain("Gmail access");
     expect(textOf(result)).not.toContain("googleapis.com");
     expect(h.calls).toHaveLength(0);
+    expect(result._meta).toEqual({
+      [NOT_CONNECTED_META_KEY]: { service: "google-workspace", reason: "missing_scope", access: "Gmail" },
+    });
   });
 
   it("fails open on a grant it cannot read", async () => {
