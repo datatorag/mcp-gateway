@@ -8,9 +8,8 @@ import { listConnectedAccounts } from "../connected-accounts";
 import { accessFor, usableAccounts } from "../access/access";
 import { setThreadTitleIfEmpty } from "../playground/threads";
 import { trackAgentRun } from "../track";
-import { notConnectedMarkOf } from "../not-connected";
 import type { EngineToolCall, RunEngine } from "./run";
-import type { CallRecord } from "./call-record";
+import { callRecordOf, type CallRecord } from "./call-record";
 
 /**
  * The scheduler's model turn (SCRUM-225): the same agent, the same message
@@ -37,13 +36,16 @@ export function normalizeToolResult(raw: unknown, records?: ReadonlyMap<string, 
   const result = payload.result ?? payload.output ?? null;
   // The record the tool wrapper kept from the uncapped result, when there is
   // one; the result as handed on otherwise (a tool the wrapper did not wrap).
-  const record = typeof payload.toolCallId === "string" ? records?.get(payload.toolCallId) : undefined;
+  const kept = typeof payload.toolCallId === "string" ? records?.get(payload.toolCallId) : undefined;
+  const args = payload.args && typeof payload.args === "object" ? (payload.args as Record<string, unknown>) : {};
+  const record = kept ?? callRecordOf(toolName, args, result);
   return {
     toolName,
     resultText: resultToText(result),
-    isError: isErrorResult(result),
-    outcomeKnown: result !== null && typeof result === "object",
-    notConnected: record ? record.mark : notConnectedMarkOf(result),
+    isError: record.isError,
+    succeeded: record.succeeded,
+    uses: record.uses,
+    notConnected: record.mark,
   };
 }
 
@@ -66,9 +68,6 @@ function resultToText(result: unknown): string | null {
   }
 }
 
-function isErrorResult(result: unknown): boolean {
-  return Boolean(result && typeof result === "object" && (result as { isError?: unknown }).isError === true);
-}
 
 export function mastraEngine(db: Database): RunEngine {
   return async ({ userId, skill, threadId, runId, timezone }) => {

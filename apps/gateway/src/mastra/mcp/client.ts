@@ -185,7 +185,9 @@ export function wrapMcpTools(
         // A skill run records what it needs from the UNCAPPED result beside
         // it (SCRUM-225); the model sees only the capped one, as before.
         const records = ctx?.requestContext?.get(SKILL_RUN_CALLS_KEY) as Map<string, CallRecord> | undefined;
-        if (records && ctx?.toolCallId) records.set(ctx.toolCallId, callRecordOf(result));
+        if (records && ctx?.toolCallId) {
+          records.set(ctx.toolCallId, callRecordOf(def.name, (input ?? {}) as Record<string, unknown>, result));
+        }
         return capToolOutput(result);
       },
     } as ToolsInput[string];

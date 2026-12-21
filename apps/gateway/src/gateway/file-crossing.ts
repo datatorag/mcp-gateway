@@ -773,6 +773,21 @@ function valueAt(args: Record<string, unknown>, field: string): unknown {
   return Array.isArray(args.attachments) ? args.attachments[Number(m[1])] : undefined;
 }
 
+/** The plugin sources a call's file references are read from, as the
+ * service and the read tool each is judged under (`scopeTool`): what a
+ * crossing that succeeded proves it could read. A local reference (content,
+ * an upload) has no source and is left out; so is anything not a known type. */
+export function crossingSourcesFor(tool: string, args: Record<string, unknown>): Array<{ service: string; scopeTool: string }> {
+  const fields = filePathsFor(tool, args) ?? [];
+  return fields.flatMap((field) => {
+    const ref = valueAt(args, field) as { type?: unknown } | undefined;
+    const type = typeof ref?.type === "string" && Object.hasOwn(FILE_REFERENCE_TYPES, ref.type) ? ref.type : null;
+    if (!type) return [];
+    const t = FILE_REFERENCE_TYPES[type]!;
+    return [{ service: t.service, scopeTool: t.scopeTool }];
+  });
+}
+
 function withValueAt(args: Record<string, unknown>, field: string, value: unknown): Record<string, unknown> {
   const m = ATTACHMENT_FIELD.exec(field);
   if (!m) return { ...args, [field]: value };

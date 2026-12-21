@@ -68,6 +68,7 @@ const poolMock = { acquire: vi.fn(), release: vi.fn() } as unknown as Connection
 
 const GWS = { id: "srv-1", slug: "gws-mcp", containerPort: 40000, githubRepoUrl: null };
 const NOTION = { id: "srv-2", slug: "notion-mcp", containerPort: 40001, githubRepoUrl: null };
+const ATLASSIAN = { id: "srv-3", slug: "atlassian-mcp", containerPort: 40002, githubRepoUrl: null };
 
 /** A model that makes the given tool calls, one per step, then says it is
  * done, through either of the runtime's two model calls. */
@@ -309,6 +310,87 @@ describe("a missing scope pauses the schedule, with its own reason and the acces
     const email = sendEmail.mock.calls[0]![0] as { subject: string; text: string };
     expect(email.subject).toMatch(/^your scheduled skill ran:/);
     expect(email.text).not.toContain("Grant it here");
+  });
+
+  it("the other order: a success on another account first, then the missing scope: succeeded, no pause", async () => {
+    defaultLacksGmailSecondHasIt();
+    callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: "3 messages" }] });
+    const { fromResult } = await scheduledTurnOf([
+      { toolName: "gws-mcp__gmail_list", input: { account: "b@example.com" } },
+      { toolName: "gws-mcp__gmail_list", input: {} },
+    ]);
+    expect(fromResult.toolCalls.map((c) => c.notConnected?.reason ?? null)).toEqual([null, "missing_scope"]);
+    const { report, store } = await runWith(fromResult);
+    expect(report.status).toBe("succeeded");
+    expect(store.schedules[0]).toMatchObject({ paused: false });
+  });
+
+  it("a retry whose success was over the output cap still counts: succeeded, no pause", async () => {
+    defaultLacksGmailSecondHasIt();
+    callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: "m".repeat(TOOL_OUTPUT_CAP + 5_000) }] });
+    const { fromResult } = await scheduledTurnOf([
+      { toolName: "gws-mcp__gmail_list", input: {} },
+      { toolName: "gws-mcp__gmail_list", input: { account: "b@example.com" } },
+    ]);
+    const { report, store } = await runWith(fromResult);
+    expect(report.status).toBe("succeeded");
+    expect(store.schedules[0]).toMatchObject({ paused: false });
+  });
+
+  it("a crossing that read the same access from another account counts, by its source", async () => {
+    // The refusal is for Gmail on the default account; the crossing reads a
+    // Gmail message from the second account and attaches it to Jira.
+    selectLimit.mockResolvedValueOnce([GWS]).mockResolvedValue([ATLASSIAN]);
+    resolveServiceToken.mockImplementation(async (_db: unknown, _user: unknown, service: string, account?: string) => {
+      if (service === "atlassian") return { token: "tok-jira", accountEmail: "a@example.com", scopes: null };
+      return account === "b@example.com"
+        ? { token: "tok-b", accountEmail: "b@example.com", scopes: GMAIL_GRANT }
+        : { token: "tok-a", accountEmail: "a@example.com", scopes: IDENTITY_ONLY };
+    });
+    const fetchMock = vi.fn(async (url: string | URL) =>
+      String(url).endsWith("/internal/file-bytes")
+        ? new Response(new Uint8Array(Buffer.from("From: a@example.com\r\n\r\nbody\r\n")), {
+            status: 200,
+            headers: { "Content-Type": "message/rfc822", "X-File-Name": encodeURIComponent("Fixture.eml") },
+          })
+        : Response.json({ content: [{ type: "text", text: "Attached to FIX-1" }], isError: false })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const { fromResult } = await scheduledTurnOf([
+        { toolName: "gws-mcp__gmail_list", input: {} },
+        {
+          toolName: "atlassian-mcp__jira_add_attachment",
+          input: { issue_key: "FIX-1", file: { type: "gmail_message", message_id: "m1", account: "b@example.com" } },
+        },
+      ]);
+      expect(fromResult.toolCalls.map((c) => [c.notConnected?.reason ?? null, c.succeeded])).toEqual([
+        ["missing_scope", false],
+        [null, true],
+      ]);
+      const { report, store } = await runWith(fromResult);
+      expect(report.status).toBe("succeeded");
+      expect(store.schedules[0]).toMatchObject({ paused: false });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("a success on another service does not count", async () => {
+    selectLimit.mockResolvedValueOnce([GWS]).mockResolvedValue([NOTION]);
+    resolveServiceToken.mockImplementation(async (_db: unknown, _user: unknown, service: string) =>
+      service === "notion"
+        ? { token: "tok-n", accountEmail: "a@example.com", scopes: null }
+        : { token: "tok-a", accountEmail: "a@example.com", scopes: IDENTITY_ONLY }
+    );
+    callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: "2 pages" }] });
+    const { fromResult } = await scheduledTurnOf([
+      { toolName: "gws-mcp__gmail_list", input: {} },
+      { toolName: "notion-mcp__notion_search", input: {} },
+    ]);
+    const { report, store } = await runWith(fromResult);
+    expect(report.status).toBe("reconnect");
+    expect(store.schedules[0]).toMatchObject({ paused: true, pausedReason: "missing_scope" });
   });
 
   it("a missing scope whose retry on another account also failed still pauses", async () => {

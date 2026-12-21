@@ -3,6 +3,7 @@ import { readSkillFiles } from "@/lib/skills";
 import { classifyRun, runSchedule, MAX_CONSECUTIVE_FAILURES, type RunDeps } from "./run";
 import { memoryScheduleStore, type ScheduleRow } from "./store";
 import type { NotConnectedMark } from "../not-connected";
+import { callUsesOf } from "./call-record";
 
 /* SCRUM-225: one scheduled run, from claim to history row to the one email.
  * The engine, the claim, the mail and the clock are injected; the store is
@@ -55,7 +56,8 @@ const call = (toolName: string, resultText = "ok", isError = false, notConnected
   toolName,
   resultText,
   isError,
-  outcomeKnown: true,
+  succeeded: !isError && !notConnected,
+  uses: callUsesOf(toolName, {}),
   notConnected,
 });
 /** A tool answer carrying the gateway's not-connected mark for Google. */
@@ -101,28 +103,59 @@ describe("classifyRun", () => {
     expect(c).toMatchObject({ status: "reconnect", service: "google-workspace", reason: "missing_scope", access: "Gmail" });
   });
 
-  it("is not a pause when a later call of the same service and access succeeded (a retry on another account)", () => {
+  // A missing-scope refusal pauses only when no call in the whole run, in
+  // any order and on any account, succeeded for that service and access.
+  it("is not a pause when the same service and access succeeded later in the run", () => {
     const c = classifyRun({
       text: "",
-      toolCalls: [missingScope("gws-mcp__gmail_list"), call("gws-mcp__gmail_search", "3 messages")],
+      toolCalls: [missingScope("gws-mcp__gmail_list"), call("gws-mcp__gmail_list", "3 messages")],
     });
     expect(c).toMatchObject({ status: "succeeded", service: null, reason: null });
   });
 
-  it("is still a pause when the later success was another service, another access, an error, capped text, or came first", () => {
+  it("is not a pause when the same service and access succeeded earlier in the run", () => {
+    const c = classifyRun({
+      text: "",
+      toolCalls: [call("gws-mcp__gmail_list", "3 messages"), missingScope("gws-mcp__gmail_list")],
+    });
+    expect(c.status).toBe("succeeded");
+  });
+
+  it("counts any tool of the same access: a gmail_send success covers a gmail_list refusal", () => {
+    const c = classifyRun({ text: "", toolCalls: [missingScope("gws-mcp__gmail_list"), call("gws-mcp__gmail_send", "sent")] });
+    expect(c.status).toBe("succeeded");
+  });
+
+  it("counts a crossing by its source: a Jira attachment read from Gmail covers a Gmail refusal", () => {
+    const crossing = {
+      ...call("atlassian-mcp__jira_add_attachment", "Attached"),
+      uses: callUsesOf("atlassian-mcp__jira_add_attachment", { issue_key: "FIX-1", file: { type: "gmail_message", message_id: "m1" } }),
+    };
+    expect(crossing.uses).toContainEqual({ service: "google-workspace", access: "Gmail" });
+    const c = classifyRun({ text: "", toolCalls: [missingScope("gws-mcp__gmail_list"), crossing] });
+    expect(c.status).toBe("succeeded");
+  });
+
+  it("is still a pause when the only success was another access, another service, or an error", () => {
     for (const toolCalls of [
-      [missingScope("gws-mcp__gmail_list"), call("notion-mcp__notion_search")],
       [missingScope("gws-mcp__gmail_list"), call("gws-mcp__drive_search")],
+      [call("gws-mcp__drive_search"), missingScope("gws-mcp__gmail_list")],
+      [missingScope("gws-mcp__gmail_list"), call("notion-mcp__notion_search")],
       [missingScope("gws-mcp__gmail_list"), call("gws-mcp__gmail_list", "Gmail is down.", true)],
-      [call("gws-mcp__gmail_list"), missingScope("gws-mcp__gmail_list")],
-      // Capped text: no error flag was read, so not a known success.
-      [missingScope("gws-mcp__gmail_list"), { ...call("gws-mcp__gmail_list", "x".repeat(100)), outcomeKnown: false }],
+      // A Jira attachment from Drive is not Gmail.
+      [
+        missingScope("gws-mcp__gmail_list"),
+        {
+          ...call("atlassian-mcp__jira_add_attachment", "Attached"),
+          uses: callUsesOf("atlassian-mcp__jira_add_attachment", { issue_key: "FIX-1", file: { type: "drive_file", file_id: "f1" } }),
+        },
+      ],
     ]) {
-      expect(classifyRun({ text: "", toolCalls })).toMatchObject({ status: "reconnect", reason: "missing_scope" });
+      expect(classifyRun({ text: "", toolCalls })).toMatchObject({ status: "reconnect", reason: "missing_scope", access: "Gmail" });
     }
   });
 
-  it("with no access named, any later success of the same service clears a missing scope", () => {
+  it("with no access named, any success of the same service covers a missing scope", () => {
     const c = classifyRun({
       text: "",
       toolCalls: [missingScope("gws-mcp__gmail_list", ""), call("gws-mcp__drive_search")],
@@ -130,15 +163,15 @@ describe("classifyRun", () => {
     expect(c.status).toBe("succeeded");
   });
 
-  it("keeps the first-mark rule for every other reason, a later success or not", () => {
+  it("keeps the first-mark rule for every other reason, a success or not", () => {
     const c = classifyRun({
       text: "",
-      toolCalls: [notConnected("gws-mcp__gmail_list"), call("gws-mcp__gmail_list", "3 messages")],
+      toolCalls: [call("gws-mcp__gmail_list", "3 messages"), notConnected("gws-mcp__gmail_list")],
     });
     expect(c).toMatchObject({ status: "reconnect", reason: "not_connected" });
   });
 
-  it("pauses on a later missing scope that no success cleared, after one that was cleared", () => {
+  it("pauses on a missing scope nothing covered, beside one that was covered", () => {
     const c = classifyRun({
       text: "",
       toolCalls: [
