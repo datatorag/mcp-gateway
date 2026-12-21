@@ -10,7 +10,7 @@ import { ConnectionPool } from "@/gateway/pool";
 import { classifyWrite } from "@/gateway/playground/tools";
 import { hasUpstreamCallRule, upstreamCallMayChangeData } from "@/gateway/upstream-tools";
 import { capToolOutput } from "@/gateway/playground/cap";
-import { NOT_CONNECTED_META_KEY, notConnectedMarkOf } from "@/gateway/not-connected";
+import { callRecordOf, type CallRecord } from "@/gateway/skills/call-record";
 import { EPHEMERAL_CACHE_OPTIONS } from "@/mastra/agents/datatorag";
 import { getDb } from "@/lib/db";
 import { getEnv } from "@datatorag-mcp/config";
@@ -63,6 +63,15 @@ export const SKILL_RUN_CONTEXT_KEY = "skillRun";
  * ordinary turn. */
 export const SKILL_TOOL_COUNT_KEY = "skillToolCount";
 export const SKILL_BUILTIN_COUNT_KEY = "skillBuiltinCount";
+
+/** Request-context key a scheduled run sets to a `Map<toolCallId,
+ * CallRecord>` (SCRUM-225): the tool wrapper fills it from each uncapped
+ * result, and the engine reads it back. Absent on every other turn, where
+ * the wrapper records nothing. */
+export const SKILL_RUN_CALLS_KEY = "skillRunCalls";
+
+/** The part of the runtime's tool-execution context the wrapper reads. */
+type ToolCallContext = { toolCallId?: string; requestContext?: { get: (key: string) => unknown } };
 
 /** How the in-process client introduces itself at the MCP initialize
  * handshake. Lands as client_name on every tool_call event (SCRUM-189), so
@@ -165,40 +174,23 @@ export function wrapMcpTools(
       inputSchema: jsonSchema(def.inputSchema as JSONSchema7),
       requireApproval: approvalOf(def.name, approvalFor),
       // The result is returned as the MCP server shaped it — including its
-      // worded scope refusals and error rewrites — capped for context size,
-      // with the gateway's not-connected mark kept through the cap.
+      // worded scope refusals and error rewrites — capped for context size.
       // No metering, no rewriting, no account handling here: the server did
       // all of that, for this client like any other.
-      execute: async (input: unknown) => {
+      execute: async (input: unknown, ctx?: ToolCallContext) => {
         const result = await callTool(
           def.name,
           (input ?? {}) as Record<string, unknown>
         );
-        return capKeepingMark(result);
+        // A skill run records what it needs from the UNCAPPED result beside
+        // it (SCRUM-225); the model sees only the capped one, as before.
+        const records = ctx?.requestContext?.get(SKILL_RUN_CALLS_KEY) as Map<string, CallRecord> | undefined;
+        if (records && ctx?.toolCallId) records.set(ctx.toolCallId, callRecordOf(result));
+        return capToolOutput(result);
       },
     } as ToolsInput[string];
   }
   return applyPromptCacheBreakpoint(resolved);
-}
-
-/** Caps a tool result for the model (`capToolOutput`) without losing the
- * gateway's not-connected mark, which a scheduled run pauses on. A result
- * over the cap collapses to a string, and a string has no `_meta`, so the
- * mark is read first and, when there is one, the capped text goes back in
- * a minimal envelope that carries it: the same text for the model, plus the
- * mark and the error flag. The mark here is the gateway's own: the
- * dispatch strips any a plugin or vendor wrote before this sees it. */
-function capKeepingMark(result: unknown): unknown {
-  const capped = capToolOutput(result);
-  if (typeof capped !== "string" || typeof result === "string") return capped;
-  const mark = notConnectedMarkOf(result);
-  if (!mark) return capped;
-  const isError = (result as { isError?: unknown }).isError === true;
-  return {
-    content: [{ type: "text", text: capped }],
-    ...(isError ? { isError: true } : {}),
-    _meta: { [NOT_CONNECTED_META_KEY]: mark },
-  };
 }
 
 /** Attaches the tool-schema half of the prompt-cache pair to a resolved set.

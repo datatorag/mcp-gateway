@@ -49,7 +49,9 @@ vi.mock("../connect-links", async (orig) => ({
 
 import { createMcpServer } from "../mcp-server";
 import { connectInProcess } from "../in-process-client";
-import { wrapMcpTools } from "@/mastra/mcp/client";
+import { SKILL_RUN_CALLS_KEY, wrapMcpTools } from "@/mastra/mcp/client";
+import { RequestContext } from "@mastra/core/request-context";
+import type { CallRecord } from "./call-record";
 import { NOT_CONNECTED_META_KEY } from "../not-connected";
 import { TOOL_OUTPUT_CAP } from "../playground/cap";
 import type { ConnectionPool } from "../pool";
@@ -146,17 +148,23 @@ async function scheduledTurnOf(calls: Array<{ toolName: string; input: Record<st
     tools: () => tools,
   });
   const mastra = new Mastra({ storage, agents: { "sched-agent": agent }, logger: false });
+  // As the engine does: the per-call records the tool wrapper fills from
+  // each uncapped result, on the turn's request context.
+  const records = new Map<string, CallRecord>();
+  const requestContext = new RequestContext();
+  requestContext.set(SKILL_RUN_CALLS_KEY, records);
   const perStep: EngineToolCall[] = [];
   const result = await mastra.getAgent("sched-agent").generate("go", {
+    requestContext,
     onStepFinish: (step: unknown) => {
       for (const raw of (step as { toolResults?: unknown[] }).toolResults ?? []) {
-        const c = normalizeToolResult(raw);
+        const c = normalizeToolResult(raw, records);
         if (c) perStep.push(c);
       }
     },
   } as never);
   const fromResult = ((result as { toolResults?: unknown[] }).toolResults ?? [])
-    .map(normalizeToolResult)
+    .map((raw) => normalizeToolResult(raw, records))
     .filter((c): c is EngineToolCall => c !== null);
   const text = typeof (result as { text?: unknown }).text === "string" ? (result as { text: string }).text : "";
   return { fromResult: { text, toolCalls: fromResult } as EngineResult, perStep: { text, toolCalls: perStep } as EngineResult };
