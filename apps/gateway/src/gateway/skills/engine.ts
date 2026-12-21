@@ -1,15 +1,15 @@
 import type { Database } from "@datatorag-mcp/db";
 import { getMastra, DATATORAG_AGENT_ID } from "@/mastra";
 import { RUN_ID_CONTEXT_KEY } from "@/mastra/llm-usage";
-import { buildPluginRequestContext, SKILL_RUN_CONTEXT_KEY } from "@/mastra/mcp/client";
+import { buildPluginRequestContext, SKILL_RUN_CALLS_KEY, SKILL_RUN_CONTEXT_KEY } from "@/mastra/mcp/client";
 import { runAccountsFrom, skillRunMessage } from "@/lib/skills";
 import { SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import { listConnectedAccounts } from "../connected-accounts";
 import { accessFor, usableAccounts } from "../access/access";
 import { setThreadTitleIfEmpty } from "../playground/threads";
 import { trackAgentRun } from "../track";
-import { notConnectedServiceOf } from "../not-connected";
 import type { EngineToolCall, RunEngine } from "./run";
+import { callRecordOf, type CallRecord } from "./call-record";
 
 /**
  * The scheduler's model turn (SCRUM-225): the same agent, the same message
@@ -22,22 +22,30 @@ import type { EngineToolCall, RunEngine } from "./run";
 
 /** Reads one tool result, whatever shape the runtime hands it in, into the
  * name, the text, the error flag and the gateway's not-connected mark the
- * classifier needs. The agent's tool wrapper hands the MCP result on whole,
- * `_meta` included, so the mark the dispatch set is here. Tolerant on
+ * classifier needs. The mark comes from the record the tool wrapper kept
+ * from the uncapped result (`records`, by call id), so a result the cap
+ * collapsed to text still carries it. Tolerant on
  * purpose: a shape this does not know becomes "a call with no text", never
  * a thrown error that would turn a finished run into a failed one. */
-export function normalizeToolResult(raw: unknown): EngineToolCall | null {
+export function normalizeToolResult(raw: unknown, records?: ReadonlyMap<string, CallRecord>): EngineToolCall | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   const payload = (r.payload && typeof r.payload === "object" ? r.payload : r) as Record<string, unknown>;
   const toolName = typeof payload.toolName === "string" ? payload.toolName : null;
   if (!toolName) return null;
   const result = payload.result ?? payload.output ?? null;
+  // The record the tool wrapper kept from the uncapped result, when there is
+  // one; the result as handed on otherwise (a tool the wrapper did not wrap).
+  const kept = typeof payload.toolCallId === "string" ? records?.get(payload.toolCallId) : undefined;
+  const args = payload.args && typeof payload.args === "object" ? (payload.args as Record<string, unknown>) : {};
+  const record = kept ?? callRecordOf(toolName, args, result);
   return {
     toolName,
     resultText: resultToText(result),
-    isError: isErrorResult(result),
-    notConnectedService: notConnectedServiceOf(result),
+    isError: record.isError,
+    succeeded: record.succeeded,
+    uses: record.uses,
+    notConnected: record.mark,
   };
 }
 
@@ -60,15 +68,15 @@ function resultToText(result: unknown): string | null {
   }
 }
 
-function isErrorResult(result: unknown): boolean {
-  return Boolean(result && typeof result === "object" && (result as { isError?: unknown }).isError === true);
-}
 
 export function mastraEngine(db: Database): RunEngine {
   return async ({ userId, skill, threadId, runId, timezone }) => {
     const requestContext = buildPluginRequestContext({ userId });
     requestContext.set(RUN_ID_CONTEXT_KEY, runId);
     requestContext.set(SKILL_RUN_CONTEXT_KEY, skill.slug);
+    // What the tool wrapper reads from each uncapped result, by call id.
+    const records = new Map<string, CallRecord>();
+    requestContext.set(SKILL_RUN_CALLS_KEY, records);
     void trackAgentRun(db, userId, { runId, runsUsed: 0, skill: skill.slug, trigger: "scheduled" });
 
     const agent = getMastra().getAgent(DATATORAG_AGENT_ID);
@@ -86,7 +94,7 @@ export function mastraEngine(db: Database): RunEngine {
         onStepFinish: (step: unknown) => {
           const s = step as { toolResults?: unknown[] };
           for (const raw of s.toolResults ?? []) {
-            const call = normalizeToolResult(raw);
+            const call = normalizeToolResult(raw, records);
             if (call) partial.push(call);
           }
         },
@@ -96,7 +104,7 @@ export function mastraEngine(db: Database): RunEngine {
       void setThreadTitleIfEmpty(userId, threadId, skill.title).catch(() => undefined);
       const text = typeof (result as { text?: unknown }).text === "string" ? (result as { text: string }).text : "";
       const fromResult = ((result as { toolResults?: unknown[] }).toolResults ?? [])
-        .map(normalizeToolResult)
+        .map((raw) => normalizeToolResult(raw, records))
         .filter((c): c is EngineToolCall => c !== null);
       return { text, toolCalls: fromResult.length ? fromResult : partial };
     } catch (err) {

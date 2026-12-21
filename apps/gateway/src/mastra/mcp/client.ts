@@ -10,6 +10,7 @@ import { ConnectionPool } from "@/gateway/pool";
 import { classifyWrite } from "@/gateway/playground/tools";
 import { hasUpstreamCallRule, upstreamCallMayChangeData } from "@/gateway/upstream-tools";
 import { capToolOutput } from "@/gateway/playground/cap";
+import { callRecordOf, type CallRecord } from "@/gateway/skills/call-record";
 import { EPHEMERAL_CACHE_OPTIONS } from "@/mastra/agents/datatorag";
 import { getDb } from "@/lib/db";
 import { getEnv } from "@datatorag-mcp/config";
@@ -62,6 +63,15 @@ export const SKILL_RUN_CONTEXT_KEY = "skillRun";
  * ordinary turn. */
 export const SKILL_TOOL_COUNT_KEY = "skillToolCount";
 export const SKILL_BUILTIN_COUNT_KEY = "skillBuiltinCount";
+
+/** Request-context key a scheduled run sets to a `Map<toolCallId,
+ * CallRecord>` (SCRUM-225): the tool wrapper fills it from each uncapped
+ * result, and the engine reads it back. Absent on every other turn, where
+ * the wrapper records nothing. */
+export const SKILL_RUN_CALLS_KEY = "skillRunCalls";
+
+/** The part of the runtime's tool-execution context the wrapper reads. */
+type ToolCallContext = { toolCallId?: string; requestContext?: { get: (key: string) => unknown } };
 
 /** How the in-process client introduces itself at the MCP initialize
  * handshake. Lands as client_name on every tool_call event (SCRUM-189), so
@@ -167,11 +177,17 @@ export function wrapMcpTools(
       // worded scope refusals and error rewrites — capped for context size.
       // No metering, no rewriting, no account handling here: the server did
       // all of that, for this client like any other.
-      execute: async (input: unknown) => {
+      execute: async (input: unknown, ctx?: ToolCallContext) => {
         const result = await callTool(
           def.name,
           (input ?? {}) as Record<string, unknown>
         );
+        // A skill run records what it needs from the UNCAPPED result beside
+        // it (SCRUM-225); the model sees only the capped one, as before.
+        const records = ctx?.requestContext?.get(SKILL_RUN_CALLS_KEY) as Map<string, CallRecord> | undefined;
+        if (records && ctx?.toolCallId) {
+          records.set(ctx.toolCallId, callRecordOf(def.name, (input ?? {}) as Record<string, unknown>, result));
+        }
         return capToolOutput(result);
       },
     } as ToolsInput[string];

@@ -316,6 +316,10 @@ describe("the happy path", () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain("Gmail access");
     expect(h.calls).toHaveLength(0);
+    // The same mark the dispatch puts on a destination-side scope refusal.
+    expect(result._meta).toEqual({
+      [NOT_CONNECTED_META_KEY]: { service: "google-workspace", reason: "missing_scope", access: "Gmail", account: "a@example.com" },
+    });
   });
 
   it("returns a tool error the destination's tool reported, unchanged", async () => {
@@ -364,8 +368,9 @@ describe("refusals before any request", () => {
     expect(textOf(result)).toContain("google-workspace is not connected");
     expect(textOf(result)).toContain("https://gw.example.test/dashboard/connections/google-workspace");
     expect(h.calls).toHaveLength(0);
-    // SCRUM-225: this refusal has never paused a schedule, and carries no mark.
-    expect(notConnectedServiceOf(result)).toBeNull();
+    // The gateway found no connection: the mark a scheduled run pauses on,
+    // with no account named as with one.
+    expect(result._meta).toEqual({ [NOT_CONNECTED_META_KEY]: { service: "google-workspace", reason: "not_connected" } });
   });
 
   it("refuses an account the user has not connected, naming it", async () => {
@@ -407,6 +412,9 @@ describe("refusals before any request", () => {
     expect(textOf(result)).toContain("Gmail access");
     expect(textOf(result)).not.toContain("googleapis.com");
     expect(h.calls).toHaveLength(0);
+    expect(result._meta).toEqual({
+      [NOT_CONNECTED_META_KEY]: { service: "google-workspace", reason: "missing_scope", access: "Gmail", account: "a@example.com" },
+    });
   });
 
   it("fails open on a grant it cannot read", async () => {

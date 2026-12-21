@@ -68,13 +68,14 @@ import { GWS_RUN_TOOL } from "./access/restricted-tools";
 import { isRestricted, type VisibilityDecl } from "./access/visibility";
 import {
   checkScopeForTool,
+  missingAccessFor403,
   missingScopeMessage,
   rewriteScopeError,
   scopeDelta,
   GOOGLE_WORKSPACE_SERVICE,
   MISSING_SCOPE_ERROR_MARKER,
 } from "./scope-grant";
-import { pluginFailureOf } from "./usage/classify";
+import { isScopeRefusal, pluginFailureOf } from "./usage/classify";
 import { grantLine, type ConnectedAccountLine } from "./account-grant-line";
 import { cleanWorkspaceName } from "./untrusted-text";
 import { getConnectableService, PUBLIC_SERVICE_IDS } from "@/app/dashboard/connections/service-registry";
@@ -86,6 +87,7 @@ import { sourceResolversFor } from "./file-source";
 import type { Surface } from "./scope-grant";
 import {
   markNotConnected,
+  notConnectedReasonFor,
   NOT_CONNECTED_ERROR_MARKER,
   notConnectedResult,
   withoutNotConnectedMark,
@@ -113,9 +115,11 @@ const ACCOUNT_PARAM_SCHEMA = {
 } as const;
 
 /** The words for a failed refresh (SCRUM-190). The reconnect answer carries
- * the not-connected mark that pauses a schedule; the transient one does not,
- * because a provider that did not respond is a failed run, retried on the
- * next tick, never a pause. */
+ * the not-connected mark that pauses a schedule; the transient one does not.
+ * A provider that did not respond is not a broken connection: the call's
+ * error goes back to the agent, which may try again within the run, and a
+ * scheduled run that ends normally is recorded as succeeded, counts no
+ * failure toward the auto-pause, and runs again at its next scheduled time. */
 export function refreshFailedMessage(
   failed: { service: string; accountEmail: string | null; reconnectNeeded: boolean },
   connectUrl: string
@@ -1596,7 +1600,10 @@ function buildMcpServer(
       service: string,
       reason: NotConnectedReason,
       sentence: string,
-      errorMessage = `${NOT_CONNECTED_ERROR_MARKER} ${reason}`
+      errorMessage = `${NOT_CONNECTED_ERROR_MARKER} ${reason}`,
+      /** For a missing scope: the access the user is asked to grant, and
+       * the account the gateway resolved for the call. */
+      scope: { access?: string; account?: string | null } = {}
     ): Promise<CallToolResult> => {
       void track({
         toolName: usageName,
@@ -1616,13 +1623,19 @@ function buildMcpServer(
         sentence,
         link: await offerConnectLink(service, extra),
       });
-      // SCRUM-225: the mark a scheduled run pauses on. A missing scope is not
-      // a missing connection: the account works for its other tools.
-      return reason === "missing_scope" ? refusal : markNotConnected(refusal, service, reason);
+      // SCRUM-225: the mark a scheduled run pauses on. A missing scope
+      // carries it too, with its own reason: a schedule that needs the
+      // access would fail on every run until the user grants it.
+      return markNotConnected(refusal, service, reason, scope);
     };
     // Whether the account holds every scope we request (SCRUM-154): a scope
     // refusal on a complete grant is for a scope we never asked for.
     let grantComplete = false;
+    // The account the gateway resolved for the call, for a missing-scope
+    // mark; never the caller's argument.
+    let resolvedAccount: string | null = null;
+    // The grant the call ran under, for naming a scope Google refused.
+    let resolvedScopes: string | null = null;
     // SCRUM-471: what the plugin is handed beside the token, from the same
     // account row the token came from.
     let contextHeaders: Record<string, string> = {};
@@ -1659,10 +1672,11 @@ function buildMcpServer(
       if (resolution && "refreshFailed" in resolution) {
         const text = refreshFailedMessage(resolution, grantFixUrl);
         // A provider that did not answer is a retry, not a broken connection.
-        if (!resolution.reconnectNeeded) {
+        const reason = notConnectedReasonFor(resolution, Boolean(requestedAccount));
+        if (!reason) {
           return { content: [{ type: "text" as const, text }], isError: true };
         }
-        return refuseNotConnected(requiredService, "reconnect", text);
+        return refuseNotConnected(requiredService, reason, text);
       }
       const resolved = resolution;
       userToken = resolved?.token ?? null;
@@ -1675,6 +1689,8 @@ function buildMcpServer(
       // so the two agree; the legacy path has no account and reports the
       // request as made.
       accountEmail = resolved?.accountEmail ?? requestedAccount;
+      resolvedAccount = resolved?.accountEmail ?? null;
+      resolvedScopes = resolved?.scopes ?? null;
       // GWS step 1: for Google, the resolved address, and when no account
       // was named, the count that says whether the default beat others.
       contextHeaders = await pluginContextHeaders(requiredService, resolved, {
@@ -1689,7 +1705,11 @@ function buildMcpServer(
         const msg = requestedAccount
           ? `No connected account found for ${echoName(requestedAccount)}. Please connect it from the dashboard at ${grantFixUrl}.`
           : `${requiredService} is not connected. Please connect it from the dashboard at ${grantFixUrl} before using ${serverSlug} tools.`;
-        return refuseNotConnected(requiredService, requestedAccount ? "no_such_account" : "not_connected", msg);
+        return refuseNotConnected(
+          requiredService,
+          notConnectedReasonFor(resolved, Boolean(requestedAccount)) ?? "not_connected",
+          msg
+        );
       }
 
       // SCRUM-136/107: refuse BEFORE dispatch when the scope this tool needs
@@ -1737,7 +1757,8 @@ function buildMcpServer(
           requiredService,
           "missing_scope",
           refusalText,
-          `${MISSING_SCOPE_ERROR_MARKER} ${scopeCheck.missing.displayName} not granted`
+          `${MISSING_SCOPE_ERROR_MARKER} ${scopeCheck.missing.displayName} not granted`,
+          { access: scopeCheck.missing.displayName, account: resolved?.accountEmail ?? null }
         );
       }
     }
@@ -1865,6 +1886,29 @@ function buildMcpServer(
       // its side). The plugin's words stand, followed by a connect link, in
       // the same shape as the gateway's own refusals; never metered.
       const failure = isError ? pluginFailureOf(result) : null;
+      // SCRUM-225: Google refused our own plugin's call for a scope the
+      // account lacks, said in the plugin's structured failure (status and
+      // reason), never in words. It pauses a schedule like the pre-check's
+      // refusal: marked missing_scope, but only with an access that can be
+      // named truthfully from the grant (`missingAccessFor403`: the tool's
+      // own scope when missing, else the one missing scope), never a guess
+      // from the tool's name. Not when the grant holds every scope we
+      // request (granting again cannot help).
+      const scopeAccess = missingAccessFor403(toolName, resolvedScopes);
+      if (
+        // Google's service is served by our own gws-mcp plugin and no
+        // vendor, whose error marker is stripped where its result enters.
+        !vendor &&
+        requiredService === GOOGLE_WORKSPACE_SERVICE &&
+        isScopeRefusal(failure) &&
+        !grantComplete &&
+        scopeAccess
+      ) {
+        result = markNotConnected(result as CallToolResult, requiredService, "missing_scope", {
+          access: scopeAccess,
+          account: resolvedAccount,
+        });
+      }
       // Never metered, whichever way the refresh below goes.
       const tokenRefused = !!requiredService && failure?.kind === "http" && failure.status === 401;
       if (tokenRefused && requiredService) {

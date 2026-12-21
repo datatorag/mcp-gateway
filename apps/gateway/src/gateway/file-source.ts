@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { mcpServers } from "@datatorag-mcp/db";
-import type { CrossFileOptions } from "./file-crossing";
+import { SOURCE_ACCESS_OFF, type CrossFileOptions } from "./file-crossing";
 import { resolveServiceToken } from "./service-token";
 import { buildPluginServerUrl } from "./user-tools";
 import { accessFor, type AccessView } from "./access/access";
@@ -17,7 +17,8 @@ import { accessFor, type AccessView } from "./access/access";
  *
  * A source is used only when this user may use it: when the user's access
  * view switches off the source's read tool, the token is not resolved and
- * the source answers as one that is not connected. One view for the
+ * the source answers in the words of one that is not connected, without the
+ * mark that would pause a schedule. One view for the
  * resolvers' life, built on first use; it reads nothing to decide a public
  * tool.
  */
@@ -27,15 +28,15 @@ export function sourceResolversFor(
 ): Pick<CrossFileOptions, "resolveToken" | "resolvePluginUrl"> {
   let view: AccessView | undefined;
   return {
-    // An account value naming more than one account resolves to nothing
-    // here; no file source today has more than one account per email.
+    // The resolution is handed on as the gateway made it, so the crossing
+    // can tell a missing or dead connection (which pauses a schedule) from
+    // a source it cannot read for another reason (which does not). A read
+    // tool switched off is one of those: it is said like a source that is
+    // not connected, and it is not one.
     resolveToken: async (service, account, readTool) => {
       view ??= accessFor(db, userId);
-      if ((await view.tool(readTool)).state === "off") return null;
-      const resolved = await resolveServiceToken(db, userId, service, account);
-      // A failed refresh is still a source that cannot be read; it gets its
-      // own words in a follow-up (SCRUM-190).
-      return resolved && ("ambiguous" in resolved || "refreshFailed" in resolved) ? null : resolved;
+      if ((await view.tool(readTool)).state === "off") return SOURCE_ACCESS_OFF;
+      return resolveServiceToken(db, userId, service, account);
     },
     resolvePluginUrl: async (slug) => {
       const [row] = await db
