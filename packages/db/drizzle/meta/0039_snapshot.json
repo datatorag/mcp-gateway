@@ -1,5 +1,5 @@
 {
-  "id": "1f9aa643-fd7a-4d35-98cd-521210e3393e",
+  "id": "eeac39e7-cab5-4410-9b00-e69a49d0b021",
   "prevId": "fa2f317b-7bde-4047-8772-c757e915e272",
   "version": "7",
   "dialect": "postgresql",
@@ -707,7 +707,36 @@
           "default": "now()"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "connected_accounts_one_default_uq": {
+          "name": "connected_accounts_one_default_uq",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "connector_type",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"connected_accounts\".\"is_default\"",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "connected_accounts_user_id_users_id_fk": {
           "name": "connected_accounts_user_id_users_id_fk",

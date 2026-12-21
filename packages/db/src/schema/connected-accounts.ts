@@ -1,9 +1,11 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
   pgTable,
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { users } from "./users";
@@ -51,5 +53,14 @@ export const connectedAccounts = pgTable(
         table.externalAccountId
       )
       .nullsNotDistinct(),
+    // At most one default account per login, space, and service: a call
+    // that names no account runs as the default, so there must never be two
+    // to choose between. In the database this index is NULLS NOT DISTINCT,
+    // so a login's personal rows, whose organization_id is null, are one
+    // group per service. An index cannot say that here, so the migration
+    // that creates it adds the words by hand, and a test pins the result.
+    uniqueIndex("connected_accounts_one_default_uq")
+      .on(table.userId, table.organizationId, table.connectorType)
+      .where(sql`${table.isDefault}`),
   ]
 );

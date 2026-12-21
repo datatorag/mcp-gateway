@@ -9,7 +9,8 @@
  * still succeeds and lands in the personal space; and the index list on
  * those tables, pinned so any change to them shows. It is the list from
  * before this migration, with the two unique keys that have since gained
- * `organization_id` (`migration-0039.db.test.ts`).
+ * `organization_id` and the index that allows one default account
+ * (`migration-0039.db.test.ts`).
  *
  * Deleting an organization: what is access (tokens, codes, consents,
  * connections, links, schedules, members, rules, entitlements) cascades;
@@ -67,6 +68,7 @@ const INDEXES = [
   "CREATE UNIQUE INDEX connect_links_pkey ON public.connect_links USING btree (id)",
   "CREATE UNIQUE INDEX connect_links_token_hash_unique ON public.connect_links USING btree (token_hash)",
   "CREATE INDEX connect_links_user_idx ON public.connect_links USING btree (user_id)",
+  "CREATE UNIQUE INDEX connected_accounts_one_default_uq ON public.connected_accounts USING btree (user_id, organization_id, connector_type) NULLS NOT DISTINCT WHERE is_default",
   "CREATE UNIQUE INDEX connected_accounts_pkey ON public.connected_accounts USING btree (id)",
   "CREATE UNIQUE INDEX connected_accounts_space_account_unique ON public.connected_accounts USING btree (user_id, organization_id, connector_type, account_email, external_account_id) NULLS NOT DISTINCT",
   "CREATE UNIQUE INDEX oauth_access_tokens_pkey ON public.oauth_access_tokens USING btree (id)",

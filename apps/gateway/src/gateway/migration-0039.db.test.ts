@@ -5,7 +5,8 @@
  * `slug`; the unique key on `oauth_consents` and the one on
  * `connected_accounts` each gain `organization_id`, NULLS NOT DISTINCT, so
  * one account or one client can have a row in the personal space and a row
- * in each organization.
+ * in each organization. `connected_accounts` also gains a partial unique
+ * index: at most one default account per login, space, and service.
  *
  * What it must not change: with `organization_id` null, which is every row
  * today's code writes, two rows for the same account or client collide
@@ -17,7 +18,9 @@
  * the migration before it. Its three timeouts are read back inside its own
  * transaction. Then, through the same migrator, with a reader holding
  * `connected_accounts`: the migration gives up on the lock within seconds
- * and leaves nothing behind, then applies cleanly once the reader is gone.
+ * and leaves nothing behind. With a login that has two default accounts
+ * for one service, it fails on the new index and leaves nothing behind.
+ * Once each login has one default per service, it applies cleanly.
  *
  * Gated on a Docker daemon the way the other db suites are.
  */
@@ -47,6 +50,7 @@ const PREVIOUS_SNAPSHOT = "0038";
 
 const ACCOUNT_KEY = "connected_accounts_space_account_unique";
 const CONSENT_KEY = "oauth_consents_space_client_unique";
+const DEFAULT_KEY = "connected_accounts_one_default_uq";
 const OLD_ACCOUNT_KEY = "uq_user_connector_email_external";
 const OLD_CONSENT_KEY = "oauth_consents_user_client_unique";
 const SLUG_CHECK = "organizations_slug_shape";
@@ -74,6 +78,7 @@ const CONSTRAINTS_AFTER = [
 const INDEXES_AFTER = [
   "CREATE INDEX access_rules_organization_idx ON public.access_rules USING btree (organization_id)",
   "CREATE UNIQUE INDEX access_rules_pkey ON public.access_rules USING btree (id)",
+  `CREATE UNIQUE INDEX ${DEFAULT_KEY} ON public.connected_accounts USING btree (user_id, organization_id, connector_type) NULLS NOT DISTINCT WHERE is_default`,
   "CREATE UNIQUE INDEX connected_accounts_pkey ON public.connected_accounts USING btree (id)",
   `CREATE UNIQUE INDEX ${ACCOUNT_KEY} ON public.connected_accounts USING btree (user_id, organization_id, connector_type, account_email, external_account_id) NULLS NOT DISTINCT`,
   "CREATE UNIQUE INDEX oauth_consents_pkey ON public.oauth_consents USING btree (id)",
@@ -110,6 +115,14 @@ async function constraintsOf(db: Database, tables: string[]): Promise<string[][]
     ORDER BY 1, 2
   `);
   return rows.map((r) => [String(r.table_name), String(r.name), String(r.definition)]);
+}
+
+async function indexNames(db: Database, table: string): Promise<string[]> {
+  const rows = await db.execute(sql`
+    SELECT indexname::text AS name FROM pg_indexes
+    WHERE schemaname = 'public' AND tablename = ${table} ORDER BY indexname
+  `);
+  return rows.map((r) => String(r.name));
 }
 
 async function constraintNames(db: Database, tables: string[]): Promise<string[]> {
@@ -223,7 +236,7 @@ describe.skipIf(!dockerAvailable)("the organization keys migration", () => {
       const userId = await insertTestUser(db);
       const email = accountEmail(userId);
       await seedConnection(db, { userId, service: "google-workspace", email });
-      const error = await pgErrorOf(seedConnection(db, { userId, service: "google-workspace", email }));
+      const error = await pgErrorOf(seedConnection(db, { userId, service: "google-workspace", email, isDefault: false }));
       expect(error.code).toBe(UNIQUE_VIOLATION);
       expect(error.constraint_name).toBe(ACCOUNT_KEY);
       expect(await accountRows(userId)).toBe(1);
@@ -234,7 +247,7 @@ describe.skipIf(!dockerAvailable)("the organization keys migration", () => {
       const email = accountEmail(userId);
       await seedConnection(db, { userId, service: "notion", email, externalAccountId: "workspace-1" });
       const error = await pgErrorOf(
-        seedConnection(db, { userId, service: "notion", email, externalAccountId: "workspace-1" })
+        seedConnection(db, { userId, service: "notion", email, externalAccountId: "workspace-1", isDefault: false })
       );
       expect(error.code).toBe(UNIQUE_VIOLATION);
       expect(error.constraint_name).toBe(ACCOUNT_KEY);
@@ -244,9 +257,9 @@ describe.skipIf(!dockerAvailable)("the organization keys migration", () => {
       const userId = await insertTestUser(db);
       const email = accountEmail(userId);
       await seedConnection(db, { userId, service: "notion", email, externalAccountId: "workspace-1" });
-      await seedConnection(db, { userId, service: "notion", email, externalAccountId: "workspace-2" });
+      await seedConnection(db, { userId, service: "notion", email, externalAccountId: "workspace-2", isDefault: false });
       // A row with no external id is a third value, not a match for either.
-      await seedConnection(db, { userId, service: "notion", email });
+      await seedConnection(db, { userId, service: "notion", email, isDefault: false });
       expect(await accountRows(userId)).toBe(3);
     });
 
@@ -274,17 +287,99 @@ describe.skipIf(!dockerAvailable)("the organization keys migration", () => {
       const email = accountEmail(userId);
       const organizationId = await seedOrganization(db);
       await seedConnection(db, { userId, service: "google-workspace", email, organizationId });
-      const noExternalId = await pgErrorOf(seedConnection(db, { userId, service: "google-workspace", email, organizationId }));
+      const noExternalId = await pgErrorOf(
+        seedConnection(db, { userId, service: "google-workspace", email, organizationId, isDefault: false })
+      );
       expect(noExternalId.code).toBe(UNIQUE_VIOLATION);
       expect(noExternalId.constraint_name).toBe(ACCOUNT_KEY);
 
       await seedConnection(db, { userId, service: "notion", email, externalAccountId: "workspace-1", organizationId });
       const sameExternalId = await pgErrorOf(
-        seedConnection(db, { userId, service: "notion", email, externalAccountId: "workspace-1", organizationId })
+        seedConnection(db, { userId, service: "notion", email, externalAccountId: "workspace-1", organizationId, isDefault: false })
       );
       expect(sameExternalId.code).toBe(UNIQUE_VIOLATION);
       expect(sameExternalId.constraint_name).toBe(ACCOUNT_KEY);
       expect(await accountRows(userId)).toBe(2);
+    });
+  });
+
+  describe("one default account per login, space, and service", () => {
+    const other = (userId: string) => `other-${userId}@example.test`;
+
+    async function defaults(userId: string): Promise<number> {
+      const rows = await db.execute(
+        sql`SELECT count(*)::int AS n FROM connected_accounts WHERE user_id = ${userId} AND is_default`
+      );
+      return Number(rows[0].n);
+    }
+
+    it("refuses a second default account for the same service in the personal space", async () => {
+      const userId = await insertTestUser(db);
+      await seedConnection(db, { userId, service: "google-workspace", email: accountEmail(userId), isDefault: true });
+      const error = await pgErrorOf(
+        seedConnection(db, { userId, service: "google-workspace", email: other(userId), isDefault: true })
+      );
+      expect(error.code).toBe(UNIQUE_VIOLATION);
+      expect(error.constraint_name).toBe(DEFAULT_KEY);
+      expect(await accountRows(userId)).toBe(1);
+    });
+
+    it("refuses a second default account for the same service in the same organization", async () => {
+      const userId = await insertTestUser(db);
+      const organizationId = await seedOrganization(db);
+      await seedConnection(db, { userId, service: "notion", email: accountEmail(userId), organizationId, isDefault: true });
+      const error = await pgErrorOf(
+        seedConnection(db, { userId, service: "notion", email: other(userId), organizationId, isDefault: true })
+      );
+      expect(error.code).toBe(UNIQUE_VIOLATION);
+      expect(error.constraint_name).toBe(DEFAULT_KEY);
+    });
+
+    it("refuses making a second account the default while the first still is", async () => {
+      const userId = await insertTestUser(db);
+      await seedConnection(db, { userId, service: "google-workspace", email: accountEmail(userId), isDefault: true });
+      const second = await seedConnection(db, { userId, service: "google-workspace", email: other(userId), isDefault: false });
+      const error = await pgErrorOf(
+        db.update(connectedAccounts).set({ isDefault: true }).where(eq(connectedAccounts.id, second.accountId))
+      );
+      expect(error.code).toBe(UNIQUE_VIOLATION);
+      expect(error.constraint_name).toBe(DEFAULT_KEY);
+      expect(await defaults(userId)).toBe(1);
+    });
+
+    it("takes a default in the personal space and a default in each organization, same login and service", async () => {
+      const userId = await insertTestUser(db);
+      const email = accountEmail(userId);
+      await seedConnection(db, { userId, service: "google-workspace", email, isDefault: true });
+      await seedConnection(db, { userId, service: "google-workspace", email, organizationId: await seedOrganization(db), isDefault: true });
+      await seedConnection(db, { userId, service: "google-workspace", email, organizationId: await seedOrganization(db), isDefault: true });
+      expect(await defaults(userId)).toBe(3);
+    });
+
+    it("takes a default for each service", async () => {
+      const userId = await insertTestUser(db);
+      const email = accountEmail(userId);
+      for (const service of ["google-workspace", "atlassian", "notion"]) {
+        await seedConnection(db, { userId, service, email, isDefault: true });
+      }
+      expect(await defaults(userId)).toBe(3);
+    });
+
+    it("takes any number of accounts that are not the default, with or without a default beside them", async () => {
+      const userId = await insertTestUser(db);
+      for (const n of [1, 2, 3]) {
+        await seedConnection(db, { userId, service: "google-workspace", email: `n${n}-${userId}@example.test`, isDefault: false });
+      }
+      expect(await defaults(userId)).toBe(0);
+      await seedConnection(db, { userId, service: "google-workspace", email: accountEmail(userId), isDefault: true });
+      expect(await defaults(userId)).toBe(1);
+      expect(await accountRows(userId)).toBe(4);
+    });
+
+    it("takes the same default for two logins", async () => {
+      const email = `shared-${randomUUID()}@example.test`;
+      await seedConnection(db, { userId: await insertTestUser(db), service: "google-workspace", email, isDefault: true });
+      await seedConnection(db, { userId: await insertTestUser(db), service: "google-workspace", email, isDefault: true });
     });
   });
 
@@ -406,9 +501,20 @@ describe.skipIf(!dockerAvailable)("the organization keys migration", () => {
       const userId = await insertTestUser(db);
       const email = accountEmail(userId);
       await insertAccount(userId, service, email, externalId);
+      // Each saw no account for the service, so each writes a default: the
+      // second breaks both keys, and Postgres names whichever it checks first.
       const error = await pgErrorOf(insertAccount(userId, service, email, externalId));
       expect(error.code).toBe(UNIQUE_VIOLATION);
-      expect(error.constraint_name).toBe(ACCOUNT_KEY);
+      expect([ACCOUNT_KEY, DEFAULT_KEY]).toContain(error.constraint_name);
+      expect(await accountRows(userId)).toBe(1);
+    });
+
+    it("two first connects of different accounts of one service that both saw no row: the second insert is refused, where before it left two defaults", async () => {
+      const userId = await insertTestUser(db);
+      await insertAccount(userId, "google-workspace", accountEmail(userId), null);
+      const error = await pgErrorOf(insertAccount(userId, "google-workspace", `other-${userId}@example.test`, null));
+      expect(error.code).toBe(UNIQUE_VIOLATION);
+      expect(error.constraint_name).toBe(DEFAULT_KEY);
       expect(await accountRows(userId)).toBe(1);
     });
 
@@ -506,26 +612,39 @@ describe.skipIf(!dockerAvailable)("the organization keys migration", () => {
 
       // Rows of the kinds production holds, written before the migration:
       // a consent, an account with no external id, and two accounts under
-      // one email with different external ids.
+      // one email with different external ids. One default per service.
       await before.execute(sql`
         INSERT INTO users (id, email, email_verified) VALUES (${userId}, ${`someone-${userId}@example.test`}, true)
       `);
       await before.execute(sql`INSERT INTO oauth_consents (user_id, client_id) VALUES (${userId}, ${clientId})`);
-      for (const [service, externalId] of [
-        ["google-workspace", null],
-        ["notion", "workspace-1"],
-        ["notion", "workspace-2"],
-      ]) {
-        const connectionId = randomUUID();
-        await before.execute(sql`
-          INSERT INTO service_connections (id, user_id, service) VALUES (${connectionId}, ${userId}, ${service})
-        `);
-        await before.execute(sql`
-          INSERT INTO connected_accounts (user_id, connector_type, account_email, external_account_id, service_connection_id)
-          VALUES (${userId}, ${service}, ${`someone-${userId}@example.test`}, ${externalId}, ${connectionId})
-        `);
+      for (const [service, externalId, isDefault] of [
+        ["google-workspace", null, true],
+        ["notion", "workspace-1", true],
+        ["notion", "workspace-2", false],
+      ] as const) {
+        await insertAccountBefore(userId, service, `someone-${userId}@example.test`, externalId, isDefault);
       }
     }, 120_000);
+
+    /** An account written with the columns the tables had before. */
+    async function insertAccountBefore(
+      owner: string,
+      service: string,
+      email: string,
+      externalId: string | null,
+      isDefault: boolean
+    ): Promise<string> {
+      const connectionId = randomUUID();
+      await before.execute(sql`
+        INSERT INTO service_connections (id, user_id, service) VALUES (${connectionId}, ${owner}, ${service})
+      `);
+      const [row] = await before.execute(sql`
+        INSERT INTO connected_accounts (user_id, connector_type, account_email, external_account_id, service_connection_id, is_default)
+        VALUES (${owner}, ${service}, ${email}, ${externalId}, ${connectionId}, ${isDefault})
+        RETURNING id
+      `);
+      return String(row.id);
+    }
 
     afterAll(async () => {
       await client?.end();
@@ -613,11 +732,38 @@ describe.skipIf(!dockerAvailable)("the organization keys migration", () => {
       60_000
     );
 
-    it("applies once the reader is gone, over the rows already there", async () => {
+    it("fails over a login with two default accounts for one service, and leaves nothing behind", async () => {
+      const applied = await appliedMigrations();
+      // The state the new index forbids, which nothing forbade before it.
+      const twoDefaults = randomUUID();
+      await before.execute(sql`
+        INSERT INTO users (id, email, email_verified) VALUES (${twoDefaults}, ${`two-${twoDefaults}@example.test`}, true)
+      `);
+      await insertAccountBefore(twoDefaults, "google-workspace", `first-${twoDefaults}@example.test`, null, true);
+      const second = await insertAccountBefore(twoDefaults, "google-workspace", `second-${twoDefaults}@example.test`, null, true);
+
+      const error = await pgErrorOf(migrate(before, { migrationsFolder: folderThrough }));
+      expect(error.code).toBe(UNIQUE_VIOLATION);
+      expect(error.constraint_name).toBe(DEFAULT_KEY);
+
+      // The index is the last statement. Every statement before it had run,
+      // both key swaps included, and all of it is undone.
+      expect(await constraintNames(before, swappedTables)).toEqual(namesBefore);
+      expect(await indexNames(before, "connected_accounts")).toEqual(["connected_accounts_pkey", OLD_ACCOUNT_KEY]);
+      expect(await columnExists("organizations", "deleted_at")).toBe(false);
+      expect(await appliedMigrations()).toBe(applied);
+
+      // One default per login and service again, as the operator's check
+      // before applying requires.
+      await before.execute(sql`UPDATE connected_accounts SET is_default = false WHERE id = ${second}`);
+    });
+
+    it("applies once the reader is gone and each login has one default per service, over the rows already there", async () => {
       const applied = await appliedMigrations();
       await migrate(before, { migrationsFolder: folderThrough });
       expect(await appliedMigrations()).toBe(applied + 1);
       expect(await constraintsOf(before, KEYED_TABLES)).toEqual(CONSTRAINTS_AFTER);
+      expect(await indexNames(before, "connected_accounts")).toEqual([DEFAULT_KEY, "connected_accounts_pkey", ACCOUNT_KEY]);
       expect(await columnExists("organizations", "deleted_at")).toBe(true);
 
       const counts = await before.execute(sql`
@@ -644,6 +790,13 @@ describe.skipIf(!dockerAvailable)("the organization keys migration", () => {
       );
       expect(account.code).toBe(UNIQUE_VIOLATION);
       expect(account.constraint_name).toBe(ACCOUNT_KEY);
+
+      // And a default written before the migration blocks a second one.
+      const secondDefault = await pgErrorOf(
+        insertAccountBefore(userId, "google-workspace", `other-${userId}@example.test`, null, true)
+      );
+      expect(secondDefault.code).toBe(UNIQUE_VIOLATION);
+      expect(secondDefault.constraint_name).toBe(DEFAULT_KEY);
     });
   });
 });
