@@ -385,6 +385,9 @@ export type RefreshFailed = {
   accountEmail: string | null;
   /** True when `connectionDead` holds after this failure. */
   reconnectNeeded: boolean;
+  /** Whether the provider refused the grant (`permanent`) or did not answer
+   * (`transient`), so a refusal that is not yet dead is not said as silence. */
+  kind: RefreshFailure["kind"];
   /** Never present, so a caller that reads a token off it fails closed. */
   token?: never;
   scopes?: never;
@@ -548,7 +551,13 @@ export async function resolveServiceToken(
         return { token: outcome.token, accountEmail: resolvedEmail, scopes: conn.scopes, ...external };
       if (outcome && "failure" in outcome) {
         const reconnectNeeded = await recordRefreshFailure(db, { id: conn.id, userId }, service, outcome.failure);
-        return { refreshFailed: true, service, accountEmail: resolvedEmail, reconnectNeeded };
+        return {
+          refreshFailed: true,
+          service,
+          accountEmail: resolvedEmail,
+          reconnectNeeded,
+          kind: outcome.failure.kind,
+        };
       }
     }
   }

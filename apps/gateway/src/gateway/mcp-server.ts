@@ -115,13 +115,22 @@ const ACCOUNT_PARAM_SCHEMA = {
 } as const;
 
 /** The words for a failed refresh (SCRUM-190). The reconnect answer carries
- * the not-connected mark that pauses a schedule; the transient one does not.
+ * the not-connected mark that pauses a schedule; the others do not.
+ * A refusal the dead rule does not yet call dead (a first strike for any
+ * provider but Google) is said as the stored credential having stopped
+ * working, the words the forced-refresh 401 path uses for a grant it cannot
+ * settle: the provider answered, so it is not said as silence.
  * A provider that did not respond is not a broken connection: the call's
  * error goes back to the agent, which may try again within the run, and a
  * scheduled run that ends normally is recorded as succeeded, counts no
  * failure toward the auto-pause, and runs again at its next scheduled time. */
 export function refreshFailedMessage(
-  failed: { service: string; accountEmail: string | null; reconnectNeeded: boolean },
+  failed: {
+    service: string;
+    accountEmail: string | null;
+    reconnectNeeded: boolean;
+    kind?: "permanent" | "transient";
+  },
   connectUrl: string
 ): string {
   const service = getConnectableService(failed.service)?.name ?? failed.service;
@@ -129,6 +138,7 @@ export function refreshFailedMessage(
     const account = failed.accountEmail ? ` ${failed.accountEmail}` : "";
     return `Your ${service} account${account} needs reconnecting: ${service} no longer accepts the access it granted. Reconnect it at ${connectUrl}.`;
   }
+  if (failed.kind === "permanent") return refusedCredentialMessage(failed.service, failed.accountEmail);
   return `${service} did not respond to a token refresh just now. Try the call again in a moment.`;
 }
 
@@ -1674,6 +1684,13 @@ function buildMcpServer(
         // A provider that did not answer is a retry, not a broken connection.
         const reason = notConnectedReasonFor(resolution, Boolean(requestedAccount));
         if (!reason) {
+          // A refusal not yet called dead gets the connect link the 401
+          // path offers for the same words, and no mark: one strike pauses
+          // nothing. Tracking is the transient answer's below, unchanged.
+          if (resolution.kind === "permanent") {
+            const link = await offerConnectLink(requiredService, extra);
+            return notConnectedResult({ service: requiredService, reason: "reconnect", sentence: text, link });
+          }
           return { content: [{ type: "text" as const, text }], isError: true };
         }
         return refuseNotConnected(requiredService, reason, text);
