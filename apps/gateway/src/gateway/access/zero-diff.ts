@@ -10,6 +10,7 @@ import { isAdmin } from "../admin";
 import { gwsRunAllowlistValue } from "../gws-run-access";
 import { accessFor, type AccessView } from "./access";
 import * as before from "./before-access-view";
+import { connectionRowsBySpace, type ConnectionRowsBySpace } from "./before-access-view-space-check";
 import { errorClass } from "./error-class";
 import { BUILT_IN_TOOLS as BEFORE_BUILT_IN_TOOLS } from "./before-access-view-shapes";
 import { GWS_RUN_TOOL, restrictedConnectorBySlug } from "./restricted-tools";
@@ -27,6 +28,22 @@ import { GWS_RUN_TOOL, restrictedConnectorBySlug } from "./restricted-tools";
  * - the offered services, in order;
  * - the access gate's outcome for every tool name in the registry, every
  *   built-in, and every vendor connector's name.
+ *
+ * Both sides read a user's connections in the personal space only. A row
+ * with an organization is read by neither, so a service held only in an
+ * organization is no difference, and today's code reading such a row is one.
+ *
+ * The comparison therefore cannot see a personal row that was wrongly given
+ * an organization: its user is listed less and both sides agree. So the run
+ * checks every row outside the personal space itself
+ * (`before-access-view-space-check.ts`): its user must be a member of that
+ * organization, and the row must be older neither than the organization nor
+ * than that membership. A row that fails any of these is unexplained, and
+ * one unexplained row fails the run, whatever the comparison found. The run
+ * also counts, on every run, the users who hold a connection outside the
+ * personal space and how many of those hold no personal one, which is the
+ * size of what the personal filter leaves out. That module lists what a
+ * PASS does not show.
  *
  * One difference is approved and counted apart: the tools of the slugs the
  * before rules fix (`APPROVED_HIDDEN_SLUGS`: Brevo, Slack, and PostHog, plugin
@@ -65,6 +82,14 @@ export type ZeroDiffSummary = {
   /** The approved difference: the users it touched and the items (listed
    * names and gate outcomes) it changed. */
   approved: { users: number; items: number };
+  /** The users holding a connection row outside the personal space, and
+   * those of them holding no personal one. Neither side reads those rows. */
+  outsidePersonalSpace: { users: number; withoutPersonal: number };
+  /** The rows outside the personal space that are not explained (their user
+   * is no member of the organization, or the row is older than the
+   * organization or than the membership), and the users holding them. One
+   * is enough to fail the run. */
+  unexplained: { rows: number; users: number };
 };
 
 type Decisions = { listed: Set<string>; offered: string[]; gates: Map<string, string> };
@@ -162,7 +187,7 @@ async function compareUser(
   db: Database,
   userId: string,
   run: RunReads
-): Promise<{ unexpected: Record<DifferenceKind, number>; approved: number }> {
+): Promise<{ unexpected: Record<DifferenceKind, number>; approved: number; rows: ConnectionRowsBySpace }> {
   const email = emailReader(db, userId);
   const was = await decisionsBefore(db, userId, run, email);
   const now = await decisionsNow(db, userId, run, email);
@@ -199,7 +224,8 @@ async function compareUser(
     if (a === before.GATE_PASSED && b === unknownServer && (await approvedHidden(name))) approved += 1;
     else unexpected.gate_outcome += 1;
   }
-  return { unexpected, approved };
+  // The user's rows by space, from the snapshot the comparison read.
+  return { unexpected, approved, rows: await connectionRowsBySpace(db, userId) };
 }
 
 /** Every tool name in the registry, active or not. */
@@ -288,6 +314,8 @@ export async function runZeroDiff(db: Database): Promise<ZeroDiffSummary> {
     usersDiffering: 0,
     differences: Object.fromEntries(DIFFERENCE_KINDS.map((k) => [k, 0])) as Record<DifferenceKind, number>,
     approved: { users: 0, items: 0 },
+    outsidePersonalSpace: { users: 0, withoutPersonal: 0 },
+    unexplained: { rows: 0, users: 0 },
   };
   const checked = new Set<string>();
   for (const { id } of ids) {
@@ -303,6 +331,14 @@ export async function runZeroDiff(db: Database): Promise<ZeroDiffSummary> {
     if (result.approved > 0) {
       summary.approved.users += 1;
       summary.approved.items += result.approved;
+    }
+    if (result.rows.outside > 0) {
+      summary.outsidePersonalSpace.users += 1;
+      if (result.rows.personal === 0) summary.outsidePersonalSpace.withoutPersonal += 1;
+    }
+    if (result.rows.unexplained > 0) {
+      summary.unexplained.users += 1;
+      summary.unexplained.rows += result.rows.unexplained;
     }
   }
   // Every user there now must have been checked: the count is the command's
@@ -325,7 +361,13 @@ export function incompleteReason(s: ZeroDiffSummary): string | null {
   return null;
 }
 
-/** The summary as printed: counts only, then PASS, FAIL, or INCOMPLETE. */
+/** What fails a run that can be trusted: a user who differs unexpectedly,
+ * or a row outside the personal space that is not explained. */
+const failed = (s: ZeroDiffSummary) => s.usersDiffering > 0 || s.unexplained.rows > 0;
+
+/** The summary as printed: counts only, then PASS, FAIL, or INCOMPLETE. The
+ * two lines on rows outside the personal space come after every line that
+ * was there before them, so no line moved, and the verdict stays last. */
 export function formatSummary(s: ZeroDiffSummary): string[] {
   const reason = incompleteReason(s);
   return [
@@ -335,13 +377,16 @@ export function formatSummary(s: ZeroDiffSummary): string[] {
     `access zero-diff: users differing ${s.usersDiffering}`,
     ...DIFFERENCE_KINDS.map((k) => `access zero-diff: unexpected ${k} ${s.differences[k]}`),
     `access zero-diff: approved restricted_connector_hidden users ${s.approved.users} items ${s.approved.items}`,
-    `access zero-diff: ${reason ? `INCOMPLETE (${reason})` : s.usersDiffering === 0 ? "PASS" : "FAIL"}`,
+    `access zero-diff: outside personal space users ${s.outsidePersonalSpace.users} without personal connection ${s.outsidePersonalSpace.withoutPersonal}`,
+    `access zero-diff: unexplained organization rows ${s.unexplained.rows} users ${s.unexplained.users}`,
+    `access zero-diff: ${reason ? `INCOMPLETE (${reason})` : failed(s) ? "FAIL" : "PASS"}`,
   ];
 }
 
-/** 2 when the run cannot be trusted, else 0 when no user differs
- * unexpectedly and 1 when one does. */
-export const exitCodeOf = (s: ZeroDiffSummary) => (incompleteReason(s) ? 2 : s.usersDiffering === 0 ? 0 : 1);
+/** 2 when the run cannot be trusted, else 1 when a user differs
+ * unexpectedly or a row outside the personal space is not explained, and 0
+ * when neither. */
+export const exitCodeOf = (s: ZeroDiffSummary) => (incompleteReason(s) ? 2 : failed(s) ? 1 : 0);
 
 /** The command takes no arguments: what counts as complete is its own
  * decision (`incompleteReason`), so nobody has to pass a user count. */
