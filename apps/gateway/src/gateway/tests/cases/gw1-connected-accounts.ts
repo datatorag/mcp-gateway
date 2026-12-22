@@ -27,9 +27,9 @@ type Grouped = Record<
  *  - the configured sender is among the accounts, so the answer is about
  *    THIS user rather than a fixed or empty shape;
  *  - no connector reports two defaults. Two is not a cosmetic duplicate: it
- *    means the account an argument-less call resolves to is decided by row
- *    order, so the same call can land in either mailbox and nothing in the
- *    answer tells the user which.
+ *    means the account an argument-less call resolves to is decided by
+ *    connect order (the earlier connected of them) and not by a choice the
+ *    user made, and nothing in the answer tells the user which.
  *
  * It deliberately does NOT assert WHICH account is default. That is the
  * user's own choice and `ensureUsableDefault` is allowed to move it;
@@ -81,7 +81,7 @@ export const gw1ConnectedAccounts: TestCase = {
       ctx.evidence(`${connector}: ${rows.length} account(s), ${defaults.length} default`);
       if (defaults.length > 1) {
         throw new Error(
-          `${connector} reports ${defaults.length} default accounts, so an argument-less call resolves by row order rather than by a choice`
+          `${connector} reports ${defaults.length} default accounts, so an argument-less call resolves by connect order rather than by a choice`
         );
       }
     }

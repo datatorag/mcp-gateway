@@ -4,7 +4,7 @@ import { serviceConnections, connectedAccounts } from "@datatorag-mcp/db";
 import { listConnectedAccounts } from "./connected-accounts";
 import { connectorGrantsScopes, scopeDelta, serviceGrantStates } from "./scope-grant";
 import { offeredServiceIdsFor } from "./service-launch";
-import { personalAccountsOf, personalConnectionsOf } from "./access/space";
+import { connectionsInConnectOrder, personalAccountsOf, personalConnectionsOf } from "./access/space";
 import { connectionDead } from "./refresh-failure";
 import { accessFor, displayableAccounts, displayableServices } from "./access/access";
 import type {
@@ -101,7 +101,8 @@ export async function loadConnectionsView(
               .where(personalAccountsOf(userId))
           )
         )
-      ),
+      )
+      .orderBy(...connectionsInConnectOrder),
     offeredServiceIdsFor(db, userId, undefined, view),
   ]);
   // A restricted service's rows are not named to a user who is not entitled

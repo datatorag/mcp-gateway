@@ -1,4 +1,4 @@
-import { and, eq, isNull, type SQL } from "drizzle-orm";
+import { and, asc, eq, isNull, type SQL } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { connectedAccounts, serviceConnections } from "@datatorag-mcp/db";
 
@@ -48,3 +48,20 @@ export function personalAccountsOf(userId: string) {
 export function personalConnectionsOf(userId: string) {
   return and(eq(serviceConnections.userId, userId), inSpace(serviceConnections, PERSONAL_SPACE))!;
 }
+
+/**
+ * Connect order, the one order a login's accounts are read in: the time the
+ * account was first connected, ascending, then the row id, so two accounts
+ * connected at the same instant still have one order. `created_at` is set
+ * when the row is inserted and nothing moves it: a reconnect keeps the row.
+ *
+ * Every read of accounts whose order reaches a client, or that takes one
+ * row, spreads this into its `orderBy`. Without it the order is whatever
+ * plan the database picks, which differs between logins and can change for
+ * one login after a reconnect, a vacuum, or a new index.
+ */
+export const accountsInConnectOrder = [asc(connectedAccounts.createdAt), asc(connectedAccounts.id)] as const;
+
+/** `accountsInConnectOrder` for `service_connections` read on their own:
+ * the connections that have no account row. */
+export const connectionsInConnectOrder = [asc(serviceConnections.connectedAt), asc(serviceConnections.id)] as const;

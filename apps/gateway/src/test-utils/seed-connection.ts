@@ -8,7 +8,9 @@ import { sealedColumns } from "../gateway/token-crypto";
  * points at it. Written directly, not through `upsertServiceAccount`, so a
  * suite comparing that code's reads has rows no code under test wrote.
  * `organizationId` sets the row's organization_id, which puts it outside
- * the personal space.
+ * the personal space. `connectedAt` sets the connect time on both rows, so
+ * a test can make connect order differ from insert order, and `accountId`
+ * the account row's id, so it can decide a tie.
  */
 export async function seedConnection(
   db: Database,
@@ -22,6 +24,8 @@ export async function seedConnection(
     label?: string | null;
     organizationId?: string | null;
     expiresAt?: Date | null;
+    connectedAt?: Date;
+    accountId?: string;
   }
 ): Promise<{ connectionId: string; accountId: string; accessToken: string }> {
   const connectionId = randomUUID();
@@ -38,6 +42,7 @@ export async function seedConnection(
     scopes: opts.scopes ?? null,
     tokenExpiresAt: opts.expiresAt ?? null,
     organizationId: opts.organizationId ?? null,
+    ...(opts.connectedAt ? { connectedAt: opts.connectedAt } : {}),
   });
   const [account] = await db
     .insert(connectedAccounts)
@@ -50,6 +55,8 @@ export async function seedConnection(
       serviceConnectionId: connectionId,
       isDefault: opts.isDefault ?? true,
       organizationId: opts.organizationId ?? null,
+      ...(opts.connectedAt ? { createdAt: opts.connectedAt } : {}),
+      ...(opts.accountId ? { id: opts.accountId } : {}),
     })
     .returning({ id: connectedAccounts.id });
   return { connectionId, accountId: account.id, accessToken };
