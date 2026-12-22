@@ -63,6 +63,7 @@ vi.mock("./upstream-tools", async (orig) => ({
 
 import { createMcpServer } from "./mcp-server";
 import type { ConnectionPool } from "./pool";
+import { GENERIC_ERROR_MESSAGE } from "../lib/errors";
 
 /** The registry's servers, by slug: what the server lookup finds. */
 const SERVERS: Record<string, { id: string; slug: string; containerPort: number; githubRepoUrl: null }> = {
@@ -210,9 +211,10 @@ describe("list_connected_accounts", () => {
 
   it("still errors on a call to a restricted tool when the role cannot be read", async () => {
     isAdmin.mockRejectedValue(new Error("role read failed"));
-    // The gate rethrows: the call fails as a protocol error, not as an
+    // The gate rethrows: the call fails with the generic sentence, not as an
     // unknown server, and nothing is reached.
-    await expect((await connectedClient()).call("slack-mcp__slack_channels_list")).rejects.toThrow("role read failed");
+    const result = await (await connectedClient()).call("slack-mcp__slack_channels_list");
+    expect(result).toMatchObject({ isError: true, content: [{ type: "text", text: GENERIC_ERROR_MESSAGE }] });
     expect(callPluginToolOnce).not.toHaveBeenCalled();
   });
 

@@ -10,6 +10,7 @@ import {
   McpError,
   type CallToolRequest,
   type CallToolResult,
+  type GetPromptRequest,
 } from "@modelcontextprotocol/sdk/types.js";
 import { getAllSkills } from "@/lib/skills";
 import {
@@ -24,13 +25,13 @@ import { trackConnectLinkEvent, trackSkillApplied, trackSkillEvent, trackSkillSe
 import { gwsRunFields } from "./usage/gws-run-fields";
 import { argumentNames } from "./usage/argument-names";
 import { EVENTS } from "../lib/analytics";
-import { GENERIC_ERROR_MESSAGE } from "../lib/errors";
+import { GENERIC_ERROR_MESSAGE, UserFacingError } from "../lib/errors";
 import { createUserSkill, deleteUserSkill, forkSkill, updateUserSkill, type WriteResult } from "./skills/catalogue-store";
 import { eq, and } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { mcpServers, tools } from "@datatorag-mcp/db";
 import { argumentRefusalText, validateArguments } from "./argument-validation";
-import type { ConnectionPool } from "./pool";
+import { PoolTimeoutError, type ConnectionPool } from "./pool";
 import { NAMESPACE_SEPARATOR } from "./plugin-manager";
 import { callUpstreamTool, upstreamErrorNote } from "./upstream-call";
 import {
@@ -75,7 +76,7 @@ import {
   GOOGLE_WORKSPACE_SERVICE,
   MISSING_SCOPE_ERROR_MARKER,
 } from "./scope-grant";
-import { isScopeRefusal, pluginFailureOf } from "./usage/classify";
+import { isScopeRefusal, PLUGIN_ERROR_META_KEY, pluginFailureOf, type PluginFailure } from "./usage/classify";
 import { grantLine, type ConnectedAccountLine } from "./account-grant-line";
 import { cleanWorkspaceName } from "./untrusted-text";
 import { getConnectableService, PUBLIC_SERVICE_IDS } from "@/app/dashboard/connections/service-registry";
@@ -115,13 +116,24 @@ const ACCOUNT_PARAM_SCHEMA = {
 } as const;
 
 /** The words for a failed refresh (SCRUM-190). The reconnect answer carries
- * the not-connected mark that pauses a schedule; the transient one does not.
+ * the not-connected mark that pauses a schedule; the others do not.
+ * A refusal of the user's grant that the dead rule does not yet call dead
+ * (a first strike for any provider but Google) is said as the stored
+ * credential having stopped working, the words the forced-refresh 401 path
+ * uses for a grant it cannot settle: the provider answered, so it is not said
+ * as silence. A refusal of our own client (`invalid_client`) is not about the
+ * user's grant and keeps the transient words.
  * A provider that did not respond is not a broken connection: the call's
  * error goes back to the agent, which may try again within the run, and a
  * scheduled run that ends normally is recorded as succeeded, counts no
  * failure toward the auto-pause, and runs again at its next scheduled time. */
 export function refreshFailedMessage(
-  failed: { service: string; accountEmail: string | null; reconnectNeeded: boolean },
+  failed: {
+    service: string;
+    accountEmail: string | null;
+    reconnectNeeded: boolean;
+    grantRefused?: boolean;
+  },
   connectUrl: string
 ): string {
   const service = getConnectableService(failed.service)?.name ?? failed.service;
@@ -129,6 +141,7 @@ export function refreshFailedMessage(
     const account = failed.accountEmail ? ` ${failed.accountEmail}` : "";
     return `Your ${service} account${account} needs reconnecting: ${service} no longer accepts the access it granted. Reconnect it at ${connectUrl}.`;
   }
+  if (failed.grantRefused) return refusedCredentialMessage(failed.service, failed.accountEmail);
   return `${service} did not respond to a token refresh just now. Try the call again in a moment.`;
 }
 
@@ -1162,18 +1175,85 @@ export type ToolTesterServerOptions = Pick<McpServerOptions, "surface" | "client
 
 /** What the tool tester's server does differently, beside not tracking: it
  * names itself to plugins as before it went through this dispatch, a plugin
- * call that throws answers a generic sentence instead of the transport
- * error, and a plugin with no service is refused rather than called through
- * the shared pool. */
+ * call that throws answers the generic sentence even when the throw carries
+ * words for the caller, and a plugin with no service is refused rather than
+ * called through the shared pool. */
 type TesterDispatch = {
   pluginClientName: string;
-  thrownErrorText: string;
 };
 
 const TOOL_TESTER_DISPATCH: TesterDispatch = {
   pluginClientName: "datatorag-playground",
-  thrownErrorText: GENERIC_ERROR_MESSAGE,
 };
+
+/** What the usage record keeps of a thrown internal error: a fixed note,
+ * never the error's own words, which can carry a host, a port or a driver's
+ * message. The server log keeps those. */
+export const INTERNAL_ERROR_MARKER = "[internal-error]";
+
+/** The tool name a thrown call is tracked under while the dispatch has not
+ * yet found the tool's server: the name is still only the caller's text. */
+export const UNRESOLVED_TOOL_NAME = "[unresolved-tool]";
+
+/** A thrown error's detail for the server log: its stack (which starts with
+ * its message) and its cause's message, where a fetch keeps the address it
+ * could not reach. Never the call's arguments. */
+function errorDetail(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const cause = error.cause instanceof Error ? ` (cause: ${error.cause.message})` : "";
+  return `${error.stack ?? error.message}${cause}`;
+}
+
+/** Logs a thrown error with its detail under `context` (the tool's name),
+ * and answers the words the caller may see: a `UserFacingError`'s message,
+ * the SDK's request timeout (it names nothing of ours, and says the call may
+ * still be running, a write included), or null for any other throw, which is
+ * internal and answered with `GENERIC_ERROR_MESSAGE`. */
+function thrownErrorWords(context: string, error: unknown): string | null {
+  console.error(`[route-error] ${context}:`, errorDetail(error));
+  if (error instanceof UserFacingError) return error.message;
+  if (error instanceof McpError && error.code === ErrorCode.RequestTimeout) return error.message;
+  return null;
+}
+
+/** Runs one list or prompt request. A thrown `McpError` passes through as
+ * thrown (an unknown prompt's InvalidParams keeps its words); anything else
+ * is logged with its detail under `context` and rethrown as a plain Error
+ * with `GENERIC_ERROR_MESSAGE`, so a database read that throws never puts the
+ * driver's words (a host and port) in the JSON-RPC error. A plain Error, not
+ * an McpError: the SDK sends it with code -32603 and its message as is,
+ * where an McpError's message already carries "MCP error -32603: " and the
+ * client SDK adds that prefix a second time. */
+async function guardRequest<T>(context: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (error instanceof McpError) throw error;
+    console.error(`[route-error] ${context}:`, errorDetail(error));
+    throw new Error(GENERIC_ERROR_MESSAGE);
+  }
+}
+
+/** Network failures as Node names them on a system error or a fetch's cause. */
+const NETWORK_ERROR_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "ENOTFOUND", "EHOSTUNREACH", "EPIPE"]);
+
+/** The failure marker for a plugin call that threw without an answer, in
+ * the kinds `upstream-call.ts` stamps on a vendor's: `transient` for the
+ * pool's timeout (nothing was sent), `unreachable` for a connection that
+ * failed (a fetch's TypeError with its cause, or a network code). Most of
+ * those codes mean nothing was sent, but `ECONNRESET` and `EPIPE` can come
+ * after the request went out, so `unreachable` says the call got no answer,
+ * not that it never landed. Null for anything else: a database error, and
+ * the SDK's request timeout, whose call may have landed and which keeps its
+ * own words. The words stay the generic sentence; the marker says what kind
+ * of failure it was. */
+function transportFailureOf(error: unknown): PluginFailure | null {
+  if (error instanceof PoolTimeoutError) return { kind: "transient" };
+  if (!(error instanceof Error)) return null;
+  if (error instanceof TypeError && error.cause !== undefined) return { kind: "unreachable" };
+  const code = (error as { code?: unknown }).code ?? (error.cause as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" && NETWORK_ERROR_CODES.has(code) ? { kind: "unreachable" } : null;
+}
 
 /** The tester's server never reaches a pool: every plugin it calls has a
  * service, and the route refuses built-ins. */
@@ -1277,11 +1357,15 @@ function buildMcpServer(
     return link?.url ?? null;
   };
 
-  server.setRequestHandler(ListPromptsRequestSchema, async () => ({
-    prompts: listedPrompts(await getAllSkills(userId)),
-  }));
+  // The three requests below each read the database; `guardRequest` keeps a
+  // throw's detail in the log and out of the JSON-RPC error.
+  server.setRequestHandler(ListPromptsRequestSchema, () =>
+    guardRequest("prompts/list", async () => ({
+      prompts: listedPrompts(await getAllSkills(userId)),
+    }))
+  );
 
-  server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+  const getPrompt = async (request: GetPromptRequest) => {
     const { name, arguments: args } = request.params;
     const skill = await findSkill(userId, name);
     if (!skill) {
@@ -1300,9 +1384,13 @@ function buildMcpServer(
       description: skill.title,
       messages: [{ role: "user" as const, content: { type: "text" as const, text: applied.text } }],
     };
-  });
+  };
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
+  server.setRequestHandler(GetPromptRequestSchema, (request) =>
+    guardRequest(`prompts/get ${JSON.stringify(request.params.name)}`, () => getPrompt(request))
+  );
+
+  const listTools = async () => {
     // Connect timings: timed from handler entry to the list handed back to the SDK,
     // with the pool as found at entry. Measuring changes no answer.
     const start = performance.now();
@@ -1345,9 +1433,15 @@ function buildMcpServer(
     });
 
     return { tools: toolList };
-  });
+  };
 
-  /** One tool call. */
+  server.setRequestHandler(ListToolsRequestSchema, () => guardRequest("tools/list", listTools));
+
+  /** One tool call. Nothing thrown inside it reaches the client: a throw the
+   * dispatch did not shape itself (a database read before the plugin call,
+   * say) answers the generic sentence as a failed result, and the server log
+   * keeps the detail. Without this the SDK answered a JSON-RPC error carrying
+   * the error's own words, a database host and port among them. */
   const callTool = async (request: CallToolRequest, extra: CallExtra) => {
     const { name, arguments: rawArgs } = request.params;
 
@@ -1370,6 +1464,38 @@ function buildMcpServer(
             testRunId,
             argumentNames: names,
           });
+
+    const startTime = Date.now();
+    // The name the dispatch tracks the call under, once it has found the
+    // tool's server or built-in; until then the name is only the caller's
+    // text, which is neither tracked nor logged raw.
+    const resolved: { toolName: string | null } = { toolName: null };
+    try {
+      return await dispatchTool(request, extra, track, resolved);
+    } catch (error) {
+      const words = thrownErrorWords(JSON.stringify(name), error);
+      const note = words ?? INTERNAL_ERROR_MARKER;
+      void track({
+        toolName: resolved.toolName ?? UNRESOLVED_TOOL_NAME,
+        connectorType: null,
+        accountEmail: undefined,
+        latencyMs: Date.now() - startTime,
+        responseSizeBytes: null,
+        errorMessage: note,
+        outcome: { thrown: true, errorMessage: note, source: surface, toolName: resolved.toolName ?? UNRESOLVED_TOOL_NAME },
+      });
+      return { content: [{ type: "text" as const, text: words ?? GENERIC_ERROR_MESSAGE }], isError: true };
+    }
+  };
+
+  /** The dispatch of one tool call; see `callTool`, which wraps it. */
+  const dispatchTool = async (
+    request: CallToolRequest,
+    extra: CallExtra,
+    track: (props: TrackedCall) => Promise<void>,
+    resolved: { toolName: string | null }
+  ) => {
+    const { name, arguments: rawArgs } = request.params;
 
     // SCRUM-420: the gateway does not carry its own download link. Before
     // any tool, built-in or plugin: arguments that hold a live link of this
@@ -1394,6 +1520,7 @@ function buildMcpServer(
 
     const builtin = await findVisibleBuiltin(db, userId, name, builtinEntries);
     if (builtin) {
+      resolved.toolName = name;
       // A metered built-in is counted like a plugin call, so it stops where
       // a plugin call stops: at the plan's allowance, before it runs.
       if (builtin.metered) {
@@ -1444,23 +1571,24 @@ function buildMcpServer(
         });
         return result;
       } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "Unknown error";
-        console.error(`[route-error] builtin ${name}:`, message);
+        // A built-in's deliberate refusals are results, never throws; a
+        // throw is internal unless its words were written for the caller.
+        const words = thrownErrorWords(`builtin ${name}`, error);
+        const note = words ?? INTERNAL_ERROR_MARKER;
         void track({
           toolName: name,
           connectorType: null,
           accountEmail: undefined,
           latencyMs: Date.now() - startTime,
           responseSizeBytes: null,
-          errorMessage: message,
-          outcome: { thrown: true, errorMessage: message, source: surface, toolName: name, builtin: true },
+          errorMessage: note,
+          outcome: { thrown: true, errorMessage: note, source: surface, toolName: name, builtin: true },
         });
         return {
           content: [
             {
               type: "text" as const,
-              text: `Error calling ${name}: ${message}`,
+              text: words === null ? GENERIC_ERROR_MESSAGE : `Error calling ${name}: ${words}`,
             },
           ],
           isError: true,
@@ -1533,6 +1661,8 @@ function buildMcpServer(
       .limit(1);
 
     if (!mcpServer || hidden) return unknownServerResult(serverSlug);
+    // Tracked under this name from here, as the plugin path's own catch does.
+    resolved.toolName = usageName;
 
     // The tool tester calls only a plugin with a service, as it always
     // did; a plugin without one would go through the shared pool, which
@@ -1674,6 +1804,16 @@ function buildMcpServer(
         // A provider that did not answer is a retry, not a broken connection.
         const reason = notConnectedReasonFor(resolution, Boolean(requestedAccount));
         if (!reason) {
+          // A grant refusal not yet called dead gets the connect link the
+          // 401 path offers for the same words, but no mark and no prompt:
+          // one strike informs, it neither pauses a schedule nor pushes a
+          // consent flow, since the second strike guards against the
+          // provider's own mistake. Tracking is the transient answer's
+          // below, unchanged.
+          if (resolution.grantRefused) {
+            const link = await offerConnectLink(requiredService, extra, false);
+            return notConnectedResult({ service: requiredService, reason: "reconnect", sentence: text, link });
+          }
           return { content: [{ type: "text" as const, text }], isError: true };
         }
         return refuseNotConnected(requiredService, reason, text);
@@ -1962,12 +2102,14 @@ function buildMcpServer(
 
       return result;
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Unknown error";
-      console.error(
-        `[route-error] ${serverSlug}/${toolName} @ ${serverUrl}:`,
-        message
-      );
+      // A throw here is the transport's (a refused connection naming a
+      // loopback port, the pool's timeout naming a server id, a plugin's raw
+      // HTTP error body) or the file crossing's words for the caller. Only
+      // the latter is shown; a failed result the plugin returned is not a
+      // throw and never comes here.
+      const words = thrownErrorWords(`${serverSlug}/${toolName} @ ${serverUrl}`, error);
+      const note = words ?? INTERNAL_ERROR_MARKER;
+      const failure = transportFailureOf(error);
 
       // Fire-and-forget (see the success path above): metering off the response
       // path, self-contained and never throwing.
@@ -1978,8 +2120,8 @@ function buildMcpServer(
         ...runFields,
         latencyMs: Date.now() - startTime,
         responseSizeBytes: null,
-        errorMessage: message,
-        outcome: { thrown: true, errorMessage: message, source: surface, toolName: name },
+        errorMessage: note,
+        outcome: { thrown: true, errorMessage: note, source: surface, toolName: name },
       });
 
       return {
@@ -1988,10 +2130,16 @@ function buildMcpServer(
             type: "text" as const,
             // The tool tester's page shows a person no transport detail
             // (a host, a port, a path); the log line above keeps it.
-            text: tester ? tester.thrownErrorText : `Error calling ${echoName(serverSlug)}/${echoName(toolName)}: ${message}`,
+            text:
+              tester || words === null
+                ? GENERIC_ERROR_MESSAGE
+                : `Error calling ${echoName(serverSlug)}/${echoName(toolName)}: ${words}`,
           },
         ],
         isError: true,
+        // A transport failure carries its kind, so a caller can tell a retry
+        // from an error without the words (the test runner retries on it).
+        ...(words === null && failure ? { _meta: { [PLUGIN_ERROR_META_KEY]: failure } } : {}),
       };
     }
   };

@@ -175,6 +175,87 @@ describe("the one retry", () => {
     expect(out.evidence.join(" ")).toContain("retried once");
   });
 
+  /* The gateway answers a thrown transport failure with the generic sentence
+   * and the failure marker in `_meta`, so the words no longer say "fetch
+   * failed": the marker on the case's last answer is what says it. */
+  const GENERIC = "Something went wrong while processing your request.";
+  const answering = (result: unknown) => () => ({ ...parts(), call: vi.fn().mockResolvedValue(result) });
+  const failingCase = (id: string, counter: { attempts: number }, tool = "atlassian-mcp__jira_get_issue") =>
+    testCase({
+      id,
+      run: async (ctx) => {
+        counter.attempts += 1;
+        const result = await ctx.call(tool, { issue_key: "FIX-1" });
+        if (result.isError && counter.attempts === 1) {
+          throw new Error(`the issue read failed: ${result.content.map((c) => c.text ?? "").join(" ")}`);
+        }
+      },
+    });
+
+  it("retries once when the last answer carries the unreachable or transient marker", async () => {
+    for (const kind of ["unreachable", "transient"]) {
+      const counter = { attempts: 0 };
+      const out = await runOneCase(failingCase(`C2-${kind}`, counter), {
+        runId: "run-0123456789",
+        makeParts: answering({
+          content: [{ type: "text", text: GENERIC }],
+          isError: true,
+          _meta: { "datatorag.com/error": { kind } },
+        }),
+      });
+      expect(counter.attempts, kind).toBe(2);
+      expect(out.status, kind).toBe("pass");
+      expect(out.evidence.join(" "), kind).toContain("retried once");
+    }
+  });
+
+  it("never reruns a write whose answer is marked: the write may have landed", async () => {
+    const counter = { attempts: 0 };
+    const out = await runOneCase(failingCase("C2-write", counter, "atlassian-mcp__jira_create_issue"), {
+      runId: "run-0123456789",
+      makeParts: answering({
+        content: [{ type: "text", text: GENERIC }],
+        isError: true,
+        _meta: { "datatorag.com/error": { kind: "unreachable" } },
+      }),
+    });
+    expect(counter.attempts).toBe(1);
+    expect(out.status).toBe("fail");
+  });
+
+  it("does not retry the generic sentence with no transport marker", async () => {
+    const counter = { attempts: 0 };
+    const out = await runOneCase(failingCase("C2-db", counter), {
+      runId: "run-0123456789",
+      makeParts: answering({ content: [{ type: "text", text: GENERIC }], isError: true }),
+    });
+    expect(counter.attempts).toBe(1);
+    expect(out.status).toBe("fail");
+  });
+
+  it.each([
+    ["unreachable", { kind: "unreachable" }, true],
+    ["transient", { kind: "transient" }, true],
+    ["an http 404", { kind: "http", status: 404 }, false],
+    ["no marker", undefined, false],
+  ])("reads a read's last answer marked %s", (_label, failure, transient) => {
+    const result = { content: [], isError: true, ...(failure ? { _meta: { "datatorag.com/error": failure } } : {}) };
+    const last = { tool: "atlassian-mcp__jira_get_issue", result };
+    expect(isTransient(new Error(`the read failed: ${GENERIC}`), last)).toBe(transient);
+  });
+
+  it("ignores the marker on a write, and on a tool nobody classified", () => {
+    const result = { content: [], isError: true, _meta: { "datatorag.com/error": { kind: "unreachable" } } };
+    for (const tool of ["atlassian-mcp__jira_create_issue", "some-mcp__never_classified"]) {
+      expect(isTransient(new Error(`the call failed: ${GENERIC}`), { tool, result }), tool).toBe(false);
+    }
+  });
+
+  it("still never retries an assertion, whatever the last answer carried", () => {
+    const result = { content: [], isError: true, _meta: { "datatorag.com/error": { kind: "unreachable" } } };
+    expect(isTransient(new Error("expected 3, got 2"), { tool: "atlassian-mcp__jira_get_issue", result })).toBe(false);
+  });
+
   it("NEVER retries an assertion failure", async () => {
     // Retrying an assertion until it passes is how a suite stops meaning
     // anything, so this is the load-bearing negative.

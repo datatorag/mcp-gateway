@@ -70,7 +70,7 @@ vi.mock("./tests/read", () => ({
   readRunDiff: vi.fn().mockResolvedValue({ regressed: [] }),
 }));
 
-import { createMcpServer, BUILT_IN_TOOLS } from "./mcp-server";
+import { createMcpServer, BUILT_IN_TOOLS, INTERNAL_ERROR_MARKER } from "./mcp-server";
 
 /** The entries a session is served: everything but an entry whose
  * `available` says no (the scrape tools without their settings, SCRUM-510,
@@ -244,7 +244,7 @@ describe("built-in tools", () => {
       dbMock,
       expect.objectContaining({
         toolName: "list_connected_accounts",
-        errorMessage: "db unreachable",
+        errorMessage: INTERNAL_ERROR_MARKER,
         outcome: expect.objectContaining({ thrown: true, builtin: true }),
       })
     );

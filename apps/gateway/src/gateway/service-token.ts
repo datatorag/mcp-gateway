@@ -11,6 +11,7 @@ import { openToken, sealedColumns, TokenOpenError, type TokenRow } from "./token
 import {
   classifyRefreshFailure,
   recordRefreshFailure,
+  refusesGrant,
   refreshSucceededFields,
   type RefreshFailure,
 } from "./refresh-failure";
@@ -385,6 +386,10 @@ export type RefreshFailed = {
   accountEmail: string | null;
   /** True when `connectionDead` holds after this failure. */
   reconnectNeeded: boolean;
+  /** True when the provider refused the user's grant itself (`refusesGrant`),
+   * so a refusal that is not yet dead is not said as silence. False for a
+   * refusal of our own client and for no answer. */
+  grantRefused: boolean;
   /** Never present, so a caller that reads a token off it fails closed. */
   token?: never;
   scopes?: never;
@@ -548,7 +553,13 @@ export async function resolveServiceToken(
         return { token: outcome.token, accountEmail: resolvedEmail, scopes: conn.scopes, ...external };
       if (outcome && "failure" in outcome) {
         const reconnectNeeded = await recordRefreshFailure(db, { id: conn.id, userId }, service, outcome.failure);
-        return { refreshFailed: true, service, accountEmail: resolvedEmail, reconnectNeeded };
+        return {
+          refreshFailed: true,
+          service,
+          accountEmail: resolvedEmail,
+          reconnectNeeded,
+          grantRefused: refusesGrant(outcome.failure),
+        };
       }
     }
   }

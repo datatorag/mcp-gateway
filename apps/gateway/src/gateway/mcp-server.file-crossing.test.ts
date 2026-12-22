@@ -49,6 +49,7 @@ import { createMcpServer } from "./mcp-server";
 import type { ConnectionPool } from "./pool";
 import type { CrossFileOptions } from "./file-crossing";
 import { markNotConnected, notConnectedServiceOf } from "./not-connected";
+import { GENERIC_ERROR_MESSAGE, UserFacingError } from "../lib/errors";
 
 const selectLimit = vi.fn();
 const dbMock = {
@@ -224,7 +225,7 @@ describe("a tool that takes a file", () => {
   });
 
   it("shapes a throw from the crossing like any plugin failure", async () => {
-    crossFile.mockRejectedValue(new Error("the file's source could not be reached. Nothing was uploaded."));
+    crossFile.mockRejectedValue(new UserFacingError("the file's source could not be reached. Nothing was uploaded."));
     const client = await connectedClient();
     const result = await client.callTool({
       name: "atlassian-mcp__jira_add_attachment",
@@ -234,6 +235,18 @@ describe("a tool that takes a file", () => {
     expect(JSON.stringify(result.content)).toContain("Nothing was uploaded");
     expect(trackToolCall).toHaveBeenCalledTimes(1);
     expect(trackToolCall.mock.calls[0][1].outcome).toMatchObject({ thrown: true });
+  });
+
+  it("answers any other throw from the crossing with the generic sentence", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    crossFile.mockRejectedValue(new Error("write CONNECT_TIMEOUT db.internal:5432"));
+    const client = await connectedClient();
+    const result = await client.callTool({
+      name: "atlassian-mcp__jira_add_attachment",
+      arguments: { issue_key: "FIX-1", file: FILE },
+    });
+    expect(result).toMatchObject({ isError: true, content: [{ type: "text", text: GENERIC_ERROR_MESSAGE }] });
+    expect(JSON.stringify(result)).not.toContain("5432");
   });
 
   it("is never reached when the destination is not connected", async () => {

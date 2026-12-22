@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyRefreshFailure, connectionDead } from "./refresh-failure";
+import { classifyRefreshFailure, classifySlackRefusal, connectionDead, refusesGrant } from "./refresh-failure";
 import { refreshFailedMessage } from "./mcp-server";
 
 /* SCRUM-190: a refused refresh becomes a classified fact, and only a reason
@@ -104,5 +104,25 @@ describe("the CallTool words for a failed refresh", () => {
       "https://gw.example.test/dashboard/connections/atlassian"
     );
     expect(text).toBe("Atlassian did not respond to a token refresh just now. Try the call again in a moment.");
+  });
+});
+
+describe("refusesGrant", () => {
+  it.each([
+    ["invalid_grant as a 400", classifyRefreshFailure(400, { error: "invalid_grant" }), true],
+    ["invalid_grant as a 401", classifyRefreshFailure(401, { error: "invalid_grant" }), true],
+    ["Slack invalid_refresh_token", classifySlackRefusal("invalid_refresh_token"), true],
+    ["Slack token_revoked", classifySlackRefusal("token_revoked"), true],
+    ["Slack invalid_grant", classifySlackRefusal("invalid_grant"), true],
+    // Our own client, not the user's grant.
+    ["invalid_client", classifyRefreshFailure(400, { error: "invalid_client" }), false],
+    ["unauthorized_client", classifyRefreshFailure(401, { error: "unauthorized_client" }), false],
+    ["an unclassified answer", classifyRefreshFailure(403, { error: "access_denied" }), false],
+    ["invalid_grant outside a 400 or 401", classifyRefreshFailure(403, { error: "invalid_grant" }), false],
+    ["Slack's unknown code", classifySlackRefusal("ratelimited"), false],
+    ["a 503", classifyRefreshFailure(503, {}), false],
+    ["no answer", classifyRefreshFailure(null, new TypeError("fetch failed")), false],
+  ])("%s", (_name, failure, expected) => {
+    expect(refusesGrant(failure)).toBe(expected);
   });
 });
