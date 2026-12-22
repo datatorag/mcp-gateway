@@ -12,6 +12,7 @@ import { hashToken, safeStringEqual } from "@datatorag-mcp/auth";
 import { getPosthog } from "../../lib/posthog-server";
 import { EVENTS } from "../../lib/analytics";
 import { resolveUserEmail, identityProps } from "../user-email";
+import { inSpace, PERSONAL_SPACE, type Space } from "../access/space";
 import { revokeAccessTokensForClient } from "./grants";
 import { trackClientConnected } from "./funnel-events";
 
@@ -36,9 +37,15 @@ type RefreshResult =
  *
  * POST /oauth/token — exchange authorization code for access token,
  * or rotate a refresh token. Requires PKCE for authorization_code.
+ *
+ * The endpoint serves one space, the personal one unless `space` names
+ * another. A code or a refresh token of any other space is unknown to it:
+ * the lookup does not find the row, so the answer is the one a value nobody
+ * issued gets, and nothing is locked or written.
  */
-export function createTokenRouter(db: Database, opts: { salt?: string } = {}): Router {
+export function createTokenRouter(db: Database, opts: { salt?: string; space?: Space } = {}): Router {
   const router = Router();
+  const space = opts.space ?? PERSONAL_SPACE;
 
   router.post("/oauth/token", async (req, res) => {
     const {
@@ -50,7 +57,7 @@ export function createTokenRouter(db: Database, opts: { salt?: string } = {}): R
     } = req.body ?? {};
 
     if (grant_type === "refresh_token") {
-      await handleRefreshGrant(db, req, res);
+      await handleRefreshGrant(db, req, res, space);
       return;
     }
 
@@ -78,6 +85,7 @@ export function createTokenRouter(db: Database, opts: { salt?: string } = {}): R
         and(
           // SCRUM-443 release 2: matched by hash; the raw value is no longer read.
           eq(oauthAuthorizationCodes.codeHash, hashToken(code)),
+          inSpace(oauthAuthorizationCodes, space),
           isNull(oauthAuthorizationCodes.usedAt)
         )
       )
@@ -131,7 +139,10 @@ export function createTokenRouter(db: Database, opts: { salt?: string } = {}): R
     // conditional, so a code spent since it was read above (a second
     // exchange, or Remove on the Connections page) is refused here, and it
     // holds the code's row until the tokens are committed, so a Remove that
-    // waits on that row sees them and revokes them.
+    // waits on that row sees them and revokes them. Both tokens are issued
+    // in the space the code was issued in: a personal code gives personal
+    // tokens, and a code that names an organization gives that
+    // organization's.
     const issuedTokenId = await db.transaction(async (tx) => {
       const [claim] = await tx
         .update(oauthAuthorizationCodes)
@@ -154,6 +165,7 @@ export function createTokenRouter(db: Database, opts: { salt?: string } = {}): R
           tokenHash: hashToken(accessToken),
           clientId: client_id,
           userId: authCode.userId,
+          organizationId: authCode.organizationId,
           scope: authCode.scope,
           expiresAt: new Date(now + ACCESS_TOKEN_TTL_MS),
         })
@@ -162,6 +174,7 @@ export function createTokenRouter(db: Database, opts: { salt?: string } = {}): R
         tokenHash: refreshTokenHash,
         clientId: client_id,
         userId: authCode.userId,
+        organizationId: authCode.organizationId,
         scope: authCode.scope,
         expiresAt: new Date(now + REFRESH_TOKEN_TTL_MS),
         familyId,
@@ -200,7 +213,8 @@ export function createTokenRouter(db: Database, opts: { salt?: string } = {}): R
 async function handleRefreshGrant(
   db: Database,
   req: Request,
-  res: Response
+  res: Response,
+  space: Space
 ): Promise<void> {
   const { refresh_token, client_id } = req.body ?? {};
 
@@ -219,7 +233,9 @@ async function handleRefreshGrant(
       const [row] = await tx
         .select()
         .from(oauthRefreshTokens)
-        .where(eq(oauthRefreshTokens.tokenHash, hash))
+        // A refresh token of another space is not found, spent or not, so it
+        // is never read as a replay of one of this space's families.
+        .where(and(eq(oauthRefreshTokens.tokenHash, hash), inSpace(oauthRefreshTokens, space)))
         .for("update")
         .limit(1);
 
@@ -241,8 +257,9 @@ async function handleRefreshGrant(
           );
         // A replayed (already-revoked) refresh token means the family is
         // compromised — also revoke any live access tokens for this client so a
-        // stolen bearer can't outlive the family.
-        await revokeAccessTokensForClient(tx, row.userId, row.clientId);
+        // stolen bearer can't outlive the family. Only in the family's own
+        // space: the same client's tokens in another space are another grant.
+        await revokeAccessTokensForClient(tx, row.userId, row.clientId, row.organizationId);
         return { kind: "replay", row };
       }
 
@@ -250,11 +267,14 @@ async function handleRefreshGrant(
       const newRefreshToken = randomBytes(32).toString("base64url");
       const now = Date.now();
 
+      // The rotated pair stays in the space of the token it replaces, so a
+      // refresh never moves a grant from one space to another.
       await tx.insert(oauthAccessTokens).values({
         token: newAccessToken,
         tokenHash: hashToken(newAccessToken),
         clientId: row.clientId,
         userId: row.userId,
+        organizationId: row.organizationId,
         scope: row.scope,
         expiresAt: new Date(now + ACCESS_TOKEN_TTL_MS),
       });
@@ -264,6 +284,7 @@ async function handleRefreshGrant(
           tokenHash: hashToken(newRefreshToken),
           clientId: row.clientId,
           userId: row.userId,
+          organizationId: row.organizationId,
           scope: row.scope,
           expiresAt: new Date(now + REFRESH_TOKEN_TTL_MS),
           familyId: row.familyId,

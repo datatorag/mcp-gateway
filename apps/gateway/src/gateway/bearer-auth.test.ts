@@ -28,7 +28,7 @@ const db = {
 const bearerAuth = await import("./bearer-auth");
 const { resolveBearer } = bearerAuth;
 
-const LIVE = { revokedAt: null, expiresAt: null };
+const LIVE = { organizationId: null, revokedAt: null, expiresAt: null };
 const OLD_KEY_FORMAT = "sk-dtrmcp_abcdefghijklmnopqrstuvwxyz0123456789ABCDEF";
 
 beforeEach(() => {
@@ -47,9 +47,9 @@ describe("OAuth is the only bearer (SCRUM-451)", () => {
   });
 
   it("an expired or revoked access token is refused, naming the owner so the failure attributes", async () => {
-    selectResults.push([{ userId: "user-2", clientId: "client-xyz", revokedAt: null, expiresAt: new Date("2026-01-01T00:00:00Z") }]);
+    selectResults.push([{ userId: "user-2", clientId: "client-xyz", organizationId: null, revokedAt: null, expiresAt: new Date("2026-01-01T00:00:00Z") }]);
     expect(await resolveBearer(db, "opaque-oauth-access-token")).toEqual({ ok: false, reason: "expired", userId: "user-2" });
-    selectResults.push([{ userId: "user-2", clientId: "client-xyz", revokedAt: new Date("2026-09-10T00:00:00Z"), expiresAt: null }]);
+    selectResults.push([{ userId: "user-2", clientId: "client-xyz", organizationId: null, revokedAt: new Date("2026-09-10T00:00:00Z"), expiresAt: null }]);
     expect(await resolveBearer(db, "opaque-oauth-access-token")).toEqual({ ok: false, reason: "revoked", userId: "user-2" });
   });
 
@@ -69,6 +69,18 @@ describe("OAuth is the only bearer (SCRUM-451)", () => {
 
   it("an unknown token is refused as invalid", async () => {
     expect(await resolveBearer(db, "never-issued")).toEqual({ ok: false, reason: "invalid", userId: null });
+  });
+
+  it("a row read without its organization is refused as an unknown token, as one that names an organization is", async () => {
+    const unknown = { ok: false, reason: "invalid", userId: null };
+    // Only an exact null is the personal space. A row with no organization
+    // key is what a query that forgot the column would hand back.
+    selectResults.push([{ userId: "user-2", clientId: "client-xyz", revokedAt: null, expiresAt: null }]);
+    expect(await resolveBearer(db, "opaque-oauth-access-token")).toEqual(unknown);
+    selectResults.push([{ userId: "user-2", clientId: "client-xyz", organizationId: undefined, revokedAt: null, expiresAt: null }]);
+    expect(await resolveBearer(db, "opaque-oauth-access-token")).toEqual(unknown);
+    selectResults.push([{ userId: "user-2", clientId: "client-xyz", organizationId: "organization-1", revokedAt: null, expiresAt: null }]);
+    expect(await resolveBearer(db, "opaque-oauth-access-token")).toEqual(unknown);
   });
 
   it("the module no longer offers a way to mint, list, revoke or recognise a key", () => {
