@@ -2,6 +2,7 @@ import { and, eq, gt, isNull } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { oauthAccessTokens, oauthAuthorizationCodes, oauthConsents, oauthRefreshTokens } from "@datatorag-mcp/db";
 import { WEB_SESSION_CLIENT_ID } from "@/lib/web-session";
+import { inSpace, PERSONAL_SPACE, type Space } from "../access/space";
 import { dropConnectLinksQuietly } from "../connect-links";
 import { dropLinksForUser } from "../file-download";
 import { closeLiveSessionsForUser } from "../mcp-session";
@@ -9,18 +10,24 @@ import { closeLiveSessionsForUser } from "../mcp-session";
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 /**
- * Revoke every live access token for one grant, scoped to (userId, clientId).
+ * Revoke every live access token for one grant, scoped to (userId, clientId)
+ * in one space.
  *
  * Both revocation triggers — the explicit /oauth/revoke call and refresh-token
  * replay detection — must kill the access-token half of the grant, or a revoked
  * client keeps a working bearer until its TTL. Scoping to the grant's clientId
  * leaves the "web" dashboard-session tokens untouched. Keeping this in one place
  * means a future revocation trigger can't forget the access-token half.
+ *
+ * `space` is the space of the refresh token that triggered it. The same
+ * client can hold a grant from the same user in more than one space, and
+ * ending one must leave the others' bearers working.
  */
 export async function revokeAccessTokensForClient(
   tx: Tx,
   userId: string,
-  clientId: string
+  clientId: string,
+  space: Space
 ): Promise<void> {
   await tx
     .update(oauthAccessTokens)
@@ -29,6 +36,7 @@ export async function revokeAccessTokensForClient(
       and(
         eq(oauthAccessTokens.userId, userId),
         eq(oauthAccessTokens.clientId, clientId),
+        inSpace(oauthAccessTokens, space),
         isNull(oauthAccessTokens.revokedAt)
       )
     );
@@ -75,7 +83,10 @@ export type EndedGrant = {
  * every access token of (user, client) that is not already revoked, every
  * authorization code of (user, client) that is unused and unexpired, and the
  * remembered approval, so the client's next sign-in shows the approval page
- * again. Every statement is scoped by both the user and the client id.
+ * again. Every statement is scoped by the user, the client id, and the
+ * space, which is the personal one unless named: a grant the same client
+ * holds in another space is a different grant, and nothing of it is read,
+ * locked, revoked, or removed here.
  *
  * The codes are marked used (`usedAt`), the state the token endpoint already
  * refuses: its exchange matches a code only where `usedAt` is null. Without
@@ -95,7 +106,12 @@ export type EndedGrant = {
  * revokes regardless. One pass is enough unless a refresh lands meanwhile. */
 const LOCK_ATTEMPTS = 10;
 
-export async function endGrantForClient(db: Database, userId: string, clientId: string): Promise<EndedGrant> {
+export async function endGrantForClient(
+  db: Database,
+  userId: string,
+  clientId: string,
+  space: Space = PERSONAL_SPACE
+): Promise<EndedGrant> {
   if (INTERNAL_CLIENT_IDS.has(clientId)) throw new InternalClientError();
 
   const counts = await db.transaction(async (tx) => {
@@ -124,6 +140,7 @@ export async function endGrantForClient(db: Database, userId: string, clientId: 
         and(
           eq(oauthAuthorizationCodes.userId, userId),
           eq(oauthAuthorizationCodes.clientId, clientId),
+          inSpace(oauthAuthorizationCodes, space),
           isNull(oauthAuthorizationCodes.usedAt)
         )
       )
@@ -132,6 +149,7 @@ export async function endGrantForClient(db: Database, userId: string, clientId: 
     const liveRefresh = and(
       eq(oauthRefreshTokens.userId, userId),
       eq(oauthRefreshTokens.clientId, clientId),
+      inSpace(oauthRefreshTokens, space),
       isNull(oauthRefreshTokens.revokedAt)
     );
     const held = new Set<string>();
@@ -150,13 +168,7 @@ export async function endGrantForClient(db: Database, userId: string, clientId: 
     const refresh = await tx
       .update(oauthRefreshTokens)
       .set({ revokedAt: now })
-      .where(
-        and(
-          eq(oauthRefreshTokens.userId, userId),
-          eq(oauthRefreshTokens.clientId, clientId),
-          isNull(oauthRefreshTokens.revokedAt)
-        )
-      )
+      .where(liveRefresh)
       .returning({ id: oauthRefreshTokens.id });
     // The same rows `revokeAccessTokensForClient` revokes, counted.
     const access = await tx
@@ -166,6 +178,7 @@ export async function endGrantForClient(db: Database, userId: string, clientId: 
         and(
           eq(oauthAccessTokens.userId, userId),
           eq(oauthAccessTokens.clientId, clientId),
+          inSpace(oauthAccessTokens, space),
           isNull(oauthAccessTokens.revokedAt)
         )
       )
@@ -177,6 +190,7 @@ export async function endGrantForClient(db: Database, userId: string, clientId: 
         and(
           eq(oauthAuthorizationCodes.userId, userId),
           eq(oauthAuthorizationCodes.clientId, clientId),
+          inSpace(oauthAuthorizationCodes, space),
           isNull(oauthAuthorizationCodes.usedAt),
           gt(oauthAuthorizationCodes.expiresAt, now)
         )
@@ -184,7 +198,9 @@ export async function endGrantForClient(db: Database, userId: string, clientId: 
       .returning({ id: oauthAuthorizationCodes.id });
     const approval = await tx
       .delete(oauthConsents)
-      .where(and(eq(oauthConsents.userId, userId), eq(oauthConsents.clientId, clientId)))
+      .where(
+        and(eq(oauthConsents.userId, userId), eq(oauthConsents.clientId, clientId), inSpace(oauthConsents, space))
+      )
       .returning({ id: oauthConsents.id });
     return {
       refreshTokensRevoked: refresh.length,

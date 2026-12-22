@@ -78,21 +78,98 @@ describe("classifyAtlassianRefusal", () => {
     expect(classifyAtlassianRefusal(status, DOCUMENTED)).toEqual(GRANT);
   });
 
+  /** Descriptions that say the refresh token is dead and nothing else. */
+  const SAYS_THE_TOKEN_IS_DEAD = [
+    // The other answer Atlassian gives for a dead refresh token.
+    "refresh_token is invalid",
+    // The documented description, should it arrive under this error.
+    "Unknown or invalid refresh token.",
+    "Refresh token expired",
+    "Unknown refresh token",
+    "The refresh token was revoked",
+    "REFRESH_TOKEN IS INVALID",
+    // The same thing said other ways, the dead word on either side.
+    "Unknown or invalid refresh token",
+    "refresh token is invalid",
+    "refresh token expired",
+    "refresh_token is expired",
+    "invalid refresh token",
+    "the refresh token has been revoked",
+    "The refresh token has expired.",
+    "refresh token is invalid or expired",
+  ];
+
   describe.each([400, 401, 403])("unauthorized_client as a %i", (status) => {
-    // The description must name the refresh token AND say it is dead.
+    // The whole description must say the refresh token is dead.
+    it.each(SAYS_THE_TOKEN_IS_DEAD)(
+      "described as %j is a permanent refusal of the user's grant, stored as invalid_grant",
+      (description) => {
+        const failure = classifyAtlassianRefusal(status, deadAsClient(description));
+        expect(failure).toEqual(GRANT);
+        expect(refusesGrant(failure)).toBe(true);
+      }
+    );
+
+    it.each(["refresh  token is invalid", "refresh\ttoken is invalid", "Unknown  or invalid \t refresh   token."])(
+      "described as %j, with several spaces or a tab between the words, is the same refusal",
+      (description) => {
+        expect(classifyAtlassianRefusal(status, deadAsClient(description))).toEqual(GRANT);
+      }
+    );
+
+    // Each names the refresh token and has a dead word somewhere in it. The
+    // first four are about our client; the last two do not say the token is
+    // dead.
     it.each([
-      // The other answer Atlassian gives for a dead refresh token.
-      "refresh_token is invalid",
-      // The documented description, should it arrive under this error.
-      "Unknown or invalid refresh token.",
-      "Refresh token expired",
-      "Unknown refresh token",
-      "The refresh token was revoked",
-      "REFRESH_TOKEN IS INVALID",
-    ])("described as %j is a permanent refusal of the user's grant, stored as invalid_grant", (description) => {
+      "client is not authorized to use refresh_token grant; invalid client",
+      "Grant type 'refresh_token' is invalid for this client",
+      "Unknown client; refresh_token grant rejected",
+      "client secret expired; cannot issue refresh token",
+      "the refresh token is not invalid",
+      "refresh tokens invalidated",
+    ])("the near miss %j stays permanent and about our client", (description) => {
       const failure = classifyAtlassianRefusal(status, deadAsClient(description));
-      expect(failure).toEqual(GRANT);
-      expect(refusesGrant(failure)).toBe(true);
+      expect(failure).toEqual(CLIENT);
+      expect(refusesGrant(failure)).toBe(false);
+    });
+
+    // A description that says more than that the refresh token is dead is
+    // not read as saying it: the token named as a grant type, a dead word
+    // inside a longer word, a negation, or anything after the statement.
+    it.each([
+      "Grant type refresh_token is invalid",
+      "invalid refresh_token grant type",
+      "not an invalid refresh token",
+      "the refresh token is no longer invalid",
+      "refresh token is invalidated",
+      "unexpired refresh token",
+      "refresh_token is invalid for person@example.com",
+      "refresh_token is invalid; the application is disabled",
+      "refresh__token is invalid",
+      "refresh\ntoken is invalid",
+    ])("described as %j, which says more or other than that, stays about our client", (description) => {
+      expect(classifyAtlassianRefusal(status, deadAsClient(description))).toEqual(CLIENT);
+    });
+
+    it("no description that names the client is a refusal of the user's grant, whatever else it says", () => {
+      for (const said of SAYS_THE_TOKEN_IS_DEAD) {
+        for (const description of [
+          `${said} for this client`,
+          `Client: ${said}`,
+          `${said} (CLIENT_ID not recognized)`,
+          `client ${said}`,
+        ]) {
+          expect(classifyAtlassianRefusal(status, deadAsClient(description)), description).toEqual(CLIENT);
+        }
+      }
+    });
+
+    it("a description over 100 characters is not read, however it is padded", () => {
+      const padded = (spaces: number) => `refresh${" ".repeat(spaces)}token is invalid`;
+      expect(padded(77)).toHaveLength(100);
+      expect(classifyAtlassianRefusal(status, deadAsClient(padded(77)))).toEqual(GRANT);
+      expect(classifyAtlassianRefusal(status, deadAsClient(padded(78)))).toEqual(CLIENT);
+      expect(classifyAtlassianRefusal(status, deadAsClient(padded(1_000_000)))).toEqual(CLIENT);
     });
 
     it.each([
@@ -264,6 +341,14 @@ describe("providerAnswer: what of a provider's answer the refresh event may carr
       expect(providerAnswer(400, { object: "error", status: 400, code }).error).toBe(code);
     });
 
+    // The shape cannot tell a code from any other run of letters, so a value
+    // that is all letters is kept whatever it spells, a short hex value that
+    // happens to hold no digit included.
+    it.each(["deadbeef", "facade", "not_a_code_at_all"])("the all-letter value %s is kept, whatever it spells", (value) => {
+      expect(providerAnswer(400, { error: value }).error).toBe(value);
+      expect(providerAnswer(400, { code: value }).error).toBe(value);
+    });
+
     it("the gateway's own reason is not the provider's error, so its digits do not matter", () => {
       const body = { error: "slow_down" };
       expect(classifyRefreshFailure(429, body).reason).toBe("http_429");
@@ -275,7 +360,7 @@ describe("providerAnswer: what of a provider's answer the refresh event may carr
     it.each([
       // A key-shaped value a provider or a proxy might put in the field.
       // Assembled, so no credential-shaped literal sits in the source.
-      ["a 32-character lowercase hex value", "0a1b2c3d".repeat(4)],
+      ["a 32-character lowercase hex value with digits in it", "0a1b2c3d".repeat(4)],
       ["a code with a digit", "invalid_grant2"],
       ["a code with a digit after an underscore", "invalid_grant_2"],
       ["a value that starts with an underscore", "_invalid_grant"],

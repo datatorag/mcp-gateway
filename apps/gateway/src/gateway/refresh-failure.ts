@@ -56,9 +56,9 @@ const DESCRIPTION_TOO_LONG = "[too-long]";
 /** An error code's own shape: lowercase letters and underscores, starting
  * with a letter, at most 40 characters, which is how OAuth, Slack, and Notion
  * write theirs. A provider or a proxy can put anything in the field, so a
- * value of any other shape is not a code and is not kept. No digit is
- * allowed, so a short lowercase hex value, the shape of a key, never
- * passes. */
+ * value of any other shape is not a code and is not kept: one with a digit,
+ * an uppercase letter, or any other character. A value that is all
+ * lowercase letters, up to 40 of them, is kept whatever it spells. */
 const ERROR_CODE_SHAPE = /^[a-z][a-z_]{0,39}$/;
 
 /**
@@ -125,12 +125,41 @@ export function classifyRefreshFailure(status: number | null, body: unknown): Re
   return { kind: "transient", reason: "unexpected" };
 }
 
-/** A description that says the refresh token is dead says two things: it
- * names the refresh token, in either spelling and any case, and it calls it
- * one of these. Naming it alone is not enough: "Grant type 'refresh_token'
- * not allowed for the client." is about our client. */
-const NAMES_REFRESH_TOKEN = /refresh[_ ]token/i;
-const CALLS_IT_DEAD = /invalid|expired|unknown|revoked/i;
+/** The longest description read for a dead refresh token. A description is
+ * as long as the provider makes it: the whole body is parsed and nothing
+ * shortens this field before it is classified. One that says only that the
+ * token is dead is under 50 characters, so a longer one is not read, and
+ * the work below has the same ceiling whatever arrives. */
+const DEAD_TOKEN_DESCRIPTION_MAX = 100;
+
+/** A description about our client: the word `client`, in any case, with no
+ * letter on either side of it, so `client_id` and `Client:` count. */
+const NAMES_CLIENT = /(?:^|[^a-z])client(?:[^a-z]|$)/i;
+
+/** The two ways a description says the refresh token is dead, each the whole
+ * description from its first character to its last: the token and then what
+ * it is ("refresh_token is invalid", "The refresh token has been revoked."),
+ * or what it is and then the token ("Unknown or invalid refresh token.").
+ * Either spelling of the token, any case, single spaces. Nothing may come
+ * before or after, so a dead word elsewhere in a longer description, one
+ * inside a longer word ("invalidated"), and one after "not" all fail, as
+ * does the token named as a grant type: "Grant type 'refresh_token' not
+ * allowed for the client." is about our client. */
+const TOKEN_THEN_DEAD =
+  /^(?:the )?refresh[_ ]token (?:(?:is|was|has|has been) )?(?:invalid|expired|unknown|revoked)(?: or (?:invalid|expired|unknown|revoked))?\.?$/i;
+const DEAD_THEN_TOKEN =
+  /^(?:(?:invalid|expired|unknown|revoked) or )?(?:invalid|expired|unknown|revoked) refresh[_ ]token\.?$/i;
+
+/** Whether a description says the refresh token is dead, and nothing else.
+ * Three rules, each on its own: it is short, it does not name our client,
+ * and, with each run of spaces and tabs read as one space, it is one of the
+ * two forms. */
+function saysRefreshTokenIsDead(description: unknown): boolean {
+  if (typeof description !== "string" || description.length > DEAD_TOKEN_DESCRIPTION_MAX) return false;
+  if (NAMES_CLIENT.test(description)) return false;
+  const spaced = description.replace(/[ \t]+/g, " ");
+  return TOKEN_THEN_DEAD.test(spaced) || DEAD_THEN_TOKEN.test(spaced);
+}
 
 /**
  * Classify a refused Atlassian refresh. Atlassian answers a dead refresh token
@@ -140,9 +169,10 @@ const CALLS_IT_DEAD = /invalid|expired|unknown|revoked/i;
  * - HTTP 403 with `invalid_grant`, its documented answer. The generic rule
  *   takes `invalid_grant` only as a 400 or 401.
  * - `unauthorized_client`, on any 4xx but a 429, whose `error_description`
- *   says the refresh token is invalid, expired, unknown, or revoked. The
- *   generic rule reads `unauthorized_client` as our own client being
- *   refused, which a reconnect cannot fix; this one a reconnect does fix.
+ *   says the refresh token is invalid, expired, unknown, or revoked, and
+ *   says nothing else (`saysRefreshTokenIsDead`). The generic rule reads
+ *   `unauthorized_client` as our own client being refused, which a
+ *   reconnect cannot fix; this one a reconnect does fix.
  *
  * Both are stored as `invalid_grant`. The stored reason says what the refusal
  * was classed as, which is the one thing its readers act on, and a code of
@@ -154,13 +184,9 @@ const CALLS_IT_DEAD = /invalid|expired|unknown|revoked/i;
 export function classifyAtlassianRefusal(status: number | null, body: unknown): RefreshFailure {
   if (status !== null && status >= 400 && status < 500 && status !== 429) {
     const answer = body as { error?: unknown; error_description?: unknown } | null;
-    const description = answer?.error_description;
     const deadRefreshToken =
       (answer?.error === "invalid_grant" && status === 403) ||
-      (answer?.error === "unauthorized_client" &&
-        typeof description === "string" &&
-        NAMES_REFRESH_TOKEN.test(description) &&
-        CALLS_IT_DEAD.test(description));
+      (answer?.error === "unauthorized_client" && saysRefreshTokenIsDead(answer.error_description));
     if (deadRefreshToken) return { kind: "permanent", reason: "invalid_grant" };
   }
   return classifyRefreshFailure(status, body);

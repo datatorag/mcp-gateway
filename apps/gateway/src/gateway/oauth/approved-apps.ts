@@ -1,6 +1,7 @@
 import { and, eq, gt, inArray, isNull, max, sql } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { oauthAccessTokens, oauthClients, oauthConsents, oauthRefreshTokens } from "@datatorag-mcp/db";
+import { inSpace, PERSONAL_SPACE } from "../access/space";
 import { cleanClientName } from "../untrusted-text";
 import { redirectHost } from "./consent";
 import { INTERNAL_CLIENT_IDS } from "./grants";
@@ -44,6 +45,10 @@ function hostsOf(redirectUris: unknown): string[] {
  * (`INTERNAL_CLIENT_IDS`). One entry per client id, never merged by name: a
  * client that registers again is a new client, and merging would let a
  * look-alike sit behind a real one. Newest activity first.
+ *
+ * Personal space only: an approval given in an organization, or a token
+ * issued in one, is not listed here and does not count toward `lastTokenAt`.
+ * Remove on this list ends the personal grant, so it lists nothing else.
  */
 export async function listApprovedApps(db: Database, userId: string): Promise<ApprovedApp[]> {
   const now = new Date();
@@ -51,7 +56,7 @@ export async function listApprovedApps(db: Database, userId: string): Promise<Ap
     db
       .select({ clientId: oauthConsents.clientId, approvedAt: oauthConsents.createdAt })
       .from(oauthConsents)
-      .where(eq(oauthConsents.userId, userId)),
+      .where(and(eq(oauthConsents.userId, userId), inSpace(oauthConsents, PERSONAL_SPACE))),
     db
       .select({
         clientId: oauthAccessTokens.clientId,
@@ -59,7 +64,7 @@ export async function listApprovedApps(db: Database, userId: string): Promise<Ap
         live: sql<boolean>`bool_or(${and(isNull(oauthAccessTokens.revokedAt), gt(oauthAccessTokens.expiresAt, now))})`,
       })
       .from(oauthAccessTokens)
-      .where(eq(oauthAccessTokens.userId, userId))
+      .where(and(eq(oauthAccessTokens.userId, userId), inSpace(oauthAccessTokens, PERSONAL_SPACE)))
       .groupBy(oauthAccessTokens.clientId),
     db
       .select({
@@ -68,7 +73,7 @@ export async function listApprovedApps(db: Database, userId: string): Promise<Ap
         live: sql<boolean>`bool_or(${and(isNull(oauthRefreshTokens.revokedAt), gt(oauthRefreshTokens.expiresAt, now))})`,
       })
       .from(oauthRefreshTokens)
-      .where(eq(oauthRefreshTokens.userId, userId))
+      .where(and(eq(oauthRefreshTokens.userId, userId), inSpace(oauthRefreshTokens, PERSONAL_SPACE)))
       .groupBy(oauthRefreshTokens.clientId),
   ]);
 

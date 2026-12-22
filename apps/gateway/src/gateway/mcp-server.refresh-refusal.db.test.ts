@@ -60,9 +60,14 @@ const dockerAvailable = isDockerAvailable();
 const BASE = "https://gw.example.test";
 const ACCOUNT = "person@example.com";
 const CLIENT_NAME = "test-client";
-const TOKEN_URLS = ["https://oauth2.googleapis.com/token", "https://auth.atlassian.com/oauth/token"];
+const TOKEN_URLS = [
+  "https://oauth2.googleapis.com/token",
+  "https://auth.atlassian.com/oauth/token",
+  "https://api.notion.com/v1/oauth/token",
+];
 const ATLASSIAN_TOOL = "atlassian-mcp__jira_search";
 const GOOGLE_TOOL = "gws-mcp__drive_search";
+const NOTION_TOOL = "notion-mcp__notion_search";
 
 type Answer = { status: number; body: unknown };
 const GOOGLE_INVALID_GRANT: Answer = { status: 400, body: { error: "invalid_grant", error_description: "revoked" } };
@@ -93,6 +98,12 @@ const UNAUTHORIZED_GRANT_TYPE: Answer = {
   status: 400,
   body: { error: "unauthorized_client", error_description: "Grant type 'refresh_token' not allowed for the client." },
 };
+/** Atlassian's documented shape from a provider that is not Atlassian, where
+ * only the generic rule reads it. */
+const NOTION_INVALID_GRANT_AS_403: Answer = {
+  status: 403,
+  body: { error: "invalid_grant", error_description: "Invalid refresh token." },
+};
 const UNCLASSIFIED: Answer = { status: 403, body: { error: "access_denied" } };
 const UNAVAILABLE: Answer = { status: 503, body: {} };
 const OK: Answer = { status: 200, body: { access_token: "access-new", refresh_token: "refresh-2", expires_in: 3600 } };
@@ -117,6 +128,7 @@ describe.skipIf(!dockerAvailable)("a refused refresh through the real dispatch (
     await db.insert(mcpServers).values([
       { slug: "atlassian-mcp", name: "Atlassian", containerPort: 40990, status: "active" },
       { slug: "gws-mcp", name: "Google Workspace", containerPort: 40991, status: "active" },
+      { slug: "notion-mcp", name: "Notion", containerPort: 40992, status: "active" },
     ]);
   }, 120_000);
   afterAll(async () => {
@@ -131,6 +143,8 @@ describe.skipIf(!dockerAvailable)("a refused refresh through the real dispatch (
     process.env.GOOGLE_GWS_CLIENT_SECRET = "g-secret";
     process.env.ATLASSIAN_CLIENT_ID = "a-cid";
     process.env.ATLASSIAN_CLIENT_SECRET = "a-secret";
+    process.env.NOTION_OAUTH_CLIENT_ID = "n-cid";
+    process.env.NOTION_OAUTH_CLIENT_SECRET = "n-secret";
     answers = [];
     const realFetch = globalThis.fetch;
     vi.stubGlobal(
@@ -159,12 +173,15 @@ describe.skipIf(!dockerAvailable)("a refused refresh through the real dispatch (
       ACCOUNT,
       { access_token: "access-1", refresh_token: "refresh-1" },
       null,
-      new Date(Date.now() - 60_000)
+      new Date(Date.now() - 60_000),
+      service === "notion" ? { externalAccountId: "workspace-a", label: "Workspace A" } : {}
     );
     const [row] = await db
       .select({ id: serviceConnections.id })
       .from(serviceConnections)
       .where(eq(serviceConnections.userId, userId));
+    // Notion stores no expiry; set one so its refresh runs.
+    await expire(row.id);
     return { userId, connId: row.id };
   }
 
@@ -173,6 +190,14 @@ describe.skipIf(!dockerAvailable)("a refused refresh through the real dispatch (
       .update(serviceConnections)
       .set({ tokenExpiresAt: new Date(Date.now() - 60_000) })
       .where(eq(serviceConnections.id, connId));
+  }
+
+  async function strikes(connId: string) {
+    const [row] = await db
+      .select({ error: serviceConnections.lastRefreshError, count: serviceConnections.refreshPermanentFailures })
+      .from(serviceConnections)
+      .where(eq(serviceConnections.id, connId));
+    return row;
   }
 
   /** One call on a fresh session. The MCP client declares URL elicitation,
@@ -404,6 +429,34 @@ describe.skipIf(!dockerAvailable)("a refused refresh through the real dispatch (
       const { userId } = await connected("atlassian");
       answers = [UNAVAILABLE];
       expectMainTransientAnswer(await call(userId, ATLASSIAN_TOOL), "Atlassian");
+    });
+
+    it("unchanged behavior: a 403 invalid_grant from a provider that is not Atlassian is the transient words, and no strike", async () => {
+      // Only Atlassian's own rule reads a 403 invalid_grant as a dead refresh
+      // token. Every other provider keeps the generic rule, under which it
+      // is not understood: not a refusal of the grant, and never counted.
+      const { userId, connId } = await connected("notion");
+      answers = [NOTION_INVALID_GRANT_AS_403, NOTION_INVALID_GRANT_AS_403];
+      expectMainTransientAnswer(await call(userId, NOTION_TOOL), "Notion");
+      expect(await strikes(connId)).toEqual({ error: "unexpected", count: 0 });
+      expect(eventsNamed("service_refresh_failed").map((e) => e.properties)).toEqual([
+        expect.objectContaining({
+          service: "notion",
+          reason: "unexpected",
+          kind: "transient",
+          consecutive_permanent: 0,
+          reconnect_needed: false,
+        }),
+      ]);
+      expect(eventsNamed("connect_link_issued")).toEqual([]);
+
+      // The same answer again is answered the same way: nothing adds up
+      // toward calling the connection dead.
+      await expire(connId);
+      expectMainTransientAnswer(await call(userId, NOTION_TOOL), "Notion");
+      expect(await strikes(connId)).toEqual({ error: "unexpected", count: 0 });
+      // Both answers were asked for, so both calls reached the refresh.
+      expect(answers).toEqual([]);
     });
   });
 
