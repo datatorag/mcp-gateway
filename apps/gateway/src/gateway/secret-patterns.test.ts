@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { SECRET_PATTERNS, boundForScan, redactCredentials } from "./secret-patterns";
+import { SECRET_PATTERNS, TOKEN_CHAR, boundForScan, redactCredentials } from "./secret-patterns";
 import { capStoredErrorMessage } from "./usage/write";
 import { redactErrorMessage, scrubSensitiveText } from "./usage/redact";
 
@@ -25,7 +25,11 @@ interface Case {
   nearMiss: string;
 }
 
-const pem = ["-----BEGIN RSA PRIVATE ", "KEY-----\nMIIFAKEBODYLINE\n-----END RSA PRIVATE KEY-----"].join("");
+/** A PEM private key block around `body`, assembled so no line holds its
+ * header or footer. */
+const pemBlockOf = (body: string) =>
+  j("-----BEGIN RSA ", "PRIV", "ATE KEY-----\n", body, "\n-----END RSA ", "PRIV", "ATE KEY-----");
+const pem = pemBlockOf("MIIFAKEBODYLINE");
 
 const CASES: Case[] = [
   {
@@ -38,7 +42,7 @@ const CASES: Case[] = [
     name: "pem-private-key",
     text: `key: ${pem} end`,
     secret: "MIIFAKEBODYLINE",
-    nearMiss: "-----BEGIN CERTIFICATE----- is public",
+    nearMiss: j("-----BEGIN ", "CERT", "IFICATE----- is public"),
   },
   {
     name: "stripe-secret-key",
@@ -136,6 +140,36 @@ const CASES: Case[] = [
     secret: BODY,
     nearMiss: j("wh", "sec_short is too short"),
   },
+  {
+    name: "slack-app-token",
+    text: `slack ${j("xa", "pp-1-", "A0FAKE12345-", "1234567890123-", BODY)} revoked`,
+    secret: BODY,
+    nearMiss: j("the xa", "pp-store page and xa", "pp-short"),
+  },
+  {
+    name: "brevo-smtp-key",
+    text: `smtp ${j("xsmtp", "sib-", BODY, "-", "FAKE0123")} refused`,
+    secret: BODY,
+    nearMiss: j("the xsmtp", "sib- prefix in prose"),
+  },
+  {
+    name: "notion-legacy-token",
+    text: `notion ${j("sec", "ret_", BODY, "FAKE0123")} unauthorized`,
+    secret: BODY,
+    nearMiss: j("sec", "ret_key, client_sec", "ret_value and sec", "ret_", "abcdefghij0123456789"),
+  },
+  {
+    name: "google-api-key",
+    text: `maps ${j("AI", "za", "SyFAKE0123456789abcdefFAKE012345678")} denied`,
+    secret: "FAKE0123456789abcdef",
+    nearMiss: j("AI", "za is short here: AI", "zaSyShort"),
+  },
+  {
+    name: "anthropic-api-key",
+    text: `claude ${j("sk-", "ant-", "api03-", BODY, "-FAKE_0123")} invalid`,
+    secret: BODY,
+    nearMiss: j("sk-", "ant- alone and sk-", "antelope"),
+  },
 ];
 
 function pattern(name: string): RegExp {
@@ -147,6 +181,15 @@ function pattern(name: string): RegExp {
 describe("SECRET_PATTERNS", () => {
   it("has exactly one case here per pattern, so a new pattern needs a test", () => {
     expect(CASES.map((c) => c.name).sort()).toEqual(SECRET_PATTERNS.map((p) => p.name).sort());
+  });
+
+  it("matches only token characters, outside the two shapes boundForScan handles apart", () => {
+    for (const c of CASES) {
+      if (c.name === "pem-private-key" || c.name === "connection-string-password") continue;
+      const match = pattern(c.name).exec(c.text);
+      expect(match, c.name).not.toBeNull();
+      for (const ch of match![0]) expect(TOKEN_CHAR.test(ch), `${c.name}: ${JSON.stringify(ch)}`).toBe(true);
+    }
   });
 
   it("holds no global or sticky regex, so a .test() call carries no state", () => {
@@ -204,17 +247,75 @@ describe("boundForScan", () => {
     expect(boundForScan(text, cutInsideToken)).toBe("error near ");
   });
 
-  it("drops at most a token's worth from one unbroken run, so a message without spaces keeps its start", () => {
-    const out = boundForScan("x".repeat(10_000), 8_000);
-    expect(out.length).toBeGreaterThan(7_000);
-    expect(out.length).toBeLessThan(8_000);
+  it("keeps a run with no spaces up to its last delimiter, so minified JSON keeps its start", () => {
+    const text = j('{"k":"v","', "b".repeat(200));
+    expect(boundForScan(text, 100)).toBe('{"k":"v","');
   });
+
+  it("drops an unbroken run of token characters whole", () => {
+    expect(boundForScan("x".repeat(10_000), 8_000)).toBe("");
+  });
+
+  it("drops a connection string cut before its at sign from its scheme", () => {
+    const text = j('err {"db":"', "postgres", "://appuser:", "Pw9", "x".repeat(40), "@db.example.test/app", '"}');
+    const cutInPassword = text.indexOf("Pw9") + 2;
+    expect(boundForScan(text, cutInPassword)).toBe('err {"db":"');
+  });
+});
+
+describe("a credential across a cut inside a run with no spaces never reaches a sink", () => {
+  // Minified JSON: no whitespace for thousands of characters. A PEM block
+  // before it is redacted to fourteen characters, which pulls whatever the cut
+  // leaves under every cap. Each shape straddles either the scan limit or the
+  // point 512 characters before it.
+  const UNIT = j('"v', "1234567", '",');
+  const SHAPES = [
+    {
+      name: "connection string",
+      value: j("postgres", "://appuser:", "Pw9", "x".repeat(40), "@db.example.test/app"),
+      into: 22,
+      probe: "Pw9",
+    },
+    { name: "Google access token", value: j("ya", "29.", "a0", BODY), into: 10, probe: j("ya", "29.a") },
+    { name: "AWS key", value: j("AK", "IA", "QWERTYUIOP123456"), into: 8, probe: j("AK", "IAQW") },
+    {
+      name: "JWT",
+      value: j("eyJ", "hbGciOiJIUzI1NiJ9FAKE", ".", "eyJzdWIiOiJmYWtlIn0FAKEFAKEFAKE", ".", "sig"),
+      into: 40,
+      probe: j("eyJ", "hbGci"),
+    },
+  ];
+
+  function build(cutAt: number, shape: (typeof SHAPES)[number]): string {
+    const start = cutAt - shape.into;
+    let text = j(pemBlockOf("M".repeat(start - 300)), ' {"items":[');
+    while (text.length < start) text += UNIT;
+    text = text.slice(0, start - 1) + '"' + shape.value + '"';
+    while (text.length < cutAt + 2_000) text += UNIT;
+    return text;
+  }
+
+  for (const shape of SHAPES) {
+    for (const back of [512, 0]) {
+      it(`the stored message: a ${shape.name} across ${back ? "the old floor" : "the scan limit"}`, () => {
+        const out = capStoredErrorMessage(build(8_000 - back, shape))!;
+        expect(out).not.toContain(shape.probe);
+        expect(out).toContain('"items"');
+      });
+
+      it(`the analytics and evidence scrub: a ${shape.name} across ${back ? "the old floor" : "the scan limit"}`, () => {
+        const input = build(8_192 - back, shape);
+        expect(redactErrorMessage(input)).not.toContain(shape.probe);
+        expect(scrubSensitiveText(input)).not.toContain(shape.probe);
+      });
+    }
+  }
 });
 
 describe("a credential cut at the scan limit never reaches a sink", () => {
   // A long credential early in the text is redacted to fourteen characters,
   // which pulls a credential cut at the scan limit forward, under the cap.
-  const pemBlock = j("-----BEGIN RSA PRIVATE ", "KEY-----\n", "M".repeat(6_000), "\n-----END RSA PRIVATE KEY-----");
+  const pemBlock = pemBlockOf("M".repeat(6_000));
   const token = j("ya", "29.", "a0", BODY);
   function cutAt(limit: number): string {
     const filler = " word".repeat(Math.ceil((limit - pemBlock.length) / 5));
@@ -233,6 +334,93 @@ describe("a credential cut at the scan limit never reaches a sink", () => {
     const out = scrubSensitiveText(cutAt(8_192));
     expect(out).not.toContain(token.slice(0, 6));
     expect(out).not.toContain("FAKE0123");
+  });
+});
+
+/* Inputs the skill check refused before this list existed and a faster
+ * pattern once let through. The skill side is pinned in
+ * catalogue-store.test.ts; this holds their redaction in both sinks,
+ * including the lengths a bounded pattern would have missed. */
+describe("inputs the skill check refuses are redacted in both sinks", () => {
+  const JWT_REST = j(".", "eyJzdWIiOiJmYWtlIn0FAKE", ".", "sig");
+  const JWT = j("eyJ", "hbGciOiJIUzI1NiJ9FAKE", JWT_REST);
+  const INPUTS: Array<{ input: string; probes: string[] }> = [
+    { input: j("token-", JWT), probes: ["hbGciOiJIUzI1NiJ9FAKE", "eyJzdWIi"] },
+    { input: j("--", JWT), probes: ["hbGciOiJIUzI1NiJ9FAKE", "eyJzdWIi"] },
+    { input: j("X-Auth-", JWT), probes: ["hbGciOiJIUzI1NiJ9FAKE", "eyJzdWIi"] },
+    { input: j("postgres", "://u:", "ab/cd", "@h"), probes: ["ab/cd"] },
+    { input: j("postgres", "://us/er:", "pwFAKE", "@h"), probes: ["pwFAKE"] },
+    { input: j("eyJ", "h".repeat(600), JWT_REST), probes: ["hhhhhhhhhh", "eyJzdWIi"] },
+    { input: j("postgres", "://appuser:", "p".repeat(300), "@db.example.test/app"), probes: ["pppppppppp"] },
+  ];
+
+  for (const { input, probes } of INPUTS) {
+    it(`redacts ${JSON.stringify(input.slice(0, 20))} in the stored and analytics messages`, () => {
+      const text = `err ${input} end`;
+      const outs = [capStoredErrorMessage(text)!, redactErrorMessage(text)!, scrubSensitiveText(text)];
+      for (const out of outs) {
+        for (const probe of probes) expect(out).not.toContain(probe);
+        expect(out).toContain("[redacted-key]");
+      }
+      expect(capStoredErrorMessage(text)!.startsWith("err ")).toBe(true);
+    });
+  }
+});
+
+/* Shapes that used to leave part of a credential in the stored row. */
+describe("joined and glued credentials are redacted whole", () => {
+  const head1 = j("eyJ", "hbGciOiJIUzI1NiJ9FAKE");
+  const body1 = j(".", "eyJzdWIiOiJmYWtlIn0FAKE", ".", "sigONEFAKE");
+  const head2 = j("eyJ", "hbGciOiJSUzI1NiJ9SECOND");
+  const body2 = j(".", "eyJzdWIiOiJzZWNvbmQifQ2nd", ".", "sigTWOFAKE");
+  const apiKey = j("AI", "za", "SyFAKE0123456789abcdefFAKE012345678");
+  const legacy = j("sec", "ret_", BODY, "FAKE0123");
+  const CASES_D: Array<{ name: string; text: string; probes: string[] }> = [
+    { name: "two JWTs joined by a dash", text: j(head1, body1, "-", head2, body2), probes: ["SECOND", "c2Vjb25k", "sigTWO"] },
+    { name: "two JWTs joined by an underscore", text: j(head1, body1, "_", head2, body2), probes: ["SECOND", "c2Vjb25k", "sigTWO"] },
+    {
+      name: "a five-part token",
+      text: j(head1, ".", "keyFAKEkeyFAKEkeyFAKE", ".", "ivFAKEivFAKE", ".", "cipherFAKEcipher", ".", "tagFAKEtag"),
+      probes: ["keyFAKE", "ivFAKE", "cipherFAKE", "tagFAKE"],
+    },
+    { name: "a Google API key followed by a dash", text: j(apiKey, "-suffix"), probes: ["FAKE0123456789"] },
+    { name: "a Google API key followed by an underscore", text: j(apiKey, "_suffix"), probes: ["FAKE0123456789"] },
+    { name: "a legacy Notion token after a word", text: j("NOTION_", legacy), probes: [BODY] },
+    { name: "a legacy Notion token after an encoded space", text: j("%20", legacy), probes: [BODY] },
+    {
+      name: "an Anthropic key whose body holds a Google API key's shape",
+      text: j("sk-", "ant-", "api03-", "HEADfake-", apiKey, "TAILfake0123456789"),
+      probes: ["HEADfake", "TAILfake"],
+    },
+    {
+      name: "an Anthropic key whose body holds a legacy Notion token's shape",
+      text: j("sk-", "ant-", "api03-", "HEADfake_", legacy, "-TAILfake0123456789"),
+      probes: ["HEADfake", "TAILfake"],
+    },
+  ];
+
+  for (const c of CASES_D) {
+    it(`${c.name}, in the stored and analytics messages`, () => {
+      const text = `err ${c.text} end`;
+      const stored = capStoredErrorMessage(text)!;
+      for (const out of [stored, redactErrorMessage(text)!, scrubSensitiveText(text)]) {
+        for (const probe of c.probes) expect(out, c.name).not.toContain(probe);
+      }
+      expect(stored).toContain("[redacted-key]");
+      expect(stored.startsWith("err ")).toBe(true);
+      expect(stored.endsWith(" end")).toBe(true);
+    });
+  }
+
+  it("leaves the legacy Notion near misses alone", () => {
+    for (const text of [j("sec", "ret_key"), j("client_sec", "ret_value"), j("sec", "ret_", "abcdefghij0123456789")]) {
+      expect(redactCredentials(text)).toBe(text);
+    }
+  });
+
+  it("does not take a sentence's closing dot after a token", () => {
+    const text = j(head1, body1, ". Next sentence");
+    expect(redactCredentials(text)).toBe("[redacted-key]. Next sentence");
   });
 });
 

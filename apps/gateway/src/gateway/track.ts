@@ -85,10 +85,12 @@ export async function trackToolCall(
     // that must not leave our systems, so the capture below gets the scrubbed
     // value. Our own usage_events row is user-scoped and shown back only to
     // the person whose call it was, who already received the whole error live
-    // from the tool response (nothing on that path redacts). Censoring their
-    // own copy made failed calls undiagnosable, so writeUsageEvent gets the
-    // raw message, capped for size there. Never route props.errorMessage to
-    // capture(); the redacted value is the only one that may leave.
+    // from the tool response. Censoring their own copy made failed calls
+    // undiagnosable, so writeUsageEvent keeps the tool's words: prose, emails
+    // and ids stay, and only credential-shaped strings become [redacted-key]
+    // before the size cap (capStoredErrorMessage in usage/write.ts). Never
+    // route props.errorMessage to capture(); the scrubbed value is the only
+    // one that may leave.
     const redactedErrorMessage = redactErrorMessage(props.errorMessage);
     const c = getPosthog();
     const identity = await resolveUserIdentity(db, props.userId);
