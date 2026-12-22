@@ -94,8 +94,8 @@ above reads as something else. Both are a refusal of the user's grant:
 |---|---|---|---|
 | 403 with `invalid_grant` (its documented answer: `Unknown or invalid refresh token.`) | permanent | `invalid_grant` | yes |
 | 400 or 401 with `invalid_grant` (the generic rule) | permanent | `invalid_grant` | yes |
-| any 4xx but 429 with `unauthorized_client`, and a description saying the refresh token is dead: it names the refresh token (`refresh_token` or `refresh token`, any case) and calls it invalid, expired, unknown, or revoked | permanent | `invalid_grant` | yes |
-| `unauthorized_client` with any other description, or none, `Grant type 'refresh_token' not allowed for the client.` included | permanent | `unauthorized_client` | no: our client |
+| any 4xx but 429 with `unauthorized_client`, and a description that says the refresh token is dead and says nothing else. The whole description, in any case and at most 100 characters, is the token and then what it is (`refresh_token is invalid`, `The refresh token has been revoked.`) or what it is and then the token (`Unknown or invalid refresh token.`). The token is `refresh_token` or `refresh token`, and it is invalid, expired, unknown, or revoked | permanent | `invalid_grant` | yes |
+| `unauthorized_client` with any other description, or none: one that names the client, one that says anything before or after that statement, one with the dead word inside a longer word (`invalidated`) or after `not`, and `Grant type 'refresh_token' not allowed for the client.` | permanent | `unauthorized_client` | no: our client |
 | everything else, a 403 `access_denied` included | as the generic table | as the generic table | no |
 
 The description is read for that match alone. It is never the stored reason and never part of
@@ -201,7 +201,7 @@ the classifier does not understand can be read afterwards:
 | Property | Value |
 |---|---|
 | `http_status` | the answer's status (Slack's refusal is a 200), or `null` when there was no response |
-| `provider_error` | what the provider called the refusal: the body's `error` (the OAuth field, and Slack's), or its `code` (Notion's envelope) when it has no `error` text. Kept only when it is lowercase letters and underscores, starting with a letter, at most 40 characters; otherwise `null`. No digit, so a short lowercase hex value, the shape of a key, is never sent |
+| `provider_error` | what the provider called the refusal: the body's `error` (the OAuth field, and Slack's), or its `code` (Notion's envelope) when it has no `error` text. Kept only when it is lowercase letters and underscores, starting with a letter, at most 40 characters; otherwise `null`. A value with a digit, an uppercase letter, or any other character is not kept. One that is all lowercase letters, up to 40 of them, is kept whatever it spells (`deadbeef` is) |
 | `error_description` | the body's `error_description` through the redactor the analytics error text uses (`redactErrorMessage`), then cut to 120 characters; `null` when the body has none. One over 2,000 characters is not redacted and not sent: the property is the marker `[too-long]` and nothing of the text. The redactor's time grows with the square of a long run's length, and cutting a description to fit would break a quoted span or an envelope that the redactor replaces whole |
 
 So an answer classed `unexpected` still shows what the provider called it, and a refusal stored
