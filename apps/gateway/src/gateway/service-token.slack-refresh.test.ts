@@ -238,7 +238,13 @@ describe.skipIf(!isDockerAvailable())("SCRUM-454: refreshSlackToken", () => {
     const { userId, connId } = await connected();
     slack.forceError = "invalid_refresh_token";
     expect(await refreshSlackToken(db, { id: connId, userId }, "refresh-token-1")).toEqual({
-      failure: { kind: "permanent", reason: "invalid_refresh_token" },
+      failure: {
+        kind: "permanent",
+        reason: "invalid_refresh_token",
+        // The answer's shape, for the analytics event alone: Slack refuses
+        // with a 200, and its `error` is the code.
+        answer: { status: 200, error: "invalid_refresh_token", description: null },
+      },
     });
     // The stored pair is left as it was.
     expect(await stored(connId)).toMatchObject({ access: "user-token-1", refresh: "refresh-token-1" });
@@ -246,22 +252,27 @@ describe.skipIf(!isDockerAvailable())("SCRUM-454: refreshSlackToken", () => {
     for (const code of ["token_revoked", "invalid_grant"]) {
       slack.forceError = code;
       expect(await refreshSlackToken(db, { id: connId, userId }, "refresh-token-1")).toEqual({
-        failure: { kind: "permanent", reason: code },
+        failure: { kind: "permanent", reason: code, answer: { status: 200, error: code, description: null } },
       });
     }
 
     slack.forceError = null;
     slack.forceStatus = 500;
     expect(await refreshSlackToken(db, { id: connId, userId }, "refresh-token-1")).toEqual({
-      failure: { kind: "transient", reason: "http_5xx" },
+      failure: { kind: "transient", reason: "http_5xx", answer: { status: 500, error: null, description: null } },
     });
 
     // Any other ok:false code is not understood, so it is transient, and its
-    // text is never written through.
+    // text is never written through as the reason. The answer's shape keeps
+    // it for the analytics event, where an unknown code is the thing to see.
     slack.forceStatus = null;
     slack.forceError = "some_new_error";
     expect(await refreshSlackToken(db, { id: connId, userId }, "refresh-token-1")).toEqual({
-      failure: { kind: "transient", reason: "unexpected" },
+      failure: {
+        kind: "transient",
+        reason: "unexpected",
+        answer: { status: 200, error: "some_new_error", description: null },
+      },
     });
   });
 
