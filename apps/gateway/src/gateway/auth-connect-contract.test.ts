@@ -428,6 +428,16 @@ describe.each(ROWS)("the $provider connect callback", (r) => {
     });
   });
 
+  it("answers a failure and reports no connect when the account could not be stored", async () => {
+    // What a writer that timed out waiting for its lock throws, with nothing written.
+    upsertServiceAccount.mockRejectedValueOnce(Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" }));
+    const res = await callback();
+    expect(res.status).toBe(500);
+    expect(location(res)).toBeNull();
+    expect(trackOAuthCompleted).not.toHaveBeenCalled();
+    expect(onConnected).not.toHaveBeenCalled();
+  });
+
   it("stores the account, records the completion with its attribution, and returns to the parked path", async () => {
     const next = "/dashboard/agent?thread=t1";
     const res = await callback({ cookies: { dtr_connect_next: encodeURIComponent(next) } });
