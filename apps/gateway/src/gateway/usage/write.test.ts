@@ -3,6 +3,7 @@ import type { Database } from "@datatorag-mcp/db";
 import {
   writeUsageEvent,
   writeUsageEventWithTimeout,
+  capStoredErrorMessage,
   MAX_STORED_ERROR_LEN,
 } from "./write";
 
@@ -45,7 +46,9 @@ describe("writeUsageEvent stores error_message raw, with an explicit cap", () =>
 
   it("caps a deliberately oversized message at MAX_STORED_ERROR_LEN and marks the cut", async () => {
     values.mockClear();
-    const oversized = "x".repeat(MAX_STORED_ERROR_LEN * 10);
+    // Prose, not one unbroken run: a run made only of token characters past
+    // the scan bound is dropped whole (boundForScan), which is not this test.
+    const oversized = "ab ".repeat(MAX_STORED_ERROR_LEN * 4);
     await writeUsageEvent(db, baseInput(oversized));
     const stored: string = values.mock.calls[0][0].errorMessage;
     expect(stored.length).toBe(MAX_STORED_ERROR_LEN);
@@ -57,6 +60,30 @@ describe("writeUsageEvent stores error_message raw, with an explicit cap", () =>
     const atCap = "y".repeat(MAX_STORED_ERROR_LEN);
     await writeUsageEvent(db, baseInput(atCap));
     expect(values.mock.calls[0][0].errorMessage).toBe(atCap);
+  });
+
+  it("redacts a credential before the cap, so a key across the cut leaves no half behind", async () => {
+    values.mockClear();
+    const key = "sk-dtrmcp_FAKE0123456789abcdef";
+    const lead = "z".repeat(MAX_STORED_ERROR_LEN - 20);
+    await writeUsageEvent(db, baseInput(`${lead}${key} tail`));
+    const stored: string = values.mock.calls[0][0].errorMessage;
+    // Redacted first, the message fits under the cap whole. Capped first, it
+    // would end in the key's first characters and the truncation marker.
+    expect(stored).toBe(`${lead}[redacted-key] tail`);
+    expect(stored).not.toContain("sk-dtrm");
+  });
+});
+
+describe("capStoredErrorMessage", () => {
+  it("is the one door: redacts a credential and keeps an email and an id", () => {
+    expect(
+      capStoredErrorMessage("refused sk-dtrmcp_FAKE0123456789abcdef for ops@example.com on 1BxABcDeFgHiJkLmNoPqRsTuVwXyZ01234")
+    ).toBe("refused [redacted-key] for ops@example.com on 1BxABcDeFgHiJkLmNoPqRsTuVwXyZ01234");
+  });
+
+  it("passes null through", () => {
+    expect(capStoredErrorMessage(null)).toBeNull();
   });
 });
 
