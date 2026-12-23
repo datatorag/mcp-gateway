@@ -4,7 +4,6 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { mcpServers, tools as toolsTable } from "@datatorag-mcp/db";
 import { getDb } from "@/lib/db";
-import { endClientSession } from "../mcp-client-session";
 
 /**
  * The one assertion in this repository that touches ground truth.
@@ -75,9 +74,6 @@ async function liveToolNames(url: string): Promise<string[]> {
     const result = await client.listTools();
     return result.tools.map((tool) => tool.name).sort();
   } finally {
-    // Waited for here, unlike in the gateway: the run may end right after,
-    // and the plugin it asked is a real one that would keep the session.
-    await endClientSession(transport, url);
     await client.close().catch(() => {});
   }
 }

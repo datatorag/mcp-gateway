@@ -8,7 +8,8 @@
  * `transport.onclose`, which runs when the server receives a DELETE for the
  * session. A request naming a session the map does not hold gets a 404. Keep
  * it in step with the plugins: a test that passes against a server they do
- * not resemble proves nothing about them.
+ * not resemble proves nothing about them. The close handler is held equal to
+ * theirs by `gateway/plugin-session-end.test.ts`.
  *
  * What is the test's own: the tools, and three switches that make the server
  * misbehave (a DELETE never answered, a DELETE answered 405, an initialize
@@ -60,7 +61,8 @@ function withholdBody(res: ServerResponse): void {
 }
 
 export async function startPluginSessionServer(): Promise<PluginSessionServer> {
-  const sessions = new Map<string, StreamableHTTPServerTransport>();
+  // Named as in the plugins, so their handler reads the same here.
+  const transports = new Map<string, StreamableHTTPServerTransport>();
 
   const buildServer = () => {
     const server = new Server({ name: "plugin-session-server", version: "0.0.0" }, { capabilities: { tools: {} } });
@@ -115,7 +117,7 @@ export async function startPluginSessionServer(): Promise<PluginSessionServer> {
     // From here down: the plugins' session handling.
     const sessionId = req.headers["mcp-session-id"] as string | undefined;
     if (sessionId) {
-      const existing = sessions.get(sessionId);
+      const existing = transports.get(sessionId);
       if (existing) {
         await existing.handleRequest(req, res);
         return;
@@ -127,20 +129,20 @@ export async function startPluginSessionServer(): Promise<PluginSessionServer> {
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (id) => {
-        sessions.set(id, transport);
+        transports.set(id, transport);
       },
     });
     const server = buildServer();
 
-    // Exactly the plugins' handler, including what it costs: closing the
-    // server closes the transport, which runs this handler again, and the
-    // chain stops only when the stack is full. The session is gone by then,
-    // and the runtime prints a RangeError for each. A test run that ends
-    // sessions here shows those lines; they are the plugins' behavior, not
-    // a failure of the test. Change this handler only together with theirs.
+    // The plugins' handler, word for word; `plugin-session-end.test.ts`
+    // compares the two. Runs once: closing the server closes the transport,
+    // which calls this handler again.
+    let closed = false;
     transport.onclose = () => {
+      if (closed) return;
+      closed = true;
       if (transport.sessionId) {
-        sessions.delete(transport.sessionId);
+        transports.delete(transport.sessionId);
       }
       server.close().catch(() => {});
     };
@@ -158,14 +160,14 @@ export async function startPluginSessionServer(): Promise<PluginSessionServer> {
 
   const state: PluginSessionServer = {
     url: `http://127.0.0.1:${addr.port}/mcp`,
-    sessions,
+    sessions: transports,
     deletes: [],
     onDelete: "serve",
     stallNextInitialize: false,
     waiting: 0,
     async reset() {
-      await Promise.all([...sessions.values()].map((t) => t.close()));
-      sessions.clear();
+      await Promise.all([...transports.values()].map((t) => t.close()));
+      transports.clear();
       state.deletes.length = 0;
       state.onDelete = "serve";
       state.stallNextInitialize = false;
