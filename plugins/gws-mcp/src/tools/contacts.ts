@@ -374,6 +374,12 @@ export async function handleContacts(
     }
 
     case "contacts_update": {
+      // The gateway checks names, not values. A number left out in silence
+      // would read as a field that was changed.
+      const notText = Object.keys(FIELD_OF).filter((arg) => args[arg] != null && typeof args[arg] !== "string");
+      if (notText.length > 0) {
+        throw new Error(`contacts_update: ${notText.join(", ")} must be text, in quotes. Nothing was changed.`);
+      }
       const given = Object.keys(FIELD_OF).filter((arg) => typeof args[arg] === "string" && (args[arg] as string).trim() !== "");
       if (given.length === 0) {
         throw new Error("contacts_update: give at least one of name, email, phone, company, title, or notes. Nothing was changed.");

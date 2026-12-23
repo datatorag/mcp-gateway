@@ -196,6 +196,24 @@ describe("contacts_update changes only what it is given", () => {
     );
     expect(calls).toHaveLength(0);
   });
+
+  it.each([
+    [{ name: "Ada King", phone: 5550100 }, "phone"],
+    [{ phone: 5550100 }, "phone"],
+    [{ name: "Ada King", email: ["ada@example.com"], title: false }, "email, title"],
+  ])("a field that is not text (%j) is refused by name before any request", async (args, named) => {
+    const { client, calls } = fakeClient([]);
+    await expect(handleContacts(client, "contacts_update", { resource_name: "people/c1", ...args })).rejects.toThrow(
+      `contacts_update: ${named} must be text, in quotes. Nothing was changed.`
+    );
+    expect(calls).toHaveLength(0);
+  });
+
+  it("a field given as null counts as not given", async () => {
+    const { client, calls } = fakeClient([{ data: { etag: "e1" } }, { data: {} }]);
+    await handleContacts(client, "contacts_update", { resource_name: "people/c1", title: "Analyst", phone: null });
+    expect(calls[1].jsonBody).toEqual({ etag: "e1", organizations: [{ title: "Analyst" }] });
+  });
 });
 
 describe("the contact lists page", () => {
