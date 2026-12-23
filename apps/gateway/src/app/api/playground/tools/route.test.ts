@@ -58,3 +58,11 @@ describe("GET /api/playground/tools and gws_run (SCRUM-419)", () => {
     expect(await listed()).not.toContain("gws-mcp__gws_run");
   });
 });
+
+describe("GET /api/playground/tools and a service that does not exist", () => {
+  it.each(["constructor", "toString", "__proto__", "nope"])("refuses %s", async (service) => {
+    const res = await GET(new NextRequest(`http://localhost/api/playground/tools?service=${service}`));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: `Unknown service: ${service}` });
+  });
+});
