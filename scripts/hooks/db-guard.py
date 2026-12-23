@@ -107,11 +107,190 @@ WRITE_VERBS = {
 }
 
 
-def strip_sql_comments(sql: str) -> str:
-    """Remove -- and /* */ comments so keywords cannot hide inside them."""
+# Postgres takes every character past ASCII as a letter of a name, and so of a dollar tag.
+_IDENT = re.compile(r"[A-Za-z0-9_$]|[^\x00-\x7f]")
+_DOLLAR_TAG = re.compile(r"\$((?:[A-Za-z_]|[^\x00-\x7f])(?:[A-Za-z0-9_]|[^\x00-\x7f])*)?\$")
+_LINE_END = re.compile(r"[\r\n]")
+
+
+class Unreadable(ValueError):
+    """The SQL's quoting cannot be read one way only; the caller fails closed."""
+
+
+def mask_sql(sql: str) -> str:
+    """The SQL with every literal and comment masked, read the way Postgres reads it.
+
+    Not two regexes and a split on every semicolon: read that way, a ';' inside a string is
+    a second statement, and a '--' or '/*' inside a string hides the write that follows it.
+
+    Masked: '...' (with '' doubling), E'...' (backslash escapes), $tag$...$tag$, -- to the
+    end of the line (a carriage return ends it too), and /* */ comments, which nest. Each
+    literal becomes '' and each comment a space, so a verb or a semicolon inside one cannot be
+    read as code. A "quoted identifier" keeps its letters, digits and underscores (so a
+    function called by a quoted name is still seen) and loses the rest (so "a;b" holds no
+    semicolon). Raises Unreadable on anything unterminated, and on a
+    backslash before a quote in a plain string, which reads two ways depending on
+    standard_conforming_strings: where the two readings differ, the guard refuses.
+    """
+    out = []
+    i, n = 0, len(sql)
+    literal_end = 0  # where the last dollar-quoted body ended
+    while i < n:
+        c = sql[i]
+        nxt = sql[i + 1] if i + 1 < n else ""
+        if c == "-" and nxt == "-":
+            end = _LINE_END.search(sql, i)
+            i = end.start() if end else n
+            out.append(" ")
+        elif c == "/" and nxt == "*":
+            depth, i = 1, i + 2
+            while depth:
+                if i >= n:
+                    raise Unreadable("a /* comment is never closed")
+                if sql.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif sql.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+            out.append(" ")
+        elif c == "'":
+            prev = sql[i - 1] if i else ""
+            before = sql[i - 2] if i > 1 else ""
+            escaped = prev in ("e", "E") and not _IDENT.match(before or " ")
+            i += 1
+            while True:
+                if i >= n:
+                    raise Unreadable("a quoted string is never closed")
+                ch = sql[i]
+                if escaped and ch == "\\":
+                    i += 2
+                elif ch == "\\" and i + 1 < n and sql[i + 1] == "'":
+                    raise Unreadable("a backslash before a quote in a plain string reads two ways")
+                elif ch == "'":
+                    if i + 1 < n and sql[i + 1] == "'":
+                        i += 2
+                    else:
+                        i += 1
+                        break
+                else:
+                    i += 1
+            out.append("''")
+        elif c == '"':
+            i += 1
+            name = []
+            while True:
+                if i >= n:
+                    raise Unreadable("a quoted identifier is never closed")
+                if sql[i] == '"':
+                    if i + 1 < n and sql[i + 1] == '"':
+                        name.append("_")
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                name.append(sql[i] if re.match(r"[A-Za-z0-9_]", sql[i]) else "_")
+                i += 1
+            out.append('"' + "".join(name) + '"')
+        elif c == "$" and i and _IDENT.match(sql[i - 1]):
+            # Part of a name, unless what stands before it cannot be one: a number, a
+            # parameter, or a closing tag. There Postgres may open a quote.
+            start = i
+            while start > literal_end and _IDENT.match(sql[start - 1]):
+                start -= 1
+            if start == i or re.match(r"\$?[0-9]", sql[start:i]):
+                raise Unreadable("a $ right after a number or a dollar-quoted body reads two ways")
+            out.append(c)
+            i += 1
+        elif c == "$":
+            tag = _DOLLAR_TAG.match(sql, i)
+            if not tag:  # $1, a parameter, or a lone $
+                out.append(c)
+                i += 1
+                continue
+            close = sql.find(tag.group(0), tag.end())
+            if close < 0:
+                raise Unreadable(f"a dollar-quoted body {tag.group(0)} is never closed")
+            i = literal_end = close + len(tag.group(0))
+            out.append("''")
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+# Verbs a statement run by EXPLAIN ANALYZE may begin with: it is executed, so it must be a read.
+PLAIN_READ_VERBS = {"select", "values", "table", "with"}
+# A clause may follow a number with no space between them ("1into"); a name may not hold it.
+_CLAUSE_START = r"(?:\b|(?<![\w$])[0-9][\w.]*?)"
+_INTO = re.compile(_CLAUSE_START + r"into\b")
+_LOCKING = re.compile(_CLAUSE_START + r"for\s+(?:no\s+key\s+update|key\s+share|update|share)\b")
+_QUOTED_IDENT = re.compile(r'"[^"]*"')
+_EXPLAIN_BARE = re.compile(r"\s*(analyze|analyse|verbose)\b")
+
+
+def hidden_write(stmt: str, verb: str):
+    """Why a statement that begins with a read verb is not a read, or None. `stmt` is masked and
+    lowercased, so a word inside a literal, a quoted identifier or a comment is already gone.
+
+    - SELECT ... INTO creates a table.
+    - A locking clause (FOR UPDATE, FOR NO KEY UPDATE, FOR SHARE, FOR KEY SHARE) takes row locks
+      on production and makes writers wait. Ruled a write: no read needs it.
+    - EXPLAIN ANALYZE runs what it explains. With ANALYZE in either form (the bare word, or the
+      option list, any order, any value: `ANALYZE false` is refused too, the simple rule) the
+      explained statement must itself be a plain read. A quoted name in the option list is
+      refused: Postgres reads "analyze" there as the option. EXPLAIN without ANALYZE plans and
+      never runs, so it stays a read whatever it explains.
+
+    Out of scope, as before: a function call that writes (SELECT some_function()). The guard
+    reads statements, not function bodies.
+    """
+    if verb in PLAIN_READ_VERBS:
+        stmt = _QUOTED_IDENT.sub('"q"', stmt)  # a column named "into" or "for update" is a name
+        if _INTO.search(stmt):
+            return "SELECT ... INTO creates a table"
+        if _LOCKING.search(stmt):
+            return "a locking clause (FOR UPDATE / FOR SHARE) takes row locks"
+        return None
+    if verb != "explain":
+        return None
+    head = re.match(r"[\(\s]*explain\b", stmt)
+    if not head:
+        return "EXPLAIN runs into the text after it"
+    rest = stmt[head.end():]
+    analyze = False
+    if rest.lstrip().startswith("("):
+        rest = rest.lstrip()
+        close = rest.find(")")
+        if close < 0:
+            return "EXPLAIN with an option list that never closes"
+        if '"' in rest[1:close]:
+            return "EXPLAIN with a quoted name in its option list"
+        analyze = bool(re.search(r"\banaly[sz]e\b", rest[1:close]))
+        rest = rest[close + 1:]
+    else:
+        while True:
+            word = _EXPLAIN_BARE.match(rest)
+            if not word:
+                break
+            analyze = analyze or word.group(1) != "verbose"
+            rest = rest[word.end():]
+    inner = re.match(r"[\(\s]*([a-z_]+)", rest)
+    if not inner:
+        return "EXPLAIN with no statement that can be read after it"
+    if not analyze:
+        return None
+    if inner.group(1) not in PLAIN_READ_VERBS:
+        return f"EXPLAIN ANALYZE runs the statement it explains, and that one begins with {inner.group(1).upper()}"
+    why = hidden_write(rest, inner.group(1))
+    return f"EXPLAIN ANALYZE runs the statement it explains: {why}" if why else None
+
+
+def strip_comments_anywhere(sql: str) -> str:
+    """Comments removed without regard to quotes, so inside a DO body too. Only for the
+    relay rule, beside the other two readings; never to decide what is a statement."""
     sql = re.sub(r"/\*.*?\*/", " ", sql, flags=re.S)
-    sql = re.sub(r"--[^\n]*", " ", sql)
-    return sql
+    return re.sub(r"--[^\r\n]*", " ", sql)
 
 
 def classify(sql: str):
@@ -119,7 +298,10 @@ def classify(sql: str):
     if not sql or not sql.strip():
         return "block", "empty or unreadable SQL — cannot classify, so treating as destructive"
 
-    cleaned = strip_sql_comments(sql)
+    try:
+        cleaned = mask_sql(sql)
+    except Unreadable as exc:
+        return "block", f"{exc} — cannot classify, so treating as destructive"
     lowered = cleaned.lower()
 
     # A CTE can carry a data-modifying statement:
@@ -143,10 +325,12 @@ def classify(sql: str):
 
         if verb in WRITE_VERBS:
             return "block", f"statement begins with {verb.upper()} — this can change or destroy data"
-        if verb == "with":
-            continue  # read-only CTE; the data-modifying case is caught above
-        if verb not in READ_VERBS:
+        if verb != "with" and verb not in READ_VERBS:
             return "block", f"unrecognised statement verb {verb.upper()!r} — failing closed"
+        # A read verb is not yet a read (the data-modifying CTE is caught above).
+        why = hidden_write(stmt.lower(), verb)
+        if why:
+            return "block", f"{why} — this can change data or lock rows"
 
     return "allow", f"read-only ({len(statements)} statement(s))"
 
@@ -223,8 +407,19 @@ def main() -> int:
     # well as on a dev branch; and on a listed dev branch the extension and
     # the foreign server it needs would otherwise run unasked, which made the
     # "nothing relays to prod" claim in db_targets.py false (security review,
-    # SCRUM-339). Checked before the read allowance for that reason.
-    if RELAY_SQL.search(strip_sql_comments(str(sql)).lower()):
+    # SCRUM-339). Checked before the read allowance for that reason. Read
+    # three ways, and refused if any of them matches: raw, so a name behind a
+    # quoted comment marker is seen; masked, so a comment between two words is
+    # not a disguise; and with comments removed everywhere, for the same inside
+    # a DO body, which the masked reading does not show. A name a body builds
+    # from pieces at run time is still not seen. SQL that cannot be read is
+    # refused on a dev branch too.
+    text = str(sql)
+    try:
+        readings = [text, mask_sql(text), strip_comments_anywhere(text)]
+    except Unreadable as exc:
+        block(f"{exc} — cannot classify, so treating as destructive")
+    if any(RELAY_SQL.search(reading.lower()) for reading in readings):
         block("extensions, foreign servers, dblink and server-side file access can reach beyond this database, so they need a human")
 
     decision, reason = classify(str(sql))
@@ -239,5 +434,13 @@ def main() -> int:
     return 0
 
 
+def guarded_main() -> int:
+    """main(), with an error of the guard's own refused: any exit code but 2 lets the call run."""
+    try:
+        return main()
+    except Exception as exc:  # noqa: BLE001 - whatever it is, it must not open the gate
+        block(f"the guard itself failed ({type(exc).__name__}) — failing closed")
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(guarded_main())
