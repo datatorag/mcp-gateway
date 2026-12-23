@@ -3,9 +3,7 @@
  * and null for every closed one.
  *
  * Organizations are inserted directly, each with a generated code as its
- * slug. The last block adds the `deleted_at` column to this test's own
- * database when the migrations have not created it, so the deleted case
- * runs against the column whichever way it got there.
+ * slug.
  *
  * Gated on a Docker daemon the way the other db suites are.
  */
@@ -91,12 +89,13 @@ describe.skipIf(!isDockerAvailable())("openOrganization", () => {
     expect(await openOrganization(db, randomUUID())).toBeNull();
   });
 
-  it("returns null by id for an organization whose slug is not a code, which no list can name", async () => {
-    const legacy = await seed("Company A", `fixture-${randomUUID()}`);
+  it("cannot meet an organization whose slug is not a code: the table refuses to store one", async () => {
+    await expect(seed("Company A", `fixture-${randomUUID()}`)).rejects.toThrow();
+    // And a value in that shape on the list opens nothing.
     const a = await seed("Household A");
-    process.env[KEY] = `${a.code},${legacy.code}`;
-    expect(await openOrganization(db, legacy.id)).toBeNull();
-    expect(await openOrganization(db, legacy.code)).toBeNull();
+    const notACode = `fixture-${randomUUID()}`;
+    process.env[KEY] = `${a.code},${notACode}`;
+    expect(await openOrganization(db, notACode)).toBeNull();
   });
 
   it("does the same work for a closed organization as for one that does not exist", async () => {
@@ -120,10 +119,6 @@ describe.skipIf(!isDockerAvailable())("openOrganization", () => {
   });
 
   describe("a deleted organization", () => {
-    beforeAll(async () => {
-      await db.execute(sql`alter table organizations add column if not exists deleted_at timestamptz`);
-    });
-
     it("is null by its code and by its id while its code is listed, and opens again when the mark is cleared", async () => {
       const a = await seed("Household C");
       process.env[KEY] = a.code;

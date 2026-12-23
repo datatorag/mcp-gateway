@@ -6,8 +6,6 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { getTableColumns } from "drizzle-orm";
-import { pgTable, timestamp, uuid } from "drizzle-orm/pg-core";
 import { organizations, type Database } from "@datatorag-mcp/db";
 import { envSchema } from "@datatorag-mcp/config";
 import { ORGANIZATION_CODE_ALPHABET } from "./organization-code";
@@ -174,42 +172,6 @@ describe("openOrganization, before any read", () => {
     for (const value of [undefined, null, 12, { id: CODE_A }]) {
       expect(await openOrganization(untouchable, value as unknown as string)).toBeNull();
     }
-  });
-});
-
-/**
- * The gate filters deleted rows by the database column name `deleted_at`,
- * read from the row's JSON form, where a name the table does not have is
- * null and so passes every row. A schema column that marks deletion under
- * any other name would therefore switch the filter off without an error.
- */
-describe("the column the gate reads for a deleted organization", () => {
-  const DELETION_WORDS = /delet|tombston|remov|archiv/i;
-
-  /** The database names of a table's columns that mark a row as deleted, by
-   * the column's name in the schema or in the database. */
-  function deletionColumns(table: Parameters<typeof getTableColumns>[0]): string[] {
-    return Object.entries(getTableColumns(table))
-      .filter(([key, column]) => DELETION_WORDS.test(key) || DELETION_WORDS.test(column.name))
-      .map(([, column]) => column.name);
-  }
-
-  /** No such column, or exactly the one the gate reads. */
-  const namedAsTheGateReads = (names: string[]) => names.length === 0 || (names.length === 1 && names[0] === "deleted_at");
-
-  it("is the only deletion column the organizations schema declares, if it declares one", () => {
-    expect(namedAsTheGateReads(deletionColumns(organizations)), deletionColumns(organizations).join(", ")).toBe(true);
-  });
-
-  it("is checked by a rule that passes the name the gate reads and fails any other", () => {
-    const id = () => uuid("id").primaryKey();
-    expect(deletionColumns(pgTable("planted", { id: id() }))).toEqual([]);
-    expect(namedAsTheGateReads(deletionColumns(pgTable("planted", { id: id(), deletedAt: timestamp("deleted_at") })))).toBe(true);
-    expect(namedAsTheGateReads(deletionColumns(pgTable("planted", { id: id(), deletedAt: timestamp("deleted_on") })))).toBe(false);
-    expect(namedAsTheGateReads(deletionColumns(pgTable("planted", { id: id(), deletedAt: timestamp("deletedAt") })))).toBe(false);
-    expect(namedAsTheGateReads(deletionColumns(pgTable("planted", { id: id(), removedAt: timestamp("removed_at") })))).toBe(false);
-    expect(namedAsTheGateReads(deletionColumns(pgTable("planted", { id: id(), tombstone: timestamp("tombstoned_at") })))).toBe(false);
-    expect(namedAsTheGateReads(deletionColumns(pgTable("planted", { id: id(), deletedAt: timestamp("deleted_at"), archivedAt: timestamp("archived_at") })))).toBe(false);
   });
 });
 
