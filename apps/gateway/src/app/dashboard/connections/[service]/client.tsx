@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import type { ConnectedAccount, LegacyConnection } from "../types";
 import { GrantPanel } from "../grant-panel";
 import { BetterDefaultSuggestion, SetDefaultControl } from "../default-control";
+import { DisconnectNotice, requestDisconnect, type DisconnectMessage } from "../connection-cards";
 import { ServiceIcon, serviceFromToolName } from "@/components/service-icon";
 import { CasaBadge } from "@/components/casa-badge";
 import { formatConnectedDate } from "@/lib/utils";
@@ -54,24 +55,31 @@ export function ConnectionDetailClient({
   const [error, setError] = useState<string | null>(null);
   const [calling, setCalling] = useState(false);
   const [disconnecting, setDisconnecting] = useState<string | null>(null);
+  const [disconnectMessage, setDisconnectMessage] = useState<DisconnectMessage | null>(null);
   const [toolSearch, setToolSearch] = useState("");
 
   const fetchConnection = useCallback(async () => {
-    const res = await fetch("/api/connections");
-    if (res.ok) {
-      const data = await res.json();
-      const accts = (data.accounts ?? []).filter(
-        (a: ConnectedAccount) => a.connectorType === service
-      );
-      setAccounts(accts);
-      if (accts.length === 0) {
-        const conn = (data.connections ?? []).find(
-          (c: LegacyConnection) => c.service === service
+    try {
+      const res = await fetch("/api/connections");
+      if (res.ok) {
+        const data = await res.json();
+        const accts = (data.accounts ?? []).filter(
+          (a: ConnectedAccount) => a.connectorType === service
         );
-        setLegacyConnection(conn ?? null);
+        setAccounts(accts);
+        if (accts.length === 0) {
+          const conn = (data.connections ?? []).find(
+            (c: LegacyConnection) => c.service === service
+          );
+          setLegacyConnection(conn ?? null);
+        }
       }
+    } catch (err) {
+      // The name only: the answer holds the user's accounts and addresses.
+      console.warn("[connections] lookup failed:", err instanceof Error ? err.name : "unknown");
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   }, [service]);
 
   const fetchTools = useCallback(async () => {
@@ -87,22 +95,38 @@ export function ConnectionDetailClient({
     fetchTools();
   }, [fetchConnection, fetchTools]);
 
-  async function disconnectAccount(accountId: string) {
-    setDisconnecting(accountId);
-    await fetch(`/api/connections?accountId=${accountId}`, {
-      method: "DELETE",
-    });
-    setAccounts((prev) => prev.filter((a) => a.id !== accountId));
-    setDisconnecting(null);
-    if (accounts.length <= 1) {
-      router.push("/dashboard/connections");
+  /** `key` is the row whose button waits; `remove` takes it off the screen. */
+  async function disconnect(
+    key: string,
+    target: Parameters<typeof requestDisconnect>[0],
+    isLast: boolean,
+    remove: () => void
+  ) {
+    setDisconnecting(key);
+    setDisconnectMessage(null);
+    try {
+      const { ok, message } = await requestDisconnect(target);
+      setDisconnectMessage(message);
+      if (!ok) {
+        await fetchConnection();
+        return;
+      }
+      remove();
+      // With a note to read, the page stays: leaving would take it away.
+      if (isLast && !message) router.push("/dashboard/connections");
+    } finally {
+      setDisconnecting(null);
     }
   }
 
-  async function disconnectLegacy() {
-    setDisconnecting("legacy");
-    await fetch(`/api/connections?service=${service}`, { method: "DELETE" });
-    router.push("/dashboard/connections");
+  function disconnectAccount(accountId: string) {
+    return disconnect(accountId, { accountId }, accounts.length <= 1, () =>
+      setAccounts((prev) => prev.filter((a) => a.id !== accountId))
+    );
+  }
+
+  function disconnectLegacy() {
+    return disconnect("legacy", { service }, true, () => setLegacyConnection(null));
   }
 
   function selectTool(tool: Tool) {
@@ -178,6 +202,11 @@ export function ConnectionDetailClient({
   if (!isConnected) {
     return (
       <div className="mt-8 rounded-2xl border border-border p-6 text-center">
+        {disconnectMessage && (
+          <div className="mb-4">
+            <DisconnectNotice message={disconnectMessage} />
+          </div>
+        )}
         <p className="text-sm text-muted-foreground">
           This service is not connected.
         </p>
@@ -221,6 +250,11 @@ export function ConnectionDetailClient({
         {/* SCRUM-436: which workspace, and how to reach another Notion
             login, under the button that does it. */}
         {service === "notion" && <NotionConnectHelper className="px-3" />}
+        {disconnectMessage && (
+          <div className="px-3">
+            <DisconnectNotice message={disconnectMessage} />
+          </div>
+        )}
 
         {accounts.map((account) => {
           // SCRUM-436: a Notion row leads with its workspace name (the
