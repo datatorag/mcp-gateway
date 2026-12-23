@@ -1819,8 +1819,10 @@ function buildMcpServer(
           // 401 path offers for the same words, but no mark and no prompt:
           // one strike informs, it neither pauses a schedule nor pushes a
           // consent flow, since the second strike guards against the
-          // provider's own mistake. Tracking is the transient answer's
-          // below, unchanged.
+          // provider's own mistake. This branch returns before any call
+          // tracking, as the transient answer does: the only tracking of a
+          // refused refresh is the service_refresh_failed event captured
+          // while the token was resolved.
           if (resolution.grantRefused) {
             const link = await offerConnectLink(requiredService, extra, false);
             return notConnectedResult({ service: requiredService, reason: "reconnect", sentence: text, link });

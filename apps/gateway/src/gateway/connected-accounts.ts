@@ -3,7 +3,7 @@ import { eq, and, ne, or, isNotNull, sql, desc, gte } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { connectedAccounts, serviceConnections, usageEvents, users } from "@datatorag-mcp/db";
 import { randomUUID } from "node:crypto";
-import { attemptAtlassianRevokeUpstream, revokeUpstream } from "./service-token";
+import { attemptAtlassianRevokeUpstream, LOCKED_TOKEN_TIMEOUT_MS, revokeUpstream } from "./service-token";
 import type { AtlassianRevokeOutcome } from "./connectors/atlassian/tokens";
 import { trackAccountDisconnected, type DisconnectedConnection, type DisconnectTrigger } from "./track";
 import { getPosthog } from "../lib/posthog-server";
@@ -149,15 +149,53 @@ export async function connectedElsewhere(
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 /**
- * How long a writer of the default waits for any one lock before it gives
- * up: the writers' lock, or a row another transaction holds (a token
- * refresh keeps its connection row locked while it calls the provider). A
- * writer that waits holds a pooled database connection, so the wait has an
- * end: past it Postgres refuses the statement (55P03, lock_not_available),
- * the writer's transaction rolls back with nothing written, and the caller
- * gets the error it gets for any failed write.
+ * How long a writer of the default waits for the writers' lock
+ * (`lockDefaultOf`) before it gives up. It bounds that one wait and no
+ * other: the wait for a row has its own, longer bound below. A writer that
+ * waits holds a pooled database connection, so the wait has an end: past it
+ * Postgres refuses the statement (55P03, lock_not_available), the writer's
+ * transaction rolls back with nothing written, and the caller gets the
+ * error it gets for any failed write.
  */
 export const DEFAULT_WRITER_LOCK_TIMEOUT_MS = 5_000;
+
+/** What a writer's row wait allows beyond a refresh's provider call: the
+ * refresh's own write and commit, and the writer's turn at the row. */
+const ROW_WAIT_MARGIN_MS = 5_000;
+
+/**
+ * How long a writer of the default waits for a row another transaction
+ * holds, once it has the writers' lock.
+ *
+ * The holder that matters is a token refresh. `refreshRotatingToken`
+ * (service-token.ts) reads its connection row FOR UPDATE and keeps it while
+ * it calls the provider, a call it gives up on at
+ * `LOCKED_TOKEN_TIMEOUT_MS`. It counts on a reconnect queued behind it
+ * landing: it reads the row again before it calls a grant dead. So a writer
+ * waits LONGER than a refresh holds, by a margin. A shorter wait would
+ * refuse a reconnect behind a slow refresh, dropping the tokens the
+ * provider had just issued, and would refuse a disconnect after the
+ * provider had already been told to revoke.
+ *
+ * Three numbers, about three different things:
+ * - `LOCKED_TOKEN_TIMEOUT_MS`: how long one refresh HOLDS the row.
+ * - This one: how long a writer WAITS for a row, derived from that hold so
+ *   it stays above it.
+ * - How long any other transaction waits for the same row (a second
+ *   refresh of the same connection, say) is that waiter's own bound. It
+ *   says nothing about this one, and need not match it.
+ *
+ * What this does not bound: refreshes of one connection queue on the row
+ * one after another, and each can hold it for the full hold time when the
+ * provider does not answer. A writer queued behind several of them can
+ * still be waiting when this bound ends. It is then refused like a writer
+ * that could not get the writers' lock: 55P03, its transaction rolled
+ * back, nothing of its own written, and its caller gets the error it gets
+ * for any failed write. And while one writer waits for a row it keeps the
+ * writers' lock, so a second writer for the same login and service gives
+ * up at `DEFAULT_WRITER_LOCK_TIMEOUT_MS`.
+ */
+export const DEFAULT_WRITER_ROW_LOCK_TIMEOUT_MS = LOCKED_TOKEN_TIMEOUT_MS + ROW_WAIT_MARGIN_MS;
 
 /**
  * One writer of `is_default` at a time for a login, space, and service.
@@ -172,8 +210,12 @@ export const DEFAULT_WRITER_LOCK_TIMEOUT_MS = 5_000;
  * every other writer. An advisory lock, because there may be no row yet to lock,
  * and a transaction-scoped one, so it holds on a pooled connection. It is
  * released when the transaction ends, and a statement that waited for it
- * sees what the holder committed. A writer waits for it, and for any row
- * lock after it, no longer than `DEFAULT_WRITER_LOCK_TIMEOUT_MS` each.
+ * sees what the holder committed.
+ *
+ * It also sets how long the writer waits, for this transaction only: for
+ * this lock no longer than `DEFAULT_WRITER_LOCK_TIMEOUT_MS`, and for each
+ * lock it waits for afterward (a row a token refresh holds) no longer than
+ * `DEFAULT_WRITER_ROW_LOCK_TIMEOUT_MS`.
  *
  * The space is the row's organization_id, null for the personal space.
  */
@@ -183,11 +225,13 @@ export async function lockDefaultOf(
   connectorType: string,
   organizationId: string | null = null
 ): Promise<void> {
-  // First, and for this transaction only: it bounds the wait for the lock
-  // below and for every row lock the writer then takes.
+  // The bound on the wait for the writers' lock, set before the wait.
   await tx.execute(sql`SELECT set_config('lock_timeout', ${String(DEFAULT_WRITER_LOCK_TIMEOUT_MS)}, true)`);
   const key = `connected_accounts.is_default:${userId}:${organizationId ?? ""}:${connectorType}`;
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+  // The lock is held. From here to the end of the transaction the writer
+  // waits on rows, which a refresh can hold for longer than that.
+  await tx.execute(sql`SELECT set_config('lock_timeout', ${String(DEFAULT_WRITER_ROW_LOCK_TIMEOUT_MS)}, true)`);
 }
 
 /**

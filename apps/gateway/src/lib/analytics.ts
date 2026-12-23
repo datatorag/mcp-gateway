@@ -207,7 +207,13 @@ export const EVENTS = {
    * connection's token. Not `oauth_refresh_expired`, which is our own grant
    * to an MCP client. `service`, `reason` (a fixed code), `kind` (permanent
    * or transient), `consecutive_permanent` and `reconnect_needed`; never the
-   * account email, a token or the provider's answer. */
+   * account email, a token, or the provider's body. Of the provider's answer,
+   * for every provider: `http_status` (null when there was no response),
+   * `provider_error` (what it called the refusal, kept only in a code's
+   * shape, else null), and `error_description` (redacted and capped at 120
+   * characters; `[too-long]` in place of one over 2,000 characters; or
+   * null). All three are absent when the gateway had no answer in hand: a
+   * fault of its own, or a 2xx body it could not read. */
   SERVICE_REFRESH_FAILED: "service_refresh_failed",
   /** One agent turn. Emitted SERVER-SIDE, where the run id is minted, so it
    * can carry `run_id` and so it counts every run rather than only the ones

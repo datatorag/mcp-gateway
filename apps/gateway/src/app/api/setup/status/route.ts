@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { personalAccountsOf, personalConnectionsOf } from "@/gateway/access/space";
+import { inSpace, PERSONAL_SPACE, personalAccountsOf, personalConnectionsOf } from "@/gateway/access/space";
 import { withRoute } from "@/lib/with-route";
 import { liveTokenConditions } from "@/lib/token-liveness";
 import {
@@ -18,7 +18,9 @@ export const dynamic = "force-dynamic";
 // Polled by the dashboard so users can watch their agent connect in real time:
 //   1. accountConnected  — at least one Google/Atlassian account linked
 //   2. agentConnected    — an MCP client (not the web dashboard) has completed
-//                          the OAuth flow and holds an access token
+//                          the OAuth flow and holds an access token in the
+//                          personal space; a client signed in to an
+//                          organization is not this checklist's agent
 //   3. firstToolCallAt   — the agent has made a successful tool call
 export const GET = withRoute(async (userId) => {
   const [accounts, legacy, agentToken, [user], clientNames] = await Promise.all([
@@ -43,6 +45,7 @@ export const GET = withRoute(async (userId) => {
       .where(
         and(
           eq(oauthAccessTokens.userId, userId),
+          inSpace(oauthAccessTokens, PERSONAL_SPACE),
           // "web" is the dashboard's own session token — only a dynamically
           // registered MCP client proves the user's agent reached the gateway.
           ne(oauthAccessTokens.clientId, "web"),
@@ -67,6 +70,7 @@ export const GET = withRoute(async (userId) => {
       .where(
         and(
           eq(oauthAccessTokens.userId, userId),
+          inSpace(oauthAccessTokens, PERSONAL_SPACE),
           ne(oauthAccessTokens.clientId, "web"),
           ...liveTokenConditions()
         )

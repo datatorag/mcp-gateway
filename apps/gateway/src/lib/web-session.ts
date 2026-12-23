@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { oauthAccessTokens } from "@datatorag-mcp/db";
 import { hashToken } from "@datatorag-mcp/auth";
+import { inSpace, PERSONAL_SPACE } from "../gateway/access/space";
 import { liveTokenConditions } from "./token-liveness";
 import { SESSION_COOKIE } from "./cookies";
 
@@ -16,10 +17,11 @@ export const WEB_SESSION_CLIENT_ID = "web";
  *
  * The one lookup every reader of the cookie uses: the Next routes through
  * `getSessionUserId`, and the Express connect routes in `gateway/auth.ts`. It
- * matches a WEB session that is live. An MCP client's access token set as the
- * cookie, or a session revoked at logout, or one past its expiry, is no
- * session. Kept apart from `session.ts`, which imports `next/headers`, so the
- * Express server can use it.
+ * matches a WEB session that is live and in the personal space, where every
+ * sign-in writes it. An MCP client's access token set as the cookie, or a
+ * session revoked at logout, or one past its expiry, or a row that names an
+ * organization, is no session. Kept apart from `session.ts`, which imports
+ * `next/headers`, so the Express server can use it.
  */
 export async function liveWebSessionUserId(
   db: Database,
@@ -34,6 +36,7 @@ export async function liveWebSessionUserId(
         // SCRUM-443 release 2: matched by hash; the raw value is no longer read.
         eq(oauthAccessTokens.tokenHash, hashToken(rawToken)),
         eq(oauthAccessTokens.clientId, WEB_SESSION_CLIENT_ID),
+        inSpace(oauthAccessTokens, PERSONAL_SPACE),
         ...liveTokenConditions()
       )
     )
