@@ -67,6 +67,10 @@ services:
       INTERNAL_EXCLUDE_EMAILS: ${INTERNAL_EXCLUDE_EMAILS:-}
       INTERNAL_EXCLUDE_IDS: ${INTERNAL_EXCLUDE_IDS:-}
       GWS_RUN_ALLOWED_ACCOUNTS: ${GWS_RUN_ALLOWED_ACCOUNTS:-}
+      # The organization codes whose addresses are open. The fallback is
+      # empty on purpose: a fallback here would override the schema's default,
+      # and unset must mean none.
+      ORGANIZATION_ADDRESSES: ${ORGANIZATION_ADDRESSES:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       PLAYGROUND_MODEL: ${PLAYGROUND_MODEL:-claude-sonnet-5-5}
       PLAYGROUND_MESSAGE_CAP: ${PLAYGROUND_MESSAGE_CAP:-20}

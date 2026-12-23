@@ -72,6 +72,15 @@ describe("the production compose file passes the config through (SCRUM-76)", () 
     expect(parse("SCRAPE_FETCH_PROXY", "datacenter").success).toBe(false);
   });
 
+  /* A compose fallback overrides the schema's default, so the list of open
+   * organization addresses falls back to nothing: unset on the host is the
+   * empty list in the container, and the empty list opens none. */
+  it("passes the organization address list with an empty fallback, and the schema defaults it to empty", () => {
+    expect(passed("ORGANIZATION_ADDRESSES")).toBe("${ORGANIZATION_ADDRESSES:-}");
+    expect(envSchema.shape.ORGANIZATION_ADDRESSES.safeParse(undefined)).toMatchObject({ success: true, data: "" });
+    expect(envSchema.shape.ORGANIZATION_ADDRESSES.safeParse("")).toMatchObject({ success: true, data: "" });
+  });
+
   it("falls back to the gateway's own base URL for the links in emails, never the localhost default", () => {
     expect(passed("PUBLIC_APP_URL")).toBe("${PUBLIC_APP_URL:-${GATEWAY_BASE_URL:-http://localhost}}");
   });
