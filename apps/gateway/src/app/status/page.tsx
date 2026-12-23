@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Navbar } from "@/components/navbar";
 import { db } from "@/lib/db";
+import { publicRead } from "@/lib/public-tools";
 import { getStatusModel } from "@/lib/status/read-model";
 import { SOCIAL_OPEN_GRAPH, SOCIAL_TWITTER } from "@/lib/social-card";
 import { StatusView } from "./status-view";
@@ -28,7 +29,8 @@ export const metadata: Metadata = {
 
 export default async function StatusPage() {
   const now = new Date();
-  const model = await getStatusModel(db, now);
+  // Not null, which the view reads as "no check has run yet".
+  const model = await publicRead(() => getStatusModel(db, now), "unreadable" as const, "status");
   return (
     <>
       <Navbar />
@@ -42,7 +44,13 @@ export default async function StatusPage() {
               check exercises yet are listed as such.
             </p>
           </div>
-          <StatusView model={model} now={now} />
+          {model === "unreadable" ? (
+            <p className="mt-12 rounded-lg border border-border p-6 text-muted-foreground">
+              The latest check could not be read just now. Reload the page in a minute.
+            </p>
+          ) : (
+            <StatusView model={model} now={now} />
+          )}
         </div>
       </main>
     </>
