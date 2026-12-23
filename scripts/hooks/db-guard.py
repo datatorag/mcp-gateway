@@ -44,8 +44,7 @@ import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
-import db_targets  # noqa: E402
+sys.path.insert(0, str(Path(__file__).parent))  # for db_targets, which main() imports
 
 # The SQL runners a listed dev branch may write through. Every other tool in
 # ALWAYS_BLOCK_TOOLS stays blocked on any branch: deleting or resetting a
@@ -111,6 +110,7 @@ WRITE_VERBS = {
 _IDENT = re.compile(r"[A-Za-z0-9_$]|[^\x00-\x7f]")
 _DOLLAR_TAG = re.compile(r"\$((?:[A-Za-z_]|[^\x00-\x7f])(?:[A-Za-z0-9_]|[^\x00-\x7f])*)?\$")
 _LINE_END = re.compile(r"[\r\n]")
+_UNICODE_NAME = re.compile(r'[uU]&"')
 
 
 class Unreadable(ValueError):
@@ -130,8 +130,12 @@ def mask_sql(sql: str) -> str:
     function called by a quoted name is still seen) and loses the rest (so "a;b" holds no
     semicolon). Raises Unreadable on anything unterminated, and on a
     backslash before a quote in a plain string, which reads two ways depending on
-    standard_conforming_strings: where the two readings differ, the guard refuses.
+    standard_conforming_strings: where the two readings differ, the guard refuses. Raises too
+    on U&"...", a name written in escapes, wherever it stands, a body's text included: its
+    letters are not the name Postgres runs.
     """
+    if _UNICODE_NAME.search(sql):
+        raise Unreadable('a U&"..." name is written in escapes, so what it names is not shown')
     out = []
     i, n = 0, len(sql)
     literal_end = 0  # where the last dollar-quoted body ended
@@ -296,12 +300,12 @@ def strip_comments_anywhere(sql: str) -> str:
 def classify(sql: str):
     """Return (decision, reason). decision is 'allow' or 'block'."""
     if not sql or not sql.strip():
-        return "block", "empty or unreadable SQL — cannot classify, so treating as destructive"
+        return "block", "empty or unreadable SQL: cannot classify, so treating as destructive"
 
     try:
         cleaned = mask_sql(sql)
     except Unreadable as exc:
-        return "block", f"{exc} — cannot classify, so treating as destructive"
+        return "block", f"{exc}: cannot classify, so treating as destructive"
     lowered = cleaned.lower()
 
     # A CTE can carry a data-modifying statement:
@@ -312,10 +316,10 @@ def classify(sql: str):
     ):
         return "block", "CTE contains a data-modifying statement (INSERT/UPDATE/DELETE/MERGE)"
 
-    # Classify every statement, not just the first — a read can be followed by a write.
+    # Classify every statement, not just the first: a read can be followed by a write.
     statements = [s.strip() for s in cleaned.split(";") if s.strip()]
     if not statements:
-        return "block", "no parseable statement — treating as destructive"
+        return "block", "no parseable statement, treating as destructive"
 
     for stmt in statements:
         match = re.match(r"[\(\s]*([a-zA-Z_]+)", stmt)
@@ -324,13 +328,13 @@ def classify(sql: str):
         verb = match.group(1).lower()
 
         if verb in WRITE_VERBS:
-            return "block", f"statement begins with {verb.upper()} — this can change or destroy data"
+            return "block", f"statement begins with {verb.upper()}, and this can change or destroy data"
         if verb != "with" and verb not in READ_VERBS:
-            return "block", f"unrecognised statement verb {verb.upper()!r} — failing closed"
+            return "block", f"unrecognised statement verb {verb.upper()!r}, failing closed"
         # A read verb is not yet a read (the data-modifying CTE is caught above).
         why = hidden_write(stmt.lower(), verb)
         if why:
-            return "block", f"{why} — this can change data or lock rows"
+            return "block", f"{why}, and this can change data or lock rows"
 
     return "allow", f"read-only ({len(statements)} statement(s))"
 
@@ -351,7 +355,7 @@ def allow(reason: str) -> None:
 
 def block(reason: str) -> None:
     sys.stderr.write(
-        "DB GUARD — BLOCKED. This statement can change or destroy data:\n"
+        "DB GUARD: BLOCKED. This statement can change or destroy data:\n"
         f"  {reason}\n"
         "Destructive database calls require explicit human confirmation. Show the exact "
         "SQL, get an approval, then re-run that single call with DB_GUARD_CONFIRMED=1.\n"
@@ -363,7 +367,7 @@ def main() -> int:
     try:
         payload = json.load(sys.stdin)
     except Exception as exc:  # noqa: BLE001 - a malformed payload must not open the gate
-        block(f"could not parse the hook payload ({exc}) — failing closed")
+        block(f"could not parse the hook payload ({exc}), failing closed")
 
     if os.environ.get("DB_GUARD_CONFIRMED") == "1":
         allow("explicitly confirmed for this call (DB_GUARD_CONFIRMED=1)")
@@ -372,17 +376,21 @@ def main() -> int:
     # Anything but an object is unreadable. Without this a payload like `[]`
     # raised on .get, exited 1, and exit 1 is a NON-blocking error.
     if not isinstance(payload, dict):
-        block("the hook payload is not an object — failing closed")
+        block("the hook payload is not an object, failing closed")
     tool = payload.get("tool_name", "")
     tool_input = payload.get("tool_input") or {}
     if not isinstance(tool_input, dict):
-        block("the tool input is not an object — failing closed")
+        block("the tool input is not an object, failing closed")
+
+    # Here and not at the top of the file: an import that fails there exits 1, which lets
+    # the call run. Here guarded_main() refuses it.
+    import db_targets
 
     # The Neon MCP's own schema names it `branch_id` (additionalProperties:
     # false). A call carrying a second spelling is refused, so two keys can
     # never disagree about which branch the SQL runs on.
     if any(k in tool_input for k in ("branchId", "BranchId", "branch")):
-        block("the call names its branch in a key the Neon MCP does not read — failing closed")
+        block("the call names its branch in a key the Neon MCP does not read, failing closed")
     branch = tool_input.get("branch_id")
     # EXACT match: the value checked is the value Neon receives.
     dev_branch = (
@@ -418,7 +426,7 @@ def main() -> int:
     try:
         readings = [text, mask_sql(text), strip_comments_anywhere(text)]
     except Unreadable as exc:
-        block(f"{exc} — cannot classify, so treating as destructive")
+        block(f"{exc}: cannot classify, so treating as destructive")
     if any(RELAY_SQL.search(reading.lower()) for reading in readings):
         block("extensions, foreign servers, dblink and server-side file access can reach beyond this database, so they need a human")
 
@@ -427,7 +435,7 @@ def main() -> int:
         allow(reason)
     elif dev_branch:
         if not str(sql).strip():
-            block("empty or unreadable SQL on a dev branch — failing closed")
+            block("empty or unreadable SQL on a dev branch, failing closed")
         allow(f"write on dev branch {branch}, listed in the dev-branch allowlist ({reason})")
     else:
         block(reason)
@@ -439,7 +447,7 @@ def guarded_main() -> int:
     try:
         return main()
     except Exception as exc:  # noqa: BLE001 - whatever it is, it must not open the gate
-        block(f"the guard itself failed ({type(exc).__name__}) — failing closed")
+        block(f"the guard itself failed ({type(exc).__name__}), failing closed")
 
 
 if __name__ == "__main__":

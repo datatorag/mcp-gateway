@@ -11,6 +11,8 @@ test seam is not a switch a session could flip.
 import importlib.util
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -129,6 +131,9 @@ class DevBranchWrites(unittest.TestCase):
             "DO $$ BEGIN CREATE --c\n SERVER s FOREIGN DATA WRAPPER w; END $$",
             "DO $$ BEGIN COPY t FROM /*;*/ PROGRAM 'x'; END $$",
             "DO 'BEGIN CREATE/**/PUBLICATION p; END'",
+            # A name in escapes, which no reading shows as the name it is.
+            'SELECT U&"\\0064blink_exec"(\'host=x\', \'delete from users\')',
+            'DO $$ BEGIN PERFORM u&"\\0064blink_exec"(\'host=x\', \'x\'); END $$',
         ]:
             with self.subTest(sql=sql):
                 self.assertEqual(run({"tool_name": RUN_SQL, "tool_input": {"sql": sql, "branch_id": DEV}})[0], 2)
@@ -137,6 +142,8 @@ class DevBranchWrites(unittest.TestCase):
         code, _, _ = run({"tool_name": RUN_SQL, "tool_input": {"sql": "SELECT dblink_exec('host=x', 'delete from users')"}})
         self.assertEqual(code, 2)
         code, _, _ = run({"tool_name": RUN_SQL, "tool_input": {"sql": "SELECT pg_read_file('/etc/passwd')"}})
+        self.assertEqual(code, 2)
+        code, _, _ = run({"tool_name": RUN_SQL, "tool_input": {"sql": 'SELECT U&"\\0070g_read_file"(\'/etc/passwd\')'}})
         self.assertEqual(code, 2)
 
     def test_the_branch_id_is_matched_exactly(self):
@@ -157,6 +164,19 @@ class DevBranchWrites(unittest.TestCase):
         # Any exit code but 2 lets the call through.
         with mock.patch.object(db_guard, "classify", side_effect=RuntimeError("boom")):
             self.assertEqual(run({"tool_name": RUN_SQL, "tool_input": {"sql": "SELECT 1"}})[0], 2)
+
+    def test_a_module_the_guard_cannot_load_fails_closed(self):
+        # The hook as the harness runs it, a process of its own: an import that fails while
+        # the file loads exits 1, and that lets the call through.
+        payload = json.dumps({"tool_name": RUN_SQL, "tool_input": {"sql": "SELECT 1"}})
+        env = {k: v for k, v in os.environ.items() if k != "DB_GUARD_CONFIRMED"}
+        for targets, code in [((HERE / "db_targets.py").read_text(), 0), ("def broken(:", 2), (None, 2)]:
+            with self.subTest(targets=targets and targets[:12]), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "db-guard.py").write_text((HERE / "db-guard.py").read_text())
+                if targets is not None:
+                    (Path(tmp) / "db_targets.py").write_text(targets)
+                done = subprocess.run([sys.executable, str(Path(tmp) / "db-guard.py")], input=payload, text=True, capture_output=True, env=env, check=False)
+                self.assertEqual(done.returncode, code, done.stderr)
 
 
 DESCRIBE_ONLY = [
