@@ -6,6 +6,8 @@
 #   scripts/gate.sh --self-test   # prove the path table still classifies
 #   scripts/gate.sh --surfaces <base>   # only print the surfaces the range
 #                                       # selects; the image build reads this
+#   scripts/gate.sh --phase <name> <command...>   # run one command under the
+#                                       # limits below; the self-test uses it
 #
 # What it does:
 #   1. Ancestry: <base> must be an ancestor of HEAD. A branch that has fallen
@@ -24,6 +26,65 @@
 #      instead of skipping. To get a database: start Docker, run the gate
 #      again. Any other skipped test fails scripts/skipped-tests-check.mjs
 #      unless its suite is named there, with the reason, in EXPECTED_SKIPS.
+#
+# Limits. A long command (the packages build, the typecheck, the gateway
+# tests, a plugin's build and tests, the canary test) runs as a phase with two
+# limits, because a command that hangs prints nothing and never ends, and a
+# person waiting on the gate would otherwise get no result at all:
+#   - a stall limit: the longest it may go without printing anything
+#   - a budget: the longest it may run
+# Past either one the gate stops the phase (its process group, and every
+# process under it, TERM and then KILL), checks that nothing is left, prints
+# one fixed line, and exits 124:
+#   gate: FAILED: STALLED in "gateway: tests" (no output for 5 minutes)
+#   gate: FAILED: TIMED OUT in "gateway: tests" (budget 20 minutes)
+# Before it stops the phase it writes what the phase was doing into a file
+# in the temporary directory (its processes and their states, what they had
+# open, and on macOS a sample of the stacks of its node processes), and a
+# second line gives the path. That file is the only record of what a hung
+# phase was waiting on, and it stays on the machine: it is not printed.
+# A phase that fails by itself keeps its own exit status. All in seconds:
+#   GATE_STALL_SECONDS             300   silence allowed in a phase that
+#                                        prints as it goes. The gateway tests
+#                                        print after every file, and the
+#                                        longest silence in a full run is
+#                                        about half a minute
+#   GATE_BUDGET_SECONDS            600   the packages build, a plugin's build,
+#                                        a plugin's tests, the canary test,
+#                                        and --phase. Each takes under a minute
+#   GATE_TYPECHECK_BUDGET_SECONDS  600   the typecheck. It prints nothing until
+#                                        it ends, so it has a budget and no
+#                                        stall limit. It takes about a minute
+#   GATE_TESTS_BUDGET_SECONDS      1200  the gateway tests. A full run takes
+#                                        six to ten minutes
+# A phase reads its input from /dev/null and writes through a pipe, so the
+# tools in it print as they do in CI, whether or not the gate has a terminal.
+# The gate also stops the running phase when it is itself interrupted or
+# terminated. A gate killed with KILL cannot, which is what the next part is
+# for.
+#
+# Pre-flight, before the gateway's phases. An earlier gateway test run that
+# was killed can leave two things behind, and the gate looks for both:
+#   - Processes. Matched: a process whose command is node, whose command line
+#     says vitest, and whose working directory is exactly this checkout's
+#     apps/gateway (read with lsof, or from /proc). Another checkout, a
+#     checkout nested in this one and another project have another working
+#     directory and are never matched. A matched run whose launcher is gone
+#     (its top process belongs to process 1) is stopped. One that still has a
+#     launcher is somebody's live run: the gate names it and refuses.
+#   - Test database containers. Matched: a container labeled
+#     org.testcontainers=true and org.testcontainers.lang=node, created from
+#     the image postgres:16-alpine, with POSTGRES_DB=datatoragmcp_test and
+#     POSTGRES_USER=datatoragmcp in its environment, which is how
+#     apps/gateway/src/test-utils/db.ts creates it (the self-test fails when
+#     that file stops saying so). Nothing in a container names the checkout
+#     that started it, and every checkout on a machine shares one reaper and
+#     one session label. So the gate removes a matched container only when a
+#     run it has just stopped held a connection to that container's published
+#     port. A matched container whose reaper is running is left alone: it is
+#     another checkout's live database, or the reaper removes it when its last
+#     client is gone. A matched container with no running reaper will never be
+#     removed and cannot be told apart, so the gate prints it and refuses.
 #
 # What it does NOT do, so a pass is not read as more than it is:
 #   - the security review and the leak scan. Those run on the whole range,
@@ -117,6 +178,391 @@ surfaces_for() {
   return 0
 }
 
+# The limits, in seconds. See "Limits" at the top.
+GATE_STALL_SECONDS="${GATE_STALL_SECONDS:-300}"
+GATE_BUDGET_SECONDS="${GATE_BUDGET_SECONDS:-600}"
+GATE_TYPECHECK_BUDGET_SECONDS="${GATE_TYPECHECK_BUDGET_SECONDS:-600}"
+GATE_TESTS_BUDGET_SECONDS="${GATE_TESTS_BUDGET_SECONDS:-1200}"
+check_limits() {
+  local name value
+  for name in GATE_STALL_SECONDS GATE_BUDGET_SECONDS GATE_TYPECHECK_BUDGET_SECONDS GATE_TESTS_BUDGET_SECONDS; do
+    eval "value=\$$name"
+    case "$value" in
+      ""|0|*[!0-9]*)
+        echo "gate: $name must be a whole number of seconds above zero, and is '$value'." >&2
+        exit 2
+        ;;
+    esac
+  done
+}
+
+# 300 reads "5 minutes", 90 reads "90 seconds".
+say_duration() {
+  local unit="second" count="$1"
+  if [ $(($1 % 60)) -eq 0 ]; then
+    unit="minute"
+    count=$(($1 / 60))
+  fi
+  [ "$count" -eq 1 ] || unit="${unit}s"
+  echo "$count $unit"
+}
+
+# Every process under <pid>, itself included, from one reading of the
+# process table.
+tree_pids() {
+  ps -A -o pid=,ppid= | awk -v root="$1" '
+    { parent[$1] = $2 }
+    END {
+      for (p in parent) {
+        q = p
+        hops = 0
+        while (q != root && (q in parent) && parent[q] != q && hops < 200) { q = parent[q]; hops++ }
+        if (q == root) print p
+      }
+    }'
+}
+
+# Of <pids>, and of process group <group> when one is given, what is still
+# running. A process that has exited and not been collected yet is not.
+still_running() { # <group, or ""> <pid...>
+  local group="$1"
+  shift
+  ps -A -o pid=,pgid=,stat= | awk -v group="$group" -v list=" $* " '
+    $3 !~ /^Z/ && (index(list, " " $1 " ") || (group != "" && $2 == group)) { print $1 }'
+}
+
+# Stops every process under <pid>, itself included, and process group <group>
+# when one is given: TERM, five seconds to end, then KILL. The processes
+# under <pid> are listed before the first signal, so one that left the group
+# is still reached after its parent is gone. Prints what is left, which
+# should be nothing.
+stop_tree() { # <pid> [<group>]
+  local root="$1" group="${2:-}" pids pid signal tries
+  pids=$(tree_pids "$root" | tr '\n' ' ')
+  for signal in TERM KILL; do
+    [ -z "$group" ] || kill "-$signal" -- "-$group" 2>/dev/null || true
+    for pid in $pids; do
+      kill "-$signal" "$pid" 2>/dev/null || true
+    done
+    tries=0
+    # shellcheck disable=SC2086 # the pids are separate words on purpose
+    while [ "$tries" -lt 25 ] && [ -n "$(still_running "$group" $pids)" ]; do
+      sleep 0.2
+      tries=$((tries + 1))
+    done
+  done
+  # shellcheck disable=SC2086
+  still_running "$group" $pids
+}
+
+# The phase that is running, for the signal handler below.
+PHASE_PID=""
+PHASE_NAME=""
+PHASE_DIR=""
+PHASE_WATCHER=""
+
+# Writes down what a phase was doing, before it is stopped: its processes,
+# what they have open, and where there is a `sample` command (macOS) two
+# seconds of the stacks of up to two node processes. A phase that hangs is
+# stopped without anybody having looked at it, so this file is the only
+# record of what it was waiting on. Nothing here may fail the gate: the
+# caller ignores its status.
+capture_phase() { # <leader pid> <file>
+  local pids pid sampled=0
+  pids="$(tree_pids "$1" | tr '\n' ',' | sed 's/,$//')"
+  [ -n "$pids" ] || return 0
+  {
+    echo "The processes of the phase when it was stopped (pid, parent, group, state, elapsed, cpu, command):"
+    ps -o pid=,ppid=,pgid=,stat=,etime=,%cpu=,args= -p "$pids"
+    if command -v lsof > /dev/null 2>&1; then
+      echo
+      echo "What they had open, files and directories on disk left out:"
+      lsof -nP -p "$pids" 2> /dev/null | awk '$5 != "REG" && $5 != "DIR"'
+    fi
+    if command -v sample > /dev/null 2>&1; then
+      for pid in $(ps -o pid=,comm= -p "$pids" | awk '$2 ~ /(^|\/)node$/ { print $1 }'); do
+        [ "$sampled" -lt 2 ] || break
+        sampled=$((sampled + 1))
+        echo
+        sample "$pid" 2 2>&1
+      done
+    fi
+  } > "$2" 2>&1
+  return 0
+}
+
+# Runs beside a phase. Once the phase has printed nothing for <stall>
+# seconds, or has run for <budget> seconds, writes which one into
+# <dir>/verdict, writes what the phase was doing into a file that outlives
+# the gate (its path in <dir>/capture), stops the phase, and writes what it
+# could not stop into <dir>/survivors.
+watch_phase() { # <leader pid> <dir> <stall seconds> <budget seconds>
+  local leader="$1" dir="$2" stall="$3" budget="$4"
+  local started=$SECONDS changed=$SECONDS size=0 size_now
+  while :; do
+    sleep 1
+    [ -e "$dir/seen" ] || return 0
+    size_now=$(wc -c < "$dir/seen" | tr -d ' ')
+    if [ "$size_now" != "$size" ]; then
+      size="$size_now"
+      changed=$SECONDS
+    fi
+    if [ $((SECONDS - started)) -ge "$budget" ]; then
+      echo "TIMED OUT" > "$dir/verdict"
+      break
+    fi
+    if [ $((SECONDS - changed)) -ge "$stall" ]; then
+      echo "STALLED" > "$dir/verdict"
+      break
+    fi
+  done
+  local capture
+  if capture="$(mktemp "${TMPDIR:-/tmp}/gate-stopped-phase.XXXXXX")" && capture_phase "$leader" "$capture"; then
+    echo "$capture" > "$dir/capture"
+  fi
+  stop_tree "$leader" "$leader" > "$dir/survivors"
+}
+
+# Runs <command> as a phase: prints the "##### <name>" line, then the
+# command's output as it comes, and returns the command's own exit status.
+# Past either limit it stops the command and everything it started, prints
+# the fixed line, and returns 124.
+#
+# The command is started with job control on, which gives it a process group
+# of its own, so the whole group can be signaled without touching the gate.
+# Its stdout and stderr go through a named pipe to a tee that copies them to
+# the gate's own and appends to one file; that file growing is what "printed
+# something" means. stderr gets a pipe of its own only when the gate's
+# stdout and stderr lead to different places.
+run_phase() { # <name> <stall seconds> <budget seconds> <command...>
+  local name="$1" stall="$2" budget="$3" status=0 leader copies err_pipe closer tries verdict survivors
+  shift 3
+  echo "##### $name"
+  PHASE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gate-phase.XXXXXX")"
+  mkfifo "$PHASE_DIR/out"
+  : > "$PHASE_DIR/seen"
+  tee -a "$PHASE_DIR/seen" < "$PHASE_DIR/out" &
+  copies=$!
+  if [ /dev/fd/1 -ef /dev/fd/2 ]; then
+    # One destination (a terminal, one log file, CI): one pipe for both, so
+    # the two streams keep the order they were written in.
+    err_pipe="$PHASE_DIR/out"
+  else
+    err_pipe="$PHASE_DIR/err"
+    mkfifo "$err_pipe"
+    tee -a "$PHASE_DIR/seen" < "$err_pipe" >&2 &
+    copies="$copies $!"
+  fi
+  set -m
+  "$@" < /dev/null > "$PHASE_DIR/out" 2> "$err_pipe" &
+  leader=$!
+  set +m
+  PHASE_PID="$leader"
+  PHASE_NAME="$name"
+  watch_phase "$leader" "$PHASE_DIR" "$stall" "$budget" > /dev/null 2>&1 &
+  PHASE_WATCHER=$!
+  wait "$leader" 2>/dev/null || status=$?
+  PHASE_PID=""
+  if [ -s "$PHASE_DIR/verdict" ]; then
+    wait "$PHASE_WATCHER" 2>/dev/null || true # it is stopping the phase
+  else
+    kill "$PHASE_WATCHER" 2>/dev/null || true
+    wait "$PHASE_WATCHER" 2>/dev/null || true
+    # Decided in the moment the phase ended by itself: finish the stop here.
+    [ ! -s "$PHASE_DIR/verdict" ] || stop_tree "$leader" "$leader" > "$PHASE_DIR/survivors"
+  fi
+  PHASE_WATCHER=""
+  # The copies end when the last writer has closed its pipe. Something the
+  # phase left running could hold one open, so they get five seconds.
+  (
+    tries=0
+    while [ "$tries" -lt 25 ]; do
+      sleep 0.2
+      tries=$((tries + 1))
+    done
+    # shellcheck disable=SC2086 # one or two pids, separate words on purpose
+    kill $copies
+  ) > /dev/null 2>&1 &
+  closer=$!
+  # shellcheck disable=SC2086
+  wait $copies 2>/dev/null || true
+  kill "$closer" 2>/dev/null || true
+  wait "$closer" 2>/dev/null || true
+  if [ -s "$PHASE_DIR/verdict" ]; then
+    verdict="$(cat "$PHASE_DIR/verdict")"
+    survivors="$(cat "$PHASE_DIR/survivors" 2>/dev/null | tr '\n' ' ' | sed 's/ $//' || true)"
+    status=124
+    if [ "$verdict" = "STALLED" ]; then
+      echo "gate: FAILED: STALLED in \"$name\" (no output for $(say_duration "$stall"))"
+    else
+      echo "gate: FAILED: TIMED OUT in \"$name\" (budget $(say_duration "$budget"))"
+    fi
+    [ -z "$survivors" ] || echo "gate: could not stop these processes of \"$name\": $survivors"
+    [ ! -s "$PHASE_DIR/capture" ] || echo "gate: what \"$name\" was doing when it was stopped is in $(cat "$PHASE_DIR/capture")"
+  fi
+  rm -rf "$PHASE_DIR"
+  PHASE_DIR=""
+  return "$status"
+}
+
+# The gate interrupted or terminated: the phase is in a process group of its
+# own and would outlive the gate, so it is stopped here.
+on_signal() { # <signal name> <exit status>
+  trap - INT TERM HUP
+  [ -z "$PHASE_WATCHER" ] || kill "$PHASE_WATCHER" 2>/dev/null || true
+  if [ -n "$PHASE_PID" ]; then
+    stop_tree "$PHASE_PID" "$PHASE_PID" > /dev/null || true
+    echo "gate: stopped by SIG$1 in \"$PHASE_NAME\", and stopped that phase with it."
+  fi
+  [ -z "$PHASE_DIR" ] || rm -rf "$PHASE_DIR"
+  exit "$2"
+}
+trap 'on_signal INT 130' INT
+trap 'on_signal TERM 143' TERM
+trap 'on_signal HUP 129' HUP
+
+# The working directory of a process, or nothing where it cannot be read.
+process_cwd() {
+  if [ -d /proc/self ]; then
+    readlink "/proc/$1/cwd" 2>/dev/null || true
+  elif command -v lsof >/dev/null 2>&1; then
+    # lsof fails for a process that has just gone: that is "cannot be read".
+    lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' || true
+  fi
+}
+
+# Whether a process is a vitest run of this checkout's gateway: node, a
+# command line that says vitest, and a working directory that is exactly
+# this checkout's apps/gateway. See "Pre-flight" at the top.
+REPO_ROOT_REAL="$(cd "$REPO_ROOT" && pwd -P)"
+gateway_vitest_here() { # <command line> <working directory>
+  case "${1%% *}" in node|*/node) ;; *) return 1 ;; esac
+  case "$1" in *vitest*) ;; *) return 1 ;; esac
+  [ -n "$2" ] && [ "$2" = "$REPO_ROOT_REAL/apps/gateway" ]
+}
+
+# The local ports <pid...> hold an established TCP connection to. Nothing
+# where lsof is missing, and then no container is ever tied to a process.
+connected_ports() {
+  command -v lsof >/dev/null 2>&1 || return 0
+  # lsof fails when it has nothing to list, which is the usual answer here.
+  lsof -nP -a -p "$(echo "$*" | tr ' ' ',')" -iTCP -sTCP:ESTABLISHED -Fn 2>/dev/null \
+    | sed -n 's/^n.*->.*:\([0-9][0-9]*\)$/\1/p' | LC_ALL=C sort -u || true
+}
+
+# What the test database container looks like. apps/gateway/src/test-utils/db.ts
+# is where it is created, and the self-test compares the two.
+TEST_DB_IMAGE="postgres:16-alpine"
+TEST_DB_NAME="datatoragmcp_test"
+TEST_DB_USER="datatoragmcp"
+
+# The ids of the containers that are this repo's test database, running or
+# not. See "Pre-flight" at the top for the match.
+test_db_containers() {
+  local id
+  for id in $(docker ps -a -q --no-trunc --filter label=org.testcontainers=true \
+    --filter label=org.testcontainers.lang=node --filter "ancestor=$TEST_DB_IMAGE" 2>/dev/null); do
+    docker inspect --format '{{.Config.Image}}{{"\n"}}{{range .Config.Env}}{{println .}}{{end}}' "$id" 2>/dev/null \
+      | awk -v image="$TEST_DB_IMAGE" -v db="POSTGRES_DB=$TEST_DB_NAME" -v user="POSTGRES_USER=$TEST_DB_USER" '
+          NR == 1 && $0 == image { is_image = 1 }
+          $0 == db { is_db = 1 }
+          $0 == user { is_user = 1 }
+          END { exit !(is_image && is_db && is_user) }' \
+      && echo "$id"
+  done
+  return 0
+}
+
+# Before the gateway's phases: what an earlier killed run left behind. See
+# "Pre-flight" at the top.
+preflight_gateway() {
+  preflight_processes
+  preflight_containers
+}
+
+# The ports the runs stopped by preflight_processes were connected to.
+PREFLIGHT_PORTS=""
+
+preflight_processes() {
+  local table pid ppid args mine=" " own=" " roots="" root launcher stale="" left
+  table="$(ps -A -o pid=,ppid=,args=)"
+  # Reads the whole table: an awk that stopped at the first match would
+  # close the pipe on printf, and under pipefail that ends the gate.
+  parent_of() { printf '%s\n' "$table" | awk -v pid="$1" '$1 == pid { print $2 }'; }
+  # The gate's own line of parents is never a leftover.
+  pid=$$
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+    own="$own$pid "
+    pid="$(parent_of "$pid")"
+  done
+  while read -r pid ppid args; do
+    case "$args" in *vitest*) ;; *) continue ;; esac
+    case "$own" in *" $pid "*) continue ;; esac
+    gateway_vitest_here "$args" "$(process_cwd "$pid")" || continue
+    mine="$mine$pid "
+  done <<EOF
+$table
+EOF
+  # A run is its top process: the matched one whose parent is not matched.
+  for pid in $mine; do
+    case "$mine" in *" $(parent_of "$pid") "*) ;; *) roots="$roots $pid" ;; esac
+  done
+  for root in $roots; do
+    launcher="$(parent_of "$root")"
+    if [ "$launcher" != 1 ]; then
+      echo "gate: FAILED: PRE-FLIGHT: a vitest run is already going in this checkout's apps/gateway (process $root, started by process $launcher). Wait for it or stop it, then run the gate again."
+      exit 1
+    fi
+    stale="$stale $(tree_pids "$root" | tr '\n' ' ')"
+  done
+  if [ -n "$stale" ]; then
+    # shellcheck disable=SC2086 # the pids are separate words on purpose
+    PREFLIGHT_PORTS="$(connected_ports $stale | tr '\n' ' ')"
+    for root in $roots; do
+      left="$(stop_tree "$root" | tr '\n' ' ')"
+      if [ -n "$left" ]; then
+        echo "gate: FAILED: PRE-FLIGHT: a vitest run an earlier gate left in this checkout could not be stopped (processes: $left)."
+        exit 1
+      fi
+    done
+    echo "gate: pre-flight: stopped a vitest run an earlier gate left in this checkout (processes:$stale)."
+  fi
+}
+
+preflight_containers() {
+  local id session port published orphans=""
+  for id in $(test_db_containers); do
+    # Another checkout's run removes its own containers while this loop
+    # reads them, so every docker call here may be about one that has gone.
+    published="$(docker port "$id" 2>/dev/null | sed -n 's/.*:\([0-9][0-9]*\)$/\1/p' | tr '\n' ' ' || true)"
+    for port in $PREFLIGHT_PORTS; do
+      case " $published " in
+        *" $port "*)
+          if ! docker rm -f "$id" > /dev/null 2>&1; then
+            echo "gate: FAILED: PRE-FLIGHT: test database container ${id:0:12}, which the stopped run was connected to, could not be removed."
+            exit 1
+          fi
+          echo "gate: pre-flight: removed test database container ${id:0:12}, which the stopped run was connected to."
+          continue 2
+          ;;
+      esac
+    done
+    session="$(docker inspect --format '{{index .Config.Labels "org.testcontainers.session-id"}}' "$id" 2>/dev/null || true)"
+    if [ -n "$session" ] && [ -n "$(docker ps -q --filter label=org.testcontainers.ryuk=true \
+      --filter "label=org.testcontainers.session-id=$session" 2>/dev/null || true)" ]; then
+      continue # its reaper is running: a live database, or about to be removed
+    fi
+    # Still there, now that no reaper was found? One that went meanwhile was
+    # removed by its own run, and is nobody's leftover.
+    [ -n "$(docker ps -a -q --filter "id=$id" 2>/dev/null || true)" ] || continue
+    orphans="$orphans ${id:0:12}"
+  done
+  if [ -n "$orphans" ]; then
+    echo "gate: FAILED: PRE-FLIGHT: test database container(s) of this repo's tests have no running reaper, so nothing will remove them, and nothing shows which checkout started them:$orphans. If no gateway test run is going in any checkout, remove them (docker rm -f$orphans) and run the gate again."
+    exit 1
+  fi
+}
+
 self_test() {
   local failed=0
   expect() { # <description> <expected surfaces, space separated> <paths...>
@@ -170,18 +616,272 @@ self_test() {
   # The gateway run must ask for the database suites and must check what
   # skipped. Either one dropped from run_gateway and a skip passes again.
   local body
-  body=$(declare -f run_gateway)
+  body="$(declare -f run_gateway)$(declare -f gateway_tests)"
   case "$body" in
-    *"--reporter=json"*"GATE_REQUIRE_DB=1 "*"vitest run \$reporters"*"skipped-tests-check.mjs"*) ;;
+    *"--reporter=json"*"gateway_tests \$reporters"*"skipped-tests-check.mjs"*"GATE_REQUIRE_DB=1 "*"vitest run \"\$@\""*) ;;
     *)
       echo "gate self-test FAILED: run_gateway no longer sets GATE_REQUIRE_DB=1 on the test run and checks its report for skipped tests"
       failed=1
       ;;
   esac
+  # The gateway's phases must run under the limits, after the pre-flight.
+  case "$body" in
+    *"preflight_gateway"*"run_phase \"gateway: build the packages it imports\""*"run_phase \"gateway: typecheck\""*"run_phase \"gateway: tests\""*) ;;
+    *)
+      echo "gate self-test FAILED: run_gateway no longer runs the pre-flight and then each of its phases under the limits"
+      failed=1
+      ;;
+  esac
+
+  say() { # <description> <expected> <actual>
+    if [ "$3" != "$2" ]; then
+      echo "gate self-test FAILED: $1: wanted '$2', got '$3'"
+      failed=1
+    fi
+  }
+  say "a whole number of minutes reads as minutes" "5 minutes" "$(say_duration 300)"
+  say "one minute is singular" "1 minute" "$(say_duration 60)"
+  say "anything else reads as seconds" "90 seconds" "$(say_duration 90)"
+  say "one second is singular" "1 second" "$(say_duration 1)"
+
+  # Which processes the pre-flight takes for this checkout's gateway tests.
+  matches() { # <description> <yes|no> <command line> <working directory>
+    local got=no
+    gateway_vitest_here "$3" "$4" && got=yes
+    say "$1" "$2" "$got"
+  }
+  local here="$REPO_ROOT_REAL"
+  matches "the test runner, started with a relative path" yes "node ./node_modules/.bin/../vitest/vitest.mjs run --reporter=default" "$here/apps/gateway"
+  matches "the package manager that started it" yes "node /opt/tools/pnpm.cjs exec vitest run" "$here/apps/gateway"
+  matches "a worker, node by its full path" yes "/opt/node/bin/node --require $here/node_modules/.pnpm/vitest@4/x.js" "$here/apps/gateway"
+  matches "another checkout is never matched" no "node ./node_modules/.bin/../vitest/vitest.mjs run" "/somewhere/else/apps/gateway"
+  matches "a checkout nested in this one is never matched" no "node ./node_modules/.bin/../vitest/vitest.mjs run" "$here/.worktrees/other/apps/gateway"
+  matches "a worker of a nested checkout, whose path starts with this one's" no "/opt/node/bin/node --require $here/.worktrees/other/node_modules/.pnpm/vitest@4/x.js" "$here/.worktrees/other/apps/gateway"
+  matches "a plugin's tests in this checkout are not the gateway's" no "node ./node_modules/.bin/../vitest/vitest.mjs run" "$here/plugins/gws-mcp"
+  matches "a process whose working directory cannot be read" no "node ./node_modules/.bin/../vitest/vitest.mjs run" ""
+  matches "an editor on the vitest config is not a test run" no "vim vitest.config.ts" "$here/apps/gateway"
+  matches "a node process that is not vitest" no "node server.js" "$here/apps/gateway"
+
+  # The container the pre-flight matches is the one the test helper creates.
+  local helper="$REPO_ROOT/apps/gateway/src/test-utils/db.ts"
+  if ! grep -q "PostgreSqlContainer(\"$TEST_DB_IMAGE\")" "$helper" \
+    || ! grep -q "withDatabase(\"$TEST_DB_NAME\")" "$helper" \
+    || ! grep -q "withUsername(\"$TEST_DB_USER\")" "$helper"; then
+    echo "gate self-test FAILED: $helper no longer creates its container from $TEST_DB_IMAGE with database $TEST_DB_NAME and user $TEST_DB_USER, which is what the pre-flight matches"
+    failed=1
+  fi
+
+  # The limits, on fake phases with limits of a few seconds. Each fake
+  # prints its own pid and the pid of a child it puts in another process
+  # group, so "nothing survives" is checked on both.
+  local gate="$REPO_ROOT/scripts/gate.sh" scratch out err status pid tries left
+  scratch="$(mktemp -d "${TMPDIR:-/tmp}/gate-self-test.XXXXXX")"
+  phase() { # <stall> <budget> <name> <bash source>; sets out, err, status
+    status=0
+    GATE_STALL_SECONDS="$1" GATE_BUDGET_SECONDS="$2" bash "$gate" --phase "$3" bash -c "$4" \
+      > "$scratch/out" 2> "$scratch/err" || status=$?
+    out="$(cat "$scratch/out")"
+    err="$(cat "$scratch/err")"
+  }
+  has_line() { # <description> <text> <line>
+    if ! printf '%s\n' "$2" | grep -qxF -- "$3"; then
+      echo "gate self-test FAILED: $1: no line '$3' in: $2"
+      failed=1
+    fi
+  }
+  none_left() { # <description> <text holding "pid <n>" lines>
+    tries=0
+    while :; do
+      left=""
+      for pid in $(printf '%s\n' "$2" | sed -n 's/^pid \([0-9][0-9]*\)$/\1/p'); do
+        ! kill -0 "$pid" 2>/dev/null || left="$left $pid"
+      done
+      [ -n "$left" ] && [ "$tries" -lt 10 ] || break
+      sleep 0.2
+      tries=$((tries + 1))
+    done
+    if [ -n "$left" ]; then
+      echo "gate self-test FAILED: $1: still running:$left"
+      failed=1
+      # shellcheck disable=SC2086
+      kill -KILL $left 2>/dev/null || true
+    fi
+    case "$2" in
+      *"pid "*"pid "*) ;;
+      *)
+        echo "gate self-test FAILED: $1: the fake phase did not print its two pids, so nothing was checked"
+        failed=1
+        ;;
+    esac
+  }
+  local fake='set -m; sleep 300 & echo "pid $!"; set +m; echo "pid $$"; '
+  # The file a stopped phase leaves: where the gate says it is, naming the
+  # phase's own process. Removed here, so a self-test leaves nothing.
+  local record
+  left_a_record() { # <description> <phase name>
+    record="$(printf '%s\n' "$out" | sed -n "s/^gate: what \"$2\" was doing when it was stopped is in //p")"
+    pid="$(printf '%s\n' "$out" | sed -n 's/^pid \([0-9][0-9]*\)$/\1/p' | tail -1)"
+    if [ -z "$record" ] || ! grep -q "^ *$pid " "$record"; then
+      echo "gate self-test FAILED: $1: no record of the stopped phase that lists its process $pid: ${record:-no path printed}"
+      failed=1
+    fi
+  }
+
+  # This one also starts a node process, which is what gets sampled.
+  phase 2 60 "fake: stalls" "node -e 'setInterval(() => {}, 1000)' & echo \"pid \$!\"; ${fake}sleep 300"
+  say "a phase that prints and then goes quiet fails with 124" 124 "$status"
+  has_line "a phase that prints and then goes quiet is named" "$out" 'gate: FAILED: STALLED in "fake: stalls" (no output for 2 seconds)'
+  none_left "a stalled phase is stopped, its child in another group too" "$out"
+  left_a_record "a stalled phase" "fake: stalls"
+  if command -v sample > /dev/null 2>&1 && ! grep -q "Call graph" "${record:-/dev/null}"; then
+    echo "gate self-test FAILED: a stalled phase: its record has no sample of the node process"
+    failed=1
+  fi
+  [ -z "$record" ] || rm -f "$record"
+
+  phase 60 2 "fake: runs long" "${fake}while :; do echo tick; sleep 0.2; done"
+  say "a phase that keeps printing past its budget fails with 124" 124 "$status"
+  has_line "a phase that keeps printing past its budget is named" "$out" 'gate: FAILED: TIMED OUT in "fake: runs long" (budget 2 seconds)'
+  none_left "a phase past its budget is stopped, its child in another group too" "$out"
+  left_a_record "a phase past its budget" "fake: runs long"
+  [ -z "$record" ] || rm -f "$record"
+
+  phase 2 60 "fake: passes" 'echo to-stdout; echo to-stderr >&2'
+  say "a fast phase passes" 0 "$status"
+  say "a fast phase's stdout is the header and what it printed" "##### fake: passes
+to-stdout" "$out"
+  say "a fast phase's stderr stays on stderr" "to-stderr" "$err"
+  out="$(bash "$gate" --phase "fake: one destination" bash -c 'echo first; echo second >&2; echo third' 2>&1)"
+  say "into one destination the two streams keep their order" "##### fake: one destination
+first
+second
+third" "$out"
+
+  phase 2 60 "fake: fails" 'echo no; exit 7'
+  say "a failing phase keeps its own exit status" 7 "$status"
+  case "$out" in
+    *"gate: FAILED"*)
+      echo "gate self-test FAILED: a phase that failed by itself was reported as stalled or timed out: $out"
+      failed=1
+      ;;
+  esac
+
+  # The gate terminated while a phase runs: the phase must not outlive it.
+  GATE_STALL_SECONDS=60 GATE_BUDGET_SECONDS=60 bash "$gate" --phase "fake: gate is terminated" bash -c "${fake}sleep 300" \
+    > "$scratch/out" 2> "$scratch/err" &
+  pid=$!
+  tries=0
+  while [ "$(grep -c '^pid ' "$scratch/out" 2>/dev/null || true)" != 2 ] && [ "$tries" -lt 50 ]; do
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+  kill -TERM "$pid" 2>/dev/null || true
+  status=0
+  wait "$pid" 2>/dev/null || status=$?
+  out="$(cat "$scratch/out")"
+  say "a terminated gate exits as terminated" 143 "$status"
+  none_left "a terminated gate stops its phase, the child in another group too" "$out"
+
+  # The pre-flight's process half, run for real under this script's own
+  # shell options, on a made-up checkout: it can only ever match the two
+  # processes made here. Each is node, says vitest, and sits in that
+  # checkout's apps/gateway.
+  local checkout fake launcher idle='setInterval(() => {}, 1000)'
+  mkdir -p "$scratch/checkout/apps/gateway"
+  checkout="$(cd "$scratch/checkout" && pwd -P)"
+  seen_by_ps() { # <pid>: wait until its command line is the fake's
+    tries=0
+    until ps -o args= -p "$1" 2>/dev/null | grep -q vitest || [ "$tries" -ge 20 ]; do
+      sleep 0.1
+      tries=$((tries + 1))
+    done
+  }
+  # In the background and then waited for, never inside $( ) or on the left
+  # of ||: bash turns "exit on error" off in both, and the point is to run
+  # the pre-flight with it on, as the gate does.
+  preflight_there() { # sets out and status
+    status=0
+    (
+      REPO_ROOT_REAL="$checkout"
+      preflight_processes
+    ) > "$scratch/out" 2>&1 &
+    wait $! || status=$?
+    out="$(cat "$scratch/out")"
+  }
+  # Left behind: what started it ends at once.
+  (cd "$checkout/apps/gateway" && {
+    node -e "$idle" vitest-left-behind > /dev/null 2>&1 < /dev/null &
+    echo $! > "$scratch/pid"
+  })
+  fake="$(cat "$scratch/pid")"
+  seen_by_ps "$fake"
+  if [ "$(ps -o ppid= -p "$fake" | tr -d ' ')" = 1 ]; then
+    preflight_there
+    say "a run with no launcher left: the pre-flight passes" 0 "$status"
+    case "$out" in
+      "gate: pre-flight: stopped a vitest run an earlier gate left in this checkout (processes: $fake "*) ;;
+      *)
+        echo "gate self-test FAILED: a run with no launcher left: the pre-flight did not say it stopped it: $out"
+        failed=1
+        ;;
+    esac
+    none_left "a run with no launcher left is stopped" "pid $fake
+pid $fake"
+  else
+    # Here a process whose starter ended is handed to something other than
+    # process 1, so the pre-flight sees a launcher and must refuse.
+    preflight_there
+    say "a run handed to a process other than 1 is refused, not stopped" 1 "$status"
+    kill "$fake" 2>/dev/null || true
+  fi
+  # Still launched by somebody: refused, and left running.
+  bash -c "cd '$checkout/apps/gateway' && node -e '$idle' vitest-live; :" > /dev/null 2>&1 &
+  launcher=$!
+  tries=0
+  fake=""
+  while [ -z "$fake" ] && [ "$tries" -lt 20 ]; do
+    sleep 0.1
+    tries=$((tries + 1))
+    fake="$(ps -A -o pid=,ppid= | awk -v parent="$launcher" '$2 == parent { print $1 }')"
+  done
+  if [ -z "$fake" ]; then
+    echo "gate self-test FAILED: the fake run with a launcher did not start, so nothing was checked"
+    failed=1
+  else
+    seen_by_ps "$fake"
+    preflight_there
+    say "a run that still has its launcher: the pre-flight fails" 1 "$status"
+    case "$out" in
+      "gate: FAILED: PRE-FLIGHT: a vitest run is already going in this checkout's apps/gateway (process $fake, started by process $launcher)."*) ;;
+      *)
+        echo "gate self-test FAILED: a run that still has its launcher was not refused by name: $out"
+        failed=1
+        ;;
+    esac
+    if ! kill -0 "$fake" 2>/dev/null; then
+      echo "gate self-test FAILED: a run that still has its launcher was stopped"
+      failed=1
+    fi
+    kill "$fake" 2>/dev/null || true
+  fi
+  kill "$launcher" 2>/dev/null || true
+  wait "$launcher" 2>/dev/null || true
+  rm -rf "$scratch"
+
+  status=0
+  GATE_STALL_SECONDS=soon bash "$gate" --phase "fake: bad limit" true > /dev/null 2>&1 || status=$?
+  say "a limit that is not a number is refused" 2 "$status"
+
   if [ "$failed" = 1 ]; then
     exit 2
   fi
-  echo "gate self-test ok: the path table classifies every case, unknown paths included, and the gateway run cannot pass on skipped tests."
+  echo "gate self-test ok: the path table classifies every case, unknown paths included, the gateway run cannot pass on skipped tests, and a stalled or over-budget phase is stopped, with everything it started, and named."
+}
+
+# The gateway's test run, as the command of a phase: <vitest arguments...>.
+gateway_tests() {
+  cd apps/gateway && GATE_REQUIRE_DB=1 DATABASE_URL="${DATABASE_URL:-$PLACEHOLDER_DATABASE_URL}" \
+    pnpm exec vitest run "$@"
 }
 
 run_gateway() {
@@ -192,11 +892,13 @@ run_gateway() {
     echo "gate: FAILED. No Docker daemon answered \`docker info\`. The gateway's database-backed suites start their own Postgres in Docker, and without it they would not run. Start Docker and run the gate again."
     exit 1
   fi
-  echo "##### gateway: build the packages it imports"
-  pnpm exec turbo run build --filter='@datatorag-mcp/gateway^...'
-  echo "##### gateway: typecheck"
-  pnpm --filter @datatorag-mcp/gateway run typecheck
-  echo "##### gateway: tests"
+  preflight_gateway
+  run_phase "gateway: build the packages it imports" "$GATE_STALL_SECONDS" "$GATE_BUDGET_SECONDS" \
+    pnpm exec turbo run build --filter='@datatorag-mcp/gateway^...'
+  # The typecheck prints nothing until it ends, so its stall limit is its
+  # budget.
+  run_phase "gateway: typecheck" "$GATE_TYPECHECK_BUDGET_SECONDS" "$GATE_TYPECHECK_BUDGET_SECONDS" \
+    pnpm --filter @datatorag-mcp/gateway run typecheck
   # The config schema requires DATABASE_URL and exits the process without it,
   # which takes down suites that never open a connection. Where none is set
   # (CI, a fresh checkout) give it a placeholder that is a valid URL and names
@@ -215,8 +917,8 @@ run_gateway() {
   # The report is removed whether the run passed or not, and the first
   # failure is what the gate exits with.
   local status=0
-  (cd apps/gateway && GATE_REQUIRE_DB=1 DATABASE_URL="${DATABASE_URL:-$PLACEHOLDER_DATABASE_URL}" \
-    pnpm exec vitest run $reporters --outputFile.json="$report") || status=$?
+  run_phase "gateway: tests" "$GATE_STALL_SECONDS" "$GATE_TESTS_BUDGET_SECONDS" \
+    gateway_tests $reporters --outputFile.json="$report" || status=$?
   if [ "$status" -eq 0 ]; then
     echo "##### gateway: every test ran, or is a named skip"
     node scripts/skipped-tests-check.mjs "$report" || status=$?
@@ -227,10 +929,10 @@ run_gateway() {
 
 # A plugin's own build and tests. Neither downloads anything.
 run_plugin() {
-  echo "##### $1: build"
-  pnpm --filter "@datatorag-mcp/$1" run build
-  echo "##### $1: tests"
-  pnpm --filter "@datatorag-mcp/$1" run test
+  run_phase "$1: build" "$GATE_STALL_SECONDS" "$GATE_BUDGET_SECONDS" \
+    pnpm --filter "@datatorag-mcp/$1" run build
+  run_phase "$1: tests" "$GATE_STALL_SECONDS" "$GATE_BUDGET_SECONDS" \
+    pnpm --filter "@datatorag-mcp/$1" run test
 }
 
 run_scripts() {
@@ -256,13 +958,21 @@ run_scripts() {
 }
 
 run_canary() {
-  echo "##### canary: test"
-  node --test docker/canary/server.test.mjs
+  run_phase "canary: test" "$GATE_STALL_SECONDS" "$GATE_BUDGET_SECONDS" \
+    node --test docker/canary/server.test.mjs
 }
 
 main() {
+  check_limits
   if [ "${1:-}" = "--self-test" ]; then
     self_test
+    return
+  fi
+  if [ "${1:-}" = "--phase" ]; then
+    [ -n "${3:-}" ] || { echo "gate: --phase needs a name and a command." >&2; exit 2; }
+    local phase_name="$2"
+    shift 2
+    run_phase "$phase_name" "$GATE_STALL_SECONDS" "$GATE_BUDGET_SECONDS" "$@"
     return
   fi
   if [ "${1:-}" = "--surfaces" ]; then

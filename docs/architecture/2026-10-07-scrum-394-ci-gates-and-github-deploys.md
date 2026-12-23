@@ -76,7 +76,11 @@ every GitHub setting and every host step here is in that class until its step re
 **`scripts/gate.sh`.** Ancestry check against the base; a path table that maps changed files to
 surfaces; then typecheck and tests for the surfaces that changed, and nothing for a docs-only
 change. A path it does not recognise selects everything. It starts with the gateway's rows;
-plugin rows arrive with the plugins (SCRUM-390).
+plugin rows arrive with the plugins (SCRUM-390). Each long command runs as a phase under a stall
+limit and a budget: a phase that prints nothing for too long, or runs too long, is stopped with
+everything it started, and the gate exits non-zero after one fixed line that names the phase
+(`gate: FAILED: STALLED in ...` or `gate: FAILED: TIMED OUT in ...`). The limits and the
+variables that override them are in the script's header.
 
 **`leak-scan`, and what its public logs may show.** A finding prints the rule's id, the file
 and the line number. It never prints the matched text, the line, or the rule's pattern. A
