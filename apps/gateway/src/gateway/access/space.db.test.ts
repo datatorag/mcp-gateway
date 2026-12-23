@@ -9,7 +9,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { connectedAccounts, mcpSessionStarts, serviceConnections, type Database } from "@datatorag-mcp/db";
 import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb } from "../../test-utils/db";
 import { seedConnection, seedOrganization } from "../../test-utils/seed-connection";
@@ -157,22 +157,13 @@ describe.skipIf(!dockerAvailable)("the personal space reads only its own connect
     const mine = `mine-${me}@example.com`;
     await seedConnection(db, { userId: me, service: SLACK, email: mine });
     expect(await heldByAnotherUser(db, me, SLACK, mine, null)).toBe(false);
-    // The unique key does not include organization_id, so one login cannot
-    // hold one account both inside and outside the personal space; set it
-    // aside to plant that row.
-    await db.execute(sql`ALTER TABLE connected_accounts DROP CONSTRAINT uq_user_connector_email_external`);
-    try {
-      const org = await seedConnection(db, { userId: me, service: SLACK, email: mine, organizationId: orgId, isDefault: false });
-      expect(await heldByAnotherUser(db, me, SLACK, mine, null)).toBe(true);
-      revokeUpstream.mockClear();
-      expect((await disconnectService(db, me, SLACK, "dashboard_button")).note).toBeDefined();
-      expect(revokeUpstream).not.toHaveBeenCalled();
-      await db.delete(serviceConnections).where(eq(serviceConnections.id, org.connectionId));
-    } finally {
-      await db.execute(
-        sql`ALTER TABLE connected_accounts ADD CONSTRAINT uq_user_connector_email_external UNIQUE NULLS NOT DISTINCT (user_id, connector_type, account_email, external_account_id)`
-      );
-    }
+    // The same account, held by the same login outside the personal space.
+    const org = await seedConnection(db, { userId: me, service: SLACK, email: mine, organizationId: orgId, isDefault: false });
+    expect(await heldByAnotherUser(db, me, SLACK, mine, null)).toBe(true);
+    revokeUpstream.mockClear();
+    expect((await disconnectService(db, me, SLACK, "dashboard_button")).note).toBeDefined();
+    expect(revokeUpstream).not.toHaveBeenCalled();
+    await db.delete(serviceConnections).where(eq(serviceConnections.id, org.connectionId));
   });
 
   it("records a session start against the personal space's default accounts only", async () => {

@@ -6,9 +6,11 @@
  * What it pins: the new tables exist; every `organization_id` added to an
  * existing table is nullable with no default and references organizations;
  * an insert written the way today's code writes it (no organization named)
- * still succeeds and lands in the personal space; and today's index list on
- * those tables, pinned so any change to them shows. The list was read from a
- * fresh database built from the migrations before this one.
+ * still succeeds and lands in the personal space; and the index list on
+ * those tables, pinned so any change to them shows. It is the list from
+ * before this migration, with the two unique keys that have since gained
+ * `organization_id` and the index that allows one default account
+ * (`migration-0039.db.test.ts`).
  *
  * Deleting an organization: what is access (tokens, codes, consents,
  * connections, links, schedules, members, rules, entitlements) cascades;
@@ -30,10 +32,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { connectLinks, type Database } from "@datatorag-mcp/db";
 import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb } from "../test-utils/db";
+import { columnsInSnapshot, insertWithColumns } from "../test-utils/previous-image";
+import { fixtureOrganizationSlug } from "../test-utils/seed-connection";
 
 const SCOPED_TABLES = [
   "oauth_authorization_codes",
@@ -58,17 +60,17 @@ const NEW_TABLES = [
   "organization_member_events",
 ];
 
-// pg_indexes.indexdef for SCOPED_TABLES before this migration, sorted by
-// table then index name.
-const INDEXES_BEFORE = [
+// pg_indexes.indexdef for SCOPED_TABLES, sorted by table then index name.
+const INDEXES = [
   "CREATE UNIQUE INDEX agent_run_usage_pkey ON public.agent_run_usage USING btree (run_id)",
   "CREATE INDEX idx_agent_run_usage_thread ON public.agent_run_usage USING btree (thread_id)",
   "CREATE INDEX idx_agent_run_usage_user_started ON public.agent_run_usage USING btree (user_id, started_at DESC NULLS LAST)",
   "CREATE UNIQUE INDEX connect_links_pkey ON public.connect_links USING btree (id)",
   "CREATE UNIQUE INDEX connect_links_token_hash_unique ON public.connect_links USING btree (token_hash)",
   "CREATE INDEX connect_links_user_idx ON public.connect_links USING btree (user_id)",
+  "CREATE UNIQUE INDEX connected_accounts_one_default_uq ON public.connected_accounts USING btree (user_id, organization_id, connector_type) NULLS NOT DISTINCT WHERE is_default",
   "CREATE UNIQUE INDEX connected_accounts_pkey ON public.connected_accounts USING btree (id)",
-  "CREATE UNIQUE INDEX uq_user_connector_email_external ON public.connected_accounts USING btree (user_id, connector_type, account_email, external_account_id) NULLS NOT DISTINCT",
+  "CREATE UNIQUE INDEX connected_accounts_space_account_unique ON public.connected_accounts USING btree (user_id, organization_id, connector_type, account_email, external_account_id) NULLS NOT DISTINCT",
   "CREATE UNIQUE INDEX oauth_access_tokens_pkey ON public.oauth_access_tokens USING btree (id)",
   "CREATE UNIQUE INDEX oauth_access_tokens_token_hash_unique ON public.oauth_access_tokens USING btree (token_hash)",
   "CREATE UNIQUE INDEX oauth_access_tokens_token_unique ON public.oauth_access_tokens USING btree (token)",
@@ -76,7 +78,7 @@ const INDEXES_BEFORE = [
   "CREATE UNIQUE INDEX oauth_authorization_codes_code_unique ON public.oauth_authorization_codes USING btree (code)",
   "CREATE UNIQUE INDEX oauth_authorization_codes_pkey ON public.oauth_authorization_codes USING btree (id)",
   "CREATE UNIQUE INDEX oauth_consents_pkey ON public.oauth_consents USING btree (id)",
-  "CREATE UNIQUE INDEX oauth_consents_user_client_unique ON public.oauth_consents USING btree (user_id, client_id)",
+  "CREATE UNIQUE INDEX oauth_consents_space_client_unique ON public.oauth_consents USING btree (user_id, organization_id, client_id) NULLS NOT DISTINCT",
   "CREATE INDEX idx_oauth_refresh_tokens_family ON public.oauth_refresh_tokens USING btree (family_id)",
   "CREATE INDEX idx_oauth_refresh_tokens_family_live ON public.oauth_refresh_tokens USING btree (family_id) WHERE (revoked_at IS NULL)",
   "CREATE INDEX idx_oauth_refresh_tokens_user ON public.oauth_refresh_tokens USING btree (user_id)",
@@ -128,40 +130,24 @@ const ON_DELETE_FROM_USERS: Record<string, "c" | "n"> = {
   organizations_created_by_users_id_fk: "n",
 };
 
-/** The columns a table had in the schema the previous image was built from. */
-function columnsBeforeOrganizations(table: string): string[] {
-  const snapshot = JSON.parse(
-    readFileSync(
-      path.resolve(__dirname, "../../../../packages/db/drizzle/meta/0037_snapshot.json"),
-      "utf8"
-    )
-  ) as { tables: Record<string, { columns: Record<string, unknown> }> };
-  return Object.keys(snapshot.tables[`public.${table}`].columns);
-}
-
 /** An INSERT shaped the way the previous image's drizzle writes one: every
- * column it knows, DEFAULT for those not given, organization_id absent. */
+ * column of the schema it was built from, DEFAULT for those not given,
+ * organization_id absent. */
 async function insertAsPreviousImage(
   db: Database,
   table: string,
   values: Record<string, unknown>
 ): Promise<void> {
-  const columns = columnsBeforeOrganizations(table);
+  const columns = columnsInSnapshot("0037", table);
   expect(columns).not.toContain("organization_id");
-  for (const name of Object.keys(values)) expect(columns, `${table}.${name}`).toContain(name);
-  const list = sql.raw(columns.map((c) => `"${c}"`).join(", "));
-  const row = sql.join(
-    columns.map((c) => (c in values ? sql`${values[c]}` : sql.raw("DEFAULT"))),
-    sql`, `
-  );
-  await db.execute(sql`INSERT INTO ${sql.raw(`"${table}"`)} (${list}) VALUES (${row})`);
+  await insertWithColumns(db, table, columns, values);
 }
 
-async function insertOrganization(db: Database, slugPrefix: string): Promise<string> {
+async function insertOrganization(db: Database): Promise<string> {
   const id = randomUUID();
   await db.execute(sql`
     INSERT INTO organizations (id, kind, name, slug)
-    VALUES (${id}, 'company', 'Example', ${`${slugPrefix}-${id.slice(0, 8)}`})
+    VALUES (${id}, 'company', 'Example', ${fixtureOrganizationSlug()})
   `);
   return id;
 }
@@ -223,14 +209,14 @@ describe.skipIf(!dockerAvailable)("organizations and access rules schema on a fr
     }
   });
 
-  it("leaves every index and unique key on those tables exactly as it was", async () => {
+  it("the indexes and unique keys on those tables are exactly these", async () => {
     const rows = await db.execute(sql`
       SELECT indexdef FROM pg_indexes
       WHERE schemaname = 'public'
         AND tablename IN ${sql.raw(`(${SCOPED_TABLES.map((t) => `'${t}'`).join(", ")})`)}
       ORDER BY tablename, indexname
     `);
-    expect(rows.map((r) => r.indexdef)).toEqual(INDEXES_BEFORE);
+    expect(rows.map((r) => r.indexdef)).toEqual(INDEXES);
   });
 
   it("an insert that names no organization still succeeds and is personal", async () => {
@@ -253,7 +239,7 @@ describe.skipIf(!dockerAvailable)("organizations and access rules schema on a fr
     const orgId = randomUUID();
     await db.execute(sql`
       INSERT INTO organizations (id, kind, name, slug, created_by)
-      VALUES (${orgId}, 'company', 'Example', ${`example-${orgId.slice(0, 8)}`}, ${userId})
+      VALUES (${orgId}, 'company', 'Example', ${fixtureOrganizationSlug()}, ${userId})
     `);
     await db.execute(sql`
       INSERT INTO organization_members (organization_id, user_id, role) VALUES (${orgId}, ${userId}, 'owner')
@@ -274,7 +260,7 @@ describe.skipIf(!dockerAvailable)("organizations and access rules schema on a fr
     const userId = await insertTestUser(db);
     const orgId = randomUUID();
     await db.execute(sql`
-      INSERT INTO organizations (id, kind, name, slug) VALUES (${orgId}, 'household', 'Home', ${`home-${orgId.slice(0, 8)}`})
+      INSERT INTO organizations (id, kind, name, slug) VALUES (${orgId}, 'household', 'Home', ${fixtureOrganizationSlug()})
     `);
     await db.execute(sql`
       INSERT INTO organization_members (organization_id, user_id, role) VALUES (${orgId}, ${userId}, 'member')
@@ -320,7 +306,7 @@ describe.skipIf(!dockerAvailable)("organizations and access rules schema on a fr
 
   it("deleting a user who has a member event keeps the event and nulls the member", async () => {
     const userId = await insertTestUser(db);
-    const orgId = await insertOrganization(db, "member-left");
+    const orgId = await insertOrganization(db);
     const eventId = randomUUID();
     await db.execute(sql`
       INSERT INTO organization_member_events (id, organization_id, member_user_id, action, to_role)
@@ -338,7 +324,7 @@ describe.skipIf(!dockerAvailable)("organizations and access rules schema on a fr
 
   it("deleting an organization that has a usage row is refused, and the row stays", async () => {
     const userId = await insertTestUser(db);
-    const orgId = await insertOrganization(db, "with-usage");
+    const orgId = await insertOrganization(db);
     const usageId = randomUUID();
     await db.execute(sql`
       INSERT INTO usage_events (id, user_id, organization_id, tool_name, status, latency_ms)
@@ -356,7 +342,7 @@ describe.skipIf(!dockerAvailable)("organizations and access rules schema on a fr
 
   it("deleting an organization that has an audit event is refused", async () => {
     const userId = await insertTestUser(db);
-    const orgId = await insertOrganization(db, "with-events");
+    const orgId = await insertOrganization(db);
     await db.execute(sql`
       INSERT INTO organization_member_events (organization_id, member_user_id, action, to_role)
       VALUES (${orgId}, ${userId}, 'added', 'owner')
