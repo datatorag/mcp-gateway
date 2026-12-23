@@ -55,12 +55,18 @@ class HeldEndpoint {
   answerWith: Answer | null = null;
   /** Runs when a request arrives, before it is held or answered. */
   onAsked: (() => Promise<void>) | null = null;
+  /** What happened, in the order it happened: a held request ended by its
+   * signal, and whatever a test writes down beside that. */
+  log: string[] = [];
 
   call = async (refreshToken: string, signal: AbortSignal): Promise<Response> => {
     const response = (a: Answer) => new Response(JSON.stringify(a.body), { status: a.status });
     const held = new Promise<Response>((resolve, reject) => {
       this.asked.push({ refreshToken, answer: (a) => resolve(response(a)) });
-      signal.addEventListener("abort", () => reject(signal.reason));
+      signal.addEventListener("abort", () => {
+        this.log.push("the bound ran out");
+        reject(signal.reason);
+      });
     });
     if (this.onAsked) await this.onAsked();
     return this.answerWith ? response(this.answerWith) : held;
@@ -182,30 +188,52 @@ describe.skipIf(!isDockerAvailable())("refreshRotatingToken: callers at once", (
 
   it("30 calls for one connection, the endpoint hung: asked once, one connection held, all answered at one bound, the pool free", async () => {
     const [{ ref, presented }] = await connections(1);
-    providerBoundMs = 500;
+    // Long enough for the looks below to be taken while the endpoint is
+    // still hung, on a busy machine too.
+    providerBoundMs = 3_000;
     const started = Date.now();
-    const calls = Array.from({ length: 30 }, () => refreshRotatingToken(db, ref, presented, endpoint.provider()));
-    await sleep(150);
+    const calls = Array.from({ length: 30 }, () =>
+      refreshRotatingToken(db, ref, presented, endpoint.provider()).then((outcome) => {
+        endpoint.log.push("a caller was answered");
+        return outcome;
+      })
+    );
+    // Waits for the request to arrive, not for a length of time.
+    await vi.waitFor(() => expect(endpoint.asked).toHaveLength(1), { timeout: 10_000, interval: 10 });
     const open = await openTransactions();
-    const queryMs = await unrelatedQueryMs();
+    await unrelatedQueryMs();
+    endpoint.log.push("an unrelated query was answered");
     const outcomes = await Promise.all(calls);
     const elapsedMs = Date.now() - started;
 
+    // "At one bound" and "the pool free" are read from what happened, never
+    // from the clock, which a busy machine stretches: one provider call was
+    // put under a bound, the unrelated query was answered while that call
+    // still hung, the bound ran out once, and all thirty callers were
+    // answered after it and by nothing else.
     expect({
       timesTheEndpointWasAsked: endpoint.asked.length,
       transactionsOpenWhileItHung: open,
       callersAnsweredTimeout: outcomes.filter(isTimeout).length,
       differentOutcomesHandedOut: new Set(outcomes).size,
-      providerBoundsUntilAllWereAnswered: Math.round(elapsedMs / providerBoundMs),
-      providerBoundsTheUnrelatedQueryWaited: Math.round(queryMs / providerBoundMs),
+      providerCallsPutUnderABound: vi
+        .mocked(AbortSignal.timeout)
+        .mock.calls.filter(([ms]) => ms === LOCKED_TOKEN_TIMEOUT_MS).length,
+      whatHappenedInOrder: endpoint.log,
     }).toEqual({
       timesTheEndpointWasAsked: 1,
       transactionsOpenWhileItHung: 1,
       callersAnsweredTimeout: 30,
       differentOutcomesHandedOut: 1,
-      providerBoundsUntilAllWereAnswered: 1,
-      providerBoundsTheUnrelatedQueryWaited: 0,
+      providerCallsPutUnderABound: 1,
+      whatHappenedInOrder: [
+        "an unrelated query was answered",
+        "the bound ran out",
+        ...Array.from({ length: 30 }, () => "a caller was answered"),
+      ],
     });
+    // A ceiling only, far below thirty bounds in a row.
+    expect(elapsedMs).toBeLessThan(15_000);
   });
 
   it("30 calls for one connection, the endpoint refusing the grant: asked once, and every caller holds the one refusal", async () => {
@@ -271,11 +299,25 @@ describe.skipIf(!isDockerAvailable())("refreshRotatingToken: callers at once", (
 
   it("12 connections at once, the endpoint hung: four in progress, the rest wait in memory in order, and one that waits past the bound is answered timeout", async () => {
     const conns = await connections(12);
-    providerBoundMs = 5_000;
-    limits.slotWaitMs = 700;
+    // Both waits are long enough for every look below to be taken inside
+    // them on a busy machine: the eight in line must still be in line when
+    // the first place comes free, and the four in progress must still be
+    // held when they are answered.
+    providerBoundMs = 20_000;
+    const slotWaitMs = 3_000;
+    limits.slotWaitMs = slotWaitMs;
     const started = Date.now();
     const calls = conns.map((c) => refreshRotatingToken(db, c.ref, c.presented, endpoint.provider()));
-    await sleep(150);
+    // Waits for the places to be taken, not for a length of time.
+    await vi.waitFor(() => expect(endpoint.asked.length).toBeGreaterThanOrEqual(4), { timeout: 10_000, interval: 10 });
+    // And it stays there while the endpoint is held: at no look has a fifth
+    // request arrived or a fifth connection been taken.
+    const looks: Array<{ asked: number; transactionsOpen: number }> = [];
+    for (let look = 0; look < 10; look++) {
+      looks.push({ asked: endpoint.asked.length, transactionsOpen: await openTransactions() });
+      await sleep(20);
+    }
+    expect(looks).toEqual(Array.from({ length: 10 }, () => ({ asked: 4, transactionsOpen: 4 })));
 
     // The first four hold a connection and have asked; eight hold nothing.
     expect({
@@ -294,7 +336,7 @@ describe.skipIf(!isDockerAvailable())("refreshRotatingToken: callers at once", (
     // A place comes free: the first in line takes it, and nobody else.
     endpoint.asked.find((a) => a.refreshToken === conns[0].presented)!.answer(NEW_PAIR);
     expect(await calls[0]).toEqual({ token: "access-new" });
-    await vi.waitFor(() => expect(endpoint.asked).toHaveLength(5));
+    await vi.waitFor(() => expect(endpoint.asked).toHaveLength(5), { timeout: 10_000, interval: 10 });
     expect(endpoint.asked[4].refreshToken).toBe(conns[4].presented);
 
     // The seven still in line pass the bound: answered timeout, never
@@ -302,9 +344,10 @@ describe.skipIf(!isDockerAvailable())("refreshRotatingToken: callers at once", (
     const waitedOut = await Promise.all(calls.slice(5));
     const waitedMs = Date.now() - started;
     expect(waitedOut.filter(isTimeout)).toHaveLength(7);
-    // The wait bound, give or take the clock's rounding; nowhere near the
-    // provider's.
-    expect(waitedMs).toBeGreaterThanOrEqual(650);
+    // Not before the wait bound, give or take the clock's rounding (a timer
+    // never fires early, so a busy machine cannot break this); and a ceiling
+    // only, the provider's bound, which nothing here reached.
+    expect(waitedMs).toBeGreaterThanOrEqual(slotWaitMs - 50);
     expect(waitedMs).toBeLessThan(providerBoundMs);
     expect(endpoint.asked).toHaveLength(5);
     expect(await openTransactions()).toBe(4);
@@ -314,7 +357,7 @@ describe.skipIf(!isDockerAvailable())("refreshRotatingToken: callers at once", (
     for (const request of endpoint.asked) request.answer(NEW_PAIR);
     expect(await Promise.all(calls.slice(1, 5))).toEqual(Array.from({ length: 4 }, () => ({ token: "access-new" })));
     const again = conns.slice(5, 9).map((c) => refreshRotatingToken(db, c.ref, c.presented, endpoint.provider()));
-    await vi.waitFor(() => expect(endpoint.asked).toHaveLength(9));
+    await vi.waitFor(() => expect(endpoint.asked).toHaveLength(9), { timeout: 10_000, interval: 10 });
     for (const request of endpoint.asked.slice(5)) request.answer(NEW_PAIR);
     expect(await Promise.all(again)).toEqual(Array.from({ length: 4 }, () => ({ token: "access-new" })));
   });
