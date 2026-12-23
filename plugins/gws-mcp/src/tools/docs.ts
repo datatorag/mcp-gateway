@@ -1,7 +1,7 @@
 import type { GwsClient } from "../gws-client.js";
 import { CREATE, MUTATE, READ, ToolDef } from "./annotations.js";
 import { jsonResponse } from "./response.js";
-import { deleteDriveFileResponse } from "./drive-ops.js";
+import { trashDriveFileResponse } from "./drive-ops.js";
 import { coveredResponse } from "./coverage.js";
 import { readDocument, type AnswerShape } from "../readers/document.js";
 
@@ -126,18 +126,20 @@ export const docsTools: ToolDef[] = [
   {
     name: "docs_delete",
     description:
-      "Delete a Google Doc. This permanently removes the document from Drive.",
+      "Moves a Google Doc to the Trash in Google Drive. Takes the document ID. The document stays in the Trash, where its owner can restore it for 30 days before Drive deletes it for good. " +
+      "People the document is shared with can still open it until it is deleted for good. " +
+      "The ID is not checked to be a document's: any Drive file or folder it names is moved to the Trash the same way, a folder with what is inside it. Returns a line confirming the move.",
     inputSchema: {
       type: "object",
       properties: {
         document_id: {
           type: "string",
-          description: "The document ID to delete",
+          description: "The ID of the document to move to the Trash",
         },
       },
       required: ["document_id"],
     },
-    annotations: MUTATE("Delete document"),
+    annotations: MUTATE("Move document to Trash"),
   },
 ];
 
@@ -350,7 +352,7 @@ export async function handleDocs(
     }
 
     case "docs_delete":
-      return deleteDriveFileResponse(client, args.document_id, "Document");
+      return trashDriveFileResponse(client, args.document_id, "Document");
 
     default:
       throw new Error(`Unknown Docs tool: ${toolName}`);

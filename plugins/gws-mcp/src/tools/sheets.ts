@@ -1,7 +1,7 @@
 import type { GwsClient } from "../gws-client.js";
 import { CREATE, MUTATE, READ, ToolDef } from "./annotations.js";
 import { jsonResponse, deleteResponse } from "./response.js";
-import { deleteDriveFileResponse } from "./drive-ops.js";
+import { trashDriveFileResponse } from "./drive-ops.js";
 import {
   listTabs,
   missingTabError,
@@ -391,18 +391,20 @@ export const sheetsTools: ToolDef[] = [
   {
     name: "sheets_delete",
     description:
-      "Delete a Google Sheets spreadsheet. This permanently removes the file from Drive.",
+      "Moves a Google Sheets spreadsheet to the Trash in Google Drive. Takes the spreadsheet ID. The spreadsheet stays in the Trash, where its owner can restore it for 30 days before Drive deletes it for good. " +
+      "People the spreadsheet is shared with can still open it until it is deleted for good. " +
+      "The ID is not checked to be a spreadsheet's: any Drive file or folder it names is moved to the Trash the same way, a folder with what is inside it. Returns a line confirming the move.",
     inputSchema: {
       type: "object",
       properties: {
         spreadsheet_id: {
           type: "string",
-          description: "The spreadsheet ID to delete",
+          description: "The ID of the spreadsheet to move to the Trash",
         },
       },
       required: ["spreadsheet_id"],
     },
-    annotations: MUTATE("Delete spreadsheet"),
+    annotations: MUTATE("Move spreadsheet to Trash"),
   },
 ];
 
@@ -791,7 +793,7 @@ async function dispatchSheets(
     }
 
     case "sheets_delete": {
-      return deleteDriveFileResponse(client, args.spreadsheet_id, "Spreadsheet");
+      return trashDriveFileResponse(client, args.spreadsheet_id, "Spreadsheet");
     }
 
     default:

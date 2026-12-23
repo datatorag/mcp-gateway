@@ -1,7 +1,7 @@
 import type { GwsClient } from "../gws-client.js";
 import { CREATE, MUTATE, READ, ToolDef } from "./annotations.js";
 import { jsonResponse } from "./response.js";
-import { deleteDriveFileResponse } from "./drive-ops.js";
+import { trashDriveFileResponse } from "./drive-ops.js";
 import { coveredResponse } from "./coverage.js";
 import { outlineSlide, readDeck, type Slide } from "../readers/deck.js";
 
@@ -82,18 +82,20 @@ export const slidesTools: ToolDef[] = [
   {
     name: "slides_delete",
     description:
-      "Delete a Google Slides presentation. This permanently removes the file from Drive.",
+      "Moves a Google Slides presentation to the Trash in Google Drive. Takes the presentation ID. The presentation stays in the Trash, where its owner can restore it for 30 days before Drive deletes it for good. " +
+      "People the presentation is shared with can still open it until it is deleted for good. " +
+      "The ID is not checked to be a presentation's: any Drive file or folder it names is moved to the Trash the same way, a folder with what is inside it. Returns a line confirming the move.",
     inputSchema: {
       type: "object",
       properties: {
         presentation_id: {
           type: "string",
-          description: "The presentation ID to delete",
+          description: "The ID of the presentation to move to the Trash",
         },
       },
       required: ["presentation_id"],
     },
-    annotations: MUTATE("Delete presentation"),
+    annotations: MUTATE("Move presentation to Trash"),
   },
 ];
 
@@ -145,7 +147,7 @@ export async function handleSlides(
     }
 
     case "slides_delete":
-      return deleteDriveFileResponse(client, args.presentation_id, "Presentation");
+      return trashDriveFileResponse(client, args.presentation_id, "Presentation");
 
     default:
       throw new Error(`Unknown Slides tool: ${toolName}`);
