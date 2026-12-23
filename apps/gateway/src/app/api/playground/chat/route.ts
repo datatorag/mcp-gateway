@@ -13,6 +13,7 @@ import { isValidTimezone } from "@/gateway/skills/schedule-time";
 import { listConnectedAccounts } from "@/gateway/connected-accounts";
 import { accessFor, usableAccounts } from "@/gateway/access/access";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
+import { CHAT_RUN_TIMEOUT_MS, SKILL_RUN_TIMEOUT_MS } from "@/mastra/run-timeout";
 import {
   deriveThreadId, findApprovalTargets, mintRunId, ownsRunId,
 } from "@/gateway/playground/run-ownership";
@@ -46,6 +47,7 @@ import { runReasoningTokensUsed, runUsage } from "@/mastra/run-token-budget";
 import { recordRunUsage } from "@/gateway/usage/run-usage";
 import { costUsd } from "@/gateway/usage/model-prices";
 import { runEnded, runStarted, runStep, type RunLimit } from "@/gateway/playground/run-registry";
+import { MAX_CHAT_MESSAGES, readChatBody } from "./read-body";
 
 /**
  * The playground chat turn.
@@ -208,6 +210,9 @@ function instrumentStream(
   // SCRUM-258: the runtime reports the user's stop as a tripwire data part
   // carrying the stop reason; the finish that follows is theirs, not a cap's.
   let userStopped = false;
+  // The run passed its time limit. The runtime says so with an `abort` chunk
+  // and then sends an ordinary `finish`, which must not read as an ending.
+  let timedOut = false;
   const stoppedPart = (limit: "steps" | "size" | "user"): UIMessageChunk =>
     ({
       type: "data-run-stopped",
@@ -247,7 +252,16 @@ function instrumentStream(
       const data = (chunk as { data?: { reason?: unknown } }).data;
       if (data?.reason === STOP_REASON) userStopped = true;
     }
-    if (chunk.type === "finish") {
+    if (chunk.type === "abort") {
+      // The run's time limit is the only signal the runtime is given, so an
+      // abort is always it. It is a failure like any other: the thread gets an
+      // error in place of a chunk the client would read as a quiet end.
+      timedOut = true;
+      end({ state: "failed" });
+      out.push({ type: "error", errorText: taps.onFailure(new Error("the run passed its time limit")) });
+      return out;
+    }
+    if (chunk.type === "finish" && !timedOut) {
       // A turn that ends right after a tool result, with no assistant text
       // after it, is the shape a step cap leaves (the runtime reports the
       // finish as tool calls). A finished turn ends in prose. A turn the
@@ -441,7 +455,11 @@ export const POST = withRoute(async (userId, request) => {
     return NextResponse.json({ error: "playground_disabled" }, { status: 403 });
   }
 
-  const body = (await request.json().catch(() => null)) as {
+  // Refused before anything is looked up or claimed, so it costs no run.
+  const tooLarge = () => NextResponse.json({ error: "conversation_too_large" }, { status: 413 });
+  const read = await readChatBody(request);
+  if (read.tooLarge) return tooLarge();
+  const body = read.body as {
     messages?: unknown; id?: unknown; trigger?: unknown; threadId?: unknown;
     skill?: unknown; skillTrigger?: unknown; zone?: unknown; afterConnectLanding?: unknown;
   } | null;
@@ -449,6 +467,7 @@ export const POST = withRoute(async (userId, request) => {
   if (!Array.isArray(messages) || messages.length === 0) {
     return NextResponse.json({ error: "Bad request" }, { status: 400 });
   }
+  if (messages.length > MAX_CHAT_MESSAGES) return tooLarge();
 
   /* A SKILL RUN (SCRUM-223). The client names the published skill this turn
    * executes; the slug is validated against the one catalogue here, and a
@@ -777,6 +796,10 @@ export const POST = withRoute(async (userId, request) => {
         // The step budget is ours (SCRUM-234): the runtime's default of five
         // ended a real skill run silently after its fifth model call.
         maxSteps: skillSlug ? SKILL_RUN_MAX_STEPS : CHAT_MAX_STEPS,
+        // Ends a run whose model call never answers. The keepalive below holds
+        // the response open, so nothing else would. The runtime reports it as
+        // an `abort` chunk, which `instrumentStream` turns into a failure.
+        abortSignal: AbortSignal.timeout(skillSlug ? SKILL_RUN_TIMEOUT_MS : CHAT_RUN_TIMEOUT_MS),
         // A skill run thinks at a bounded effort per step (SCRUM-248); an
         // ordinary turn carries no thinking setting and keeps the default.
         ...(skillRun ? { providerOptions: skillRunProviderOptions(skillRun) } : {}),
