@@ -670,6 +670,16 @@ describe("notion_duplicate_page", () => {
     expect(out.properties_not_copied).toContainEqual(expect.objectContaining({ name: "Status" }));
   });
 
+  it("a property Notion lists only the start of is copied as far as it goes, and named", async () => {
+    const related = { id: "rel", type: "relation", relation: [{ id: PAGE }], has_more: true };
+    const source = { ...ROW_BODY, properties: { ...ROW_BODY.properties, Related: related } };
+    const schema = { ...ROW_SCHEMA, properties: { ...ROW_SCHEMA.properties, Related: { id: "rel", type: "relation", relation: {} } } };
+    const f = fakeFetch([ok(source), ok(SOURCE_MD), ok(schema), ok(ROW_BODY)]);
+    const out = await call("notion_duplicate_page", { page_id: ROW, parent_data_source_id: ROW_DS });
+    expect((f.sent[3].body as any).properties.Related).toEqual({ relation: [{ id: PAGE }] });
+    expect(out.properties_not_copied).toContainEqual({ name: "Related", reason: "what comes after the first 1 not carried" });
+  });
+
   it("a truncated source says the copy is partial", async () => {
     fakeFetch([ok(PAGE_BODY), ok({ ...SOURCE_MD, truncated: true }), ok(PAGE_BODY)]);
     const out = await call("notion_duplicate_page", { page_id: PAGE, parent_page_id: PAGE });
