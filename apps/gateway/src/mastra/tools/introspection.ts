@@ -4,7 +4,7 @@ import type { Database } from "@datatorag-mcp/db";
 import { connectedAccounts, serviceConnections, users } from "@datatorag-mcp/db";
 import { and, eq } from "drizzle-orm";
 import { disconnectService } from "@/gateway/connected-accounts";
-import { personalAccountsOf } from "@/gateway/access/space";
+import { accountsInConnectOrder, personalAccountsOf } from "@/gateway/access/space";
 import { isRestricted } from "@/gateway/access/visibility";
 import { scopeDelta } from "@/gateway/scope-grant";
 import { trackConnectCardShown } from "@/gateway/track";
@@ -201,6 +201,7 @@ export function buildIntrospectionTools({
                 eq(connectedAccounts.isDefault, true)
               )
             )
+            .orderBy(...accountsInConnectOrder)
             .limit(1);
           const delta = scopeDelta(service, defaultAccount?.scopes ?? null);
 

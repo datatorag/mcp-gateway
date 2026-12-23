@@ -101,6 +101,10 @@ describe("published skills stay on the public side of the boundary", () => {
           { connectorType: "google-workspace", accountEmail: "me@example.com", isDefault: true },
           { connectorType: "atlassian", accountEmail: "me@example.org", isDefault: true },
         ],
+        runsAs: new Map([
+          ["google-workspace", "me@example.com"],
+          ["atlassian", "me@example.org"],
+        ]),
         connectionsUrl: "https://example.com/dashboard/connections",
       });
       const run = skillRunMessage(

@@ -4,18 +4,28 @@
  * non-staff Slack holder. Today's code and the rules before the access view
  * agree on all four except for the one approved change (a restricted
  * connector's tools are unknown to every user who is not staff, holder or
- * not; staff keep them), which is counted apart and does not fail the run. A
- * connection outside the personal space is a difference nobody approved,
- * and fails it.
+ * not; staff keep them), which is counted apart and does not fail the run.
+ * Two things nobody approved fail it: a personal user's rows given an
+ * organization, which is data alone on unmodified code, and a connection
+ * outside the personal space that today's code reads.
  *
  * Asserted on the printed lines and the exit code, which are all an operator
  * sees, and on what the run must never do: name a user, ask a vendor, or
  * resolve a token.
  */
 
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
-import { mcpServers, tools, users, type Database } from "@datatorag-mcp/db";
+import {
+  connectedAccounts,
+  mcpServers,
+  organizationMembers,
+  organizations,
+  serviceConnections,
+  tools,
+  users,
+  type Database,
+} from "@datatorag-mcp/db";
 import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb, testDbUrl } from "../../test-utils/db";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
@@ -38,6 +48,23 @@ vi.mock("../service-token", async (orig) => {
       resolveServiceToken(...a);
       return actual.resolveServiceToken(...a);
     },
+  };
+});
+
+// Today's personal-space conditions, which the before rules do not read
+// (theirs is written out). `ignored` makes today's side read every row of
+// the user, whatever its organization. One test sets it, and it is put back
+// after every test.
+const space = vi.hoisted(() => ({ ignored: false }));
+vi.mock("./space", async (orig) => {
+  const actual = await orig<typeof import("./space")>();
+  const { eq } = await import("drizzle-orm");
+  const { connectedAccounts, serviceConnections } = await import("@datatorag-mcp/db");
+  return {
+    ...actual,
+    personalAccountsOf: (userId: string) => (space.ignored ? eq(connectedAccounts.userId, userId) : actual.personalAccountsOf(userId)),
+    personalConnectionsOf: (userId: string) =>
+      space.ignored ? eq(serviceConnections.userId, userId) : actual.personalConnectionsOf(userId),
   };
 });
 
@@ -185,10 +212,18 @@ describe("the zero-diff verdict", () => {
     usersDiffering: 0,
     differences: { listed_before_only: 0, listed_now_only: 0, offered_services: 0, gate_outcome: 0 },
     approved: { users: 0, items: 0 },
+    outsidePersonalSpace: { users: 0, withoutPersonal: 0 },
+    unexplained: { rows: 0, users: 0 },
   };
   it.each([
     [{}, "access zero-diff: PASS", 0],
     [{ usersDiffering: 1 }, "access zero-diff: FAIL", 1],
+    // Rows outside the personal space are no failure while each is explained.
+    [{ outsidePersonalSpace: { users: 2, withoutPersonal: 1 } }, "access zero-diff: PASS", 0],
+    // One that is not fails the run with no user differing.
+    [{ unexplained: { rows: 1, users: 1 } }, "access zero-diff: FAIL", 1],
+    // And a run that cannot be trusted says so first.
+    [{ unexplained: { rows: 1, users: 1 }, usersNotChecked: 1 }, "access zero-diff: INCOMPLETE (not every user was checked)", 2],
     [{ usersChecked: 0 }, "access zero-diff: INCOMPLETE (no user to check)", 2],
     [{ usersNotChecked: 1 }, "access zero-diff: INCOMPLETE (not every user was checked)", 2],
     [{ restrictedNamesFound: 0 }, "access zero-diff: INCOMPLETE (no restricted tool in the registry)", 2],
@@ -231,11 +266,54 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
     for (const id of [plain, staff, allowlisted, slackHolder]) named.push(id, `test-${id}@example.com`);
   }, 120_000);
 
+  afterEach(() => {
+    space.ignored = false;
+  });
+
   afterAll(async () => {
     if (savedList === undefined) delete process.env.GWS_RUN_ALLOWED_ACCOUNTS;
     else process.env.GWS_RUN_ALLOWED_ACCOUNTS = savedList;
     await stopTestDb();
   });
+
+  /** A fifth user for one test, with what was made for them, removed by
+   * `remove` so the next test starts from the four above. */
+  async function fifthUser() {
+    const userId = await insertTestUser(db);
+    const mine = [userId, `test-${userId}@example.com`];
+    named.push(...mine);
+    const made: string[] = [];
+    return {
+      userId,
+      organization: async () => {
+        const id = await seedOrganization(db);
+        made.push(id);
+        return id;
+      },
+      remove: async () => {
+        // The user first: their connections and membership go with them.
+        await db.delete(users).where(eq(users.id, userId));
+        for (const id of made) await db.delete(organizations).where(eq(organizations.id, id));
+        for (const value of mine) named.splice(named.indexOf(value), 1);
+      },
+    };
+  }
+
+  /** A fifth user whose personal Google connection was given an
+   * organization after the fact, in both tables, as a wrong backfill would:
+   * a FAIL made by data alone, on unmodified code. */
+  async function backfilledUser() {
+    const fifth = await fifthUser();
+    const { connectionId } = await seedConnection(db, {
+      userId: fifth.userId,
+      service: "google-workspace",
+      email: `google-workspace-${fifth.userId}@example.com`,
+    });
+    const organizationId = await fifth.organization();
+    await db.update(connectedAccounts).set({ organizationId }).where(eq(connectedAccounts.serviceConnectionId, connectionId));
+    await db.update(serviceConnections).set({ organizationId }).where(eq(serviceConnections.id, connectionId));
+    return fifth;
+  }
 
   it("compares an allowlisted user under the gws_run allowlist it is given, on both sides", async () => {
     const GWS_RUN = "gws-mcp__gws_run";
@@ -281,6 +359,9 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
       // unknown-server answer, and the Slack holder's Slack tools are no
       // longer listed. Staff: nothing.
       `access zero-diff: approved restricted_connector_hidden users 3 items ${3 * RESTRICTED_GATE_NAMES + SLACK_TOOLS}`,
+      // No row is outside the personal space.
+      "access zero-diff: outside personal space users 0 without personal connection 0",
+      "access zero-diff: unexplained organization rows 0 users 0",
       "access zero-diff: PASS",
     ]);
     expect(code).toBe(0);
@@ -372,25 +453,65 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
   });
 
   it("fails on a difference nobody approved, still naming no one", async () => {
-    // A connection outside the personal space: the rules before it read the
-    // row, today's code does not.
-    const orgOnly = await insertTestUser(db);
-    named.push(orgOnly, `test-${orgOnly}@example.com`);
-    await connect(db, orgOnly, ["google-workspace"], await seedOrganization(db));
+    // Data alone, on unmodified code: a personal user's rows were given an
+    // organization. Neither side reads them now, so the listings agree, and
+    // the command's own check on such rows fails the run.
+    const fifth = await backfilledUser();
+    try {
+      const { code, lines, text } = await run(db);
+      expect(lines[0]).toBe("access zero-diff: users checked 5");
+      expect(lines[3]).toBe("access zero-diff: users differing 0");
+      expect(lines[4]).toBe("access zero-diff: unexpected listed_before_only 0");
+      expect(lines[5]).toBe("access zero-diff: unexpected listed_now_only 0");
+      expect(lines.at(-3)).toBe("access zero-diff: outside personal space users 1 without personal connection 1");
+      expect(lines.at(-2)).toBe("access zero-diff: unexplained organization rows 2 users 1");
+      expect(lines.at(-1)).toBe("access zero-diff: FAIL");
+      expect(code).toBe(1);
 
-    const { code, lines, text } = await run(db);
-    expect(lines[0]).toBe("access zero-diff: users checked 5");
-    expect(lines[3]).toBe("access zero-diff: users differing 1");
-    expect(lines[4]).toMatch(/^access zero-diff: unexpected listed_before_only [1-9]\d*$/);
-    expect(lines.at(-1)).toBe("access zero-diff: FAIL");
-    expect(code).toBe(1);
+      for (const value of named) expect(text).not.toContain(value);
+      expect(text).not.toContain("@");
+      expect(text).not.toMatch(UUID);
+    } finally {
+      await fifth.remove();
+    }
+  });
 
-    for (const value of named) expect(text).not.toContain(value);
-    expect(text).not.toContain("@");
-    expect(text).not.toMatch(UUID);
+  it("fails when today's code reads a connection outside the personal space, still naming no one", async () => {
+    // A member's connection in an organization, made after it: explained,
+    // read by neither side, and no difference.
+    const fifth = await fifthUser();
+    try {
+      const organizationId = await fifth.organization();
+      await db.insert(organizationMembers).values({ organizationId, userId: fifth.userId, role: "member" });
+      await connect(db, fifth.userId, ["google-workspace"], organizationId);
+      const untouched = await run(db);
+      expect(untouched.lines.at(-2)).toBe("access zero-diff: unexplained organization rows 0 users 0");
+      expect(untouched.lines.at(-1)).toBe("access zero-diff: PASS");
+      expect(untouched.code).toBe(0);
+
+      // Today's code reading that row is a difference: its tools are listed
+      // now, and the rules before never listed them.
+      space.ignored = true;
+      const { code, lines, text } = await run(db);
+      expect(lines[0]).toBe("access zero-diff: users checked 5");
+      expect(lines[3]).toBe("access zero-diff: users differing 1");
+      expect(lines[4]).toBe("access zero-diff: unexpected listed_before_only 0");
+      expect(lines[5]).toMatch(/^access zero-diff: unexpected listed_now_only [1-9]\d*$/);
+      expect(lines.at(-1)).toBe("access zero-diff: FAIL");
+      expect(code).toBe(1);
+
+      for (const value of named) expect(text).not.toContain(value);
+      expect(text).not.toContain("@");
+      expect(text).not.toMatch(UUID);
+    } finally {
+      await fifth.remove();
+    }
   });
 
   it("is INCOMPLETE, exit 2, when a user appears that it did not check", async () => {
+    // A run that would FAIL on its own, by data alone, so the two verdicts
+    // can be told apart.
+    const fifth = await backfilledUser();
     // A user added while the run is going: after the first user's
     // comparison has started, before the run's own final count.
     let transactions = 0;
@@ -406,17 +527,21 @@ describe.skipIf(!isDockerAvailable())("the access zero-diff command", () => {
       },
     });
     try {
-      const { code, lines, text } = await run(growing);
-      expect(added).toBeDefined();
-      expect(lines[0]).toBe("access zero-diff: users checked 5");
-      expect(lines.at(-1)).toBe("access zero-diff: INCOMPLETE (not every user was checked)");
-      expect(code).toBe(2);
-      expect(text).not.toContain(added!);
+      try {
+        const { code, lines, text } = await run(growing);
+        expect(added).toBeDefined();
+        expect(lines[0]).toBe("access zero-diff: users checked 5");
+        expect(lines.at(-1)).toBe("access zero-diff: INCOMPLETE (not every user was checked)");
+        expect(code).toBe(2);
+        expect(text).not.toContain(added!);
+      } finally {
+        if (added) await db.delete(users).where(eq(users.id, added));
+      }
+      // Nobody added: the run's own verdict stands.
+      expect((await run(db)).lines.at(-1)).toBe("access zero-diff: FAIL");
     } finally {
-      if (added) await db.delete(users).where(eq(users.id, added));
+      await fifth.remove();
     }
-    // Nobody added: the run's own verdict stands.
-    expect((await run(db)).lines.at(-1)).toBe("access zero-diff: FAIL");
   });
 
   it.each([[["--expect-users-at-least", "5"]], [["--other"]], [[""]]])(

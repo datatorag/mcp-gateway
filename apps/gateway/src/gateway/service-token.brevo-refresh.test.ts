@@ -122,7 +122,12 @@ describe.skipIf(!isDockerAvailable())("SCRUM-468: refreshBrevoToken", () => {
     expect(await refreshBrevoToken(db, { id: connId, userId }, "refresh-stale")).toEqual({ token: "access-1" });
     brevo.generation = 99;
     expect(await refreshBrevoToken(db, { id: connId, userId }, "refresh-1")).toEqual({
-      failure: { kind: "permanent", reason: "invalid_grant" },
+      failure: {
+        kind: "permanent",
+        reason: "invalid_grant",
+        // The answer's shape, for the analytics event alone.
+        answer: { status: 400, error: "invalid_grant", description: null },
+      },
     });
   });
 

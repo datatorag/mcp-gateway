@@ -36,7 +36,13 @@ export type { TestEnvironment, TestRunTrigger, TestRunStatus, TestRunScope, Test
 export { testResults, TEST_RESULT_KINDS, TEST_RESULT_STATUSES, TEST_CLEANUPS } from "./test-results";
 export type { TestResultKind, TestResultStatus, TestCleanup } from "./test-results";
 export { scrapeRuns } from "./scrape-runs";
-export { organizations, ORGANIZATION_KINDS, type OrganizationKind } from "./organizations";
+export {
+  organizations,
+  ORGANIZATION_KINDS,
+  ORGANIZATION_SLUG_ALPHABET,
+  ORGANIZATION_SLUG_LENGTH,
+  type OrganizationKind,
+} from "./organizations";
 export { organizationMembers, ORGANIZATION_ROLES, type OrganizationRole } from "./organization-members";
 export {
   connectorEntitlements,

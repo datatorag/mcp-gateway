@@ -8,6 +8,10 @@
  * plain unique over a nullable column treats every null as different, which
  * would have let two Google rows with one email in silently.
  *
+ * The key has since gained `organization_id` and a new name
+ * (`migration-0039.db.test.ts`); every row here is personal, so what it
+ * refuses and accepts is what it was.
+ *
  * Real Postgres via testcontainers, with the drizzle migrations applied: the
  * thing under test IS the constraint, so nothing short of the database can
  * answer.
@@ -66,7 +70,7 @@ describe.skipIf(!isDockerAvailable())("connected_accounts key (0022)", () => {
     );
     expect(err).not.toBeNull();
     const text = `${String(err)} ${String((err as { cause?: unknown })?.cause)} ${JSON.stringify(err)}`;
-    expect(text).toContain("uq_user_connector_email_external");
+    expect(text).toContain("connected_accounts_space_account_unique");
   }
 
   it("still refuses a second Google row with the same email (null external id)", async () => {

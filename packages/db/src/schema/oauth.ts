@@ -94,9 +94,9 @@ export const oauthRefreshTokens = pgTable(
   ]
 );
 
-// Consent a user gave an MCP client (SCRUM-373), remembered per (user, client).
-// The first sign-in from a new registration shows the consent page; once
-// approved, that client is issued codes without it.
+// Consent a user gave an MCP client (SCRUM-373), remembered per (user, space,
+// client). The first sign-in from a new registration shows the consent page;
+// once approved, that client is issued codes without it.
 export const oauthConsents = pgTable(
   "oauth_consents",
   {
@@ -110,7 +110,14 @@ export const oauthConsents = pgTable(
       .notNull()
       .defaultNow(),
   },
-  (table) => [unique("oauth_consents_user_client_unique").on(table.userId, table.clientId)]
+  (table) => [
+    // NULLS NOT DISTINCT: a null organization counts as one value, so a
+    // client is approved once in the personal space, and approving it there
+    // does not approve it in an organization.
+    unique("oauth_consents_space_client_unique")
+      .on(table.userId, table.organizationId, table.clientId)
+      .nullsNotDistinct(),
+  ]
 );
 
 /** The validated authorization flow a consent page answers for. */

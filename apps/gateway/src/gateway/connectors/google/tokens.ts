@@ -7,14 +7,36 @@ import type { Database } from "@datatorag-mcp/db";
 import { serviceConnections } from "@datatorag-mcp/db";
 import { revokeGoogleToken } from "@/lib/google-revoke";
 import { credentialsFor } from "../credentials";
-import { classifyRefreshFailure, refreshSucceededFields } from "../../refresh-failure";
-import { refusedRefresh, sealedFor, UNEXPECTED, type ConnectionRef, type RefreshOutcome, type RevokeTokens } from "../../service-token";
+import { refreshSucceededFields } from "../../refresh-failure";
+import {
+  LOCKED_TOKEN_TIMEOUT_MS,
+  logRefreshError,
+  refusedRefresh,
+  sealedFor,
+  shareRefresh,
+  unansweredRefresh,
+  UNEXPECTED,
+  unusableRefresh,
+  type ConnectionRef,
+  type RefreshOutcome,
+  type RevokeTokens,
+} from "../../service-token";
 import { GOOGLE_TOKEN_URL } from "./oauth";
 
 /**
- * Refresh a Google access token using the stored refresh token.
+ * Refresh a Google access token using the stored refresh token. Callers at
+ * once share one request and its outcome (`shareRefresh`); there is no row
+ * lock, because the refresh token stays the same.
  */
-export async function refreshGoogleToken(
+export function refreshGoogleToken(
+  db: Database,
+  conn: ConnectionRef,
+  refreshToken: string
+): Promise<RefreshOutcome> {
+  return shareRefresh(conn, () => requestGoogleToken(db, conn, refreshToken));
+}
+
+async function requestGoogleToken(
   db: Database,
   conn: ConnectionRef,
   refreshToken: string
@@ -33,9 +55,10 @@ export async function refreshGoogleToken(
         refresh_token: refreshToken,
         grant_type: "refresh_token",
       }),
+      signal: AbortSignal.timeout(LOCKED_TOKEN_TIMEOUT_MS),
     });
   } catch (err) {
-    return { failure: classifyRefreshFailure(null, err) };
+    return unansweredRefresh(err);
   }
   if (!res.ok) return refusedRefresh(res);
 
@@ -44,7 +67,7 @@ export async function refreshGoogleToken(
       access_token?: unknown;
       expires_in?: number;
     };
-    if (typeof data.access_token !== "string") return UNEXPECTED;
+    if (typeof data.access_token !== "string") return unusableRefresh(res.status, data);
 
     // An expiry only for a positive number of seconds, as for every connector.
     const expiresAt =
@@ -61,7 +84,8 @@ export async function refreshGoogleToken(
       .where(eq(serviceConnections.id, conn.id));
 
     return { token: data.access_token };
-  } catch {
+  } catch (err) {
+    logRefreshError("Google", err);
     return UNEXPECTED;
   }
 }

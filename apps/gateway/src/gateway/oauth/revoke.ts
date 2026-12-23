@@ -7,6 +7,7 @@ import { hashToken } from "@datatorag-mcp/auth";
 import { getPosthog } from "../../lib/posthog-server";
 import { EVENTS } from "../../lib/analytics";
 import { resolveUserEmail, identityProps } from "../user-email";
+import { inSpace, PERSONAL_SPACE, type Space } from "../access/space";
 import { revokeAccessTokensForClient } from "./grants";
 
 /**
@@ -16,12 +17,18 @@ import { revokeAccessTokensForClient } from "./grants";
  * `onRevoked` fires (after the transaction commits) with the userId whose
  * grant was revoked — server.ts uses it to tear down the user's live MCP
  * sessions/SSE streams (SEC-8), which DB-side revocation alone can't reach.
+ *
+ * The endpoint serves one space, the personal one unless `space` names
+ * another. A refresh token of any other space is unknown to it: the lookup
+ * does not find the row, so nothing is revoked, `onRevoked` does not fire,
+ * and the answer is the same 200.
  */
 export function createRevokeRouter(
   db: Database,
-  opts?: { onRevoked?: (userId: string) => void }
+  opts?: { onRevoked?: (userId: string) => void; space?: Space }
 ): Router {
   const router = Router();
+  const space = opts?.space ?? PERSONAL_SPACE;
 
   router.post("/oauth/revoke", async (req, res) => {
     const { token, client_id } = req.body ?? {};
@@ -39,7 +46,7 @@ export function createRevokeRouter(
       const [row] = await tx
         .select()
         .from(oauthRefreshTokens)
-        .where(eq(oauthRefreshTokens.tokenHash, hash))
+        .where(and(eq(oauthRefreshTokens.tokenHash, hash), inSpace(oauthRefreshTokens, space)))
         .for("update")
         .limit(1);
 
@@ -61,8 +68,10 @@ export function createRevokeRouter(
 
       // Revoking the grant must also kill any live access tokens for this
       // client — otherwise an already-issued bearer keeps working for up to its
-      // full TTL after the client was revoked.
-      await revokeAccessTokensForClient(tx, row.userId, row.clientId);
+      // full TTL after the client was revoked. Only in the space of the
+      // token that was presented: the same client's tokens in another space
+      // are another grant and stay live.
+      await revokeAccessTokensForClient(tx, row.userId, row.clientId, row.organizationId);
 
       const ph = getPosthog();
       if (ph) {

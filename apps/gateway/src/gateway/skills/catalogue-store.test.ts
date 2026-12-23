@@ -16,6 +16,7 @@ import {
   updateUserSkill,
   validateSkillInput,
 } from "./catalogue-store";
+import { refusedInSkillFile } from "../secret-patterns";
 
 /* SCRUM-226: the skill catalogue as rows. The published files are seeded
  * as public rows; a user's skills are private rows beside them; every read
@@ -59,6 +60,152 @@ describe("validateSkillInput (pure)", () => {
         ok: false,
         field: "source",
       });
+    }
+  });
+});
+
+/* A skill that saves today must still save. The skill secret check reads the
+ * shared credential list, but only its marked entries, so it refuses exactly
+ * what the list it replaced refused. That older list is copied here verbatim
+ * as the reference, and every input below must get the same answer from both:
+ * no save that works today is refused, and nothing it refused now saves.
+ * Fixtures are joined at run time so no line holds a prefix glued to a body. */
+const OLD_SKILL_SECRET_PATTERNS: RegExp[] = [
+  // Assembled from pieces, like every fixture here, for the leak scan.
+  new RegExp(["-----BEGIN [A-Z ]*PRIV", "ATE KEY-----"].join("")),
+  /\bsk_(live|test)_[A-Za-z0-9]{8,}/,
+  /\bxox[abprs]-[A-Za-z0-9-]{8,}/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/,
+  /\beyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\./,
+  /\bpostgres(ql)?:\/\/[^\s:]+:[^\s@]+@/,
+  /\bhooks\.slack\.com\/services\//,
+];
+
+const j = (...parts: string[]) => parts.join("");
+const BODY = "FAKE0123456789abcdefFAKE0123456789";
+
+/** Shapes only the redaction list knows: each still saves in a skill. */
+const STILL_SAVES = [
+  j("ya", "29.", "a0", BODY),
+  j("ntn", "_", BODY),
+  j("xkeysib", "-", BODY, "-FAKE0123"),
+  j("phx", "_", BODY),
+  j("xox", "e-1-", BODY),
+  j("sk-dtrmcp", "_", BODY),
+  j("xa", "pp-1-", "A0FAKE12345-", BODY),
+  j("xsmtp", "sib-", BODY),
+  j("sec", "ret_", BODY, "FAKE0123"),
+  j("AI", "za", "SyFAKE0123456789abcdefFAKE012345678"),
+  j("sk-", "ant-", "api03-", BODY),
+];
+
+const JWT_REST = j(".", "eyJzdWIiOiJmYWtlIn0FAKE", ".", "sig");
+const JWT = j("eyJ", "hbGciOiJIUzI1NiJ9FAKE", JWT_REST);
+
+/** Inputs the old list refused that a faster pattern once let through: a JWT
+ * glued to a "-", a "/" in a connection string's password or user part, and
+ * the lengths a bounded pattern would miss. Each must stay refused, and
+ * secret-patterns.test.ts holds the redaction of each in both sinks. */
+const REFUSED_BEFORE_AND_NOW = [
+  j("token-", JWT),
+  j("--", JWT),
+  j("X-Auth-", JWT),
+  j("postgres", "://u:", "ab/cd", "@h"),
+  j("postgres", "://us/er:", "pw", "@h"),
+  j("eyJ", "h".repeat(600), JWT_REST),
+  j("postgres", "://appuser:", "p".repeat(300), "@db.example.test/app"),
+];
+
+/** Shapes the old list refused, and the edges of the regexes widened for
+ * redaction (a PEM header alone, a JWT with an empty signature, a webhook
+ * with no path), plus near misses on each side. */
+const PINNED_CORPUS = [
+  ...STILL_SAVES,
+  j("-----BEGIN ", "PRIV", "ATE KEY-----"),
+  j("-----BEGIN RSA ", "PRIV", "ATE KEY-----\nMIIFAKE\n-----END RSA ", "PRIV", "ATE KEY-----"),
+  j("-----BEGIN ", "CERT", "IFICATE-----"),
+  ...REFUSED_BEFORE_AND_NOW,
+  j("sk_", "live_", BODY),
+  j("sk_", "test_", "abc"),
+  j("xox", "b-1234567890-", BODY),
+  j("xox", "e.xox", "p-1-", BODY),
+  j("xoxo", "-hugs-and-kisses"),
+  j("AK", "IAFAKEFAKEFAKE0123"),
+  "akia in prose",
+  j("gh", "p_", BODY),
+  j("gh", "p_short"),
+  j("eyJ", "hbGciOiJIUzI1NiJ9FAKE", ".", "eyJzdWIiOiJmYWtlIn0FAKE", ".", "sig"),
+  j("eyJ", "hbGciOiJIUzI1NiJ9FAKE", ".", "eyJzdWIiOiJmYWtlIn0FAKE", "."),
+  j("eyJ", "hbGciOiJIUzI1NiJ9FAKE", ".", "eyJzdWIiOiJmYWtlIn0FAKE"),
+  j("postgres", "://appuser:", "hunter2FAKE", "@db.example.test/app"),
+  j("postgres", "://db.example.test/app"),
+  j("https://hooks.slack.com/", "services/"),
+  j("https://hooks.slack.com/", "services/T000/B000/", BODY),
+  "https://hooks.slack.com/apps/A000",
+  "a skill about skills, tasks and sk-names",
+];
+
+describe("the skill secret check refuses exactly what it refused before", () => {
+  for (const input of PINNED_CORPUS) {
+    const refusedBefore = OLD_SKILL_SECRET_PATTERNS.some((p) => p.test(input));
+    it(`${refusedBefore ? "refuses" : "saves"}: ${JSON.stringify(input.slice(0, 24))}`, () => {
+      const r = validateSkillInput({ ...VALID, source: `${VALID.source}\n${input}\n` });
+      if (refusedBefore) {
+        expect(r).toMatchObject({ ok: false, field: "source" });
+      } else {
+        expect(r.ok).toBe(true);
+      }
+    });
+  }
+
+  // The JWT and connection-string patterns were reshaped to stay fast, so
+  // beyond the named fixtures, many generated strings built from the pieces
+  // those two patterns care about must get the old list's answer too.
+  it("gives the old list's answer on generated strings around the reshaped patterns", () => {
+    let seed = 20261221;
+    const next = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed % n;
+    };
+    const pick = (xs: readonly string[]) => xs[next(xs.length)]!;
+    const run = (alphabet: readonly string[], max: number) => {
+      let out = "";
+      const len = next(max + 1);
+      for (let k = 0; k < len; k++) out += pick(alphabet);
+      return out;
+    };
+    const PRE = ["", "-", "--", "x", " ", "_", "token-", "X-Auth-", "/", ":", "@"];
+    const JWT_CHARS = ["a", "aaaaa", "-", "_", "eyJ", "-eyJ", "Z9"];
+    const USER_CHARS = ["u", "us", "/", "@", "a", "-", "."];
+    const PASS_CHARS = ["p", "pw", "/", ":", "@", "a", "!"];
+    const jwtish = () =>
+      j(pick(PRE), "eyJ", run(JWT_CHARS, 12), pick([".", "", " "]), run(JWT_CHARS, 12), pick([".", ""]), run(JWT_CHARS, 3));
+    const connish = () =>
+      j(pick(PRE), "postgres", pick(["", "ql"]), pick(["://", ":/", "//"]), run(USER_CHARS, 6), pick([":", ""]), run(PASS_CHARS, 6), pick(["@", "", " @"]), "h");
+    const noise = () => run(["a", " ", "-", ".", "/", ":", "@", "eyJ"], 8);
+    const CHUNKS = [jwtish, connish, noise];
+
+    let refused = 0;
+    const total = 6_000;
+    for (let n = 0; n < total; n++) {
+      let input = "";
+      const chunks = 1 + next(3);
+      for (let k = 0; k < chunks; k++) input += CHUNKS[next(CHUNKS.length)]!();
+      const before = OLD_SKILL_SECRET_PATTERNS.some((p) => p.test(input));
+      if (before) refused++;
+      expect(refusedInSkillFile(input), JSON.stringify(input)).toBe(before);
+    }
+    // The generator must reach both answers in volume, or the comparison
+    // proves nothing.
+    expect(refused).toBeGreaterThan(total / 10);
+    expect(total - refused).toBeGreaterThan(total / 10);
+  });
+
+  it("saves a skill carrying each shape only the redaction list knows", () => {
+    for (const input of STILL_SAVES) {
+      expect(OLD_SKILL_SECRET_PATTERNS.some((p) => p.test(input))).toBe(false);
+      expect(validateSkillInput({ ...VALID, source: `${VALID.source}\n${input}\n` }).ok).toBe(true);
     }
   });
 });

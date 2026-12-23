@@ -61,7 +61,7 @@ beforeEach(() => {
 
 describe("an OAuth token on /mcp", () => {
   it("lists tools and calls one, and the call attributes to the token's client id", async () => {
-    selectResults.push([{ userId: "user-1", clientId: "client-xyz", revokedAt: null, expiresAt: null }]);
+    selectResults.push([{ userId: "user-1", clientId: "client-xyz", organizationId: null, revokedAt: null, expiresAt: null }]);
     const auth = await resolveBearer(db, "opaque-oauth-access-token");
     expect(auth.ok).toBe(true);
     if (!auth.ok) return;
