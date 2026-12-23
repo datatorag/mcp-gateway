@@ -181,14 +181,16 @@ const ROW_WAIT_MARGIN_MS = 5_000;
  * - `LOCKED_TOKEN_TIMEOUT_MS`: how long one refresh HOLDS the row.
  * - This one: how long a writer WAITS for a row, derived from that hold so
  *   it stays above it.
- * - How long any other transaction waits for the same row (a second
- *   refresh of the same connection, say) is that waiter's own bound. It
- *   says nothing about this one, and need not match it.
+ * - How long a refresh waits for the same row is its own bound,
+ *   `REFRESH_LOCK_TIMEOUT_MS` (refresh-limits.ts). It says nothing about
+ *   this one, and need not match it.
  *
- * What this does not bound: refreshes of one connection queue on the row
- * one after another, and each can hold it for the full hold time when the
- * provider does not answer. A writer queued behind several of them can
- * still be waiting when this bound ends. It is then refused like a writer
+ * What this does not bound: in one process a connection has one refresh at
+ * a time, so a writer meets one hold. A refresh of the same connection in
+ * another process (two overlap during a deploy) can hold the row after it,
+ * each for the full hold time when the provider does not answer, and a
+ * writer queued behind more than one hold can still be waiting when this
+ * bound ends. It is then refused like a writer
  * that could not get the writers' lock: 55P03, its transaction rolled
  * back, nothing of its own written, and its caller gets the error it gets
  * for any failed write. And while one writer waits for a row it keeps the
