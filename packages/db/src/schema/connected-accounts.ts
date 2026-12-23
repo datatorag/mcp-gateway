@@ -1,9 +1,11 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
   pgTable,
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { users } from "./users";
@@ -35,16 +37,30 @@ export const connectedAccounts = pgTable(
       .defaultNow(),
   },
   (table) => [
-    // NULLS NOT DISTINCT: a null external id counts as one value, so two
-    // Google rows with the same email still collide; two Notion workspaces
-    // under one email do not.
-    unique("uq_user_connector_email_external")
+    // One row per account per space. NULLS NOT DISTINCT: a null counts as
+    // one value. For the organization that means two personal rows for the
+    // same account collide, while the same account in an organization is a
+    // row of its own. For the external id it means two Google rows with the
+    // same email collide; two Notion workspaces under one email do not.
+    // organization_id is second so a read by user and space can use the
+    // key's index.
+    unique("connected_accounts_space_account_unique")
       .on(
         table.userId,
+        table.organizationId,
         table.connectorType,
         table.accountEmail,
         table.externalAccountId
       )
       .nullsNotDistinct(),
+    // At most one default account per login, space, and service: a call
+    // that names no account runs as the default, so there must never be two
+    // to choose between. In the database this index is NULLS NOT DISTINCT,
+    // so a login's personal rows, whose organization_id is null, are one
+    // group per service. An index cannot say that here, so the migration
+    // that creates it adds the words by hand, and a test pins the result.
+    uniqueIndex("connected_accounts_one_default_uq")
+      .on(table.userId, table.organizationId, table.connectorType)
+      .where(sql`${table.isDefault}`),
   ]
 );
