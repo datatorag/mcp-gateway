@@ -1,10 +1,11 @@
 import type Stripe from "stripe";
-import { and, eq, isNull, ne } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { stripeEvents, subscriptions, users, type Plan } from "@datatorag-mcp/db";
 import type { SubscriptionStatus } from "@datatorag-mcp/db";
 import { EVENTS } from "../../lib/analytics";
 import { getPosthog } from "../../lib/posthog-server";
+import { getStripe } from "../../lib/stripe";
 
 /**
  * Stripe webhook lifecycle, in one place, IDEMPOTENT BY CONSTRUCTION.
@@ -18,15 +19,23 @@ import { getPosthog } from "../../lib/posthog-server";
  *    handler's writes. A redelivery fails the claim and applies nothing. A
  *    handler that throws rolls the claim back with it, so Stripe's retry of
  *    a genuinely failed delivery is NOT treated as a duplicate.
- * 2. STATE-SHAPED WRITES. Handlers upsert to the state the event describes
- *    (never increment/append), so even a hypothetical double-apply converges
+ * 2. STATE-SHAPED WRITES. Handlers upsert to a state (never
+ *    increment/append), so even a hypothetical double-apply converges
  *    instead of compounding. Layer 1 is the guarantee; this is the seatbelt.
+ *
+ * DELIVERY ORDER DOES NOT DECIDE A SUBSCRIPTION'S STATE. Stripe does not
+ * promise order, and a delivery that failed is retried later, so the state in
+ * a subscription event can be older than one already applied. A subscription
+ * event is therefore a signal to read the subscription from Stripe and apply
+ * what it is now. The read and the write happen under a lock per user, so of
+ * two deliveries at once the later write is also the later read. If Stripe
+ * does not answer, the delivery fails and its retry reads again.
  *
  * WHAT EACH EVENT DOES TO `users.plan`:
  * - checkout.session.completed          → nothing (customer id backfill only;
  *   the subscription events own the plan, so ordering between the two
  *   deliveries cannot matter)
- * - customer.subscription.created/updated → plan follows subscription status:
+ * - customer.subscription.created/updated → plan follows the current status:
  *   active|trialing → pro, anything else → free. A subscription updated to
  *   `cancel_at_period_end: true` stays `active` until the period ends, so the
  *   user keeps Pro until then — cancellation respects the paid-through date.
@@ -164,6 +173,18 @@ function subscriptionPeriod(sub: Stripe.Subscription): { start: Date; end: Date 
   };
 }
 
+/** How long a delivery waits for Stripe. It holds a database connection
+ * meanwhile, and Stripe redelivers, so it makes one attempt. */
+const RETRIEVE_OPTIONS = { timeout: 10_000, maxNetworkRetries: 0 } as const;
+
+/** The subscription as Stripe holds it now, read under a lock on the user's
+ * billing state that lasts until the transaction ends. An advisory lock and
+ * not the user's row, which every tool call updates to count itself. */
+async function currentSubscription(tx: Tx, userId: string, subscriptionId: string): Promise<Stripe.Subscription> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`users.plan:${userId}`}, 0))`);
+  return getStripe().subscriptions.retrieve(subscriptionId, {}, RETRIEVE_OPTIONS);
+}
+
 async function applySubscriptionState(
   tx: Tx,
   event:
@@ -172,18 +193,19 @@ async function applySubscriptionState(
     | Stripe.CustomerSubscriptionDeletedEvent,
   captures: SubscriptionCapture[]
 ): Promise<string> {
-  const sub = event.data.object;
-  const customerId = typeof sub.customer === "string" ? sub.customer : sub.customer.id;
-  const userId = await resolveUserId(tx, customerId, sub.metadata?.user_id);
+  const delivered = event.data.object;
+  const customerId = typeof delivered.customer === "string" ? delivered.customer : delivered.customer.id;
+  const userId = await resolveUserId(tx, customerId, delivered.metadata?.user_id);
   if (!userId) {
     // A subscription for a customer we don't know. Log-and-acknowledge: a 500
     // would make Stripe retry forever, and retrying cannot make the user
     // exist. The claimed event row keeps the evidence.
     console.warn(
-      `[stripe-webhook] subscription ${sub.id} for unknown customer ${customerId} — no user updated`
+      `[stripe-webhook] subscription ${delivered.id} for unknown customer ${customerId}, no user updated`
     );
     return "unknown-customer";
   }
+  const sub = await currentSubscription(tx, userId, delivered.id);
   // Read before the upsert below adds this one: is it the user's first?
   const [other] = await tx
     .select({ id: subscriptions.id })
@@ -191,8 +213,9 @@ async function applySubscriptionState(
     .where(and(eq(subscriptions.userId, userId), ne(subscriptions.stripeSubscriptionId, sub.id)))
     .limit(1);
   const previous = (event.data.previous_attributes ?? {}) as Partial<Stripe.Subscription>;
-  for (const name of subscriptionTransitions(event.type, sub, previous, !other)) {
-    captures.push({ userId, event: name, plan: SUBSCRIBED_PLAN, interval: intervalOf(sub) });
+  // Analytics describe what happened, so they read the event, not the state now.
+  for (const name of subscriptionTransitions(event.type, delivered, previous, !other)) {
+    captures.push({ userId, event: name, plan: SUBSCRIBED_PLAN, interval: intervalOf(delivered) });
   }
   const period = subscriptionPeriod(sub);
   const status = sub.status as SubscriptionStatus;
