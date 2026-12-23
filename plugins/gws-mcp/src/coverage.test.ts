@@ -3,6 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "./create-server.js";
 import { GwsClient } from "./gws-client.js";
+import { masked } from "./readers/field-mask.test-helper.js";
 import { retryClock } from "./google-api/rate-limit-retry.js";
 import { coveredResponse } from "./tools/coverage.js";
 
@@ -222,12 +223,12 @@ const twoTabs = {
   ],
 };
 
-/** The tab-properties call carries a fields mask naming tabs; the read does not. */
+/** The tab-properties call carries a fields mask naming tabs; the read's mask starts with the document's id. */
 const isTabsCall = (url: URL) => (url.searchParams.get("fields") ?? "").startsWith("tabs(");
 
 function docsAnswer(url: URL, doc: unknown, tabs: unknown): Response | undefined {
   if (url.hostname !== "docs.googleapis.com") return undefined;
-  return json(isTabsCall(url) ? tabs : doc);
+  return json(masked(url, isTabsCall(url) ? tabs : doc));
 }
 
 /* GWS step 2: the table, the link's target, the header, and the footnote are
@@ -252,9 +253,10 @@ describe("docs_get text and drive_read_file on a Doc report what the walk skippe
     expect(out.coverage).toEqual(DOC_COVERAGE);
     expect(Object.keys(out)).toEqual(["documentId", "title", "text", "coverage"]);
 
-    // The read is unchanged; the tab call asks for tab properties only.
+    // The read names the content it renders; the tab call asks for tab
+    // properties only.
     const [read, tabs] = [sent.find((s) => !isTabsCall(s.url))!, sent.find((s) => isTabsCall(s.url))!];
-    expect(read.url.searchParams.has("fields")).toBe(false);
+    expect(read.url.searchParams.get("fields")).toMatch(/^documentId,title,body\(/);
     expect(read.url.searchParams.has("includeTabsContent")).toBe(false);
     expect(tabs.url.searchParams.get("includeTabsContent")).toBe("true");
     const mask = tabs.url.searchParams.get("fields")!;
