@@ -48,7 +48,7 @@ type BuiltinEntry = VisibilityDecl & {
 /**
  * The built-ins an ordinary user's MCP client is served: none restricted,
  * none kept off the MCP surface. The open tool list in
- * `server.ts` asks the same question of the same registry.
+ * `gateway/mcp-endpoint.ts` asks the same question of the same registry.
  */
 export function servedBuiltins<T extends BuiltinEntry>(entries: readonly T[] = BUILT_IN_TOOLS as unknown as readonly T[]): T[] {
   return entries.filter(isPublicBuiltin);
