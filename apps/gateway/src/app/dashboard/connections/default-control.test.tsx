@@ -118,7 +118,7 @@ describe("SetDefaultControl", () => {
     fetchMock.mockResolvedValue({ ok: false });
     await click(buttonWith(SET_DEFAULT_CONFIRM_LABEL));
 
-    expect(container.textContent).toContain(SET_DEFAULT_ERROR);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(SET_DEFAULT_ERROR);
     expect(onChanged).not.toHaveBeenCalled();
   });
 
@@ -128,7 +128,7 @@ describe("SetDefaultControl", () => {
     fetchMock.mockRejectedValue(new Error("offline"));
     await click(buttonWith(SET_DEFAULT_CONFIRM_LABEL));
 
-    expect(container.textContent).toContain(SET_DEFAULT_ERROR);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(SET_DEFAULT_ERROR);
     expect(onChanged).not.toHaveBeenCalled();
   });
 

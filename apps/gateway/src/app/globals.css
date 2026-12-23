@@ -45,6 +45,10 @@
   --destructive-foreground: #FFFFFF;
   --success: #16A34A;
   --warning: #D97706;
+  /* Status text, on its own color's tint or on the page. The two above are for
+     dots, borders and tints: as text they do not reach 4.5:1. */
+  --success-foreground: #166534;
+  --warning-foreground: #92400E;
   --radius: 0.75rem;
 
   /* shadcn structural tokens — themed to our palette, not stock grey */
@@ -88,6 +92,8 @@
   --color-destructive: var(--destructive);
   --color-success: var(--success);
   --color-warning: var(--warning);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning-foreground: var(--warning-foreground);
   --font-sans: var(--font-inter);
   --font-display: var(--font-montserrat);
   --font-mono: var(--font-pt-mono);
@@ -426,6 +432,8 @@ body > iframe {
      dark. */
   --success: #4ADE80;
   --warning: #FBBF24;
+  --success-foreground: #4ADE80;
+  --warning-foreground: #FBBF24;
 }
 
 /* A sign-in link that has been clicked and is on its way to Google
