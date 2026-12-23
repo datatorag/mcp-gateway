@@ -1,4 +1,5 @@
-import type { AtlassianClient } from "../atlassian-client.js";
+import { AtlassianHttpError, type AtlassianClient } from "../atlassian-client.js";
+import { mapLimited } from "./map-limited.js";
 import { jsonResponse, textResponse } from "./response.js";
 import { confluenceSearchRefusal } from "./confluence-search-refusal.js";
 
@@ -252,7 +253,7 @@ interface V2Comment {
 
 interface V2CommentsResult {
   results?: V2Comment[];
-  _links?: { base?: string };
+  _links?: { base?: string; next?: string };
 }
 
 interface V2Attachment {
@@ -446,42 +447,103 @@ function shapeComment(c: V2Comment, type: CommentKind, parentId: string | null) 
   };
 }
 
-/** The comments given, each followed by its replies, depth first, so a
- * thread reads in order. */
-async function withReplies(
-  client: AtlassianClient,
-  comments: V2Comment[],
-  type: CommentKind,
-  parentId: string | null,
-  depth: number,
-): Promise<ReturnType<typeof shapeComment>[]> {
-  const children = depth >= MAX_REPLY_DEPTH
-    ? comments.map(() => [] as V2Comment[])
-    : await Promise.all(
-        comments.map(async (c) =>
-          ((await client.confluenceV2Get(
-            `/${type}-comments/${encodeURIComponent(c.id)}/children?body-format=storage`,
-          )) as V2CommentsResult).results ?? [],
-        ),
-      );
-  const out: ReturnType<typeof shapeComment>[] = [];
-  for (const [i, c] of comments.entries()) {
-    out.push(shapeComment(c, type, parentId));
-    out.push(...(await withReplies(client, children[i], type, c.id, depth + 1)));
+/** Pages read of one list of comments, or of one comment's replies. */
+const MAX_COMMENT_PAGES = 20;
+/** Comments whose replies are asked for at the same time. */
+const REPLY_CONCURRENCY = 5;
+/** How long one call goes on asking for more, held under the gateway's own
+ * limit on a call so a long thread comes back cut, not lost. */
+const COMMENTS_BUDGET_MS = 40_000;
+
+/** One call's walk of a page's comments. The first request of every list is
+ * the one always sent; what is new is what follows it. */
+class CommentWalk {
+  private readonly until = Date.now() + COMMENTS_BUDGET_MS;
+  /** Why the answer is not everything, the first reason met. */
+  cut: string | null = null;
+
+  constructor(private readonly client: AtlassianClient) {}
+
+  private outOfTime(): boolean {
+    if (Date.now() < this.until) return false;
+    this.cut ??= `Reading stopped after ${COMMENTS_BUDGET_MS / 1000} seconds.`;
+    return true;
   }
-  return out;
+
+  /** Every page of one list. Only the cursor is taken from Atlassian's next
+   * link; the path stays ours. A later page that fails ends the list where it
+   * is, because the pages before it were read. */
+  async list(path: string): Promise<V2Comment[]> {
+    const first = `${path}?body-format=storage`;
+    let data = (await this.client.confluenceV2Get(first)) as V2CommentsResult;
+    const comments = [...(data.results ?? [])];
+    for (let page = 1; ; page++) {
+      const next = data._links?.next;
+      if (!next || this.outOfTime()) return comments;
+      const cursor = cursorOf(next);
+      if (cursor === null) {
+        this.cut ??= "Atlassian named a further page of comments without a cursor to read it by.";
+        return comments;
+      }
+      if (page >= MAX_COMMENT_PAGES) {
+        this.cut ??= `A list of comments went on past ${MAX_COMMENT_PAGES} pages.`;
+        return comments;
+      }
+      try {
+        data = (await this.client.confluenceV2Get(`${first}&cursor=${encodeURIComponent(cursor)}`)) as V2CommentsResult;
+      } catch (err) {
+        this.cut ??= `A later page of comments could not be read: ${err instanceof Error ? err.message : String(err)}`;
+        return comments;
+      }
+      comments.push(...(data.results ?? []));
+    }
+  }
+
+  /** The comments given, each followed by its replies, depth first, so a
+   * thread reads in order. Replies are asked for a level at a time. */
+  async thread(top: V2Comment[], type: CommentKind): Promise<ReturnType<typeof shapeComment>[]> {
+    // By the comment itself, not its ID: an ID listed twice is two places in
+    // the answer, and the walk stays as deep as the levels read.
+    const replies = new Map<V2Comment, V2Comment[]>();
+    let level = top;
+    for (let depth = 0; depth < MAX_REPLY_DEPTH && level.length > 0; depth++) {
+      const found = await mapLimited(level, REPLY_CONCURRENCY, async (c) =>
+        this.outOfTime() ? [] : this.list(`/${type}-comments/${encodeURIComponent(c.id)}/children`),
+      );
+      level.forEach((c, i) => replies.set(c, found[i]));
+      level = found.flat();
+    }
+    const inOrder = (comments: V2Comment[], parentId: string | null): ReturnType<typeof shapeComment>[] =>
+      comments.flatMap((c) => [shapeComment(c, type, parentId), ...inOrder(replies.get(c) ?? [], c.id)]);
+    return inOrder(top, null);
+  }
 }
 
-/** Whether a comment ID names a footer or an inline comment, or neither. */
+/** The cursor in Atlassian's link to the next page, or null when the link
+ * holds none or cannot be read: the pages before it are still an answer. */
+function cursorOf(next: string): string | null {
+  try {
+    return new URL(next, "https://api.atlassian.com").searchParams.get("cursor");
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a comment ID names a footer or an inline comment, or neither.
+ *
+ * Only a 404 says a comment is not of a kind. Any other failure of one lookup
+ * does not stop the other, and is thrown when neither finds the comment. */
 async function commentKind(client: AtlassianClient, id: string): Promise<CommentKind | null> {
+  let failed: unknown = null;
   for (const kind of ["footer", "inline"] as const) {
     try {
       await client.confluenceV2Get(`/${kind}-comments/${encodeURIComponent(id)}`);
       return kind;
-    } catch {
-      // Not this kind, or not readable: try the other.
+    } catch (err) {
+      if (!(err instanceof AtlassianHttpError && err.status === 404)) failed ??= err;
     }
   }
+  if (failed) throw failed;
   return null;
 }
 
@@ -685,22 +747,24 @@ export async function handleConfluence(
     case "confluence_get_comments": {
       const pageId = args.page_id as string;
 
-      const [footer, inline] = (await Promise.all([
-        client.confluenceV2Get(
-          `/pages/${encodeURIComponent(pageId)}/footer-comments?body-format=storage`,
-        ),
-        client.confluenceV2Get(
-          `/pages/${encodeURIComponent(pageId)}/inline-comments?body-format=storage`,
-        ),
-      ])) as [V2CommentsResult, V2CommentsResult];
+      const walk = new CommentWalk(client);
+      const [footer, inline] = await Promise.all([
+        walk.list(`/pages/${encodeURIComponent(pageId)}/footer-comments`),
+        walk.list(`/pages/${encodeURIComponent(pageId)}/inline-comments`),
+      ]);
 
       // The page endpoints list only the comments on the page itself; a
       // reply is a child of the comment it answers, so each thread is walked.
-      const comments = [
-        ...(await withReplies(client, footer.results ?? [], "footer", null, 0)),
-        ...(await withReplies(client, inline.results ?? [], "inline", null, 0)),
-      ];
-      return jsonResponse(comments);
+      const answer = jsonResponse([
+        ...(await walk.thread(footer, "footer")),
+        ...(await walk.thread(inline, "inline")),
+      ]);
+      // The answer is a list, which has no room for a word about itself, so an
+      // incomplete one says so in a part of its own.
+      if (walk.cut !== null) {
+        answer.content.push({ type: "text" as const, text: JSON.stringify({ truncated: true, reason: walk.cut }) });
+      }
+      return answer;
     }
 
     // ── Add comment (footer, inline, or a reply in either thread) ─

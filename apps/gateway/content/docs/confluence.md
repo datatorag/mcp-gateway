@@ -46,7 +46,7 @@ DataToRAG is an MCP server whose Confluence tools let an agent search space cont
 | `confluence_create_page` | Create a new page. Content must be in XHTML storage format |
 | `confluence_edit_page` | Replace a page's title and body. The body must be XHTML storage format, as `confluence_get_page` returns with `format: "storage"`. Version auto-increments if not provided |
 | `confluence_delete_page` | Delete a page by ID |
-| `confluence_get_comments` | Get all comments on a page, footer and inline, with their replies in thread order. Each carries its type and the comment it replies to; an inline comment also carries the text it is anchored to and whether it is resolved |
+| `confluence_get_comments` | Get all comments on a page, footer and inline, with their replies in thread order. Each carries its type and the comment it replies to; an inline comment also carries the text it is anchored to and whether it is resolved. A list too long to read in one call comes back with what was read and a note that it was cut |
 | `confluence_add_comment` | Add a plain-text comment to a page: a footer comment, an inline comment anchored to text on the page with `inline_text`, or a reply to a footer or inline comment with `parent_comment_id` |
 | `confluence_get_attachment` | Get metadata for a page attachment by filename |
 
