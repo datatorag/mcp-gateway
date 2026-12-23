@@ -238,6 +238,13 @@ export function stripHtmlKeepingLinks(html: string): string {
   return decodeAndCollapse(stripTagsKeepingLinks(removeBlocks(html)));
 }
 
+/** The character a numeric entity names, or the entity as written when no
+ * such character exists. String.fromCodePoint throws there, and the text is
+ * whatever a sender wrote. */
+function codePointOr(entity: string, codePoint: number): string {
+  return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : entity;
+}
+
 /** Entities decoded and spacing collapsed, after the tags are gone. */
 function decodeAndCollapse(text: string): string {
   return text
@@ -246,8 +253,8 @@ function decodeAndCollapse(text: string): string {
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&#(\d+);/g, (entity, n) => codePointOr(entity, Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (entity, n) => codePointOr(entity, parseInt(n, 16)))
     .replace(/&shy;/g, "")
     // Collapse spacing/invisible chars common in marketing-email preheaders
     // (en/em/figure spaces, zero-width space, soft hyphen, grapheme joiner)
