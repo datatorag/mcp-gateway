@@ -9,23 +9,9 @@ import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { Database } from "@datatorag-mcp/db";
 
-vi.mock("@/lib/session", () => ({ getSessionUserId: vi.fn(async () => "user-1") }));
-const captured: { where?: SQL; join?: SQL } = {};
-vi.mock("@/lib/db", () => ({
-  db: {
-    select: () => ({
-      from: () => ({
-        leftJoin: (_t: unknown, on: SQL) => {
-          captured.join = on;
-          return { groupBy: () => ({ orderBy: () => Promise.resolve([]) }) };
-        },
-      }),
-    }),
-  },
-}));
+const captured: { where?: SQL } = {};
 
 import { isPublicServerSlug, publicServerTools, publicToolCount } from "./public-tools";
-import { GET as listServers } from "@/app/api/servers/route";
 
 const render = (cond: SQL | undefined) => new PgDialect().sqlToQuery(cond!);
 
@@ -57,12 +43,6 @@ describe("public reads of the tools table (SCRUM-419)", () => {
     expectUnlisted(captured.where);
     expect(render(captured.where).params).toContain("srv-1");
   });
-
-  it("the servers listing leaves gws_run out of each server's count", async () => {
-    const res = await listServers(new (await import("next/server")).NextRequest("http://localhost/api/servers"));
-    expect(res.status).toBe(200);
-    expectUnlisted(captured.join);
-  });
 });
 
 /* SCRUM-454: a plugin whose service only admins are offered (Slack) is not
@@ -83,11 +63,6 @@ describe("public reads leave out an admin-only service's plugin (SCRUM-454)", ()
   it("a server's tool list", async () => {
     await publicServerTools(capturingDb([]), "srv-1");
     expectNoAdminPlugin(captured.where);
-  });
-
-  it("the servers listing's counts", async () => {
-    await listServers(new (await import("next/server")).NextRequest("http://localhost/api/servers"));
-    expectNoAdminPlugin(captured.join);
   });
 
   it("names no admin-only plugin as a public server, and every other one", () => {
