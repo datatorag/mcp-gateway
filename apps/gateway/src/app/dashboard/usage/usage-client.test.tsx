@@ -29,14 +29,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("says the success figures are of billed calls, on the card and in the table", async () => {
+it("says the success figures are of counted calls, on the card and in the table", async () => {
   act(() => root.render(<UsageClient plan="free" />));
   await vi.waitFor(async () => {
     await act(async () => {}); // applies what has been fetched so far
     expect(container.textContent).toContain("gmail_search");
     expect(container.textContent).toContain("90.0%");
   });
-  expect(container.textContent).toContain("Success rate of billed calls90.0%");
+  expect(container.textContent).toContain("Success rate of counted calls90.0%");
   const headers = [...container.querySelectorAll("th")].map((th) => th.textContent);
-  expect(headers).toContain("Success % of billed calls");
+  expect(headers).toContain("Success % of counted calls");
 });

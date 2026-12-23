@@ -218,7 +218,7 @@ function SummaryCards() {
         value={data.totalCalls.toLocaleString()}
       />
       <StatCard
-        label="Success rate of billed calls"
+        label="Success rate of counted calls"
         value={`${(data.successRate * 100).toFixed(1)}%`}
       />
       <StatCard
@@ -397,7 +397,7 @@ function ToolsTable({ tools }: { tools: ToolRow[] }) {
               >
                 Calls
               </TableHead>
-              <TableHead className="text-right">Success % of billed calls</TableHead>
+              <TableHead className="text-right">Success % of counted calls</TableHead>
               <TableHead
                 className="text-right"
                 title="Median latency: half of calls are faster, half slower"
