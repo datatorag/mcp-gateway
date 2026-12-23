@@ -346,9 +346,27 @@ describe("the budget, while the text is being read", () => {
     expect(note.summary).toBe("s".repeat(300));
     expect(note.notes).toBe("n".repeat(300));
     expect(note.transcript).toBe(`${"a".repeat(250)}\n${"b".repeat(149)}`);
-    expect(note.cut).toEqual({ parts: ["transcript"], reason: expect.stringContaining("max_body_chars (1,000)") });
+    expect(note.cut).toEqual({
+      parts: ["transcript"],
+      reason:
+        "These parts are cut short or missing: the text of one answer is held to max_body_chars (1,000); set max_body_chars higher, up to 200,000, for more.",
+    });
     expect(out.left_out).toBeUndefined();
     expect(f.pending()).toBe(0);
+  });
+
+  it("at the highest max_body_chars, the cut does not say to raise it", async () => {
+    fakeFetch([one, pageOf(["s".repeat(200_001)])]);
+    const [note] = (await call({ max_body_chars: 200_000 })).results;
+    expect(note.summary).toHaveLength(200_000);
+    expect(note.cut.reason).toMatch(/the most one call returns, so the rest of it can only be read in Notion/);
+    expect(note.cut.reason).not.toMatch(/higher/);
+  });
+
+  it("does not cut between the two halves of one character", async () => {
+    fakeFetch([one, pageOf([`${"s".repeat(999)}\u{1F600}`])]);
+    const [note] = (await call({ max_body_chars: 1000 })).results;
+    expect(note.summary).toBe("s".repeat(999));
   });
 
   it("a part never reached is named as cut, and is not an empty part", async () => {
@@ -390,7 +408,17 @@ describe("the budget, while the text is being read", () => {
     expect(f.pending()).toBe(0);
     const [note] = out.results;
     expect(note.summary.split("\n")).toHaveLength(MAX_BLOCK_REQUESTS);
-    expect(note.cut).toEqual({ parts: ["summary", "notes"], reason: expect.stringContaining(`${MAX_BLOCK_REQUESTS} requests`) });
+    expect(note.cut).toEqual({
+      parts: ["summary", "notes"],
+      reason: expect.stringMatching(new RegExp(`${MAX_BLOCK_REQUESTS} requests.*this note used them all, so the rest of it can only be read in Notion`)),
+    });
+  });
+
+  it("when newer notes with no text used some of the requests, the cut says what leaves more", async () => {
+    let n = 0;
+    fakeFetch([ok(QUERY_ANSWER), pageOf([]), pageOf([]), ...Array.from({ length: MAX_BLOCK_REQUESTS - 2 }, () => pageOf(["l"], `c${++n}`))]);
+    const out = await call({});
+    expect(out.results[1].cut.reason).toMatch(/a narrower date range or a title leaves more for this one/);
   });
 
   it("past the cap an older note is left out, for that reason", async () => {

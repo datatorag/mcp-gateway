@@ -41,8 +41,9 @@ export const MAX_TITLE_CHARS = 2000;
 export const DEFAULT_BODY_CHARS = 100_000;
 const MAX_BODY_CHARS = 200_000;
 /** Requests for block children in one call, all notes together. Notion allows
- * about three a second and the gateway gives a call a minute, so past this the
- * call would be cut off with nothing; it answers with what it read instead. */
+ * about three a second and the gateway gives a call a minute, so a call that
+ * went on past this would likely be cut off with nothing; it answers with what
+ * it read instead. Looking up attendees is not counted here. */
 export const MAX_BLOCK_REQUESTS = 150;
 /** How deep nested blocks are read under a summary, notes, or transcript. */
 const MAX_DEPTH = 3;
@@ -256,7 +257,8 @@ type Stop = "size" | "requests";
 /** Reads parts of notes as lines, for as long as there is room for their text
  * and requests left to spend. */
 class PartReader {
-  private requests = 0;
+  /** Requests for block children so far, all notes together. */
+  requests = 0;
 
   constructor(private readonly client: NotionClient) {}
 
@@ -272,7 +274,8 @@ class PartReader {
       const size = lineText(line).length + (lines.length > 0 ? 1 : 0);
       if (size > left) {
         stop = "size";
-        const text = line.text.slice(0, Math.max(0, line.text.length - (size - left)));
+        // Not between the two halves of one character, which strict JSON readers refuse.
+        const text = line.text.slice(0, Math.max(0, line.text.length - (size - left))).replace(/[\uD800-\uDBFF]$/, "");
         if (text !== "") lines.push({ ...line, text });
         return;
       }
@@ -457,7 +460,10 @@ export async function handleMeetingNotes(client: NotionClient, _name: string, ar
   let used = 0;
   /** Set once the requests are spent: no later note is read. */
   let spent = false;
+  /** Set when a note is left out because its text does not fit. */
+  let outOfRoom = false;
   const outOfRequests = `reading stops after ${MAX_BLOCK_REQUESTS} requests to Notion in one call`;
+  const limit = `max_body_chars (${budget.toLocaleString("en-US")})`;
 
   // Newest first, as asked of Notion, so the budget keeps the newest text.
   for (const block of blocks) {
@@ -488,6 +494,7 @@ export async function handleMeetingNotes(client: NotionClient, _name: string, ar
         { name: "notes" as const, id: str(children.notes_block_id) },
         ...(withTranscript ? [{ name: "transcript" as const, id: str(children.transcript_block_id) }] : []),
       ].filter((p): p is typeof p & { id: string } => p.id !== null);
+      const requestsBefore = reader.requests;
       let size = 0;
       let stop: Stop | null = null;
       const cutParts: string[] = [];
@@ -514,18 +521,28 @@ export async function handleMeetingNotes(client: NotionClient, _name: string, ar
         note.action_items = [];
         if (withTranscript) note.transcript = null;
         leftOut.push(id);
+        if (!spent) outOfRoom = true;
       } else {
         used += size;
         if (stop !== null) {
-          const why =
-            stop === "requests"
-              ? outOfRequests
-              : `the text of one answer is held to max_body_chars (${budget.toLocaleString("en-US")})`;
+          // Each says what gets the rest, or that this tool cannot.
+          let why: string;
+          if (stop === "requests") {
+            why =
+              requestsBefore > 0
+                ? `${outOfRequests}, and other notes used some of them; a narrower date range or a title leaves more for this one`
+                : `${outOfRequests}, and this note used them all, so the rest of it can only be read in Notion`;
+          } else if (budget < MAX_BODY_CHARS) {
+            why = `the text of one answer is held to ${limit}; set max_body_chars higher, up to ${MAX_BODY_CHARS.toLocaleString("en-US")}, for more`;
+          } else {
+            why = `the text of one answer is held to ${limit}, the most one call returns, so the rest of it can only be read in Notion`;
+          }
           note.cut = { parts: cutParts, reason: `These parts are cut short or missing: ${why}.` };
         }
       }
     } else {
       leftOut.push(id);
+      if (!spent) outOfRoom = true;
     }
     results.push(note);
   }
@@ -538,9 +555,10 @@ export async function handleMeetingNotes(client: NotionClient, _name: string, ar
     ...(leftOut.length > 0
       ? {
           left_out: leftOut,
-          left_out_reason: spent
-            ? `The text of these notes was not read: ${outOfRequests}; a narrower date range or a title reads them.`
-            : `The text of these notes did not fit in max_body_chars (${budget.toLocaleString("en-US")}); a narrower date range or a title reads them.`,
+          left_out_reason: `The text of these notes ${[
+            ...(outOfRoom ? [`did not fit in ${limit}`] : []),
+            ...(spent ? [`was not read in full, since ${outOfRequests}`] : []),
+          ].join(", or ")}; a narrower date range or a title reads them.`,
         }
       : {}),
     ...(results.length === 0

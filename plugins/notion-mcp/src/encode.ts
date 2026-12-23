@@ -438,8 +438,7 @@ const ids = (v: unknown): string[] =>
 export function copyableValue(prop: unknown): { value: unknown; dropped?: string } | undefined {
   const copied = copyValue(prop);
   if (!copied || !isObj(prop) || prop.has_more !== true) return copied;
-  const held = Array.isArray(copied.value) ? `the first ${copied.value.length}` : "what is here";
-  const rest = `what comes after ${held}`;
+  const rest = `the ${Array.isArray(copied.value) ? "entries past those" : "text past what"} a page read holds`;
   return { value: copied.value, dropped: copied.dropped ? `${copied.dropped}, and ${rest}` : rest };
 }
 

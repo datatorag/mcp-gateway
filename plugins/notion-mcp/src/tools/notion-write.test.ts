@@ -677,7 +677,7 @@ describe("notion_duplicate_page", () => {
     const f = fakeFetch([ok(source), ok(SOURCE_MD), ok(schema), ok(ROW_BODY)]);
     const out = await call("notion_duplicate_page", { page_id: ROW, parent_data_source_id: ROW_DS });
     expect((f.sent[3].body as any).properties.Related).toEqual({ relation: [{ id: PAGE }] });
-    expect(out.properties_not_copied).toContainEqual({ name: "Related", reason: "what comes after the first 1 not carried" });
+    expect(out.properties_not_copied).toContainEqual({ name: "Related", reason: "the entries past those a page read holds not carried" });
   });
 
   it("a truncated source says the copy is partial", async () => {
