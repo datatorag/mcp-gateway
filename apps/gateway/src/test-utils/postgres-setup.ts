@@ -42,8 +42,8 @@ export const START_LIMIT_MS = 50_000;
 
 const IMAGE = "postgres:16-alpine";
 
-/** Room for every worker's pools at once: a suite holds about twenty
- * connections at most, and Postgres allows 100 unless told otherwise. */
+/** Room for every worker's connections at once: one pool holds up to ten,
+ * some suites open several, and Postgres allows 100 unless told otherwise. */
 const MAX_CONNECTIONS = 500;
 
 /** On every container: the run that started it, as `<host> <process id>`. */
@@ -83,7 +83,8 @@ async function removeAbandoned(): Promise<void> {
       .map(([id]) => id);
     if (abandoned.length > 0) await docker("rm", "--force", "--volumes", ...abandoned);
   } catch (error) {
-    console.warn("[test-utils/postgres-setup] could not remove the containers of killed runs:", error);
+    const reason = error instanceof Error ? error.message : String(error);
+    console.warn(`[test-utils/postgres-setup] could not remove the containers of killed runs: ${reason}`);
   }
 }
 

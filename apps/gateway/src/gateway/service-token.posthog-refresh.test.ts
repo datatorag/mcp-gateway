@@ -12,14 +12,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 vi.mock("@/lib/google-revoke", () => ({ revokeGoogleToken: vi.fn(async () => true) }));
 
-import { eq } from "drizzle-orm";
-import { serviceConnections, type Database } from "@datatorag-mcp/db";
-import { getTestDb, stopTestDb, insertTestUser, isDockerAvailable } from "../test-utils/db";
-import { upsertServiceAccount } from "./connected-accounts";
+import { type Database } from "@datatorag-mcp/db";
+import { getTestDb, stopTestDb, isDockerAvailable } from "../test-utils/db";
 import { revokeUpstream } from "./service-token";
 import { refreshPostHogToken } from "./connectors/posthog/tokens";
 import { sealedColumns } from "./token-crypto";
-import { storedTokens } from "../test-utils/stored-tokens";
+import { connectedUser, storedRefreshState } from "../test-utils/seed";
 
 const TOKEN_URL = "https://oauth.posthog.com/oauth/token/";
 const REVOKE_URL = "https://oauth.posthog.com/oauth/revoke/";
@@ -85,22 +83,14 @@ describe.skipIf(!isDockerAvailable())("SCRUM-471: refreshPostHogToken", () => {
     process.env = { ...savedEnv };
   });
 
-  async function connected() {
-    const userId = await insertTestUser(db);
-    await upsertServiceAccount(
-      db,
-      userId,
-      "posthog",
-      "owner@example.com",
-      { access_token: "access-1", refresh_token: "refresh-1" },
-      null,
-      new Date(Date.now() - 1000)
-    );
-    const [row] = await db.select({ id: serviceConnections.id }).from(serviceConnections).where(eq(serviceConnections.userId, userId));
-    return { userId, connId: row.id };
-  }
+  const connected = () =>
+    connectedUser(db, "posthog", {
+      accessToken: "access-1",
+      refreshToken: "refresh-1",
+      expiresAt: new Date(Date.now() - 1000),
+    });
 
-  const stored = (connId: string) => storedTokens(db, { id: connId });
+  const stored = (connId: string) => storedRefreshState(db, connId);
 
   it("refreshes with the client id and no secret, and stores the new pair and its expiry", async () => {
     const { connId, userId } = await connected();
