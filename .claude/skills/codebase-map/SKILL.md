@@ -271,7 +271,7 @@ edit means the design-time check was skipped.
 | Plugin manifest type | `packages/types/src/index.ts` |
 | Dev / prod compose topology | `docker/docker-compose.dev.yml`, `docker/docker-compose.prod.yml` |
 | SSM → env file render script. On a laptop it writes the dev `.env` in the checkout; on the production host a person installs a copy and it writes the gateway's env file at `/opt/datatorag-deploy/env/gateway.env`, outside any checkout, where both deploy paths read it | `scripts/render-env.sh` |
-| Pre-merge gate (path table → surfaces → typecheck and tests) | `scripts/gate.sh` |
+| Pre-merge gate (path table → surfaces → typecheck and tests), and the phase runner it reads from beside itself (limits on each long command, the stop, the record of a stopped phase) | `scripts/gate.sh`, `scripts/lib/phase.sh` |
 | Leak scanner (range, every commit and message; prints rule and place, never the match) | `scripts/leak-scan.py`, `scripts/test_leak_scan.py` |
 | Pull-request workflow (`gate` and `leak-scan` jobs) | `.github/workflows/ci.yml` |
 | Image build (one image per surface and commit, tagged by full sha, published from `main` only; deploys nothing) | `.github/workflows/build.yml`, `scripts/build-image.sh` |
