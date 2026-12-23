@@ -10,7 +10,8 @@
 //
 // Reality check performed before writing this file:
 // - Auth is `Authorization: Bearer <oauth_access_tokens.token>` — confirmed
-//   in apps/gateway/server.ts's `validateBearer` and by a live curl probe.
+//   in apps/gateway/src/gateway/mcp-endpoint.ts's `validateBearer` and by a live
+//   curl probe.
 // - Tool names are namespaced as `${serverSlug}__${toolName}` via
 //   NAMESPACE_SEPARATOR = "__" (apps/gateway/src/gateway/plugin-manager.ts),
 //   split on first occurrence in mcp-server.ts's CallTool handler.
