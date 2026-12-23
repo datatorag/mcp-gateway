@@ -19,8 +19,12 @@
 
 import { MAX_ATTEMPTS, isRateLimited, retryAfterMs, retryClock, retryWaitMs } from "./rate-limit-retry.js";
 
-/** One request's limit, its answer included. */
-const REQUEST_TIMEOUT_MS = 60_000;
+/** One request's limit, its answer included. Under the 60 seconds the gateway
+ * gives a whole call, so a request that hangs is answered in our words. */
+const REQUEST_TIMEOUT_MS = 45_000;
+/** A file upload's limit. A large file can need longer than the rest, and the
+ * gateway says in its own words when a transfer runs out of time. */
+const UPLOAD_TIMEOUT_MS = 60_000;
 
 /** The most of Atlassian's own text an error relays. */
 const RELAY_MAX = 500;
@@ -155,11 +159,13 @@ function rateLimitWords(where: string, retryAfter: string | null, method: string
  * short (rate-limit-retry.ts). Any other answer is the caller's to read. */
 async function send(api: string, method: string, path: string, url: string, init: RequestInit): Promise<Response> {
   const where = `${api} ${method} ${path.split("?")[0]}`;
+  const { signal: callers, ...rest } = init;
   let waited = 0;
   for (let attempt = 1; ; attempt++) {
     let res: Response;
     try {
-      res = await fetch(url, { ...init, method, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+      const limit = AbortSignal.timeout(init.body instanceof FormData ? UPLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
+      res = await fetch(url, { ...rest, method, signal: callers ? AbortSignal.any([limit, callers]) : limit });
     } catch (err) {
       throw noAnswer(method, path, err);
     }
@@ -375,8 +381,8 @@ export class AtlassianClient {
     );
   }
 
-  private async read(api: Api, path: string): Promise<unknown> {
-    return readJson(await this.call(api, "GET", path, { headers: this.headers() }), path);
+  private async read(api: Api, path: string, signal?: AbortSignal): Promise<unknown> {
+    return readJson(await this.call(api, "GET", path, { headers: this.headers(), signal }), path);
   }
 
   private async write(api: Api, method: "POST" | "PUT", path: string, body: unknown): Promise<unknown> {
@@ -425,8 +431,10 @@ export class AtlassianClient {
 
   // ── Confluence v2 helpers (wiki/api/v2) ───────────────────────
 
-  async confluenceV2Get(path: string): Promise<unknown> {
-    return this.read("Confluence v2", path);
+  /** `signal` ends the request before its own limit does, for a call that
+   * holds many requests to one. */
+  async confluenceV2Get(path: string, signal?: AbortSignal): Promise<unknown> {
+    return this.read("Confluence v2", path, signal);
   }
 
   async confluenceV2Post(path: string, body: unknown): Promise<unknown> {

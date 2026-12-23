@@ -1,6 +1,6 @@
 import { AtlassianHttpError, type AtlassianClient } from "../atlassian-client.js";
 import { mapLimited } from "./map-limited.js";
-import { jsonResponse, textResponse } from "./response.js";
+import { MAX_RESPONSE_SIZE, jsonResponse, textResponse } from "./response.js";
 import { confluenceSearchRefusal } from "./confluence-search-refusal.js";
 
 // ---------------------------------------------------------------------------
@@ -459,15 +459,39 @@ const COMMENTS_BUDGET_MS = 40_000;
  * the one always sent; what is new is what follows it. */
 class CommentWalk {
   private readonly until = Date.now() + COMMENTS_BUDGET_MS;
+  /** Ends a request still running when the time is up. */
+  private readonly deadline = AbortSignal.timeout(COMMENTS_BUDGET_MS);
   /** Why the answer is not everything, the first reason met. */
   cut: string | null = null;
 
   constructor(private readonly client: AtlassianClient) {}
 
   private outOfTime(): boolean {
-    if (Date.now() < this.until) return false;
+    if (!this.deadline.aborted && Date.now() < this.until) return false;
     this.cut ??= `Reading stopped after ${COMMENTS_BUDGET_MS / 1000} seconds.`;
     return true;
+  }
+
+  private async get(path: string): Promise<V2CommentsResult> {
+    return (await this.client.confluenceV2Get(path, this.deadline)) as V2CommentsResult;
+  }
+
+  /** Records why a request that failed ends its list: the time, when that is
+   * what ended it, else the failure. */
+  private stopped(what: string, err: unknown): void {
+    if (!this.outOfTime()) this.cut ??= `${what} could not be read: ${err instanceof Error ? err.message : String(err)}`;
+  }
+
+  /** A comment's replies. A list that cannot be read costs its own replies,
+   * not the comments already here. */
+  private async repliesTo(id: string, type: CommentKind): Promise<V2Comment[]> {
+    if (this.outOfTime()) return [];
+    try {
+      return await this.list(`/${type}-comments/${encodeURIComponent(id)}/children`);
+    } catch (err) {
+      this.stopped("The replies to a comment", err);
+      return [];
+    }
   }
 
   /** Every page of one list. Only the cursor is taken from Atlassian's next
@@ -475,7 +499,7 @@ class CommentWalk {
    * is, because the pages before it were read. */
   async list(path: string): Promise<V2Comment[]> {
     const first = `${path}?body-format=storage`;
-    let data = (await this.client.confluenceV2Get(first)) as V2CommentsResult;
+    let data = await this.get(first);
     const comments = [...(data.results ?? [])];
     for (let page = 1; ; page++) {
       const next = data._links?.next;
@@ -490,9 +514,9 @@ class CommentWalk {
         return comments;
       }
       try {
-        data = (await this.client.confluenceV2Get(`${first}&cursor=${encodeURIComponent(cursor)}`)) as V2CommentsResult;
+        data = await this.get(`${first}&cursor=${encodeURIComponent(cursor)}`);
       } catch (err) {
-        this.cut ??= `A later page of comments could not be read: ${err instanceof Error ? err.message : String(err)}`;
+        this.stopped("A later page of comments", err);
         return comments;
       }
       comments.push(...(data.results ?? []));
@@ -507,9 +531,7 @@ class CommentWalk {
     const replies = new Map<V2Comment, V2Comment[]>();
     let level = top;
     for (let depth = 0; depth < MAX_REPLY_DEPTH && level.length > 0; depth++) {
-      const found = await mapLimited(level, REPLY_CONCURRENCY, async (c) =>
-        this.outOfTime() ? [] : this.list(`/${type}-comments/${encodeURIComponent(c.id)}/children`),
-      );
+      const found = await mapLimited(level, REPLY_CONCURRENCY, (c) => this.repliesTo(c.id, type));
       level.forEach((c, i) => replies.set(c, found[i]));
       level = found.flat();
     }
@@ -517,6 +539,36 @@ class CommentWalk {
       comments.flatMap((c) => [shapeComment(c, type, parentId), ...inOrder(replies.get(c) ?? [], c.id)]);
     return inOrder(top, null);
   }
+}
+
+/** Room kept for the note on an answer that is not every comment. */
+const NOTE_ROOM = 5_000;
+
+/** The comments as the answer: a JSON list of comments, whatever was left out.
+ * Comments that do not fit in one answer are left out whole, so the JSON is
+ * never cut. Why something is missing is said on the last comment, in
+ * `comments_left_out`, because a list has no room for a word about itself and
+ * a caller reads this answer as one list. */
+function commentsAnswer(comments: ReturnType<typeof shapeComment>[], cut: string | null) {
+  let size = 0;
+  const kept: Array<Partial<ReturnType<typeof shapeComment>> & { comments_left_out?: string }> = [];
+  for (const comment of comments) {
+    // As a list of one, which is never shorter than its share of the whole.
+    const own = JSON.stringify([comment], null, 2).length;
+    if (size + own > MAX_RESPONSE_SIZE - NOTE_ROOM) continue;
+    size += own;
+    kept.push(comment);
+  }
+  const missing = comments.length - kept.length;
+  const reasons = [
+    ...(cut !== null ? [cut] : []),
+    ...(missing > 0 ? [`${missing} comment${missing === 1 ? "" : "s"} did not fit in one answer.`] : []),
+  ];
+  if (reasons.length > 0) {
+    const note = { comments_left_out: `This is not every comment on the page. ${reasons.join(" ")}` };
+    kept.push({ ...kept.pop(), ...note });
+  }
+  return jsonResponse(kept);
 }
 
 /** The cursor in Atlassian's link to the next page, or null when the link
@@ -755,16 +807,8 @@ export async function handleConfluence(
 
       // The page endpoints list only the comments on the page itself; a
       // reply is a child of the comment it answers, so each thread is walked.
-      const answer = jsonResponse([
-        ...(await walk.thread(footer, "footer")),
-        ...(await walk.thread(inline, "inline")),
-      ]);
-      // The answer is a list, which has no room for a word about itself, so an
-      // incomplete one says so in a part of its own.
-      if (walk.cut !== null) {
-        answer.content.push({ type: "text" as const, text: JSON.stringify({ truncated: true, reason: walk.cut }) });
-      }
-      return answer;
+      const comments = [...(await walk.thread(footer, "footer")), ...(await walk.thread(inline, "inline"))];
+      return commentsAnswer(comments, walk.cut);
     }
 
     // ── Add comment (footer, inline, or a reply in either thread) ─

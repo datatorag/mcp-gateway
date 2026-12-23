@@ -8,8 +8,8 @@ tags: ["jira", "confluence", "atlassian-mcp"]
   comments, and at the first page of replies to each one, without saying so. It now reads the pages
   that follow. If a list is too long to read in one call, you get what was read and a note that it
   was cut.
-- **A short wait instead of an error.** When Atlassian says too many requests came at once, a read
-  waits the few seconds it asks for and tries again. A change is never sent twice: the answer says
+- **A short wait instead of an error.** When Atlassian says too many requests came at once, most reads
+  wait the few seconds it asks for and try again. A change is never sent twice: the answer says
   how long Atlassian asked you to wait.
 - **Clearer errors.** An error shows Atlassian's own message and no longer repeats the whole request,
   which could hold a search or an email address. A failure on Atlassian's side while attaching a

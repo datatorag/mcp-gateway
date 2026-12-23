@@ -58,14 +58,16 @@ afterEach(() => {
 });
 
 describe("a request that is never answered", () => {
-  it("every request carries a 60 second limit", async () => {
+  it("every request carries a limit under the 60 seconds the gateway gives a call", async () => {
     const timeout = vi.spyOn(AbortSignal, "timeout");
     const sent = atlassian(() => json({}));
     await client().jiraGet("/issue/P-1");
     await client().confluenceV2Post("/pages", {});
+    // An upload keeps the longer limit.
+    await client().jiraPostMultipart("/issue/P-1/attachments", new FormData());
     expect(sent.every((s) => s.signal instanceof AbortSignal)).toBe(true);
-    // Two site lookups and the two calls.
-    expect(timeout.mock.calls).toEqual([[60_000], [60_000], [60_000], [60_000]]);
+    // Three site lookups and the three calls.
+    expect(timeout.mock.calls).toEqual([[45_000], [45_000], [45_000], [45_000], [45_000], [60_000]]);
   });
 
   it("a request past its limit is named a timeout, and is unreachable", async () => {
@@ -254,7 +256,11 @@ describe("getSpaceIdByKey", () => {
 describe("confluence_get_comments on a busy page", () => {
   const get = async () => {
     const res = (await handleConfluence(client(), "confluence_get_comments", { page_id: "1" })) as { content: { text: string }[] };
-    return { ids: (JSON.parse(res.content[0].text) as { id: string }[]).map((c) => c.id), rest: res.content.slice(1).map((c) => JSON.parse(c.text)) };
+    // One part, and a list, whatever is missing: a caller parses it as that.
+    expect(res.content).toHaveLength(1);
+    const comments = JSON.parse(res.content[0].text) as { id?: string; comments_left_out?: string }[];
+    expect(comments.slice(0, -1).some((c) => c.comments_left_out !== undefined)).toBe(false);
+    return { ids: comments.flatMap((c) => c.id ?? []), note: comments.at(-1)?.comments_left_out };
   };
   const list = (ids: string[], cursor?: string) =>
     json({
@@ -270,16 +276,16 @@ describe("confluence_get_comments on a busy page", () => {
       if (path === "/footer-comments/f1/children?body-format=storage&cursor=c") return list(["r2"]);
       return list([]);
     });
-    expect(await get()).toEqual({ ids: ["f1", "r1", "r2", "f2"], rest: [] });
+    expect(await get()).toEqual({ ids: ["f1", "r1", "r2", "f2"], note: undefined });
     expect(sent.some((s) => s.path.includes("anything"))).toBe(false);
   });
 
-  it("stops at the page cap and says so in a part of its own, leaving the first part the list it was", async () => {
+  it("stops at the page cap and says so on the last comment, leaving the answer the list it was", async () => {
     let n = 0;
     atlassian((path) => (path.startsWith("/pages/1/footer-comments") ? list([`f${++n}`], `c${n}`) : list([])));
     const out = await get();
     expect(out.ids).toHaveLength(20);
-    expect(out.rest).toEqual([{ truncated: true, reason: expect.stringContaining("20 pages") }]);
+    expect(out.note).toContain("20 pages");
   });
 
   it("a later page that fails keeps what was read and says why it stops", async () => {
@@ -289,14 +295,14 @@ describe("confluence_get_comments on a busy page", () => {
     });
     const out = await get();
     expect(out.ids).toEqual(["f1"]);
-    expect(out.rest).toEqual([{ truncated: true, reason: expect.stringContaining("failed (500)") }]);
+    expect(out.note).toContain("failed (500)");
   });
 
   it.each(["https://", "/wiki/api/v2/x?limit=25"])("a next link with no cursor to read (%s) keeps what was read and says so", async (next) => {
     atlassian((path) => (path.startsWith("/pages/1/footer") ? json({ results: [{ id: "f1" }], _links: { next } }) : list([])));
     const out = await get();
     expect(out.ids).toEqual(["f1"]);
-    expect(out.rest).toEqual([{ truncated: true, reason: expect.stringContaining("without a cursor") }]);
+    expect(out.note).toContain("without a cursor");
   });
 
   it("a comment listed under itself ends at the depth limit", async () => {
@@ -324,6 +330,47 @@ describe("confluence_get_comments on a busy page", () => {
     expect(most).toBe(5);
   });
 
+  it("replies that cannot be read cost those replies, not the comments", async () => {
+    atlassian((path) => {
+      if (path.startsWith("/footer-comments/f1/")) return json({}, 503);
+      if (path.startsWith("/footer-comments/f2/")) return list(["r2"]);
+      return path.startsWith("/pages/1/footer") ? list(["f1", "f2"]) : list([]);
+    });
+    const out = await get();
+    expect(out.ids).toEqual(["f1", "f2", "r2"]);
+    expect(out.note).toContain("The replies to a comment could not be read");
+    expect(out.note).toContain("(503)");
+  });
+
+  it("ends a request still running when its time is up, and keeps what was read", async () => {
+    const real = AbortSignal.timeout.bind(AbortSignal);
+    const time = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => (ms === 40_000 ? time.signal : real(ms)));
+    const sent = atlassian((path) => {
+      if (path.startsWith("/pages/1/footer")) return list(["f1"]);
+      if (path.startsWith("/pages/1/inline")) return list([]);
+      time.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      throw time.signal.reason;
+    });
+    const out = await get();
+    expect(out.ids).toEqual(["f1"]);
+    expect(out.note).toContain("Reading stopped after 40 seconds.");
+    expect(sent.at(-1)?.signal?.aborted).toBe(true);
+  });
+
+  it("leaves out whole comments that do not fit, so the JSON is never cut, and counts them", async () => {
+    const big = (id: string) => ({ id, body: { storage: { value: "x".repeat(400_000) } } });
+    atlassian((path) => (path.startsWith("/pages/1/footer") ? json({ results: [big("f1"), big("f2"), big("f3"), { id: "f4" }] }) : list([])));
+    const out = await get();
+    expect(out.ids).toEqual(["f1", "f2", "f4"]);
+    expect(out.note).toContain("1 comment did not fit in one answer");
+  });
+
+  it("with no comment to put it on, the note is the one entry", async () => {
+    atlassian((path) => (path.startsWith("/pages/1/footer") ? json({ results: [], _links: { next: "https://" } }) : list([])));
+    expect(await get()).toEqual({ ids: [], note: expect.stringContaining("without a cursor") });
+  });
+
   it("stops asking for replies once its time is spent, and says so", async () => {
     let now = 1_000_000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -335,7 +382,7 @@ describe("confluence_get_comments on a busy page", () => {
     });
     const out = await get();
     expect(out.ids).toHaveLength(12);
-    expect(out.rest).toEqual([{ truncated: true, reason: expect.stringContaining("seconds") }]);
+    expect(out.note).toContain("seconds");
     expect(sent.length).toBeLessThan(14);
   });
 });
