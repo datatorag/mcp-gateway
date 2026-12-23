@@ -47,8 +47,13 @@ export default defineConfig({
     // CONNECTION_TOKEN_KEYS has no default (SCRUM-442); a fixed test key.
     setupFiles: ["src/test-utils/token-keys-env.ts"],
     testTimeout: 30_000,
+    // Files run in parallel, on vitest's own number of workers (one fewer than
+    // the machine's cores): lower caps were measured, and each was slower.
+    // One Postgres serves the run, started when the first suite asks for it.
+    // Its start gives up before `hookTimeout` does, so the suite that waited
+    // for it says why.
+    globalSetup: ["src/test-utils/postgres-setup.ts"],
     hookTimeout: 60_000,
-    fileParallelism: false,
   },
   resolve: {
     alias: {
