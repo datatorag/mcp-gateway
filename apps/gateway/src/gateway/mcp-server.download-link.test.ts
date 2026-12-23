@@ -45,7 +45,7 @@ vi.mock("./service-token", () => ({
   }),
 }));
 
-import { createMcpServer } from "./mcp-server";
+import { createMcpServer, UNRESOLVED_TOOL_NAME } from "./mcp-server";
 import type { ConnectionPool } from "./pool";
 import { inspectLink, resetDownloadLinks, DOWNLOAD_PATH } from "./file-download";
 
@@ -187,6 +187,19 @@ describe("the gateway does not carry its own link", () => {
     expect(textOf(result)).toContain("cannot be passed to another tool");
     expect(callPluginToolOnce).not.toHaveBeenCalled();
     expect(inspectLink(token)).toEqual({ kind: "cancelled" });
+  });
+
+  it("does not record the name of the call it refused, which nothing has looked up", async () => {
+    const client = await connectedClient();
+    const { token } = await mintThrough(client);
+    trackToolCall.mockClear();
+    const name = "gws-mcp__a sentence about somebody";
+    const result = await client.callTool({ name, arguments: { body: token } });
+    expect(textOf(result)).toContain("cannot be passed to another tool");
+    expect(trackToolCall).toHaveBeenCalledTimes(1);
+    const props = trackToolCall.mock.calls[0][1];
+    expect(props).toMatchObject({ toolName: UNRESOLVED_TOOL_NAME, outcome: { toolName: UNRESOLVED_TOOL_NAME } });
+    expect(JSON.stringify(props)).not.toContain("somebody");
   });
 
   it("does not get in the way of a call that carries no link", async () => {
