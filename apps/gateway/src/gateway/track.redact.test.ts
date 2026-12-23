@@ -2,8 +2,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { Database } from "@datatorag-mcp/db";
 
 // SEC-6: error_message must be redacted BEFORE it reaches PostHog (a third-party
-// vendor). Since SCRUM-200 the internal Postgres write path does not redact at
-// all, so this file is the only guard on the one path where the rule is real.
+// vendor). Since SCRUM-200 the internal Postgres write path keeps the message
+// as the tool said it, except for credential-shaped strings, which neither
+// sink may hold.
 
 const capture = vi.fn();
 vi.mock("../lib/posthog-server", () => ({
@@ -143,6 +144,43 @@ describe("SCRUM-200: raw to Postgres, scrubbed to PostHog, from one call", () =>
     const stored = insertValues.mock.calls[0][0].errorMessage;
     const exported = toolCallEvent().properties.error_message;
     expect(stored).not.toBe(exported);
+  });
+});
+
+/* A credential in an error is a credential in a table: the stored row loses
+ * the key and keeps everything else, prose, email and ids, byte for byte. The
+ * control half matters as much as the redaction, because the stored message
+ * is still meant to be read by the person whose call it was. */
+describe("a credential is redacted in both sinks, and nothing else in the stored one", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearUserIdentityCache();
+    insertValues.mockResolvedValue(undefined);
+    returning.mockResolvedValue([]);
+    selectLimit.mockResolvedValue([{ email: "user-1@example.com", firstToolCallAt: new Date() }]);
+  });
+
+  const key = "sk-dtrmcp_FAKE0123456789abcdef";
+  const raw = `Unable to parse range: NoSuchTab_${key}!A1 (contact ops@example.com)`;
+
+  it("keeps the key out of the stored errorMessage and the analytics error_message", async () => {
+    await trackToolCall(dbMock, props(raw));
+    const stored: string = insertValues.mock.calls[0][0].errorMessage;
+    const exported: string = toolCallEvent().properties.error_message;
+    expect(stored).not.toContain(key);
+    expect(stored).not.toContain("sk-dtrmcp_");
+    expect(exported).not.toContain(key);
+    expect(exported).not.toContain("sk-dtrmcp_");
+  });
+
+  it("leaves the rest of the stored message exactly as the tool said it", async () => {
+    await trackToolCall(dbMock, props(raw));
+    const stored: string = insertValues.mock.calls[0][0].errorMessage;
+    expect(stored).toContain("Unable to parse range: NoSuchTab_");
+    expect(stored).toContain("ops@example.com");
+    expect(stored).not.toContain("[redacted-email]");
+    expect(stored).not.toContain("[redacted-id]");
+    expect(stored).toBe("Unable to parse range: NoSuchTab_[redacted-key]!A1 (contact ops@example.com)");
   });
 });
 

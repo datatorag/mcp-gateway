@@ -80,8 +80,35 @@ function classifyRefreshFailure(status: number | null, body: unknown): RefreshFa
 | fetch threw, or aborted on timeout | transient | `network`, `timeout` |
 | any other 4xx, or a body that does not parse | transient | `unexpected` |
 
-Only the OAuth `error` field is read from the body. Its `error_description` and everything else
-are not stored or logged, because a provider can echo request detail there.
+Only the OAuth `error` field is read from the body to classify it. Nothing else in the body is
+stored on the row or logged, because a provider can echo request detail there. The analytics event
+does carry three things from the answer (section 4): its status, what it called the refusal when
+that has a code's shape, and its `error_description` redacted and cut to 120 characters (a marker
+in place of one over 2,000 characters). Never the raw body, and never a token.
+
+**Atlassian has a rule of its own** (`classifyAtlassianRefusal`, called from its token module in
+place of the generic function), because it answers a dead refresh token in two ways the table
+above reads as something else. Both are a refusal of the user's grant:
+
+| Atlassian's answer | Kind | Reason | Refuses the grant |
+|---|---|---|---|
+| 403 with `invalid_grant` (its documented answer: `Unknown or invalid refresh token.`) | permanent | `invalid_grant` | yes |
+| 400 or 401 with `invalid_grant` (the generic rule) | permanent | `invalid_grant` | yes |
+| any 4xx but 429 with `unauthorized_client`, and a description that says the refresh token is dead and says nothing else. The whole description, in any case and at most 100 characters, is the token and then what it is (`refresh_token is invalid`, `The refresh token has been revoked.`) or what it is and then the token (`Unknown or invalid refresh token.`). The token is `refresh_token` or `refresh token`, and it is invalid, expired, unknown, or revoked | permanent | `invalid_grant` | yes |
+| `unauthorized_client` with any other description, or none: one that names the client, one that says anything before or after that statement, one with the dead word inside a longer word (`invalidated`) or after `not`, and `Grant type 'refresh_token' not allowed for the client.` | permanent | `unauthorized_client` | no: our client |
+| everything else, a 403 `access_denied` included | as the generic table | as the generic table | no |
+
+The description is read for that match alone. It is never the stored reason and never part of
+what a user is told. Both dead-token answers are stored as `invalid_grant`, not under a code of
+Atlassian's own: the reason says what the refusal was classed as, and every reader of it (the dead
+rule, `/api/connections`, the shape alert, the event) already knows that value. The status,
+error code, and description Atlassian sent stay readable on the event (section 4). The two-strike rule is unchanged: the first
+such refusal is counted and not dead, the second is dead.
+
+**Notion's refusal is read from either field** (`classifyNotionRefusal`). Its guide shows the
+OAuth `error` field and its reference its own envelope, `{object, status, code, message}`, with
+the same value in `code`. A body with no `error` text is read by its `code`, under the generic
+table.
 
 The stored reason is always one of the fixed codes above, never the provider's `error` string
 written through: `invalid_client` and `unauthorized_client` are matched exactly, and any other
@@ -167,6 +194,22 @@ A server event per failed refresh, `service_refresh_failed` (added to `lib/analy
 doc-comment style there), with `service`, `reason`, `kind`,
 `consecutive_permanent` and `reconnect_needed`, plus the acting user's identity like every
 server event. Never the account email, a token or the provider's response.
+
+The event also carries the shape of the provider's answer, for every provider, so that a refusal
+the classifier does not understand can be read afterwards:
+
+| Property | Value |
+|---|---|
+| `http_status` | the answer's status (Slack's refusal is a 200), or `null` when there was no response |
+| `provider_error` | what the provider called the refusal: the body's `error` (the OAuth field, and Slack's), or its `code` (Notion's envelope) when it has no `error` text. Kept only when it is lowercase letters and underscores, starting with a letter, at most 40 characters; otherwise `null`. A value with a digit, an uppercase letter, or any other character is not kept. One that is all lowercase letters, up to 40 of them, is kept whatever it spells (`deadbeef` is) |
+| `error_description` | the body's `error_description` through the redactor the analytics error text uses (`redactErrorMessage`), then cut to 120 characters; `null` when the body has none. One over 2,000 characters is not redacted and not sent: the property is the marker `[too-long]` and nothing of the text. The redactor's time grows with the square of a long run's length, and cutting a description to fit would break a quoted span or an envelope that the redactor replaces whole |
+
+So an answer classed `unexpected` still shows what the provider called it, and a refusal stored
+under another reason (Atlassian's `unauthorized_client` for a dead refresh token) still shows the
+provider's own word. The raw body and every token stay out. All three are absent when the gateway
+had no answer in hand: a fault of its own, or a 2xx body it could not read. They ride on the
+failure object (`providerAnswer`) to the capture and go nowhere else: not to the row, and not into
+anything a user or a client sees.
 
 ### 5. What reads the fact
 
@@ -280,7 +323,8 @@ an hour and refresh lazily, so nearly every connection reads as expired at any m
 - CallTool words each case; the transient sentence is not recognised by
   `connectionFailureService`, the reconnect sentence is (both directions in one test).
 - `list_connected_accounts` shows `needs_reconnect` only on a dead connection.
-- `service_refresh_failed` carries the reason and kind, and no email, token or body.
+- `service_refresh_failed` carries the reason, the kind, and the answer's shape, and no email,
+  token, or raw body.
 
 ## Not done, on purpose
 

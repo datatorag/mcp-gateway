@@ -73,28 +73,30 @@ describe("skillNeeds / skillSummary: what a skill needs against what the user ha
 
 describe("skillApplyText: the connection preface, then the run message byte for byte", () => {
   it("ends with the same run message the dashboard submits", () => {
-    const text = skillApplyText(brief, { connected: GOOGLE, accounts: [], connectionsUrl: URL });
+    const text = skillApplyText(brief, { connected: GOOGLE, accounts: [], runsAs: new Map(), connectionsUrl: URL });
     expect(text.endsWith(skillRunMessage(brief))).toBe(true);
   });
 
   it("points a missing service at the connect page and still hands over the skill", () => {
-    const text = skillApplyText(brief, { connected: NONE, accounts: [], connectionsUrl: URL });
+    const text = skillApplyText(brief, { connected: NONE, accounts: [], runsAs: new Map(), connectionsUrl: URL });
     expect(text).toContain("needs Google Workspace, which is not connected");
     expect(text).toContain(URL);
     expect(text.endsWith(skillRunMessage(brief))).toBe(true);
   });
 
-  it("names the account the run will use: the default, or the one the client asked for", () => {
+  it("names the account the run will use: the one a call runs as, or the one the client asked for", () => {
     const accounts = [
       { connectorType: "google-workspace", accountEmail: "work@example.com", isDefault: true },
       { connectorType: "google-workspace", accountEmail: "home@example.com", isDefault: false },
     ];
-    const byDefault = skillApplyText(brief, { connected: GOOGLE, accounts, connectionsUrl: URL });
+    const runsAs = new Map([["google-workspace", "work@example.com"]]);
+    const byDefault = skillApplyText(brief, { connected: GOOGLE, accounts, runsAs, connectionsUrl: URL });
     expect(byDefault).toContain("This run will use work@example.com");
     expect(byDefault).toContain("1 other Google Workspace account connected");
     const asked = skillApplyText(brief, {
       connected: GOOGLE,
       accounts,
+      runsAs,
       account: " HOME@example.com ",
       connectionsUrl: URL,
     });
@@ -103,11 +105,37 @@ describe("skillApplyText: the connection preface, then the run message byte for 
     const stranger = skillApplyText(brief, {
       connected: GOOGLE,
       accounts,
+      runsAs,
       account: "stranger@example.org",
       connectionsUrl: URL,
     });
     expect(stranger).toContain("This run will use work@example.com");
     expect(stranger).not.toContain("stranger@example.org");
+  });
+
+  it("repeats the pick it is given and makes none of its own, whatever the list's order or flags", () => {
+    // Neither the first account listed nor the one flagged default.
+    const accounts = [
+      { connectorType: "google-workspace", accountEmail: "first-listed@example.test", isDefault: false },
+      { connectorType: "google-workspace", accountEmail: "flagged@example.test", isDefault: true },
+      { connectorType: "google-workspace", accountEmail: "picked@example.test", isDefault: false },
+    ];
+    const text = skillApplyText(brief, {
+      connected: GOOGLE,
+      accounts,
+      runsAs: new Map([["google-workspace", "picked@example.test"]]),
+      connectionsUrl: URL,
+    });
+    expect(text).toContain("This run will use picked@example.test; you also have 2 other Google Workspace accounts connected");
+    // A call that would name no account is not given one here either.
+    const unnamed = skillApplyText(brief, {
+      connected: GOOGLE,
+      accounts: accounts.map((a) => ({ ...a, isDefault: false })),
+      runsAs: new Map([["google-workspace", null]]),
+      connectionsUrl: URL,
+    });
+    expect(unnamed).toContain("Google Workspace is connected.\n");
+    expect(unnamed).not.toContain("This run will use");
   });
 });
 

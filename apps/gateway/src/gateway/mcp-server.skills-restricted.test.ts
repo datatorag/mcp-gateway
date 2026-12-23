@@ -24,6 +24,11 @@ vi.mock("./connected-accounts", () => ({
     { id: "a1", connectorType: "slack", accountEmail: "me@example.com", label: null, isDefault: true, connectedAt: new Date(0) },
   ]),
 }));
+// The account a call runs as is the dispatch's pick, read from the database.
+vi.mock("./service-token", async (orig) => ({
+  ...(await orig<typeof import("./service-token")>()),
+  defaultAccountOf: vi.fn(async () => ({ accountEmail: "me@example.com" })),
+}));
 vi.mock("./connected-services", () => ({ listConnectedServiceIds: vi.fn(async () => new Set(["slack"])) }));
 vi.mock("./user-tools", () => ({
   listUserToolRows: vi.fn().mockResolvedValue([]),

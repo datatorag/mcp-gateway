@@ -27,6 +27,8 @@ const PROVIDERS = [
     body: { client_id: "gws-cid", client_secret: "gws-secret", refresh_token: "refresh-1", grant_type: "refresh_token" },
     /** Google does not rotate: a refresh token in the answer is ignored. */
     rotates: false,
+    /** How the provider refuses a dead grant. */
+    refusal: { status: 400, body: { error: "invalid_grant" } },
   },
   {
     service: "atlassian",
@@ -35,6 +37,8 @@ const PROVIDERS = [
     contentType: "application/json",
     body: { grant_type: "refresh_token", client_id: "atl-cid", client_secret: "atl-secret", refresh_token: "refresh-1" },
     rotates: true,
+    /** Atlassian's documented answer for a dead refresh token. */
+    refusal: { status: 403, body: { error: "invalid_grant", error_description: "Unknown or invalid refresh token." } },
   },
 ] as const;
 
@@ -123,10 +127,14 @@ describe.skipIf(!isDockerAvailable())("the Google and Atlassian refreshes", () =
       expect((await stored(userId)).expires).toBeNull();
     });
 
-    it("reports a refused refresh and leaves the stored tokens alone", async () => {
-      answer = () => new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 });
+    it("reports a refused grant, in the provider's own shape, and leaves the stored tokens alone", async () => {
+      answer = () => new Response(JSON.stringify(p.refusal.body), { status: p.refusal.status });
       const userId = await expiredConnection();
-      expect(await resolveServiceToken(db, userId, p.service)).toMatchObject({ refreshFailed: true, service: p.service });
+      expect(await resolveServiceToken(db, userId, p.service)).toMatchObject({
+        refreshFailed: true,
+        service: p.service,
+        grantRefused: true,
+      });
       expect(await stored(userId)).toMatchObject({ access: "access-1", refresh: "refresh-1" });
     });
 

@@ -203,6 +203,26 @@ the same rules the parity test's oracle reads): the listed tool names
 offered services, and the access gate's outcome for every registry tool,
 built-in and vendor connector.
 
+Both sides read a user's connections in the personal space only (rows whose
+`organization_id` is null). A service a user holds only in an organization is
+no difference; today's code reading such a row is one (`listed_now_only`).
+The comparison cannot see a personal row that was wrongly given an
+organization (that user is listed less and both sides agree), so the command
+checks every connection row outside the personal space itself
+(`access/before-access-view-space-check.ts`): its user must be a member of
+that organization, and the row must be older neither than the organization
+nor than that membership. One row that fails any of these is unexplained and
+the run is FAIL. That module lists what a PASS does not show; first on it is
+a member's own personal row, made after they joined, wrongly given their
+organization.
+
+When the summary shows users outside the personal space with no personal
+connection, read that count in the host's log before trusting a PASS during
+any change that writes `organization_id`: it is how many users plain `/mcp`
+now lists nothing for. A FAIL caused by an unexplained row is not cleared by
+deleting the organization: that deletes the rows with it, and the users'
+connections are gone, not put back.
+
 It is read only: the tools registry is read once for the run by each side's
 own query, each user in one REPEATABLE READ, READ ONLY transaction (both
 sides from one snapshot, so a concurrent change cannot fail the run), and every transaction sets
@@ -249,6 +269,8 @@ access zero-diff: unexpected listed_now_only <N>
 access zero-diff: unexpected offered_services <N>
 access zero-diff: unexpected gate_outcome <N>
 access zero-diff: approved restricted_connector_hidden users <N> items <N>
+access zero-diff: outside personal space users <N> without personal connection <N>
+access zero-diff: unexplained organization rows <N> users <N>
 access zero-diff: PASS | FAIL | INCOMPLETE (<reason>)
 ```
 
@@ -261,17 +283,33 @@ access zero-diff: PASS | FAIL | INCOMPLETE (<reason>)
   unknown-server answer. It counts the users and items it touched and never
   fails the run. Staff have no approved difference: any difference for them
   is unexpected.
+- The `outside personal space` line is always printed: the users holding a
+  connection row with an organization (either table), and how many of those
+  hold no personal row. It is the size of what the personal filter leaves
+  out, and never fails the run.
+- The `unexplained organization rows` line counts the rows (both tables
+  together) that fail the check above, and the users holding them. Anything
+  but `0 users 0` is FAIL on a run that is not INCOMPLETE, even with no user
+  differing.
 - `INCOMPLETE` means the verdict cannot be trusted, with one of four
   reasons, none with a digit: `no user to check`, `not every user was
   checked`, `no restricted tool in the registry`, `no gws_run row in the
   registry`.
-- Exit 0: `PASS`. Exit 1: `FAIL`, at least one user differs unexpectedly;
+- Exit 0: `PASS`. Exit 1: `FAIL`, at least one user differs unexpectedly or
+  at least one row outside the personal space is unexplained;
   report the counts from the host's log, never into a public place, and do
   not look users up from here. Exit 2: `INCOMPLETE`; or any argument
   (`access zero-diff: bad arguments (it takes none)`); or `DATABASE_URL` unset, empty
   or not a URL (`access zero-diff: DATABASE_URL is not set to a URL`); or
   the run itself failed (`access zero-diff: failed (<error class>)`). No
-  line ever carries the database URL or an error's text.
+  line ever carries the database URL or an error's text. Two classes come
+  from the built-in lists of the before side, and with either the command
+  does not load, prints no verdict, and the image is not to be deployed:
+  `PublicBuiltinNamedStaffOnly` (a built-in on a public list,
+  `MAIN_PUBLIC_BUILTINS` or `PUBLIC_BUILTINS_ADDED_LATER`, is also named as
+  staff only) and `PublicBuiltinNotServed` (a built-in on a public list is
+  gone from the registry or kept off the MCP surface, or one of
+  `MAIN_PUBLIC_BUILTINS` declares an availability check).
 
 ## Failure modes
 

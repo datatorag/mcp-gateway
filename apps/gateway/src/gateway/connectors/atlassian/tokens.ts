@@ -7,8 +7,17 @@ import { eq } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { serviceConnections } from "@datatorag-mcp/db";
 import { credentialsFor } from "../credentials";
-import { classifyRefreshFailure, refreshSucceededFields } from "../../refresh-failure";
-import { refusedRefresh, sealedFor, UNEXPECTED, type ConnectionRef, type RefreshOutcome, type RevokeTokens } from "../../service-token";
+import { classifyAtlassianRefusal, refreshSucceededFields } from "../../refresh-failure";
+import {
+  refusedRefresh,
+  sealedFor,
+  unansweredRefresh,
+  UNEXPECTED,
+  unusableRefresh,
+  type ConnectionRef,
+  type RefreshOutcome,
+  type RevokeTokens,
+} from "../../service-token";
 import { ATLASSIAN_REVOKE_URL, ATLASSIAN_TOKEN_URL } from "./oauth";
 
 /**
@@ -37,9 +46,10 @@ export async function refreshAtlassianToken(
       }),
     });
   } catch (err) {
-    return { failure: classifyRefreshFailure(null, err) };
+    return unansweredRefresh(err);
   }
-  if (!res.ok) return refusedRefresh(res);
+  // Atlassian's own rule for a dead refresh token, not the generic one.
+  if (!res.ok) return refusedRefresh(res, classifyAtlassianRefusal);
 
   try {
     const data = (await res.json()) as {
@@ -47,7 +57,7 @@ export async function refreshAtlassianToken(
       refresh_token?: string;
       expires_in?: number;
     };
-    if (typeof data.access_token !== "string") return UNEXPECTED;
+    if (typeof data.access_token !== "string") return unusableRefresh(res.status, data);
 
     // An expiry only for a positive number of seconds, as for every connector.
     const expiresAt =

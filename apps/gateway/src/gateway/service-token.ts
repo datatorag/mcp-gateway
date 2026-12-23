@@ -1,7 +1,7 @@
 import { eq, and, desc, sql } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { serviceConnections, connectedAccounts } from "@datatorag-mcp/db";
-import { personalAccountsOf, personalConnectionsOf } from "./access/space";
+import { accountsInConnectOrder, personalAccountsOf, personalConnectionsOf } from "./access/space";
 import { CONNECTOR_TOKENS } from "./connectors/token-calls";
 import type { AtlassianRevokeOutcome } from "./connectors/atlassian/tokens";
 import { posthogHost } from "./connectors/posthog/oauth";
@@ -10,6 +10,7 @@ import { CONNECTOR_REGISTRY, isConnectorId, type ConnectorId, type ContextConnec
 import { openToken, sealedColumns, TokenOpenError, type TokenRow } from "./token-crypto";
 import {
   classifyRefreshFailure,
+  providerAnswer,
   recordRefreshFailure,
   refusesGrant,
   refreshSucceededFields,
@@ -47,15 +48,30 @@ function openPair(row: TokenRow, sealed: SealedPair): { accessToken: string | nu
 export type RefreshOutcome = { token: string } | { failure: RefreshFailure } | null;
 
 /** A refused refresh's classification, from the answer's status and its
- * OAuth `error` field alone. */
-export async function refusedRefresh(res: Response): Promise<{ failure: RefreshFailure }> {
+ * OAuth `error` field alone unless the provider has a rule of its own, with
+ * the answer's shape beside it for the analytics event. */
+export async function refusedRefresh(
+  res: Response,
+  classify: (status: number, body: unknown) => RefreshFailure = classifyRefreshFailure
+): Promise<{ failure: RefreshFailure }> {
   const body = (await res.json().catch(() => null)) as unknown;
-  return { failure: classifyRefreshFailure(res.status, body) };
+  return { failure: { ...classify(res.status, body), answer: providerAnswer(res.status, body) } };
+}
+
+/** A refresh the provider never answered: `thrown` is what fetch threw. */
+export function unansweredRefresh(thrown: unknown): { failure: RefreshFailure } {
+  return { failure: { ...classifyRefreshFailure(null, thrown), answer: providerAnswer(null, thrown) } };
 }
 
 /** A success that could not be read or written: transient, so the count is
  * left alone and the next call tries again. */
 export const UNEXPECTED: { failure: RefreshFailure } = { failure: { kind: "transient", reason: "unexpected" } };
+
+/** A 2xx answer with no access token in it: `UNEXPECTED`, with the answer's
+ * shape, since a provider can refuse this way (Slack does). */
+export function unusableRefresh(status: number, body: unknown): { failure: RefreshFailure } {
+  return { failure: { ...UNEXPECTED.failure, answer: providerAnswer(status, body) } };
+}
 
 /** Mapping from plugin slug to the service connection it needs, from the
  * connector registry. */
@@ -180,10 +196,14 @@ export async function refreshRotatingToken(
      * classified, or null when the body is a success. A permanent one is
      * checked against the row again like `invalid_grant`. */
     refusalIn?: (data: Record<string, unknown>) => RefreshFailure | null;
+    /** For a provider whose refusal body is not only the OAuth one (Notion's
+     * `code`): how an answer that is not a 2xx is classified. Without it,
+     * `classifyRefreshFailure`. */
+    classify?: (status: number, body: unknown) => RefreshFailure;
   }
 ): Promise<RefreshOutcome> {
   const connectionId = conn.id;
-  type Outcome = { token: string } | { rejected: string } | { failure: RefreshFailure };
+  type Outcome = { token: string } | { rejected: RefreshFailure } | { failure: RefreshFailure };
   let outcome: Outcome;
   try {
     outcome = await db.transaction(async (tx): Promise<Outcome> => {
@@ -209,17 +229,20 @@ export async function refreshRotatingToken(
       try {
         res = await provider.call(presentedRefreshToken, AbortSignal.timeout(LOCKED_TOKEN_TIMEOUT_MS));
       } catch (err) {
-        return { failure: classifyRefreshFailure(null, err) };
+        return unansweredRefresh(err);
       }
       if (!res.ok) {
-        const refused = await refusedRefresh(res);
+        const refused = await refusedRefresh(res, provider.classify);
         // invalid_grant is looked at again below, after the lock is let go.
-        return refused.failure.reason === "invalid_grant" ? { rejected: "invalid_grant" } : refused;
+        return refused.failure.reason === "invalid_grant" ? { rejected: refused.failure } : refused;
       }
       const data = (await res.json()) as Record<string, unknown>;
       const refusal = provider.refusalIn?.(data) ?? null;
-      if (refusal) return refusal.kind === "permanent" ? { rejected: refusal.reason } : { failure: refusal };
-      if (typeof data.access_token !== "string") return UNEXPECTED;
+      if (refusal) {
+        const failure = { ...refusal, answer: providerAnswer(res.status, data) };
+        return refusal.kind === "permanent" ? { rejected: failure } : { failure };
+      }
+      if (typeof data.access_token !== "string") return unusableRefresh(res.status, data);
 
       const rotated = {
         accessToken: data.access_token,
@@ -264,8 +287,8 @@ export async function refreshRotatingToken(
   } catch {
     return UNEXPECTED;
   }
-  console.warn(`[service-token] ${provider.label} refresh refused (${outcome.rejected}); the account needs reconnecting`);
-  return { failure: { kind: "permanent", reason: outcome.rejected } };
+  console.warn(`[service-token] ${provider.label} refresh refused (${outcome.rejected.reason}); the account needs reconnecting`);
+  return { failure: { ...outcome.rejected, kind: "permanent" } };
 }
 
 /** Service-specific refresh function lookup: one per connector, so a
@@ -397,6 +420,94 @@ export type RefreshFailed = {
 
 export { ambiguousAccountMessage, type AccountChoice, type AmbiguousAccount } from "./account-choice";
 
+/** A stored connection as a call reads it: its sealed tokens and the
+ * account it belongs to. */
+type ConnRow = {
+  id: string;
+  accessTokenSealed: string | null;
+  refreshTokenSealed: string | null;
+  tokenExpiresAt: Date | null;
+  scopes: string | null;
+  /** Null only for a connection with no connected_accounts row, where there
+   * is genuinely no account identity to report. */
+  accountEmail: string | null;
+  externalAccountId: string | null;
+};
+
+const connColumns = {
+  id: serviceConnections.id,
+  accessTokenSealed: serviceConnections.accessTokenSealed,
+  refreshTokenSealed: serviceConnections.refreshTokenSealed,
+  tokenExpiresAt: serviceConnections.tokenExpiresAt,
+  scopes: serviceConnections.scopes,
+  accountEmail: connectedAccounts.accountEmail,
+  externalAccountId: connectedAccounts.externalAccountId,
+};
+
+/**
+ * The connection a call that names no account runs as. The one pick: the
+ * dispatch, a file crossing's source, and anything that says beforehand
+ * which account a call will use (`defaultAccountOf`) all go through here.
+ *
+ * It is the account marked default. No writer leaves two rows marked
+ * default for one login and service (connected-accounts.ts), but the table
+ * does not forbid it, so among several the earliest connected is taken,
+ * then the lowest id: never whichever row the plan returns first, which
+ * would let the same call run as a different account from one day to the
+ * next.
+ *
+ * With no row marked default, the connection is read directly: the widest
+ * grant, then the most recent, then id. That covers a connection with no
+ * account row, and it names no account.
+ */
+async function defaultConnection(db: Database, userId: string, service: string): Promise<ConnRow | undefined> {
+  const [marked] = await db
+    .select(connColumns)
+    .from(connectedAccounts)
+    .innerJoin(serviceConnections, eq(connectedAccounts.serviceConnectionId, serviceConnections.id))
+    .where(and(personalAccountsOf(userId), eq(connectedAccounts.connectorType, service), eq(connectedAccounts.isDefault, true)))
+    .orderBy(...accountsInConnectOrder)
+    .limit(1);
+  if (marked) return marked;
+
+  const [direct] = await db
+    .select({
+      id: serviceConnections.id,
+      accessTokenSealed: serviceConnections.accessTokenSealed,
+      refreshTokenSealed: serviceConnections.refreshTokenSealed,
+      tokenExpiresAt: serviceConnections.tokenExpiresAt,
+      scopes: serviceConnections.scopes,
+    })
+    .from(serviceConnections)
+    .where(and(personalConnectionsOf(userId), eq(serviceConnections.service, service)))
+    // A token lookup must never depend on heap order (SCRUM-145): widest
+    // grant first, then most recent, then id so the pick can never flap
+    // between two calls for the same user.
+    .orderBy(
+      sql`length(${serviceConnections.scopes}) DESC NULLS LAST`,
+      desc(serviceConnections.connectedAt),
+      serviceConnections.id
+    )
+    .limit(1);
+  return direct ? { ...direct, accountEmail: null, externalAccountId: null } : undefined;
+}
+
+/**
+ * The account a call to `service` that names no account will run as, for a
+ * surface that says so before the call is made. It is the dispatch's own
+ * pick (`defaultConnection`), so the two cannot disagree. `accountEmail` is
+ * null when the call would name no account; the answer is null when the
+ * service is not connected.
+ */
+export async function defaultAccountOf(
+  db: Database,
+  userId: string,
+  service: string
+): Promise<{ accountEmail: string | null } | null> {
+  const conn = await defaultConnection(db, userId, service);
+  return conn ? { accountEmail: conn.accountEmail } : null;
+}
+
 /**
  * Get a valid access token for a user's service connection, together with the
  * account it was resolved for.
@@ -418,34 +529,12 @@ export async function resolveServiceToken(
    * from a revoked grant. A refused refresh is recorded like any other. */
   opts?: { forceRefresh?: boolean }
 ): Promise<ResolvedServiceToken | AmbiguousAccount | RefreshFailed | null> {
-  type ConnRow = {
-    id: string;
-    accessTokenSealed: string | null;
-    refreshTokenSealed: string | null;
-    tokenExpiresAt: Date | null;
-    scopes: string | null;
-    /** Null only on the legacy path, where no connected_accounts row exists
-     * and there is genuinely no account identity to report. */
-    accountEmail: string | null;
-    externalAccountId: string | null;
-  };
-
-  const connColumns = {
-    id: serviceConnections.id,
-    accessTokenSealed: serviceConnections.accessTokenSealed,
-    refreshTokenSealed: serviceConnections.refreshTokenSealed,
-    tokenExpiresAt: serviceConnections.tokenExpiresAt,
-    scopes: serviceConnections.scopes,
-    accountEmail: connectedAccounts.accountEmail,
-    externalAccountId: connectedAccounts.externalAccountId,
-  };
-  const forUser = [personalAccountsOf(userId), eq(connectedAccounts.connectorType, service)];
-
   let conn: ConnRow | undefined;
   if (accountEmail) {
     // Every account the user holds for this service, so a value can be
     // judged ambiguous and each choice offered by a value that is not. A
-    // user's accounts for one service are a handful of rows.
+    // user's accounts for one service are a handful of rows. In connect
+    // order, which is the order a refusal lists the choices in.
     const rows = await db
       .select({
         ...connColumns,
@@ -456,7 +545,8 @@ export async function resolveServiceToken(
         serviceConnections,
         eq(connectedAccounts.serviceConnectionId, serviceConnections.id)
       )
-      .where(and(...forUser));
+      .where(and(personalAccountsOf(userId), eq(connectedAccounts.connectorType, service)))
+      .orderBy(...accountsInConnectOrder);
     const asAccount = (r: (typeof rows)[number]): AccountRow => ({
       email: r.accountEmail,
       label: r.label,
@@ -472,43 +562,7 @@ export async function resolveServiceToken(
     }
     conn = matches[0];
   } else {
-    conn = (
-      await db
-        .select(connColumns)
-        .from(connectedAccounts)
-        .innerJoin(
-          serviceConnections,
-          eq(connectedAccounts.serviceConnectionId, serviceConnections.id)
-        )
-        .where(and(...forUser, eq(connectedAccounts.isDefault, true)))
-        .limit(1)
-    )[0];
-  }
-
-  // Fallback: direct lookup for un-migrated rows (no explicit account requested)
-  if (!conn && !accountEmail) {
-    const [legacy] = await db
-      .select({
-        id: serviceConnections.id,
-        accessTokenSealed: serviceConnections.accessTokenSealed,
-        refreshTokenSealed: serviceConnections.refreshTokenSealed,
-        tokenExpiresAt: serviceConnections.tokenExpiresAt,
-        scopes: serviceConnections.scopes,
-      })
-      .from(serviceConnections)
-      .where(
-        and(personalConnectionsOf(userId), eq(serviceConnections.service, service))
-      )
-      // A token lookup must never depend on heap order (SCRUM-145): widest
-      // grant first, then most recent, then id so the pick can never flap
-      // between two calls for the same user.
-      .orderBy(
-        sql`length(${serviceConnections.scopes}) DESC NULLS LAST`,
-        desc(serviceConnections.connectedAt),
-        serviceConnections.id
-      )
-      .limit(1);
-    if (legacy) conn = { ...legacy, accountEmail: null, externalAccountId: null };
+    conn = await defaultConnection(db, userId, service);
   }
 
   if (!conn) return null;

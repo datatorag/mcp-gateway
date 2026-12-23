@@ -137,7 +137,12 @@ describe.skipIf(!isDockerAvailable())("SCRUM-471: refreshPostHogToken", () => {
     expect(await refreshPostHogToken(db, { id: connId, userId }, "refresh-stale")).toEqual({ token: "access-1" });
     posthog.generation = 99;
     expect(await refreshPostHogToken(db, { id: connId, userId }, "refresh-1")).toEqual({
-      failure: { kind: "permanent", reason: "invalid_grant" },
+      failure: {
+        kind: "permanent",
+        reason: "invalid_grant",
+        // The answer's shape, for the analytics event alone.
+        answer: { status: 400, error: "invalid_grant", description: null },
+      },
     });
   });
 

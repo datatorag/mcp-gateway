@@ -125,6 +125,22 @@ describe.skipIf(!isDockerAvailable())("SCRUM-190: refresh failures are recorded 
   }
 
   const INVALID_GRANT: Answer = { status: 400, body: { error: "invalid_grant", error_description: "revoked" } };
+  /** Atlassian's documented answer for a dead refresh token. */
+  const ATLASSIAN_INVALID_GRANT: Answer = {
+    status: 403,
+    body: { error: "invalid_grant", error_description: "Unknown or invalid refresh token." },
+  };
+  /** The other answer Atlassian gives for a dead refresh token. */
+  const ATLASSIAN_DEAD_AS_CLIENT: Answer = {
+    status: 400,
+    body: { error: "unauthorized_client", error_description: "refresh_token is invalid" },
+  };
+  const ATLASSIAN_GRANT_REFUSALS: Array<[string, Answer]> = [
+    ["the documented 403 invalid_grant", ATLASSIAN_INVALID_GRANT],
+    ["unauthorized_client naming the refresh token", ATLASSIAN_DEAD_AS_CLIENT],
+  ];
+  /** A dead grant, in the shape each provider answers it. */
+  const deadGrant = (service: string): Answer => (service === "atlassian" ? ATLASSIAN_INVALID_GRANT : INVALID_GRANT);
   const ok = (service: string): Answer => ({
     status: 200,
     body: { access_token: `access-new-${service}`, refresh_token: "refresh-2", expires_in: 3600 },
@@ -132,9 +148,9 @@ describe.skipIf(!isDockerAvailable())("SCRUM-190: refresh failures are recorded 
 
   for (const service of ["google-workspace", "atlassian", "notion"]) {
     describe(service, () => {
-      it("a 400 invalid_grant records the reason, counts one, and returns the failure", async () => {
+      it("a dead grant records invalid_grant, counts one, and returns the failure", async () => {
         const { userId, connId } = await connected(service);
-        answers = [INVALID_GRANT];
+        answers = [deadGrant(service)];
         const r = await resolveServiceToken(db, userId, service);
         expect(r).toMatchObject({ refreshFailed: true, service, accountEmail: ACCOUNT, grantRefused: true });
         expect(r).not.toHaveProperty("token");
@@ -150,7 +166,7 @@ describe.skipIf(!isDockerAvailable())("SCRUM-190: refresh failures are recorded 
         ["a thrown fetch", "throw" as Answer, "network"],
       ])("%s records its reason and leaves the count alone", async (_name, answer, reason) => {
         const { userId, connId } = await connected(service);
-        answers = [INVALID_GRANT, answer];
+        answers = [deadGrant(service), answer];
         await resolveServiceToken(db, userId, service);
         await expire(connId);
         const r = await resolveServiceToken(db, userId, service);
@@ -161,7 +177,7 @@ describe.skipIf(!isDockerAvailable())("SCRUM-190: refresh failures are recorded 
 
       it("a success after failures resets all three", async () => {
         const { userId, connId } = await connected(service);
-        answers = [INVALID_GRANT, ok(service)];
+        answers = [deadGrant(service), ok(service)];
         await resolveServiceToken(db, userId, service);
         await expire(connId);
         expect(await resolveServiceToken(db, userId, service)).toMatchObject({ token: `access-new-${service}` });
@@ -180,6 +196,58 @@ describe.skipIf(!isDockerAvailable())("SCRUM-190: refresh failures are recorded 
     });
   }
 
+  describe("Atlassian's own answers for a dead refresh token", () => {
+    it.each(ATLASSIAN_GRANT_REFUSALS)("%s records invalid_grant, counts one, and is a grant refusal", async (_name, refusal) => {
+      const { userId, connId } = await connected("atlassian");
+      answers = [refusal];
+      const r = await resolveServiceToken(db, userId, "atlassian");
+      expect(r).toMatchObject({ refreshFailed: true, service: "atlassian", reconnectNeeded: false, grantRefused: true });
+      expect(await health(connId)).toMatchObject({ error: "invalid_grant", count: 1 });
+    });
+
+    it.each([
+      ["no description", { error: "unauthorized_client" }],
+      ["another description", { error: "unauthorized_client", error_description: "The client is not authorized." }],
+    ])("unauthorized_client with %s stays a counted refusal of our client", async (_name, body) => {
+      const { userId, connId } = await connected("atlassian");
+      answers = [{ status: 400, body }];
+      const r = await resolveServiceToken(db, userId, "atlassian");
+      expect(r).toMatchObject({ refreshFailed: true, reconnectNeeded: false, grantRefused: false });
+      expect(await health(connId)).toMatchObject({ error: "unauthorized_client", count: 1 });
+    });
+
+    it("a 403 access_denied stays unexpected and uncounted", async () => {
+      const { userId, connId } = await connected("atlassian");
+      answers = [{ status: 403, body: { error: "access_denied" } }];
+      const r = await resolveServiceToken(db, userId, "atlassian");
+      expect(r).toMatchObject({ refreshFailed: true, reconnectNeeded: false, grantRefused: false });
+      expect(await health(connId)).toMatchObject({ error: "unexpected", count: 0 });
+    });
+
+    it("the same 403 invalid_grant from Google is still not understood", async () => {
+      const { userId, connId } = await connected("google-workspace");
+      answers = [ATLASSIAN_INVALID_GRANT];
+      const r = await resolveServiceToken(db, userId, "google-workspace");
+      expect(r).toMatchObject({ refreshFailed: true, reconnectNeeded: false, grantRefused: false });
+      expect(await health(connId)).toMatchObject({ error: "unexpected", count: 0 });
+    });
+  });
+
+  it("Notion: a refusal carried in `code` alone is recorded as the same refusal in `error` is", async () => {
+    const inCode = await connected("notion");
+    answers = [{ status: 400, body: { object: "error", status: 400, code: "invalid_grant", message: "Invalid refresh token." } }];
+    const fromCode = await resolveServiceToken(db, inCode.userId, "notion");
+
+    const inError = await connected("notion");
+    answers = [{ status: 400, body: { error: "invalid_grant" } }];
+    const fromError = await resolveServiceToken(db, inError.userId, "notion");
+
+    expect(fromError).toMatchObject({ refreshFailed: true, service: "notion", reconnectNeeded: false, grantRefused: true });
+    expect(fromCode).toEqual(fromError);
+    expect(await health(inCode.connId)).toMatchObject({ error: "invalid_grant", count: 1 });
+    expect(await health(inError.connId)).toMatchObject({ error: "invalid_grant", count: 1 });
+  });
+
   describe("when a connection is dead", () => {
     it("Google: one invalid_grant is enough", async () => {
       const { userId } = await connected("google-workspace");
@@ -187,9 +255,9 @@ describe.skipIf(!isDockerAvailable())("SCRUM-190: refresh failures are recorded 
       expect(await resolveServiceToken(db, userId, "google-workspace")).toMatchObject({ reconnectNeeded: true });
     });
 
-    it("Atlassian: false on the first, true on the second consecutive permanent failure", async () => {
+    it.each(ATLASSIAN_GRANT_REFUSALS)("Atlassian, %s: false on the first, true on the second", async (_name, refusal) => {
       const { userId, connId } = await connected("atlassian");
-      answers = [INVALID_GRANT, INVALID_GRANT];
+      answers = [refusal, refusal];
       expect(await resolveServiceToken(db, userId, "atlassian")).toMatchObject({ reconnectNeeded: false });
       await expire(connId);
       expect(await resolveServiceToken(db, userId, "atlassian")).toMatchObject({ reconnectNeeded: true });
@@ -197,7 +265,7 @@ describe.skipIf(!isDockerAvailable())("SCRUM-190: refresh failures are recorded 
 
     it("a transient failure between two permanent ones does not reset the count", async () => {
       const { userId, connId } = await connected("atlassian");
-      answers = [INVALID_GRANT, { status: 503, body: {} }, INVALID_GRANT];
+      answers = [ATLASSIAN_INVALID_GRANT, { status: 503, body: {} }, ATLASSIAN_DEAD_AS_CLIENT];
       await resolveServiceToken(db, userId, "atlassian");
       await expire(connId);
       await resolveServiceToken(db, userId, "atlassian");
@@ -223,7 +291,7 @@ describe.skipIf(!isDockerAvailable())("SCRUM-190: refresh failures are recorded 
     });
   });
 
-  it("service_refresh_failed carries the reason and kind, and no account email, token or body", async () => {
+  it("service_refresh_failed carries the reason, the kind, and the answer's shape, and no account email or token", async () => {
     const { userId } = await connected("google-workspace");
     answers = [INVALID_GRANT];
     await resolveServiceToken(db, userId, "google-workspace");
@@ -238,13 +306,184 @@ describe.skipIf(!isDockerAvailable())("SCRUM-190: refresh failures are recorded 
         kind: "permanent",
         consecutive_permanent: 1,
         reconnect_needed: true,
+        // The fixture's description, redacted and capped like any other.
+        http_status: 400,
+        provider_error: "invalid_grant",
+        error_description: "revoked",
       },
     });
     const text = JSON.stringify(event);
     expect(text).not.toContain(ACCOUNT);
     expect(text).not.toContain("refresh-1");
     expect(text).not.toContain("access-1");
-    expect(text).not.toContain("revoked");
+  });
+
+  describe("service_refresh_failed carries the shape of the provider's answer", () => {
+    /** The one event a refused refresh sends. */
+    async function eventFor(answer: Answer, service = "atlassian") {
+      const { userId, connId } = await connected(service);
+      answers = [answer];
+      await resolveServiceToken(db, userId, service);
+      // By user: an earlier test's capture is not awaited and may land late.
+      const mine = () => capture.mock.calls.map((c) => c[0]).filter((e) => e.distinctId === userId);
+      await vi.waitFor(() => expect(mine()).toHaveLength(1));
+      const [event] = mine();
+      expect(event.event).toBe("service_refresh_failed");
+      return { event, properties: event.properties as Record<string, unknown>, connId };
+    }
+
+    it("the status, the error code, and the description, beside the properties it always had", async () => {
+      const { properties } = await eventFor(ATLASSIAN_INVALID_GRANT);
+      expect(properties).toMatchObject({
+        service: "atlassian",
+        reason: "invalid_grant",
+        kind: "permanent",
+        consecutive_permanent: 1,
+        reconnect_needed: false,
+        http_status: 403,
+        provider_error: "invalid_grant",
+        error_description: "Unknown or invalid refresh token.",
+      });
+    });
+
+    it("what Atlassian said stays readable when the refusal is stored as invalid_grant", async () => {
+      const { properties } = await eventFor(ATLASSIAN_DEAD_AS_CLIENT);
+      expect(properties).toMatchObject({
+        reason: "invalid_grant",
+        kind: "permanent",
+        http_status: 400,
+        provider_error: "unauthorized_client",
+        error_description: "refresh_token is invalid",
+      });
+    });
+
+    describe.each(["google-workspace", "atlassian", "notion"])("%s", (service) => {
+      it("a refusal carries its status, error code, and description", async () => {
+        const { properties } = await eventFor(INVALID_GRANT, service);
+        expect(properties).toMatchObject({
+          service,
+          reason: "invalid_grant",
+          http_status: 400,
+          provider_error: "invalid_grant",
+          error_description: "revoked",
+        });
+      });
+
+      it("an answer classed unexpected still shows what the provider called it", async () => {
+        const { properties } = await eventFor(
+          { status: 403, body: { error: "access_denied", error_description: "Forbidden." } },
+          service
+        );
+        expect(properties).toMatchObject({
+          reason: "unexpected",
+          kind: "transient",
+          http_status: 403,
+          provider_error: "access_denied",
+          error_description: "Forbidden.",
+        });
+      });
+
+      it("no response is a null status, with no error code and no description", async () => {
+        const { properties } = await eventFor("throw", service);
+        expect(properties).toMatchObject({
+          reason: "network",
+          kind: "transient",
+          http_status: null,
+          provider_error: null,
+          error_description: null,
+        });
+      });
+
+      it("a 200 with no access token carries its status and what the body called itself", async () => {
+        const { properties } = await eventFor({ status: 200, body: { error: "slow_down", token_type: "bearer" } }, service);
+        expect(properties).toMatchObject({
+          reason: "unexpected",
+          kind: "transient",
+          http_status: 200,
+          provider_error: "slow_down",
+          error_description: null,
+        });
+      });
+    });
+
+    it("Notion's refusal in `code` shows its code", async () => {
+      const { properties } = await eventFor(
+        { status: 400, body: { object: "error", status: 400, code: "invalid_grant", message: "Invalid refresh token." } },
+        "notion"
+      );
+      expect(properties).toMatchObject({
+        reason: "invalid_grant",
+        http_status: 400,
+        provider_error: "invalid_grant",
+        error_description: null,
+      });
+    });
+
+    it("an error code out of a code's shape is not sent", async () => {
+      // Assembled, so no credential-shaped literal sits in the source.
+      const tokenShaped = ["rt", "0aB9".repeat(10)].join("_");
+      const { event, properties } = await eventFor({ status: 400, body: { error: tokenShaped } });
+      expect(properties).toMatchObject({ reason: "unexpected", http_status: 400, provider_error: null });
+      expect(JSON.stringify(event)).not.toContain(tokenShaped);
+    });
+
+    it("an address and a token-shaped run in the description are redacted, and no token or body rides along", async () => {
+      // Assembled, so no credential-shaped literal sits in the source.
+      const tokenShaped = ["rt", "0aB9".repeat(10)].join("_");
+      const { event, properties } = await eventFor({
+        status: 403,
+        body: {
+          error: "invalid_grant",
+          error_description: `Refresh token ${tokenShaped} for ${ACCOUNT} is invalid`,
+          error_uri: "https://provider.example.test/errors/1",
+        },
+      });
+      expect(properties.error_description).toBe("Refresh token [redacted-id] for [redacted-email] is invalid");
+      const text = JSON.stringify(event);
+      expect(text).not.toContain(tokenShaped);
+      expect(text).not.toContain(ACCOUNT);
+      expect(text).not.toContain("refresh-1");
+      expect(text).not.toContain("access-1");
+      expect(text).not.toContain("error_uri");
+    });
+
+    it("a long description is capped", async () => {
+      const { properties } = await eventFor({
+        status: 403,
+        body: { error: "invalid_grant", error_description: `Unknown or invalid refresh token. ${"It was rotated. ".repeat(100)}` },
+      });
+      expect(properties.http_status).toBe(403);
+      expect(properties.error_description).toHaveLength(120);
+      expect(String(properties.error_description).startsWith("Unknown or invalid refresh token. It was rotated.")).toBe(true);
+    });
+
+    it("a description over 2,000 characters is sent as a marker, with nothing of its text", async () => {
+      const { event, properties } = await eventFor({
+        status: 403,
+        body: { error: "invalid_grant", error_description: `Unknown or invalid refresh token. ${"It was rotated. ".repeat(200)}` },
+      });
+      expect(properties).toMatchObject({
+        reason: "invalid_grant",
+        http_status: 403,
+        provider_error: "invalid_grant",
+        error_description: "[too-long]",
+      });
+      expect(JSON.stringify(event)).not.toContain("rotated");
+    });
+
+    it("a refusal with no description has a null one", async () => {
+      const { properties } = await eventFor({ status: 503, body: "oops" });
+      expect(properties).toMatchObject({ reason: "http_5xx", http_status: 503, provider_error: null, error_description: null });
+    });
+
+    it("nothing of the answer reaches the row but the reason code", async () => {
+      const { connId } = await eventFor(ATLASSIAN_DEAD_AS_CLIENT);
+      const [row] = await db.select().from(serviceConnections).where(eq(serviceConnections.id, connId));
+      expect(row.lastRefreshError).toBe("invalid_grant");
+      const text = JSON.stringify(row);
+      expect(text).not.toContain("refresh_token is invalid");
+      expect(text).not.toContain("unauthorized_client");
+    });
   });
 
   it("list_connected_accounts marks needs_reconnect only on a dead connection", async () => {
@@ -263,7 +502,9 @@ describe.skipIf(!isDockerAvailable())("SCRUM-190: refresh failures are recorded 
   it("loadConnectionsView reports refresh health per row, from the same rule", async () => {
     const { userId } = await connected("atlassian");
     expect((await loadConnectionsView(db, userId)).accounts[0].refresh).toEqual({ needsReconnect: false, lastError: null });
-    answers = [INVALID_GRANT];
+    // Either of Atlassian's dead-grant answers reads as the one code the view
+    // already carried.
+    answers = [ATLASSIAN_DEAD_AS_CLIENT];
     await resolveServiceToken(db, userId, "atlassian");
     const view = await loadConnectionsView(db, userId);
     expect(view.accounts[0].refresh).toEqual({ needsReconnect: false, lastError: "invalid_grant" });

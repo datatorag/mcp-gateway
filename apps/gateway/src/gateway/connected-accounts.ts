@@ -3,18 +3,20 @@ import { eq, and, ne, or, isNotNull, sql, desc, gte } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { connectedAccounts, serviceConnections, usageEvents, users } from "@datatorag-mcp/db";
 import { randomUUID } from "node:crypto";
-import { attemptAtlassianRevokeUpstream, revokeUpstream } from "./service-token";
+import { attemptAtlassianRevokeUpstream, LOCKED_TOKEN_TIMEOUT_MS, revokeUpstream } from "./service-token";
 import type { AtlassianRevokeOutcome } from "./connectors/atlassian/tokens";
 import { trackAccountDisconnected, type DisconnectedConnection, type DisconnectTrigger } from "./track";
 import { getPosthog } from "../lib/posthog-server";
 import { sealedColumns } from "./token-crypto";
-import { personalAccountsOf, personalConnectionsOf } from "./access/space";
+import { accountsInConnectOrder, personalAccountsOf, personalConnectionsOf } from "./access/space";
 import { grantedServiceCount, scopeDelta } from "./scope-grant";
 import { refreshClearedFields } from "./refresh-failure";
 import { getConnectableService } from "@/app/dashboard/connections/service-registry";
 
 /**
- * List all connected accounts for a user, joined with service connection metadata.
+ * List all connected accounts for a user, joined with service connection
+ * metadata, in connect order (`accountsInConnectOrder`). Every surface that
+ * shows a login's accounts reads this, so they all show one order.
  */
 export async function listConnectedAccounts(db: Database, userId: string) {
   return db
@@ -38,7 +40,8 @@ export async function listConnectedAccounts(db: Database, userId: string) {
       serviceConnections,
       eq(connectedAccounts.serviceConnectionId, serviceConnections.id)
     )
-    .where(personalAccountsOf(userId));
+    .where(personalAccountsOf(userId))
+    .orderBy(...accountsInConnectOrder);
 }
 
 /** What identifies one grant beyond its email, where one login can hold
@@ -115,7 +118,8 @@ export async function heldByAnotherUser(
  *
  * Returns only the other user's sign-in email, MASKED here, so the unmasked
  * address and the other user's id never leave this function. When several
- * other users hold it, the most recently connected is named.
+ * other users hold it, the most recently connected is named, and of two
+ * connected at the same instant the one with the lower row id.
  */
 export async function connectedElsewhere(
   db: Database,
@@ -137,9 +141,132 @@ export async function connectedElsewhere(
     .from(connectedAccounts)
     .innerJoin(users, eq(users.id, connectedAccounts.userId))
     .where(and(sameAccount, ne(connectedAccounts.userId, userId)))
-    .orderBy(desc(connectedAccounts.createdAt))
+    .orderBy(desc(connectedAccounts.createdAt), connectedAccounts.id)
     .limit(1);
   return other ? { otherSignIn: maskEmail(other.email) } : null;
+}
+
+type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+/**
+ * How long a writer of the default waits for the writers' lock
+ * (`lockDefaultOf`) before it gives up. It bounds that one wait and no
+ * other: the wait for a row has its own, longer bound below. A writer that
+ * waits holds a pooled database connection, so the wait has an end: past it
+ * Postgres refuses the statement (55P03, lock_not_available), the writer's
+ * transaction rolls back with nothing written, and the caller gets the
+ * error it gets for any failed write.
+ */
+export const DEFAULT_WRITER_LOCK_TIMEOUT_MS = 5_000;
+
+/** What a writer's row wait allows beyond a refresh's provider call: the
+ * refresh's own write and commit, and the writer's turn at the row. */
+const ROW_WAIT_MARGIN_MS = 5_000;
+
+/**
+ * How long a writer of the default waits for a row another transaction
+ * holds, once it has the writers' lock.
+ *
+ * The holder that matters is a token refresh. `refreshRotatingToken`
+ * (service-token.ts) reads its connection row FOR UPDATE and keeps it while
+ * it calls the provider, a call it gives up on at
+ * `LOCKED_TOKEN_TIMEOUT_MS`. It counts on a reconnect queued behind it
+ * landing: it reads the row again before it calls a grant dead. So a writer
+ * waits LONGER than a refresh holds, by a margin. A shorter wait would
+ * refuse a reconnect behind a slow refresh, dropping the tokens the
+ * provider had just issued, and would refuse a disconnect after the
+ * provider had already been told to revoke.
+ *
+ * Three numbers, about three different things:
+ * - `LOCKED_TOKEN_TIMEOUT_MS`: how long one refresh HOLDS the row.
+ * - This one: how long a writer WAITS for a row, derived from that hold so
+ *   it stays above it.
+ * - How long any other transaction waits for the same row (a second
+ *   refresh of the same connection, say) is that waiter's own bound. It
+ *   says nothing about this one, and need not match it.
+ *
+ * What this does not bound: refreshes of one connection queue on the row
+ * one after another, and each can hold it for the full hold time when the
+ * provider does not answer. A writer queued behind several of them can
+ * still be waiting when this bound ends. It is then refused like a writer
+ * that could not get the writers' lock: 55P03, its transaction rolled
+ * back, nothing of its own written, and its caller gets the error it gets
+ * for any failed write. And while one writer waits for a row it keeps the
+ * writers' lock, so a second writer for the same login and service gives
+ * up at `DEFAULT_WRITER_LOCK_TIMEOUT_MS`.
+ */
+export const DEFAULT_WRITER_ROW_LOCK_TIMEOUT_MS = LOCKED_TOKEN_TIMEOUT_MS + ROW_WAIT_MARGIN_MS;
+
+/**
+ * One writer of `is_default` at a time for a login, space, and service.
+ *
+ * Every write of the flag (a connect, a set-default, a promotion after a
+ * disconnect) reads the accounts and then writes one of them, and two of
+ * those interleaved each wrote a default: two connects at once both saw no
+ * account and both inserted a default. A removal of the default row, alone
+ * or with its whole service, is a writer too: a connect that read the old
+ * accounts must not commit after they are gone. Each writer takes this lock
+ * first, inside its transaction, so its read and its write are one step to
+ * every other writer. An advisory lock, because there may be no row yet to lock,
+ * and a transaction-scoped one, so it holds on a pooled connection. It is
+ * released when the transaction ends, and a statement that waited for it
+ * sees what the holder committed.
+ *
+ * It also sets how long the writer waits, for this transaction only: for
+ * this lock no longer than `DEFAULT_WRITER_LOCK_TIMEOUT_MS`, and for each
+ * lock it waits for afterward (a row a token refresh holds) no longer than
+ * `DEFAULT_WRITER_ROW_LOCK_TIMEOUT_MS`.
+ *
+ * The space is the row's organization_id, null for the personal space.
+ */
+export async function lockDefaultOf(
+  tx: Tx,
+  userId: string,
+  connectorType: string,
+  organizationId: string | null = null
+): Promise<void> {
+  // The bound on the wait for the writers' lock, set before the wait.
+  await tx.execute(sql`SELECT set_config('lock_timeout', ${String(DEFAULT_WRITER_LOCK_TIMEOUT_MS)}, true)`);
+  const key = `connected_accounts.is_default:${userId}:${organizationId ?? ""}:${connectorType}`;
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+  // The lock is held. From here to the end of the transaction the writer
+  // waits on rows, which a refresh can hold for longer than that.
+  await tx.execute(sql`SELECT set_config('lock_timeout', ${String(DEFAULT_WRITER_ROW_LOCK_TIMEOUT_MS)}, true)`);
+}
+
+/**
+ * Makes `accountId` the one default of its service: the flag is cleared on
+ * every other row FIRST and only then set, in two statements. The order is
+ * the point. At no moment do two rows of one login and service carry the
+ * flag, not even inside one statement, which is what a unique index on the
+ * flag checks row by row; a single UPDATE that flipped both would pass or
+ * fail by the order it happened to visit the rows in.
+ *
+ * Nothing is written when the account is not this login's for this
+ * service (removed since the caller read it), so the flag is never cleared
+ * with nowhere to go. The caller holds `lockDefaultOf`.
+ */
+async function markOnlyDefault(tx: Tx, userId: string, connectorType: string, accountId: string): Promise<void> {
+  const ofService = and(personalAccountsOf(userId), eq(connectedAccounts.connectorType, connectorType));
+  const [target] = await tx
+    .select({ id: connectedAccounts.id })
+    .from(connectedAccounts)
+    .where(and(ofService, eq(connectedAccounts.id, accountId)))
+    .limit(1);
+  if (!target) return;
+  await tx
+    .update(connectedAccounts)
+    .set({ isDefault: false })
+    .where(and(ofService, eq(connectedAccounts.isDefault, true), ne(connectedAccounts.id, accountId)));
+  await tx
+    .update(connectedAccounts)
+    .set({ isDefault: true })
+    .where(and(ofService, eq(connectedAccounts.id, accountId), eq(connectedAccounts.isDefault, false)));
+}
+
+/** Whether exactly the row `id` carries the flag among `accounts`. */
+function onlyDefaultIs(accounts: ReadonlyArray<{ id: string; isDefault: boolean }>, id: string): boolean {
+  return accounts.every((a) => a.isDefault === (a.id === id));
 }
 
 /**
@@ -151,6 +278,11 @@ export async function connectedElsewhere(
  * unique key uses: a null matches a null, so Google and Atlassian find their
  * row exactly as before, and a second Notion workspace under the same email
  * is a new row rather than an overwrite of the first one's tokens.
+ *
+ * One transaction under `lockDefaultOf`, taken before the first read: two
+ * connects at once for one login and service run one after the other, so
+ * two first connects end with one default, and the same account connected
+ * twice at once is one insert and one update, never a second insert.
  */
 export async function upsertServiceAccount(
   db: Database,
@@ -166,8 +298,25 @@ export async function upsertServiceAccount(
   expiresAt: Date | null,
   identity: AccountIdentity = {}
 ): Promise<void> {
+  await db.transaction(async (tx) => {
+    await lockDefaultOf(tx, userId, connectorType);
+    await upsertLocked(tx, userId, connectorType, accountEmail, tokens, defaultScopes, expiresAt, identity);
+  });
+}
+
+/** `upsertServiceAccount`'s reads and writes, inside its transaction. */
+async function upsertLocked(
+  tx: Tx,
+  userId: string,
+  connectorType: string,
+  accountEmail: string,
+  tokens: Parameters<typeof upsertServiceAccount>[4],
+  defaultScopes: string | null,
+  expiresAt: Date | null,
+  identity: AccountIdentity
+): Promise<void> {
   const externalAccountId = identity.externalAccountId ?? null;
-  const [existing] = await db
+  const [existing] = await tx
     .select({
       id: connectedAccounts.id,
       serviceConnectionId: connectedAccounts.serviceConnectionId,
@@ -188,13 +337,13 @@ export async function upsertServiceAccount(
     // name `account` accepts is the current one. Nothing else about the row
     // moves, and no other row is touched.
     if (identity.label !== undefined) {
-      await db
+      await tx
         .update(connectedAccounts)
         .set({ label: identity.label })
         .where(eq(connectedAccounts.id, existing.id));
     }
     const plain = { accessToken: tokens.access_token, refreshToken: tokens.refresh_token ?? null };
-    await db
+    await tx
       .update(serviceConnections)
       .set({
         // Sealed, bound to this row (SCRUM-442). The tokens are stored
@@ -213,7 +362,7 @@ export async function upsertServiceAccount(
     // to it (SCRUM-442).
     const newConn = { id: randomUUID() };
     const plain = { accessToken: tokens.access_token, refreshToken: tokens.refresh_token ?? null };
-    await db.insert(serviceConnections).values({
+    await tx.insert(serviceConnections).values({
       id: newConn.id,
       userId,
       service: connectorType,
@@ -222,7 +371,7 @@ export async function upsertServiceAccount(
       tokenExpiresAt: expiresAt,
     });
 
-    const [hasExisting] = await db
+    const [hasExisting] = await tx
       .select({ id: connectedAccounts.id })
       .from(connectedAccounts)
       .where(
@@ -233,7 +382,7 @@ export async function upsertServiceAccount(
       )
       .limit(1);
 
-    await db.insert(connectedAccounts).values({
+    await tx.insert(connectedAccounts).values({
       userId,
       connectorType,
       accountEmail,
@@ -247,7 +396,7 @@ export async function upsertServiceAccount(
   // SCRUM-145: a connect or re-grant must never leave the default pointing at
   // a grant that can serve nothing while a usable one exists. Runs on both
   // branches because a re-grant of an existing row changes scores too.
-  await ensureUsableDefault(db, userId, connectorType);
+  await settleDefault(tx, userId, connectorType);
 }
 
 /**
@@ -276,7 +425,21 @@ export async function ensureUsableDefault(
   userId: string,
   connectorType: string
 ): Promise<void> {
-  const accounts = await db
+  await db.transaction(async (tx) => {
+    await lockDefaultOf(tx, userId, connectorType);
+    await settleDefault(tx, userId, connectorType);
+  });
+}
+
+/**
+ * `ensureUsableDefault`, for a caller that holds `lockDefaultOf`. It also
+ * ends with one default whatever it found: of several rows marked default
+ * the one a call runs as is kept (the first in connect order, the order
+ * `defaultConnection` in service-token.ts takes it by) and the flag is
+ * cleared on the rest.
+ */
+async function settleDefault(tx: Tx, userId: string, connectorType: string): Promise<void> {
+  const accounts = await tx
     .select({
       id: connectedAccounts.id,
       isDefault: connectedAccounts.isDefault,
@@ -293,27 +456,34 @@ export async function ensureUsableDefault(
         personalAccountsOf(userId),
         eq(connectedAccounts.connectorType, connectorType)
       )
-    );
+    )
+    .orderBy(...accountsInConnectOrder);
   if (accounts.length === 0) return;
 
   const score = (scopes: string | null) =>
     grantedServiceCount(connectorType, scopes);
 
   const current = accounts.find((a) => a.isDefault);
-  if (current && score(current.scopes) > 0) return;
 
+  // Widest grant, then the most recent grant activity, then the lower id, so
+  // two equal candidates are never told apart by the order they were read in.
   const best = [...accounts].sort(
     (a, b) =>
       score(b.scopes) - score(a.scopes) ||
-      b.grantChangedAt.getTime() - a.grantChangedAt.getTime()
+      b.grantChangedAt.getTime() - a.grantChangedAt.getTime() ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
   )[0];
 
-  // An unusable default only moves when moving gains something; two
-  // identity-only accounts stay as they are. A MISSING default (defensive —
-  // should not happen) is repaired with the best candidate either way.
-  if (current && (best.id === current.id || score(best.scopes) === 0)) return;
+  // A usable default stays. An unusable default only moves when moving gains
+  // something; two identity-only accounts stay as they are. A MISSING default
+  // (defensive: should not happen) is repaired with the best candidate
+  // either way.
+  const keep =
+    current && (score(current.scopes) > 0 || best.id === current.id || score(best.scopes) === 0);
+  const target = keep ? current : best;
+  if (onlyDefaultIs(accounts, target.id)) return;
 
-  await setDefaultAccount(db, userId, connectorType, best.id);
+  await markOnlyDefault(tx, userId, connectorType, target.id);
 }
 
 /**
@@ -362,19 +532,30 @@ export async function accountsGrantingScope(
 /**
  * When a default account is deleted, promote the best remaining account for
  * the same (user_id, connector_type): the most usable grant first, and among
- * equally usable ones the oldest (the original behavior). Plain oldest-first
- * would hand the default to an identity-only account while a fully-granted
- * one sits beside it, recreating the SCRUM-145 state on the disconnect path.
+ * equally usable ones the oldest (the original behavior), then the lower id.
+ * Plain oldest-first would hand the default to an identity-only account
+ * while a fully-granted one sits beside it, recreating the SCRUM-145 state
+ * on the disconnect path.
  */
 export async function promoteNextDefault(
   db: Database,
   userId: string,
   connectorType: string
 ): Promise<void> {
-  const candidates = await db
+  await db.transaction(async (tx) => {
+    await lockDefaultOf(tx, userId, connectorType);
+    await promoteLocked(tx, userId, connectorType);
+  });
+}
+
+/** `promoteNextDefault`, for a caller that holds `lockDefaultOf`. An account
+ * already marked default stands (a set-default that got the lock first), so
+ * a promotion never adds a second one. */
+async function promoteLocked(tx: Tx, userId: string, connectorType: string): Promise<void> {
+  const candidates = await tx
     .select({
       id: connectedAccounts.id,
-      createdAt: connectedAccounts.createdAt,
+      isDefault: connectedAccounts.isDefault,
       scopes: serviceConnections.scopes,
     })
     .from(connectedAccounts)
@@ -387,26 +568,29 @@ export async function promoteNextDefault(
         personalAccountsOf(userId),
         eq(connectedAccounts.connectorType, connectorType)
       )
-    );
+    )
+    .orderBy(...accountsInConnectOrder);
+  if (candidates.length === 0) return;
 
-  const next = [...candidates].sort(
-    (a, b) =>
-      grantedServiceCount(connectorType, b.scopes) -
-        grantedServiceCount(connectorType, a.scopes) ||
-      a.createdAt.getTime() - b.createdAt.getTime()
-  )[0];
+  // Read in connect order and sorted by grant alone: the sort is stable, so
+  // equally usable accounts stay oldest first, then lower id.
+  const next =
+    candidates.find((c) => c.isDefault) ??
+    [...candidates].sort(
+      (a, b) =>
+        grantedServiceCount(connectorType, b.scopes) -
+        grantedServiceCount(connectorType, a.scopes)
+    )[0];
+  if (onlyDefaultIs(candidates, next.id)) return;
 
-  if (next) {
-    await db
-      .update(connectedAccounts)
-      .set({ isDefault: true })
-      .where(eq(connectedAccounts.id, next.id));
-  }
+  await markOnlyDefault(tx, userId, connectorType, next.id);
 }
 
 /**
- * Set a specific account as the default for its connector type.
- * Unsets the previous default first. Runs in a transaction.
+ * Set a specific account as the default for its connector type, under
+ * `lockDefaultOf`: the previous default is unset first, then this one set
+ * (`markOnlyDefault`). Two requests at once run one after the other and the
+ * later one wins. An account that is no longer there changes nothing.
  */
 export async function setDefaultAccount(
   db: Database,
@@ -415,28 +599,8 @@ export async function setDefaultAccount(
   accountId: string
 ): Promise<void> {
   await db.transaction(async (tx) => {
-    // Unset current default
-    await tx
-      .update(connectedAccounts)
-      .set({ isDefault: false })
-      .where(
-        and(
-          personalAccountsOf(userId),
-          eq(connectedAccounts.connectorType, connectorType),
-          eq(connectedAccounts.isDefault, true)
-        )
-      );
-
-    // Set new default
-    await tx
-      .update(connectedAccounts)
-      .set({ isDefault: true })
-      .where(
-        and(
-          eq(connectedAccounts.id, accountId),
-          personalAccountsOf(userId)
-        )
-      );
+    await lockDefaultOf(tx, userId, connectorType);
+    await markOnlyDefault(tx, userId, connectorType, accountId);
   });
 }
 
@@ -457,7 +621,6 @@ export async function disconnectAccount(
       id: connectedAccounts.id,
       serviceConnectionId: connectedAccounts.serviceConnectionId,
       connectorType: connectedAccounts.connectorType,
-      isDefault: connectedAccounts.isDefault,
       accountEmail: connectedAccounts.accountEmail,
       externalAccountId: connectedAccounts.externalAccountId,
       createdAt: connectedAccounts.createdAt,
@@ -521,21 +684,25 @@ export async function disconnectAccount(
   });
 
   await db.transaction(async (tx) => {
+    await lockDefaultOf(tx, userId, account.connectorType);
+
     // Delete connected_accounts row
-    await tx
+    const [gone] = await tx
       .delete(connectedAccounts)
-      .where(eq(connectedAccounts.id, account.id));
+      .where(eq(connectedAccounts.id, account.id))
+      .returning({ isDefault: connectedAccounts.isDefault });
 
     // Delete the orphaned service_connections row
     await tx
       .delete(serviceConnections)
       .where(eq(serviceConnections.id, account.serviceConnectionId));
-  });
 
-  // Promote next default if needed (outside transaction is fine — idempotent)
-  if (account.isDefault) {
-    await promoteNextDefault(db, userId, account.connectorType);
-  }
+    // Promote the next default with the removal, under the one lock, so no
+    // other writer sees the service between the two. The flag is read as
+    // the row went: a set-default that landed after this function first
+    // read the account is seen.
+    if (gone?.isDefault) await promoteLocked(tx, userId, account.connectorType);
+  });
   await report({ atlassianRevokeOutcome });
   return keptForOthers ? { note: keptForOthersNote(account.connectorType) } : {};
 }
@@ -551,6 +718,19 @@ export async function disconnectAccount(
  * SCOPED BY THE SESSION USER, and the service is the only thing the caller
  * chooses. Deliberately not an account id: an id is a global handle that could
  * name somebody else's row, and this is reachable by a model.
+ *
+ * EVERY ACCOUNT THE SERVICE HAS WHEN THE ROWS ARE REMOVED. The removal is
+ * one transaction under `lockDefaultOf`, like every other writer of the
+ * default, so it never interleaves with a connect. A connect that committed
+ * just before it is removed with the rest, and the service ends with no
+ * account; a connect that comes just after finds none and is the service's
+ * first account, the default. Without the lock, a connect that had read the
+ * old accounts, and so written its own as not the default, could commit
+ * after the old ones were removed: one account, and no default.
+ *
+ * The provider is told, and the events are sent, outside that transaction,
+ * for the connections read at the start: the lock is never held across a
+ * call to a provider.
  */
 export async function disconnectService(
   db: Database,
@@ -600,20 +780,24 @@ export async function disconnectService(
   );
   const kept = outcomes.map((o) => o.shared);
 
-  const removed = await db
-    .delete(connectedAccounts)
-    .where(
-      and(
-        personalAccountsOf(userId),
-        eq(connectedAccounts.connectorType, service)
+  const removed = await db.transaction(async (tx) => {
+    await lockDefaultOf(tx, userId, service);
+    const gone = await tx
+      .delete(connectedAccounts)
+      .where(
+        and(
+          personalAccountsOf(userId),
+          eq(connectedAccounts.connectorType, service)
+        )
       )
-    )
-    .returning({ id: connectedAccounts.id });
-  await db
-    .delete(serviceConnections)
-    .where(
-      and(personalConnectionsOf(userId), eq(serviceConnections.service, service))
-    );
+      .returning({ id: connectedAccounts.id });
+    await tx
+      .delete(serviceConnections)
+      .where(
+        and(personalConnectionsOf(userId), eq(serviceConnections.service, service))
+      );
+    return gone;
+  });
   await Promise.all(outcomes.map((o) => o.report()));
   return { disconnected: removed.length, ...(kept.some(Boolean) ? { note: keptForOthersNote(service) } : {}) };
 }

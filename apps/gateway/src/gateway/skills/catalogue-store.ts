@@ -13,6 +13,7 @@ import {
 } from "@/lib/skills";
 import { REGISTRY_TOOL_NAMES } from "../playground/registry-snapshot";
 import { echoName } from "../skills-catalogue";
+import { refusedInSkillFile } from "../secret-patterns";
 
 /**
  * The skill catalogue as rows (SCRUM-226): seeding, reading, and a user's
@@ -33,19 +34,6 @@ export const LIMITS = {
   tools: 40,
 } as const;
 
-/** Strings that must never be saved into a skill: a key or a connection
- * string pasted into a skill file would run under every reader of the
- * thread and sit in a table. The same shapes the security gate greps for. */
-const SECRET_PATTERNS: RegExp[] = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /\bsk_(live|test)_[A-Za-z0-9]{8,}/,
-  /\bxox[abprs]-[A-Za-z0-9-]{8,}/,
-  /\bAKIA[0-9A-Z]{16}\b/,
-  /\bgh[pousr]_[A-Za-z0-9]{20,}/,
-  /\beyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\./,
-  /\bpostgres(ql)?:\/\/[^\s:]+:[^\s@]+@/,
-  /\bhooks\.slack\.com\/services\//,
-];
 
 export type SkillInput = Pick<SkillContent, "title" | "situation" | "produces" | "tools" | "accounts"> & {
   source: string;
@@ -78,7 +66,9 @@ export function validateSkillInput(body: unknown): Validation {
   if (source.length > LIMITS.source) {
     return { ok: false, field: "source", error: `the skill file is at most ${LIMITS.source} characters` };
   }
-  if (SECRET_PATTERNS.some((p) => p.test(source))) {
+  // A key or a connection string pasted into a skill file would run under
+  // every reader of the thread and sit in a table, so the save is refused.
+  if (refusedInSkillFile(source)) {
     return { ok: false, field: "source", error: "the skill file contains something that looks like a secret" };
   }
   if (!Array.isArray(b.tools) || b.tools.length === 0 || b.tools.length > LIMITS.tools) {
