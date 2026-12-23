@@ -5,6 +5,7 @@
  */
 import type { Database } from "@datatorag-mcp/db";
 import { credentialsFor } from "../credentials";
+import { classifyNotionRefusal } from "../../refresh-failure";
 import {
   LOCKED_TOKEN_TIMEOUT_MS,
   refreshRotatingToken,
@@ -40,6 +41,8 @@ export async function refreshNotionToken(
         body: JSON.stringify({ grant_type: "refresh_token", refresh_token: refreshToken }),
         signal,
       }),
+    // Notion documents its refusal in `error` and in `code`; both are read.
+    classify: classifyNotionRefusal,
     // Notion sends no expiry today, and none is invented: one is stored only
     // for a positive number of seconds, as for every connector.
     expiresAt: (data) =>

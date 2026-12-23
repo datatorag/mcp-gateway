@@ -46,6 +46,7 @@ import {
   PLUGIN_SERVICE_MAP,
   ambiguousAccountMessage,
   resolveServiceToken,
+  defaultAccountOf,
   pluginContextHeaders,
   countServiceAccounts,
 } from "./service-token";
@@ -925,6 +926,15 @@ async function applySkillFor(
     listConnectedAccounts(db, userId).then((rows) => usableAccounts(rows, view)),
   ]);
   const summary = skillSummary(skill, connected);
+  // The account the preface names is the one the dispatch will pick, asked
+  // of the dispatch's own function for each service the skill can use.
+  const runsAs = new Map(
+    await Promise.all(
+      summary.needs
+        .filter((need) => need.connected)
+        .map(async (need) => [need.service, (await defaultAccountOf(db, userId, need.service))?.accountEmail ?? null] as const)
+    )
+  );
   const text = skillApplyText(skill, {
     connected,
     accounts: accounts.map((a) => ({
@@ -932,6 +942,7 @@ async function applySkillFor(
       accountEmail: a.accountEmail,
       isDefault: a.isDefault,
     })),
+    runsAs,
     account: typeof account === "string" ? account : null,
     connectionsUrl,
     // SCRUM-242: the server's time; an MCP client offers no zone.
@@ -1808,8 +1819,10 @@ function buildMcpServer(
           // 401 path offers for the same words, but no mark and no prompt:
           // one strike informs, it neither pauses a schedule nor pushes a
           // consent flow, since the second strike guards against the
-          // provider's own mistake. Tracking is the transient answer's
-          // below, unchanged.
+          // provider's own mistake. This branch returns before any call
+          // tracking, as the transient answer does: the only tracking of a
+          // refused refresh is the service_refresh_failed event captured
+          // while the token was resolved.
           if (resolution.grantRefused) {
             const link = await offerConnectLink(requiredService, extra, false);
             return notConnectedResult({ service: requiredService, reason: "reconnect", sentence: text, link });

@@ -1,77 +1,58 @@
 /**
- * Atlassian's token calls: the refresh, and the one revoke request a
- * disconnect sends. Atlassian documents no revoke, so that request is an
- * attempt: it is sent, and only its status is recorded.
+ * Atlassian's token calls: the refresh, under the shared rotating token
+ * lock, and the one revoke request a disconnect sends. Atlassian documents no
+ * revoke, so that request is an attempt: it is sent, and only its status is
+ * recorded.
  */
-import { eq } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
-import { serviceConnections } from "@datatorag-mcp/db";
 import { credentialsFor } from "../credentials";
-import { classifyRefreshFailure, refreshSucceededFields } from "../../refresh-failure";
-import { refusedRefresh, sealedFor, UNEXPECTED, type ConnectionRef, type RefreshOutcome, type RevokeTokens } from "../../service-token";
+import { classifyAtlassianRefusal } from "../../refresh-failure";
+import {
+  refreshRotatingToken,
+  type ConnectionRef,
+  type RefreshOutcome,
+  type RevokeTokens,
+} from "../../service-token";
 import { ATLASSIAN_REVOKE_URL, ATLASSIAN_TOKEN_URL } from "./oauth";
 
 /**
- * Refresh an Atlassian access token.
- * Atlassian uses rotating refresh tokens: the response includes a new
- * refresh_token that must replace the old one.
+ * Refresh an Atlassian access token, under the rotating-token lock.
+ *
+ * Atlassian rotates refresh tokens: each refresh answers a new one, and the
+ * one presented stops working after a short leeway. Two tool calls that find
+ * the access token expired at once would both present the same refresh
+ * token; the second is then either refused, which counts a strike against a
+ * grant that is alive, or answered with a pair of its own, which leaves the
+ * row holding whichever pair was written last. The lock is what makes the
+ * second call wait and take the token the first one stored.
  */
 export async function refreshAtlassianToken(
   db: Database,
   conn: ConnectionRef,
-  refreshToken: string
+  presentedRefreshToken: string
 ): Promise<RefreshOutcome> {
   const { clientId, clientSecret } = credentialsFor("atlassian");
   if (!clientId || !clientSecret) return null;
-
-  let res: Response;
-  try {
-    res = await fetch(ATLASSIAN_TOKEN_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        grant_type: "refresh_token",
-        client_id: clientId,
-        client_secret: clientSecret,
-        refresh_token: refreshToken,
+  return refreshRotatingToken(db, conn, presentedRefreshToken, {
+    label: "atlassian",
+    call: (refreshToken, signal) =>
+      fetch(ATLASSIAN_TOKEN_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          grant_type: "refresh_token",
+          client_id: clientId,
+          client_secret: clientSecret,
+          refresh_token: refreshToken,
+        }),
+        signal,
       }),
-    });
-  } catch (err) {
-    return { failure: classifyRefreshFailure(null, err) };
-  }
-  if (!res.ok) return refusedRefresh(res);
-
-  try {
-    const data = (await res.json()) as {
-      access_token?: unknown;
-      refresh_token?: string;
-      expires_in?: number;
-    };
-    if (typeof data.access_token !== "string") return UNEXPECTED;
-
+    // Atlassian's own rule for a dead refresh token, not the generic one.
+    classify: classifyAtlassianRefusal,
     // An expiry only for a positive number of seconds, as for every connector.
-    const expiresAt =
-      typeof data.expires_in === "number" && data.expires_in > 0 ? new Date(Date.now() + data.expires_in * 1000) : null;
-
-    // Atlassian rotates refresh tokens: store the new one
-    const rotated = {
-      accessToken: data.access_token,
-      refreshToken: data.refresh_token ?? refreshToken,
-    };
-    await db
-      .update(serviceConnections)
-      .set({
-        ...sealedFor(conn, rotated),
-        tokenExpiresAt: expiresAt,
-        updatedAt: new Date(),
-        ...refreshSucceededFields(),
-      })
-      .where(eq(serviceConnections.id, conn.id));
-
-    return { token: data.access_token };
-  } catch {
-    return UNEXPECTED;
-  }
+    expiresAt: (data) =>
+      typeof data.expires_in === "number" && data.expires_in > 0 ? new Date(Date.now() + data.expires_in * 1000) : null,
+  });
 }
 
 /** As long as Google's revoke is given (`lib/google-revoke.ts`). */

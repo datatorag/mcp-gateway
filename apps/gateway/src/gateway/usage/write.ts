@@ -1,11 +1,18 @@
 import type { Database } from "@datatorag-mcp/db";
 import { usageEvents } from "@datatorag-mcp/db";
+import { boundForScan, redactCredentials } from "../secret-patterns";
 import type { OutcomeStatus } from "./classify";
 
 /**
- * The stored error message is raw, not redacted (SCRUM-200): the row is the
- * user's own data, shown back only to them, and they already received the
- * full error live from the tool response. The redactor used to be the only
+ * The stored error message is kept as the tool said it, not scrubbed
+ * (SCRUM-200): the row is the user's own data, shown back only to them, and
+ * they already received the full error live from the tool response. Prose,
+ * emails and ids stay. The one thing taken out is a credential-shaped string
+ * (`secret-patterns.ts`), replaced with `[redacted-key]`: a key in a table is
+ * a key at rest, whoever the row belongs to. This function is the one door
+ * for both usage_events.error_message and skill_runs.error.
+ *
+ * The redactor used to be the only
  * length cap on this path, so an explicit one replaces it: error_message is
  * an unbounded text column, and a provider that echoes a large input back in
  * its error would otherwise write that input, whole, on every failed call.
@@ -21,10 +28,21 @@ import type { OutcomeStatus } from "./classify";
 export const MAX_STORED_ERROR_LEN = 4000;
 const TRUNCATION_MARKER = " [truncated]";
 
+/** How much of a message the patterns see: twice the cap, so a long message
+ * cannot make a pattern slow, with margin for redactions that shorten the
+ * text before the cap is applied. */
+const STORED_SCAN_LIMIT = 2 * MAX_STORED_ERROR_LEN;
+
+/** Bounds, redacts credentials, then caps, so a key straddling the cap cannot
+ * leave its first half behind. A key cut at the scan limit is dropped by
+ * `boundForScan` (see there). */
 export function capStoredErrorMessage(input: string | null): string | null {
-  if (input === null || input.length <= MAX_STORED_ERROR_LEN) return input;
+  if (input === null) return null;
+  const cut = input.length > STORED_SCAN_LIMIT;
+  const redacted = redactCredentials(boundForScan(input, STORED_SCAN_LIMIT));
+  if (!cut && redacted.length <= MAX_STORED_ERROR_LEN) return redacted;
   return (
-    input.slice(0, MAX_STORED_ERROR_LEN - TRUNCATION_MARKER.length) +
+    redacted.slice(0, MAX_STORED_ERROR_LEN - TRUNCATION_MARKER.length) +
     TRUNCATION_MARKER
   );
 }

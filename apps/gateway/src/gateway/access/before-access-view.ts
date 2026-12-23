@@ -26,10 +26,12 @@
  * a change to any of them changes a captured answer and fails that test.
  *
  * Do not edit these rules to follow a change in the product: a difference
- * between them and today's code is what both readers exist to find.
+ * between them and today's code is what both readers exist to find. One
+ * exception is made here, and documented where it is made: the connected set
+ * is read in the personal space only (`listConnectedServiceIds`).
  */
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { connectedAccounts, mcpServers, serviceConnections, tools, type Database } from "@datatorag-mcp/db";
 import { isAdmin } from "../admin";
 import { GWS_RUN_REFUSAL } from "../gws-run-access";
@@ -100,18 +102,50 @@ export function sessionEntries<T extends { surfaces?: readonly string[]; availab
   return entries.filter((t) => (!t.surfaces || t.surfaces.includes("mcp")) && (!t.available || t.available()));
 }
 
+/**
+ * The connected set, read in the personal space only: both reads carry
+ * `organization_id IS NULL`, which the code these rules copy did not have.
+ * This is the one exception in this file to "do not edit these rules".
+ *
+ * Why: when that code was written every connection row was personal, so a
+ * user's rows and a user's personal rows were the same rows, and these rules
+ * stand for what plain `/mcp` answered then. A row with an organization is no
+ * part of that. Read by user alone, a service held only in an organization
+ * is listed before and not now, and the zero-diff command fails on a user
+ * for whom nothing at plain `/mcp` changed.
+ *
+ * The condition is written out, not taken from `space.ts`. That module is
+ * the code under comparison: a condition shared with it would move both
+ * sides together, and a filter that stopped excluding organization rows
+ * would compare equal. Written out, a row with an organization that today's
+ * code reads is listed now and not before, and today's code dropping a
+ * personal row is listed before and not now
+ * (`zero-diff.org-rows.db.test.ts` plants both). The comparison is of tool
+ * names, as it always was: a row read wrongly beside a personal connection
+ * to the same service lists the same names and is not seen here.
+ *
+ * What these rules no longer report: a row that should be personal and
+ * carries an organization. Its user is listed less at plain `/mcp` than the
+ * copied code listed them, and both sides agree. The zero-diff command
+ * checks for that itself, apart from the comparison
+ * (`before-access-view-space-check.ts`): a row outside the personal space
+ * whose user is no member of its organization, or that is older than the
+ * organization or than that membership, fails the run. That module lists
+ * what a PASS still does not show; first on it is a member's own personal
+ * row, made after they joined, wrongly given their organization.
+ */
 export async function listConnectedServiceIds(db: Database, userId: string): Promise<Set<string>> {
   const accountRows = await db
     .selectDistinct({ connectorType: connectedAccounts.connectorType })
     .from(connectedAccounts)
-    .where(eq(connectedAccounts.userId, userId));
+    .where(and(eq(connectedAccounts.userId, userId), isNull(connectedAccounts.organizationId)));
   const connected = new Set<string>();
   for (const row of accountRows) connected.add(row.connectorType);
   if (connected.size === 0) {
     const legacyRows = await db
       .selectDistinct({ service: serviceConnections.service })
       .from(serviceConnections)
-      .where(eq(serviceConnections.userId, userId));
+      .where(and(eq(serviceConnections.userId, userId), isNull(serviceConnections.organizationId)));
     for (const row of legacyRows) connected.add(row.service);
   }
   return connected;
