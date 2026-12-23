@@ -14,6 +14,4 @@ It now changes only what you give it:
 - A name sets the first and last name. A stored prefix, middle name, or suffix stays.
 - A call that names nothing to change is refused.
 
-Long lists can now be read to the end. `contacts_list`, `tasks_list`, and `tasks_list_tasks` take a `page_token`, which is the `nextPageToken` of the answer before, and the two task tools take `max_results`.
-
 `tasks_create` also refuses a blank title for a single task, as it already did for several. Google would have stored a task with no name.
