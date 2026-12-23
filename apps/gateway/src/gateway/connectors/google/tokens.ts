@@ -9,8 +9,11 @@ import { revokeGoogleToken } from "@/lib/google-revoke";
 import { credentialsFor } from "../credentials";
 import { refreshSucceededFields } from "../../refresh-failure";
 import {
+  LOCKED_TOKEN_TIMEOUT_MS,
+  logRefreshError,
   refusedRefresh,
   sealedFor,
+  shareRefresh,
   unansweredRefresh,
   UNEXPECTED,
   unusableRefresh,
@@ -21,9 +24,19 @@ import {
 import { GOOGLE_TOKEN_URL } from "./oauth";
 
 /**
- * Refresh a Google access token using the stored refresh token.
+ * Refresh a Google access token using the stored refresh token. Callers at
+ * once share one request and its outcome (`shareRefresh`); there is no row
+ * lock, because the refresh token stays the same.
  */
-export async function refreshGoogleToken(
+export function refreshGoogleToken(
+  db: Database,
+  conn: ConnectionRef,
+  refreshToken: string
+): Promise<RefreshOutcome> {
+  return shareRefresh(conn, () => requestGoogleToken(db, conn, refreshToken));
+}
+
+async function requestGoogleToken(
   db: Database,
   conn: ConnectionRef,
   refreshToken: string
@@ -42,6 +55,7 @@ export async function refreshGoogleToken(
         refresh_token: refreshToken,
         grant_type: "refresh_token",
       }),
+      signal: AbortSignal.timeout(LOCKED_TOKEN_TIMEOUT_MS),
     });
   } catch (err) {
     return unansweredRefresh(err);
@@ -70,7 +84,8 @@ export async function refreshGoogleToken(
       .where(eq(serviceConnections.id, conn.id));
 
     return { token: data.access_token };
-  } catch {
+  } catch (err) {
+    logRefreshError("Google", err);
     return UNEXPECTED;
   }
 }
