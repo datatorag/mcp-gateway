@@ -2,24 +2,52 @@ import { dropLinksForUser } from "../file-download";
 import { Router } from "express";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
-import { oauthRefreshTokens } from "@datatorag-mcp/db";
-import { hashToken } from "@datatorag-mcp/auth";
+import { oauthAccessTokens, oauthRefreshTokens } from "@datatorag-mcp/db";
+import { hashToken, safeStringEqual } from "@datatorag-mcp/auth";
 import { getPosthog } from "../../lib/posthog-server";
 import { EVENTS } from "../../lib/analytics";
+import { liveTokenConditions } from "../../lib/token-liveness";
 import { resolveUserEmail, identityProps } from "../user-email";
 import { inSpace, PERSONAL_SPACE, type Space } from "../access/space";
-import { revokeAccessTokensForClient } from "./grants";
+import { INTERNAL_CLIENT_IDS, revokeAccessTokensForClient } from "./grants";
+
+type Tx = Parameters<typeof revokeAccessTokensForClient>[0];
+
+/** What a revoke ended. An access token belongs to no refresh family. */
+type Revoked = { userId: string; clientId: string; familyId: string | null };
+
+/** End one live access token of a client, and only it: the client keeps its
+ * refresh token, which it revokes by presenting that. A dashboard session is
+ * in the same table and is not a client's, so it is unknown here. */
+async function revokeAccessToken(tx: Tx, hash: string, clientId: string, space: Space): Promise<Revoked | null> {
+  const [row] = await tx
+    .select({ id: oauthAccessTokens.id, userId: oauthAccessTokens.userId, clientId: oauthAccessTokens.clientId })
+    .from(oauthAccessTokens)
+    .where(
+      and(
+        eq(oauthAccessTokens.tokenHash, hash),
+        inSpace(oauthAccessTokens, space),
+        ...liveTokenConditions()
+      )
+    )
+    .for("update")
+    .limit(1);
+  if (!row || INTERNAL_CLIENT_IDS.has(row.clientId) || !safeStringEqual(row.clientId, clientId)) return null;
+  await tx.update(oauthAccessTokens).set({ revokedAt: new Date() }).where(eq(oauthAccessTokens.id, row.id));
+  return { userId: row.userId, clientId: row.clientId, familyId: null };
+}
 
 /**
  * RFC 7009 — OAuth 2.0 Token Revocation
- * Always returns 200 to avoid leaking token validity.
+ * Always returns 200 to avoid leaking token validity. A refresh token ends its
+ * grant; an access token ends itself.
  *
  * `onRevoked` fires (after the transaction commits) with the userId whose
  * grant was revoked — server.ts uses it to tear down the user's live MCP
  * sessions/SSE streams (SEC-8), which DB-side revocation alone can't reach.
  *
  * The endpoint serves one space, the personal one unless `space` names
- * another. A refresh token of any other space is unknown to it: the lookup
+ * another. A token of any other space is unknown to it: the lookup
  * does not find the row, so nothing is revoked, `onRevoked` does not fire,
  * and the answer is the same 200.
  */
@@ -33,16 +61,15 @@ export function createRevokeRouter(
   router.post("/oauth/revoke", async (req, res) => {
     const { token, client_id } = req.body ?? {};
 
-    if (!token || !client_id) {
+    if (typeof token !== "string" || !token || typeof client_id !== "string" || !client_id) {
       // RFC: still 200, do not leak info to malformed callers.
       res.status(200).send();
       return;
     }
 
     const hash = hashToken(token);
-    let revokedUserId: string | null = null;
 
-    await db.transaction(async (tx) => {
+    const revoked = await db.transaction(async (tx): Promise<Revoked | null> => {
       const [row] = await tx
         .select()
         .from(oauthRefreshTokens)
@@ -50,11 +77,8 @@ export function createRevokeRouter(
         .for("update")
         .limit(1);
 
-      if (!row || row.clientId !== client_id) return;
-      revokedUserId = row.userId;
-      // A revoked grant takes the user's open download links with it
-      // (SCRUM-420): a link is not tied to the credential that made it.
-      dropLinksForUser(row.userId);
+      if (!row) return revokeAccessToken(tx, hash, client_id, space);
+      if (!safeStringEqual(row.clientId, client_id)) return null;
 
       await tx
         .update(oauthRefreshTokens)
@@ -72,23 +96,28 @@ export function createRevokeRouter(
       // token that was presented: the same client's tokens in another space
       // are another grant and stay live.
       await revokeAccessTokensForClient(tx, row.userId, row.clientId, row.organizationId);
+      return { userId: row.userId, clientId: row.clientId, familyId: row.familyId };
+    });
 
+    if (revoked) {
+      // Only once the revoke is committed. The user's open download links go
+      // with it (SCRUM-420): a link is not tied to the credential that made it.
+      dropLinksForUser(revoked.userId);
+      opts?.onRevoked?.(revoked.userId);
       const ph = getPosthog();
       if (ph) {
-        const email = await resolveUserEmail(db, row.userId);
+        const email = await resolveUserEmail(db, revoked.userId);
         ph.capture({
-          distinctId: row.userId,
+          distinctId: revoked.userId,
           event: EVENTS.OAUTH_TOKEN_REVOKED,
           properties: {
-            clientId: row.clientId,
-            familyId: row.familyId,
+            clientId: revoked.clientId,
+            familyId: revoked.familyId,
             ...identityProps(email),
           },
         });
       }
-    });
-
-    if (revokedUserId) opts?.onRevoked?.(revokedUserId);
+    }
 
     res.status(200).send();
   });
