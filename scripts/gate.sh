@@ -43,7 +43,13 @@
 # open, and on macOS a sample of the stacks of its node processes), and a
 # second line gives the path. That file is the only record of what a hung
 # phase was waiting on, and it stays on the machine: it is not printed.
-# A phase that fails by itself keeps its own exit status. All in seconds:
+# Writing it gets fifteen seconds; a tool in it that blocks is stopped, the
+# record says it was cut short, and the phase is stopped all the same. The
+# sample is written beside the record and folded into it, so nothing else
+# is left in the temporary directory.
+# A phase that fails by itself keeps its own exit status. Each limit is a
+# whole number of seconds from 1 to 999999 with no leading zero; anything
+# else is refused when the gate starts, with a line that names the variable:
 #   GATE_STALL_SECONDS             300   silence allowed in a phase that
 #                                        prints as it goes. The gateway tests
 #                                        print after every file, and the
@@ -79,8 +85,9 @@
 #     apps/gateway/src/test-utils/db.ts creates it (the self-test fails when
 #     that file stops saying so). Nothing in a container names the checkout
 #     that started it, and every checkout on a machine shares one reaper and
-#     one session label. So the gate removes a matched container only when a
-#     run it has just stopped held a connection to that container's published
+#     one session label. So the gate removes a matched container (and its
+#     data volume) only when a run it has just stopped had made a connection
+#     over this machine's loopback address to that container's published
 #     port. A matched container whose reaper is running is left alone: it is
 #     another checkout's live database, or the reaper removes it when its last
 #     client is gone. A matched container with no running reaper will never be
@@ -187,9 +194,12 @@ check_limits() {
   local name value
   for name in GATE_STALL_SECONDS GATE_BUDGET_SECONDS GATE_TYPECHECK_BUDGET_SECONDS GATE_TESTS_BUDGET_SECONDS; do
     eval "value=\$$name"
+    # Digits only, no leading zero, six at most. A leading zero is read as
+    # octal by the arithmetic below, and a number too long for it makes the
+    # comparison an error, so the limit would never be reached.
     case "$value" in
-      ""|0|*[!0-9]*)
-        echo "gate: $name must be a whole number of seconds above zero, and is '$value'." >&2
+      ""|0*|*[!0-9]*|???????*)
+        echo "gate: $name must be a whole number of seconds from 1 to 999999, written without a leading zero, and is '$value'." >&2
         exit 2
         ;;
     esac
@@ -208,51 +218,74 @@ say_duration() {
 }
 
 # Every process under <pid>, itself included, from one reading of the
-# process table.
-tree_pids() {
-  ps -A -o pid=,ppid= | awk -v root="$1" '
-    { parent[$1] = $2 }
+# process table, each as "<pid> <when it started>". A pid alone can come to
+# name another process once its own has gone; a pid together with its start
+# time cannot.
+tree_born() {
+  ps -A -o pid=,ppid=,lstart= | awk -v root="$1" '
+    {
+      parent[$1] = $2
+      started[$1] = ""
+      for (i = 3; i <= NF; i++) started[$1] = started[$1] " " $i
+    }
     END {
       for (p in parent) {
         q = p
         hops = 0
         while (q != root && (q in parent) && parent[q] != q && hops < 200) { q = parent[q]; hops++ }
-        if (q == root) print p
+        if (q == root) print p started[p]
       }
     }'
 }
 
-# Of <pids>, and of process group <group> when one is given, what is still
-# running. A process that has exited and not been collected yet is not.
-still_running() { # <group, or ""> <pid...>
-  local group="$1"
-  shift
-  ps -A -o pid=,pgid=,stat= | awk -v group="$group" -v list=" $* " '
-    $3 !~ /^Z/ && (index(list, " " $1 " ") || (group != "" && $2 == group)) { print $1 }'
+# The same, the pids alone.
+tree_pids() {
+  tree_born "$1" | awk '{ print $1 }'
+}
+
+# What is still running: of the processes tree_born listed, those that are
+# still the same process (same pid and same start time), and every member
+# of process group <group> when one is given. A process that has exited and
+# not been collected yet is not running.
+still_running() { # <group, or ""> <what tree_born printed>
+  ps -A -o pid=,pgid=,stat=,lstart= | BORN="$2" awk -v group="$1" '
+    BEGIN {
+      count = split(ENVIRON["BORN"], line, "\n")
+      for (i = 1; i <= count; i++) listed[line[i]] = 1
+    }
+    $3 !~ /^Z/ {
+      identity = $1
+      for (i = 4; i <= NF; i++) identity = identity " " $i
+      if ((identity in listed) || (group != "" && $2 == group)) print $1
+    }'
 }
 
 # Stops every process under <pid>, itself included, and process group <group>
 # when one is given: TERM, five seconds to end, then KILL. The processes
 # under <pid> are listed before the first signal, so one that left the group
-# is still reached after its parent is gone. Prints what is left, which
-# should be nothing.
+# is still reached after its parent is gone. KILL goes only to what is still
+# running then, read from the process table at that moment and matched by
+# start time: a pid from the first list that has exited may name somebody
+# else's process by now. Prints what is left, which should be nothing.
 stop_tree() { # <pid> [<group>]
-  local root="$1" group="${2:-}" pids pid signal tries
-  pids=$(tree_pids "$root" | tr '\n' ' ')
-  for signal in TERM KILL; do
-    [ -z "$group" ] || kill "-$signal" -- "-$group" 2>/dev/null || true
-    for pid in $pids; do
-      kill "-$signal" "$pid" 2>/dev/null || true
-    done
+  local root="$1" group="${2:-}" listed pid round tries
+  listed="$(tree_born "$root")"
+  [ -z "$group" ] || kill -TERM -- "-$group" 2>/dev/null || true
+  for pid in $(printf '%s\n' "$listed" | awk '{ print $1 }'); do
+    kill -TERM "$pid" 2>/dev/null || true
+  done
+  for round in TERM KILL; do
     tries=0
-    # shellcheck disable=SC2086 # the pids are separate words on purpose
-    while [ "$tries" -lt 25 ] && [ -n "$(still_running "$group" $pids)" ]; do
+    while [ "$tries" -lt 25 ] && [ -n "$(still_running "$group" "$listed")" ]; do
       sleep 0.2
       tries=$((tries + 1))
     done
+    [ "$round" = TERM ] || break
+    for pid in $(still_running "$group" "$listed"); do
+      kill -KILL "$pid" 2>/dev/null || true
+    done
   done
-  # shellcheck disable=SC2086
-  still_running "$group" $pids
+  still_running "$group" "$listed"
 }
 
 # The phase that is running, for the signal handler below.
@@ -261,14 +294,18 @@ PHASE_NAME=""
 PHASE_DIR=""
 PHASE_WATCHER=""
 
+# How long writing the record of a phase may take before it is given up.
+CAPTURE_SECONDS=15
+
 # Writes down what a phase was doing, before it is stopped: its processes,
 # what they have open, and where there is a `sample` command (macOS) two
 # seconds of the stacks of up to two node processes. A phase that hangs is
 # stopped without anybody having looked at it, so this file is the only
-# record of what it was waiting on. Nothing here may fail the gate: the
-# caller ignores its status.
+# record of what it was waiting on. Nothing here may fail the gate, and
+# nothing here may hold it up: the caller ignores its status and gives it
+# CAPTURE_SECONDS.
 capture_phase() { # <leader pid> <file>
-  local pids pid sampled=0
+  local pids pid sampled=0 stacks="$2.sample"
   pids="$(tree_pids "$1" | tr '\n' ',' | sed 's/,$//')"
   [ -n "$pids" ] || return 0
   {
@@ -284,7 +321,13 @@ capture_phase() { # <leader pid> <file>
         [ "$sampled" -lt 2 ] || break
         sampled=$((sampled + 1))
         echo
-        sample "$pid" 2 2>&1
+        # Told where to write: left to itself, sample also keeps a report
+        # of its own in /tmp that nobody would ever remove. The file is
+        # beside the record, where the caller removes it if this is cut
+        # short.
+        sample "$pid" 2 -file "$stacks" > /dev/null 2>&1
+        cat "$stacks"
+        rm -f "$stacks"
       done
     fi
   } > "$2" 2>&1
@@ -296,6 +339,12 @@ capture_phase() { # <leader pid> <file>
 # <dir>/verdict, writes what the phase was doing into a file that outlives
 # the gate (its path in <dir>/capture), stops the phase, and writes what it
 # could not stop into <dir>/survivors.
+#
+# <dir>/ended is the gate saying the phase ended by itself. From then on the
+# leader's pid is no longer the phase and may come to name another process,
+# so nothing here signals it once that file is there. <dir>/stopped is this
+# watcher saying it has begun to stop the phase, which is what makes the
+# gate report the limit and not the phase's own exit status.
 watch_phase() { # <leader pid> <dir> <stall seconds> <budget seconds>
   local leader="$1" dir="$2" stall="$3" budget="$4"
   local started=$SECONDS changed=$SECONDS size=0 size_now
@@ -316,10 +365,34 @@ watch_phase() { # <leader pid> <dir> <stall seconds> <budget seconds>
       break
     fi
   done
-  local capture
-  if capture="$(mktemp "${TMPDIR:-/tmp}/gate-stopped-phase.XXXXXX")" && capture_phase "$leader" "$capture"; then
+  [ ! -e "$dir/ended" ] || return 0
+  # The record is written in the background and given CAPTURE_SECONDS: a
+  # tool in it that blocks must not leave the phase running with no limit.
+  local capture capturing pid tries=0
+  if capture="$(mktemp "${TMPDIR:-/tmp}/gate-stopped-phase.XXXXXX")"; then
     echo "$capture" > "$dir/capture"
+    (
+      capture_phase "$leader" "$capture" || true
+      : > "$dir/captured"
+    ) &
+    capturing=$!
+    while [ ! -e "$dir/captured" ] && [ "$tries" -lt $((CAPTURE_SECONDS * 5)) ]; do
+      sleep 0.2
+      tries=$((tries + 1))
+    done
+    if [ ! -e "$dir/captured" ]; then
+      # Listed and signaled at once, so each pid is still the process listed.
+      for pid in $(tree_pids "$capturing"); do
+        kill -KILL "$pid" 2>/dev/null || true
+      done
+      rm -f "$capture.sample"
+      echo "This record was cut short: writing it took more than $(say_duration "$CAPTURE_SECONDS")." >> "$capture"
+      : > "$dir/capture-cut-short"
+    fi
+    wait "$capturing" 2>/dev/null || true
   fi
+  [ ! -e "$dir/ended" ] || return 0
+  : > "$dir/stopped"
   stop_tree "$leader" "$leader" > "$dir/survivors"
 }
 
@@ -335,7 +408,7 @@ watch_phase() { # <leader pid> <dir> <stall seconds> <budget seconds>
 # something" means. stderr gets a pipe of its own only when the gate's
 # stdout and stderr lead to different places.
 run_phase() { # <name> <stall seconds> <budget seconds> <command...>
-  local name="$1" stall="$2" budget="$3" status=0 leader copies err_pipe closer tries verdict survivors
+  local name="$1" stall="$2" budget="$3" status=0 leader copies err_pipe closer tries verdict survivors record
   shift 3
   echo "##### $name"
   PHASE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gate-phase.XXXXXX")"
@@ -362,14 +435,18 @@ run_phase() { # <name> <stall seconds> <budget seconds> <command...>
   watch_phase "$leader" "$PHASE_DIR" "$stall" "$budget" > /dev/null 2>&1 &
   PHASE_WATCHER=$!
   wait "$leader" 2>/dev/null || status=$?
+  # The phase has ended, by itself or stopped, and its leader has been
+  # collected: that pid is free from here on. The watcher is told before
+  # anything else, and nothing below signals by that pid.
+  : > "$PHASE_DIR/ended"
   PHASE_PID=""
   if [ -s "$PHASE_DIR/verdict" ]; then
-    wait "$PHASE_WATCHER" 2>/dev/null || true # it is stopping the phase
+    # Past its decision: finishing the stop, or writing the record, after
+    # which it sees the mark above and stops nothing. It ends by itself.
+    wait "$PHASE_WATCHER" 2>/dev/null || true
   else
     kill "$PHASE_WATCHER" 2>/dev/null || true
     wait "$PHASE_WATCHER" 2>/dev/null || true
-    # Decided in the moment the phase ended by itself: finish the stop here.
-    [ ! -s "$PHASE_DIR/verdict" ] || stop_tree "$leader" "$leader" > "$PHASE_DIR/survivors"
   fi
   PHASE_WATCHER=""
   # The copies end when the last writer has closed its pipe. Something the
@@ -388,7 +465,8 @@ run_phase() { # <name> <stall seconds> <budget seconds> <command...>
   wait $copies 2>/dev/null || true
   kill "$closer" 2>/dev/null || true
   wait "$closer" 2>/dev/null || true
-  if [ -s "$PHASE_DIR/verdict" ]; then
+  record="$(cat "$PHASE_DIR/capture" 2>/dev/null || true)"
+  if [ -e "$PHASE_DIR/stopped" ]; then
     verdict="$(cat "$PHASE_DIR/verdict")"
     survivors="$(cat "$PHASE_DIR/survivors" 2>/dev/null | tr '\n' ' ' | sed 's/ $//' || true)"
     status=124
@@ -398,7 +476,18 @@ run_phase() { # <name> <stall seconds> <budget seconds> <command...>
       echo "gate: FAILED: TIMED OUT in \"$name\" (budget $(say_duration "$budget"))"
     fi
     [ -z "$survivors" ] || echo "gate: could not stop these processes of \"$name\": $survivors"
-    [ ! -s "$PHASE_DIR/capture" ] || echo "gate: what \"$name\" was doing when it was stopped is in $(cat "$PHASE_DIR/capture")"
+    if [ -n "$record" ] && [ -s "$record" ]; then
+      echo "gate: what \"$name\" was doing when it was stopped is in $record"
+      [ ! -e "$PHASE_DIR/capture-cut-short" ] \
+        || echo "gate: that record was cut short: writing it took more than $(say_duration "$CAPTURE_SECONDS")."
+    else
+      [ -z "$record" ] || rm -f "$record"
+    fi
+  elif [ -n "$record" ]; then
+    # A limit was reached in the moment the phase ended by itself. Nothing
+    # was stopped, so it is reported by its own exit status, and the record
+    # of a phase that was not stopped is not kept.
+    rm -f "$record"
   fi
   rm -rf "$PHASE_DIR"
   PHASE_DIR=""
@@ -409,12 +498,24 @@ run_phase() { # <name> <stall seconds> <budget seconds> <command...>
 # own and would outlive the gate, so it is stopped here.
 on_signal() { # <signal name> <exit status>
   trap - INT TERM HUP
-  [ -z "$PHASE_WATCHER" ] || kill "$PHASE_WATCHER" 2>/dev/null || true
+  local pid record
+  if [ -n "$PHASE_WATCHER" ]; then
+    # With whatever it started to write the record, listed and signaled at
+    # once.
+    for pid in $(tree_pids "$PHASE_WATCHER"); do
+      kill -KILL "$pid" 2>/dev/null || true
+    done
+  fi
   if [ -n "$PHASE_PID" ]; then
     stop_tree "$PHASE_PID" "$PHASE_PID" > /dev/null || true
     echo "gate: stopped by SIG$1 in \"$PHASE_NAME\", and stopped that phase with it."
   fi
-  [ -z "$PHASE_DIR" ] || rm -rf "$PHASE_DIR"
+  if [ -n "$PHASE_DIR" ]; then
+    # A record the watcher was in the middle of writing is nobody's to read.
+    record="$(cat "$PHASE_DIR/capture" 2>/dev/null || true)"
+    [ -z "$record" ] || rm -f "$record" "$record.sample"
+    rm -rf "$PHASE_DIR"
+  fi
   exit "$2"
 }
 trap 'on_signal INT 130' INT
@@ -441,13 +542,36 @@ gateway_vitest_here() { # <command line> <working directory>
   [ -n "$2" ] && [ "$2" = "$REPO_ROOT_REAL/apps/gateway" ]
 }
 
-# The local ports <pid...> hold an established TCP connection to. Nothing
-# where lsof is missing, and then no container is ever tied to a process.
+# From lsof's "n<local>-><remote>" lines for established TCP connections on
+# stdin: the remote ports that can be a container's published port. The
+# remote end must be this machine's loopback address, which is where the
+# tests reach their container. A connection whose local port is one of
+# <listening ports> was accepted, not made, and a remote port that is one of
+# them is the processes' own listener; both are left out.
+loopback_ports() { # <listening ports, space separated>
+  awk -v listening=" $1 " '
+    /^n.*->/ {
+      split(substr($0, 2), end, "->")
+      host = end[2]; sub(/:[0-9]+$/, "", host)
+      remote = end[2]; sub(/^.*:/, "", remote)
+      mine = end[1]; sub(/^.*:/, "", mine)
+      if (host != "127.0.0.1" && host != "[::1]" && host != "localhost") next
+      if (index(listening, " " mine " ") || index(listening, " " remote " ")) next
+      print remote
+    }' | LC_ALL=C sort -u
+}
+
+# The ports on this machine that <pid...> made an established TCP connection
+# to. Nothing where lsof is missing, and then no container is ever tied to a
+# process.
 connected_ports() {
   command -v lsof >/dev/null 2>&1 || return 0
+  local pids listening
+  pids="$(echo "$*" | tr ' ' ',')"
   # lsof fails when it has nothing to list, which is the usual answer here.
-  lsof -nP -a -p "$(echo "$*" | tr ' ' ',')" -iTCP -sTCP:ESTABLISHED -Fn 2>/dev/null \
-    | sed -n 's/^n.*->.*:\([0-9][0-9]*\)$/\1/p' | LC_ALL=C sort -u || true
+  listening="$(lsof -nP -a -p "$pids" -iTCP -sTCP:LISTEN -Fn 2>/dev/null \
+    | sed -n 's/^n.*:\([0-9][0-9]*\)$/\1/p' | tr '\n' ' ' || true)"
+  lsof -nP -a -p "$pids" -iTCP -sTCP:ESTABLISHED -Fn 2>/dev/null | loopback_ports "$listening" || true
 }
 
 # What the test database container looks like. apps/gateway/src/test-utils/db.ts
@@ -538,7 +662,8 @@ preflight_containers() {
     for port in $PREFLIGHT_PORTS; do
       case " $published " in
         *" $port "*)
-          if ! docker rm -f "$id" > /dev/null 2>&1; then
+          # With its data volume, as the tests' own stop removes it.
+          if ! docker rm -f -v "$id" > /dev/null 2>&1; then
             echo "gate: FAILED: PRE-FLIGHT: test database container ${id:0:12}, which the stopped run was connected to, could not be removed."
             exit 1
           fi
@@ -558,7 +683,7 @@ preflight_containers() {
     orphans="$orphans ${id:0:12}"
   done
   if [ -n "$orphans" ]; then
-    echo "gate: FAILED: PRE-FLIGHT: test database container(s) of this repo's tests have no running reaper, so nothing will remove them, and nothing shows which checkout started them:$orphans. If no gateway test run is going in any checkout, remove them (docker rm -f$orphans) and run the gate again."
+    echo "gate: FAILED: PRE-FLIGHT: test database container(s) of this repo's tests have no running reaper, so nothing will remove them, and nothing shows which checkout started them:$orphans. Only once no gateway test run is going in any checkout: remove these containers, then run the gate again. A checkout that runs its tests with the reaper turned off has a container like these, and removing it takes that run's live database away."
     exit 1
   fi
 }
@@ -676,6 +801,14 @@ self_test() {
   # group, so "nothing survives" is checked on both.
   local gate="$REPO_ROOT/scripts/gate.sh" scratch out err status pid tries left
   scratch="$(mktemp -d "${TMPDIR:-/tmp}/gate-self-test.XXXXXX")"
+  # What a stopped phase could leave behind: its record, and the report the
+  # sample command keeps in /tmp when it is not told where to write. Listed
+  # now and again at the end; nobody's existing file is touched.
+  leavings() {
+    ls "${TMPDIR:-/tmp}"/gate-stopped-phase.* "${TMPDIR:-/tmp}"/gate-phase.* /tmp/node_*.sample.txt 2>/dev/null | LC_ALL=C sort || true
+  }
+  local leavings_before
+  leavings_before="$(leavings)"
   phase() { # <stall> <budget> <name> <bash source>; sets out, err, status
     status=0
     GATE_STALL_SECONDS="$1" GATE_BUDGET_SECONDS="$2" bash "$gate" --phase "$3" bash -c "$4" \
@@ -745,6 +878,73 @@ self_test() {
   none_left "a phase past its budget is stopped, its child in another group too" "$out"
   left_a_record "a phase past its budget" "fake: runs long"
   [ -z "$record" ] || rm -f "$record"
+
+  # Writing the record must not be able to hold the gate up. Here it never
+  # returns, and is given one second. Run in this shell's own copy of the
+  # functions, in the background (see preflight_there below for why).
+  local began=$SECONDS
+  status=0
+  (
+    CAPTURE_SECONDS=1
+    capture_phase() {
+      sleep 300 &
+      echo "$!" > "$scratch/capture-pid"
+      wait
+    }
+    run_phase "fake: its record hangs" 1 60 bash -c "${fake}sleep 300"
+  ) > "$scratch/out" 2> "$scratch/err" &
+  wait $! || status=$?
+  out="$(cat "$scratch/out")"
+  say "a phase whose record hangs still fails with 124" 124 "$status"
+  has_line "a phase whose record hangs is still named" "$out" 'gate: FAILED: STALLED in "fake: its record hangs" (no output for 1 second)'
+  has_line "a record that was given up says so" "$out" 'gate: that record was cut short: writing it took more than 1 second.'
+  none_left "a phase whose record hangs is stopped all the same" "$out"
+  none_left "what was writing the record is stopped too" "pid $(cat "$scratch/capture-pid" 2>/dev/null)
+pid $(cat "$scratch/capture-pid" 2>/dev/null)"
+  if [ $((SECONDS - began)) -ge 20 ]; then
+    echo "gate self-test FAILED: a phase whose record hangs was stopped only after $((SECONDS - began)) seconds"
+    failed=1
+  fi
+  record="$(printf '%s\n' "$out" | sed -n 's/^gate: what "fake: its record hangs" was doing when it was stopped is in //p')"
+  if [ -z "$record" ] || ! grep -q "cut short" "$record"; then
+    echo "gate self-test FAILED: a record that was given up does not say so inside: ${record:-no path printed}"
+    failed=1
+  fi
+  [ -z "$record" ] || rm -f "$record"
+
+  # A phase that reaches a limit and then ends by itself while its record is
+  # being written is not signaled: its leader's pid is no longer the phase.
+  # It keeps its own exit status, and no record of it is kept.
+  status=0
+  (
+    capture_phase() { sleep 2; }
+    run_phase "fake: ends by itself at the limit" 1 60 bash -c 'echo started; sleep 2.5; exit 5'
+  ) > "$scratch/out" 2> "$scratch/err" &
+  wait $! || status=$?
+  out="$(cat "$scratch/out")"
+  say "a phase that ends by itself while its record is written keeps its own exit status" 5 "$status"
+  case "$out" in
+    *"gate: FAILED"*|*"was doing when it was stopped"*)
+      echo "gate self-test FAILED: a phase that ended by itself was reported as stopped: $out"
+      failed=1
+      ;;
+  esac
+
+  # A pid counts as still running only with the start time it was listed
+  # with: the same pid with another start time is another process.
+  say "a listed process is still running" "$$" "$(still_running "" "$(tree_born "$$" | grep "^$$ ")")"
+  say "the same pid with another start time is not the listed process" "" "$(still_running "" "$$ Thu Jan 1 00:00:00 1970")"
+
+  # Which connections tie a stopped run to a container: made, to loopback,
+  # and not to or from a port the run itself listens on (3000 here).
+  say "only connections made to this machine's loopback address count" "5432 55001" "$(printf '%s\n' \
+    'n127.0.0.1:61000->127.0.0.1:55001' \
+    'n[::1]:61001->[::1]:5432' \
+    'n10.0.0.5:61002->203.0.113.7:443' \
+    'n192.168.1.5:61003->192.168.1.9:55002' \
+    'n127.0.0.1:3000->127.0.0.1:61004' \
+    'n127.0.0.1:61005->127.0.0.1:3000' \
+    'n*:3000' | loopback_ports "3000" | tr '\n' ' ' | sed 's/ $//')"
 
   phase 2 60 "fake: passes" 'echo to-stdout; echo to-stderr >&2'
   say "a fast phase passes" 0 "$status"
@@ -867,10 +1067,23 @@ pid $fake"
   kill "$launcher" 2>/dev/null || true
   wait "$launcher" 2>/dev/null || true
   rm -rf "$scratch"
+  say "the self-test leaves no record, no phase directory, and no sample report behind" "$leavings_before" "$(leavings)"
 
+  # A limit is a whole number of seconds from 1 to 999999 with no leading
+  # zero. 00 would time out at once, 08 is not a number to the arithmetic,
+  # and twenty digits make the comparison an error, so no limit at all.
+  local bad
+  for bad in soon 0 00 08 -5 1234567 12345678901234567890; do
+    status=0
+    out="$(GATE_BUDGET_SECONDS="$bad" bash "$gate" --phase "fake: bad limit" echo ran 2>&1)" || status=$?
+    say "the limit '$bad' is refused when the gate starts" 2 "$status"
+    say "the refusal of '$bad' is one line that names the variable, and nothing ran" \
+      "gate: GATE_BUDGET_SECONDS must be a whole number of seconds from 1 to 999999, written without a leading zero, and is '$bad'." "$out"
+  done
   status=0
-  GATE_STALL_SECONDS=soon bash "$gate" --phase "fake: bad limit" true > /dev/null 2>&1 || status=$?
-  say "a limit that is not a number is refused" 2 "$status"
+  out="$(GATE_STALL_SECONDS=999999 GATE_BUDGET_SECONDS=1 bash "$gate" --phase "fake: widest limit" echo ran 2>&1)" || status=$?
+  say "the widest and the narrowest limit are taken" "0:##### fake: widest limit
+ran" "$status:$out"
 
   if [ "$failed" = 1 ]; then
     exit 2
