@@ -154,8 +154,25 @@ export const SERVICE_PLUGIN_MAP: Record<string, string> = Object.fromEntries(
   Object.entries(PLUGIN_SERVICE_MAP).map(([slug, service]) => [service, slug])
 );
 
-/** How long a provider token call may hold the row lock before giving up. */
+/** How long a provider token call may take before it is given up on. For a
+ * locked refresh, that is how long the provider can hold the row lock. */
 export const LOCKED_TOKEN_TIMEOUT_MS = 10_000;
+
+/** How long before its expiry a stored token is replaced. A token used up to
+ * its last moment can expire between here and the provider, which then
+ * refuses a call that was fine. */
+const EXPIRY_MARGIN_MS = 60_000;
+
+/** How long a call whose token is still live waits for that early refresh.
+ * Past it the call goes out with the token it has, and the refresh goes on
+ * for the next one: a slow provider must not hold up a call that can run. */
+export const EARLY_REFRESH_WAIT_MS = 2_000;
+
+/** How long a refresh in progress is joined. Longer than its own bounds add
+ * up to (the wait for a place, twice the wait for the row, the provider), so
+ * only one that is stuck reaches it, on a database connection that never
+ * answers for example; a later caller then starts one of its own. */
+export const REFRESH_JOIN_MAX_MS = 60_000;
 
 /**
  * Refresh a token pair that the provider ROTATES, under a row lock
@@ -211,17 +228,46 @@ export function refreshRotatingToken(
   presentedRefreshToken: string,
   provider: RotatingProvider
 ): Promise<RefreshOutcome> {
+  return shareRefresh(conn, () => refreshInTurn(db, conn, presentedRefreshToken, provider));
+}
+
+/**
+ * Run a refresh of `conn`, or join the one already in progress in this
+ * process: every caller meanwhile is handed that refresh's outcome, and a
+ * failure is recorded once for all of them (`recordFailureOnce`). On its own
+ * it takes no row lock and no place, which is all a provider that does not
+ * rotate its refresh token (Google) needs.
+ */
+export function shareRefresh(conn: ConnectionRef, refresh: () => Promise<RefreshOutcome>): Promise<RefreshOutcome> {
   // By the row and the user it is sealed to, not the row alone: a caller
   // that joins is handed a token without opening the sealed row, so it must
   // present the binding the refresh in progress was started with.
   const key = `${conn.id}\n${conn.userId}`;
   const inProgress = flights.byConnection.get(key);
   if (inProgress) return inProgress;
-  const flight = refreshInTurn(db, conn, presentedRefreshToken, provider).finally(() => {
-    flights.byConnection.delete(key);
-  });
+  const leave = () => {
+    if (flights.byConnection.get(key) === flight) flights.byConnection.delete(key);
+  };
+  const overdue = setTimeout(leave, REFRESH_JOIN_MAX_MS);
+  overdue.unref?.();
+  const flight = refresh()
+    .then(asOneFailure)
+    .finally(() => {
+      clearTimeout(overdue);
+      leave();
+    });
   flights.byConnection.set(key, flight);
   return flight;
+}
+
+/** An outcome as it is handed to every caller of one refresh: its failure is
+ * an object of its own, so it is recorded once for all that hold it. */
+function asOneFailure(outcome: RefreshOutcome): RefreshOutcome {
+  if (!outcome || "token" in outcome || flights.records.has(outcome.failure)) return outcome;
+  // A copy: `UNEXPECTED` is one object for every connection.
+  const failure = { ...outcome.failure };
+  flights.records.set(failure, { recorded: null });
+  return { failure };
 }
 
 /** What `refreshRotatingToken` is told about a provider. */
@@ -243,9 +289,9 @@ type RotatingProvider = {
   classify?: (status: number, body: unknown) => RefreshFailure;
 };
 
-/** The locked refreshes of this process: the one in progress per connection,
- * how many are in progress, who waits for a place, and what became of each
- * failure one handed out. Kept on `globalThis` because the server bundle and
+/** The refreshes of this process: the one in progress per connection, how
+ * many locked ones are in progress, who waits for a place, and what became
+ * of each failure one handed out. Kept on `globalThis` because the server bundle and
  * the app bundle each load this module, each with a pool of its own, and the
  * bounds are on the process. */
 type RefreshFlights = {
@@ -315,8 +361,7 @@ function lockTimedOut(err: unknown): boolean {
 }
 
 /** One refresh, in one of the places: wait for a place, refresh under the
- * row lock, give the place back. Its failure is handed out as an object of
- * its own, so it is recorded once for all the callers that hold it. */
+ * row lock, give the place back. */
 async function refreshInTurn(
   db: Database,
   conn: ConnectionRef,
@@ -329,21 +374,25 @@ async function refreshInTurn(
     );
     return gaveUpWaiting();
   }
-  let outcome: { token: string } | { failure: RefreshFailure };
   try {
-    outcome = await refreshUnderLock(db, conn, presentedRefreshToken, provider);
+    return await refreshUnderLock(db, conn, presentedRefreshToken, provider);
   } finally {
     giveRefreshPlaceBack();
   }
-  if ("token" in outcome || flights.records.has(outcome.failure)) return outcome;
-  // A copy: `UNEXPECTED` is one object for every connection.
-  const failure = { ...outcome.failure };
-  flights.records.set(failure, { recorded: null });
-  return { failure };
+}
+
+/** Log an error a refresh answers as `UNEXPECTED`, which would otherwise
+ * leave no trace of what broke: its name, and the message only of a
+ * `TokenOpenError`, whose words are fixed. Any other message may carry a
+ * host or a value. */
+export function logRefreshError(label: string, err: unknown): void {
+  const name = err instanceof Error ? err.name : typeof err;
+  const detail = err instanceof TokenOpenError ? `: ${err.message}` : "";
+  console.warn(`[service-token] ${label} refresh failed: ${name}${detail}`);
 }
 
 /** Record a failed refresh on its row (`recordRefreshFailure`), once per
- * failure a locked refresh handed out: its callers all hold the same
+ * failure a shared refresh handed out: its callers all hold the same
  * failure, so one UPDATE is made and one event sent, and every caller is
  * given the same answer to whether the connection is now dead. A failure
  * from anywhere else is recorded as it always was. */
@@ -368,11 +417,18 @@ async function refreshUnderLock(
     );
     return gaveUpWaiting();
   };
+  const broke = (err: unknown) => {
+    if (lockTimedOut(err)) return rowBusy();
+    logRefreshError(provider.label, err);
+    return UNEXPECTED;
+  };
   // Set inside each transaction: SET LOCAL holds through a transaction
   // pooling endpoint, and ends with the transaction.
   const boundLockWait = sql.raw(`SET LOCAL lock_timeout = '${Number(REFRESH_LOCK_TIMEOUT_MS)}ms'`);
   type Outcome = { token: string } | { rejected: RefreshFailure } | { failure: RefreshFailure };
   let outcome: Outcome;
+  /** The access token the row held when the provider was asked. */
+  let accessTokenBefore: string | null = null;
   try {
     outcome = await db.transaction(async (tx): Promise<Outcome> => {
       await tx.execute(boundLockWait);
@@ -393,6 +449,7 @@ async function refreshUnderLock(
       if (row.refreshToken !== presentedRefreshToken) {
         return { token: row.accessToken };
       }
+      accessTokenBefore = row.accessToken;
 
       let res: Response;
       try {
@@ -430,7 +487,7 @@ async function refreshUnderLock(
       return { token: data.access_token };
     });
   } catch (err) {
-    return lockTimedOut(err) ? rowBusy() : UNEXPECTED;
+    return broke(err);
   }
 
   if ("token" in outcome) return outcome;
@@ -451,12 +508,14 @@ async function refreshUnderLock(
         .for("update");
     });
     const row = locked && openPair({ userId: conn.userId, rowId: conn.id }, locked);
-    if (row && row.accessToken && row.refreshToken !== presentedRefreshToken) {
+    // Either token moved: a reconnect whose answer had no refresh token
+    // keeps the one that was presented.
+    if (row?.accessToken && (row.refreshToken !== presentedRefreshToken || row.accessToken !== accessTokenBefore)) {
       return { token: row.accessToken };
     }
   } catch (err) {
     // The row could not be looked at again, so the grant is not called dead.
-    return lockTimedOut(err) ? rowBusy() : UNEXPECTED;
+    return broke(err);
   }
   console.warn(`[service-token] ${provider.label} refresh refused (${outcome.rejected.reason}); the account needs reconnecting`);
   return { failure: { ...outcome.rejected, kind: "permanent" } };
@@ -683,7 +742,9 @@ export async function defaultAccountOf(
  * Get a valid access token for a user's service connection, together with the
  * account it was resolved for.
  * Routes through connected_accounts when available, with fallback to direct lookup.
- * Refreshes if expired and refresh token is available.
+ * Refreshes if expired, or about to (`EXPIRY_MARGIN_MS`), and a refresh token
+ * is available. A token that is only about to expire still serves the call
+ * when the refresh brings none.
  *
  * `account` is matched against the account email; for an account carrying an
  * external id (a Notion workspace) also against its label (the workspace
@@ -738,7 +799,6 @@ export async function resolveServiceToken(
 
   if (!conn) return null;
   const resolvedEmail = conn.accountEmail;
-  const external = conn.externalAccountId ? { externalAccountId: conn.externalAccountId } : {};
 
   // Read sealed, never plain (SCRUM-442). A row with no sealed token would
   // be a defect, since the backfill gate keeps any from reaching this
@@ -758,38 +818,50 @@ export async function resolveServiceToken(
     return null;
   }
 
-  const isExpired =
-    opts?.forceRefresh || (conn.tokenExpiresAt && conn.tokenExpiresAt.getTime() < Date.now());
+  const stored: ResolvedServiceToken = {
+    token: accessToken,
+    accountEmail: resolvedEmail,
+    scopes: conn.scopes,
+    ...(conn.externalAccountId ? { externalAccountId: conn.externalAccountId } : {}),
+  };
+  const { tokenExpiresAt } = conn;
+  /** Whether the stored token may be used and has at least `ms` to live. */
+  const storedLivesFor = (ms: number) =>
+    !opts?.forceRefresh && (!tokenExpiresAt || tokenExpiresAt.getTime() >= Date.now() + ms);
 
-  if (!isExpired)
-    return {
-      token: accessToken,
-      accountEmail: resolvedEmail,
-      scopes: conn.scopes,
-      ...external,
-    };
+  if (storedLivesFor(EXPIRY_MARGIN_MS)) return stored;
 
-  if (tokens.refreshToken) {
-    const refreshFn = isConnectorId(service) ? REFRESH_FN[service] : undefined;
-    if (refreshFn) {
-      const outcome = await refreshFn(db, { id: conn.id, userId }, tokens.refreshToken);
-      // A refresh never widens the grant, so the stored scopes still hold.
-      if (outcome && "token" in outcome)
-        return { token: outcome.token, accountEmail: resolvedEmail, scopes: conn.scopes, ...external };
-      if (outcome && "failure" in outcome) {
-        const reconnectNeeded = await recordFailureOnce(db, { id: conn.id, userId }, service, outcome.failure);
-        return {
-          refreshFailed: true,
-          service,
-          accountEmail: resolvedEmail,
-          reconnectNeeded,
-          grantRefused: refusesGrant(outcome.failure),
-        };
-      }
-    }
-  }
+  const refreshing = refreshStored(db, { id: conn.id, userId }, service, tokens.refreshToken, stored);
+  if (!storedLivesFor(0)) return refreshing;
+  const early = await Promise.race([refreshing, new Promise<null>((r) => setTimeout(r, EARLY_REFRESH_WAIT_MS, null))]);
+  if (early && !("refreshFailed" in early)) return early;
+  // Asked again, since the wait took time the token may not have had.
+  return storedLivesFor(0) ? stored : refreshing;
+}
 
-  return null;
+/** Refresh a connection's token and say what came of it: the stored answer
+ * with the new token, the failure once it is recorded, or null when there is
+ * nothing to refresh with. Does not throw, so a caller may stop waiting. */
+async function refreshStored(
+  db: Database,
+  conn: ConnectionRef,
+  service: string,
+  refreshToken: string | null,
+  stored: ResolvedServiceToken
+): Promise<ResolvedServiceToken | RefreshFailed | null> {
+  const refreshFn = isConnectorId(service) ? REFRESH_FN[service] : undefined;
+  if (!refreshToken || !refreshFn) return null;
+  const outcome = await refreshFn(db, conn, refreshToken);
+  if (!outcome) return null;
+  // A refresh never widens the grant, so the stored scopes still hold.
+  if ("token" in outcome) return { ...stored, token: outcome.token };
+  return {
+    refreshFailed: true,
+    service,
+    accountEmail: stored.accountEmail,
+    reconnectNeeded: await recordFailureOnce(db, conn, service, outcome.failure),
+    grantRefused: refusesGrant(outcome.failure),
+  };
 }
 
 /** The token alone, for call sites that do not report usage. */
