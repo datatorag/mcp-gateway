@@ -7,7 +7,7 @@ connector: "google-workspace"
 
 `sheets_find_rows` takes a column by its header or by its letter. On a range that did not start at column A, the letter was counted from the start of the range, so D on `Tab!C1:F100` searched column F and could report a value as not found when it was there.
 
-A letter now means the sheet's own column, the same as in `sheets_query`. A letter outside the range is refused, and the refusal names the columns the range covers. Searching by header, or on a range that starts at A, works as before.
+A letter now means the sheet's own column, the same as in `sheets_query`. A letter outside the range is refused, and the refusal names the columns the range covers. Searching by header works as before, and so does a letter inside a range that starts at A.
 
 A few other calls now say what is wrong instead of guessing:
 
