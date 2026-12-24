@@ -8,9 +8,10 @@
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
-import { mcpServers, tools, users, type Database } from "@datatorag-mcp/db";
+import { users, type Database } from "@datatorag-mcp/db";
 import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb } from "../../test-utils/db";
 import { seedConnection } from "../../test-utils/seed-connection";
+import { seedRegistry } from "../../test-utils/seed-registry";
 
 vi.mock("../../lib/posthog-server", () => ({ getPosthog: () => null, shutdownPosthog: vi.fn() }));
 vi.mock("../../lib/slack", () => ({ sendSlack: vi.fn().mockResolvedValue(undefined) }));
@@ -28,27 +29,9 @@ vi.mock("../connectors/registry", async (orig) => {
 
 const { zeroDiffCommand } = await import("./zero-diff");
 const { REGISTRY_CLASSIFICATION } = await import("../playground/registry-snapshot");
-const { CONNECTOR_REGISTRY } = await import("../connectors/registry");
 const { NAMESPACE_SEPARATOR } = await import("../plugin-manager");
 
 const ATLASSIAN_TOOLS = REGISTRY_CLASSIFICATION.filter(([n]) => n.startsWith(`atlassian-mcp${NAMESPACE_SEPARATOR}`)).length;
-
-async function seedRegistry(db: Database) {
-  const slugs = new Set<string>(REGISTRY_CLASSIFICATION.map(([name]) => name.slice(0, name.indexOf(NAMESPACE_SEPARATOR))));
-  for (const c of CONNECTOR_REGISTRY) slugs.add(c.pluginSlug);
-  const ids = new Map<string, string>();
-  let port = 43000;
-  for (const slug of slugs) {
-    const [row] = await db.insert(mcpServers).values({ slug, name: slug, containerPort: port++, status: "active" }).returning({ id: mcpServers.id });
-    ids.set(slug, row.id);
-  }
-  await db.insert(tools).values(
-    REGISTRY_CLASSIFICATION.map(([namespacedName]) => {
-      const slug = namespacedName.slice(0, namespacedName.indexOf(NAMESPACE_SEPARATOR));
-      return { mcpServerId: ids.get(slug)!, name: namespacedName.slice(slug.length + NAMESPACE_SEPARATOR.length), namespacedName };
-    })
-  );
-}
 
 describe.skipIf(!isDockerAvailable())("a connector restricted after the access view shipped", () => {
   let db: Database;

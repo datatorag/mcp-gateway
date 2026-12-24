@@ -17,18 +17,24 @@ pages and changelog were checked.
 
 ## What is kept
 
-The tables, the API routes (unreachable from the UI), the per-minute
-claimer (a no-op with no schedules), the run trigger property, and every
-SCRUM-225 test. The tests that cover the feature render the page with the
+The tables, the code of the API routes and the per-minute claimer (both off,
+see below), the run trigger property, and every SCRUM-225 test. The tests that cover the feature render the page with the
 UI revealed by prop, so the feature stays covered while hidden. Nothing is
 deleted or migrated away.
 
 Hiding the UI does not pause, change or delete any existing schedule row;
 whatever the tables hold stays as it is.
 
+## Closed on the server too (2026-12-23)
+
+Hiding the page left the routes answering any signed-in user and the claimer
+running whatever they created. The same constant now closes both: the four
+schedule handlers answer 404, and the per-minute tick returns before it reads
+the database, so a stored schedule does not run while scheduling is off.
+
 ## How to reveal it
 
-`SCHEDULING_UI` in `apps/gateway/src/app/dashboard/skills/scheduling-flag.ts`
-is the one line. Flip it to `true` and the control, the section, the copy
-and the server-side read all come back. A test pins the hidden default so
+`SCHEDULING_UI` in `apps/gateway/src/gateway/skills/scheduling-flag.ts`
+is the one line. Flip it to `true` and the control, the section, the copy,
+the server-side read, the routes and the claimer all come back. A test pins the hidden default so
 the reveal is a visible, deliberate change.
