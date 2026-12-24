@@ -7,6 +7,18 @@ import { cleanRegisteredClientName } from "../untrusted-text";
 import { trackClientRegistered } from "../discovery-join";
 import { trackRegistrationRefused } from "./funnel-events";
 
+const GRANT_TYPES = ["authorization_code", "refresh_token"];
+const RESPONSE_TYPES = ["code"];
+
+/** What of `supported` a client asked for, or all of it when it asked for
+ * none. RFC 7591 lets the server replace what it does not support and answer
+ * with what it registered, so a client that asks for more still registers,
+ * and nothing it sent is stored or sent back. */
+function supportedOf(supported: string[], asked: unknown): string[] {
+  const both = Array.isArray(asked) ? supported.filter((type) => asked.includes(type)) : [];
+  return both.length > 0 ? both : supported;
+}
+
 /**
  * RFC 7591 — Dynamic Client Registration
  * MCP clients register themselves before starting the OAuth flow.
@@ -15,12 +27,9 @@ export function createRegisterRouter(db: Database, opts: { salt?: string } = {})
   const router = Router();
 
   router.post("/oauth/register", async (req, res) => {
-    const {
-      redirect_uris,
-      client_name,
-      grant_types = ["authorization_code", "refresh_token"],
-      response_types = ["code"],
-    } = req.body ?? {};
+    const { redirect_uris, client_name, grant_types, response_types } = req.body ?? {};
+    const grantTypes = supportedOf(GRANT_TYPES, grant_types);
+    const responseTypes = supportedOf(RESPONSE_TYPES, response_types);
 
     // SCRUM-373: the code goes wherever the client registered, so what may
     // be registered is the rule (redirect-uri-rules.ts). RFC 7591 names the
@@ -52,8 +61,8 @@ export function createRegisterRouter(db: Database, opts: { salt?: string } = {})
         clientId,
         redirectUris: checked.uris,
         clientName,
-        grantTypes: grant_types,
-        responseTypes: response_types,
+        grantTypes,
+        responseTypes,
         tokenEndpointAuthMethod,
       });
     } catch (err) {
@@ -70,8 +79,8 @@ export function createRegisterRouter(db: Database, opts: { salt?: string } = {})
       client_id: clientId,
       redirect_uris: checked.uris,
       client_name: clientName,
-      grant_types,
-      response_types,
+      grant_types: grantTypes,
+      response_types: responseTypes,
       token_endpoint_auth_method: tokenEndpointAuthMethod,
     });
   });

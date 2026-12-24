@@ -648,12 +648,40 @@ function capBudget(envelope: number): Budget {
 /* ---------- tabs ---------- */
 
 const TAB_PROPS = "tabProperties(tabId,title)";
+/** `tabs(...)` with `each` asked for in every tab. Docs nests tabs three
+ * deep; the mask reaches four. */
+const inEveryTab = (each: string) => `tabs(${each},childTabs(${each},childTabs(${each},childTabs(${each}))))`;
+
 /** The tab tree and nothing else: a mask naming `tabs` makes documents.get
  * answer with tabs (includeTabsContent is sent as well, to say so), and
  * naming only `tabProperties` and `childTabs` leaves out every tab's
- * `documentTab`, so no tab body is fetched. Docs nests tabs three deep; the
- * mask reaches four. */
-export const DOC_TABS_FIELDS = `tabs(${TAB_PROPS},childTabs(${TAB_PROPS},childTabs(${TAB_PROPS},childTabs(${TAB_PROPS}))))`;
+ * `documentTab`, so no tab body is fetched. */
+export const DOC_TABS_FIELDS = inEveryTab(TAB_PROPS);
+
+/* ---------- what a read asks for ---------- */
+
+/* Without a mask the answer carries the style of every element, many times
+ * the size of the text, and a long document passes the most one response may
+ * be. The mask names what the types at the top of this file name: a field
+ * added there to be rendered is added here, or it is never there. */
+
+const LINK_ONLY = "textStyle(link)";
+const ELEMENT_FIELDS =
+  `elements(startIndex,endIndex,textRun(content,${LINK_ONLY}),inlineObjectElement(inlineObjectId,${LINK_ONLY}),` +
+  "footnoteReference(footnoteId,footnoteNumber),richLink(richLinkProperties(title,uri)),person(personProperties(name,email)))";
+/** A list of structural elements, with `table` as given. */
+const contentFields = (table: string, more = "") => `content(startIndex,endIndex,paragraph(${ELEMENT_FIELDS}),${table}${more})`;
+/** A table inside a cell is asked for whole, since a mask cannot recurse. A
+ * table of contents is only counted, so one field says it is there. */
+const BODY_FIELDS = contentFields(`table(tableRows(startIndex,endIndex,tableCells(${contentFields("table")})))`, ",tableOfContents(content(startIndex))");
+/** Headers, footers, and footnotes are maps keyed by id, and Docs refuses a
+ * mask that reaches past the key, so each is asked for whole. */
+const TAB_CONTENT_FIELDS =
+  `body(${BODY_FIELDS}),headers,footers,footnotes,` +
+  "documentStyle(defaultHeaderId,firstPageHeaderId,evenPageHeaderId,defaultFooterId,firstPageFooterId,evenPageFooterId)";
+/** What a tab's content is asked for: the images' details only for the read
+ * that returns them. */
+const tabContentFields = (inlineObjects: boolean | undefined) => TAB_CONTENT_FIELDS + (inlineObjects ? ",inlineObjects" : "");
 
 /** Every tab, a parent before its children. */
 function flatten(tabs: Tab[] | undefined): Tab[] {
@@ -766,7 +794,9 @@ export async function readDocument(client: GwsClient, documentId: unknown, args:
 
   if (args.tab === undefined) {
     const [result, tree] = await Promise.all([
-      client.api("docs", "documents", "get", { params: { documentId } }),
+      client.api("docs", "documents", "get", {
+        params: { documentId, fields: `documentId,title,${tabContentFields(args.inlineObjects)}` },
+      }),
       tabTree(client, documentId),
     ]);
     const data = (result.data ?? {}) as TabContent & { documentId?: unknown; title?: unknown };
@@ -782,7 +812,11 @@ export async function readDocument(client: GwsClient, documentId: unknown, args:
     };
   }
 
-  const result = await client.api("docs", "documents", "get", { params: { documentId, includeTabsContent: true } });
+  // A read of every tab returns no image details, whoever asks.
+  const content = tabContentFields(args.inlineObjects && args.tab !== "all");
+  const result = await client.api("docs", "documents", "get", {
+    params: { documentId, includeTabsContent: true, fields: `documentId,title,${inEveryTab(`${TAB_PROPS},documentTab(${content})`)}` },
+  });
   const data = (result.data ?? {}) as { documentId?: unknown; title?: unknown; tabs?: Tab[] };
   const all = flatten(data.tabs);
 

@@ -1,17 +1,15 @@
-import {
-  PostgreSqlContainer,
-  StartedPostgreSqlContainer,
-} from "@testcontainers/postgresql";
 import { drizzle } from "drizzle-orm/postgres-js";
-import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
+import { inject } from "vitest";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { execSync } from "node:child_process";
-import { readFileSync, writeSync } from "node:fs";
+import { writeSync } from "node:fs";
+import http from "node:http";
 import { users, type Database } from "@datatorag-mcp/db";
+import { databaseUrl, TEMPLATE_DATABASE } from "./postgres-setup";
 
-let container: StartedPostgreSqlContainer | null = null;
+let url: string | null = null;
 let client: ReturnType<typeof postgres> | null = null;
 let db: Database | null = null;
 
@@ -99,39 +97,54 @@ function currentTestFile(): string {
   return worker?.filepath ? path.relative(process.cwd(), worker.filepath) : "this file";
 }
 
+/** The connection URL of this run's Postgres, which starts when the first
+ * file asks (./postgres-setup.ts). Throws with the reason when it could not
+ * be started. Asked with node's own client: a suite may have replaced
+ * `fetch`. */
+function runsPostgres(): Promise<string> {
+  return new Promise((resolve, reject) => {
+    http
+      .get(inject("testPostgresAt"), { agent: false }, (res) => {
+        let answer = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => (answer += chunk));
+        res.on("error", reject);
+        res.on("end", () => (res.statusCode === 200 ? resolve(answer) : reject(new Error(answer))));
+      })
+      .on("error", reject);
+  });
+}
+
+/** Runs one statement on the server itself, outside any test database. */
+async function onServer(serverUrl: string, statement: string): Promise<void> {
+  const admin = postgres(databaseUrl(serverUrl, "postgres"), { max: 1, onnotice: () => {} });
+  try {
+    await admin.unsafe(statement);
+  } finally {
+    await admin.end();
+  }
+}
+
+/** An empty database with every migration applied, for the calling test file
+ * alone: a copy of the run's template. The same one until `stopTestDb`. */
 export async function getTestDb(): Promise<Database> {
   if (db) return db;
 
-  container = await new PostgreSqlContainer("postgres:16-alpine")
-    .withDatabase("datatoragmcp_test")
-    .withUsername("datatoragmcp")
-    .withPassword("test")
-    .start();
+  const serverUrl = await runsPostgres();
+  const name = `test_${randomUUID().replaceAll("-", "")}`;
+  await onServer(serverUrl, `CREATE DATABASE ${name} TEMPLATE ${TEMPLATE_DATABASE}`);
 
-  client = postgres(container.getConnectionUri());
+  url = databaseUrl(serverUrl, name);
+  client = postgres(url);
   db = drizzle(client) as Database;
-
-  const migrationsFolder = path.resolve(
-    __dirname,
-    "../../../../packages/db/drizzle"
-  );
-  // The leads table was created by a hand-written file outside the journal
-  // (0004_leads.sql; 0004_smiling_hercules.sql says so), so replaying the
-  // journal alone never creates it, and a later migration that alters leads
-  // (0033) fails on a fresh database. Production has the table. The test
-  // database gets it the same way, before the journal: it has no foreign
-  // keys, so it does not depend on anything the journal creates.
-  await client.unsafe(readFileSync(path.join(migrationsFolder, "0004_leads.sql"), "utf8"));
-  await migrate(db, { migrationsFolder });
-
   return db;
 }
 
 /** The running test database's connection URL, for a child process that
  * connects on its own. Only after `getTestDb`. */
 export function testDbUrl(): string {
-  if (!container) throw new Error("getTestDb has not started the test database");
-  return container.getConnectionUri();
+  if (!url) throw new Error("getTestDb has not started the test database");
+  return url;
 }
 
 export async function stopTestDb(): Promise<void> {
@@ -139,9 +152,11 @@ export async function stopTestDb(): Promise<void> {
     await client.end();
     client = null;
   }
-  if (container) {
-    await container.stop();
-    container = null;
+  if (url) {
+    // FORCE closes what is still connected: a child process, or a client the
+    // suite opened on `testDbUrl` and did not end.
+    await onServer(url, `DROP DATABASE ${new URL(url).pathname.slice(1)} WITH (FORCE)`);
+    url = null;
   }
   db = null;
 }

@@ -19,7 +19,7 @@ export const GET = withRoute(async (userId, request) => {
   // A restricted service this user is not entitled to answers exactly as a
   // service that does not exist, with no registry read.
   const view = accessFor(db, userId);
-  const slug = SERVICE_PLUGIN_MAP[service];
+  const slug = Object.hasOwn(SERVICE_PLUGIN_MAP, service) ? SERVICE_PLUGIN_MAP[service] : undefined;
   if (!slug || (await view.service(service)).state === "off") {
     return NextResponse.json(
       { error: `Unknown service: ${service}` },

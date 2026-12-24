@@ -98,6 +98,7 @@ afterAll(async () => {
 });
 
 let tokenOk = true;
+let unreachable: string | null = null;
 let tokenBody: Record<string, unknown> = {};
 let userinfo: Record<string, unknown> = {};
 const exchanged: Array<Record<string, string>> = [];
@@ -109,6 +110,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   delete process.env.POSTHOG_CONNECTOR_BASE_URL;
   tokenOk = true;
+  unreachable = null;
   tokenBody = { access_token: "pha_at", refresh_token: "phr_rt", expires_in: 604800, scoped_teams: [42], posthog_base_url: HOST };
   userinfo = { email: "owner@example.com", email_verified: true };
   exchanged.length = 0;
@@ -122,6 +124,7 @@ beforeEach(() => {
     vi.fn(async (url: string | URL, init?: RequestInit) => {
       const u = String(url);
       fetched.push({ url: u, bearer: new Headers(init?.headers).get("authorization") });
+      if (u === unreachable) throw new TypeError("fetch failed");
       if (u === `${OAUTH}/oauth/token/`) {
         exchanged.push(Object.fromEntries(new URLSearchParams(String(init?.body))));
         return tokenOk
@@ -322,6 +325,48 @@ describe("the PostHog connect callback", () => {
     const res = await request(CALLBACK, COOKIES);
     expect(res.headers.get("location")).toContain("service_not_available");
     expect(exchanged).toHaveLength(0);
+    expect(upsertServiceAccount).not.toHaveBeenCalled();
+  });
+
+  it("connects with no project name when only that lookup fails", async () => {
+    unreachable = `${HOST}/api/projects/42/`;
+    const res = await request(CALLBACK, COOKIES);
+    expect(res.headers.get("location")).toContain("connected=posthog");
+    expect(upsertServiceAccount.mock.calls[0][7]).toMatchObject({ externalAccountId: "42", label: null });
+  });
+
+  it("connects with no project name when that lookup never answers", async () => {
+    // One bound for both calls, cut short. A person's answer not yet read
+    // when it runs out can no longer be read, as with a real body.
+    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeouts = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => realTimeout(50));
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      const signal = init!.signal!;
+      if (String(url) === `${HOST}/api/projects/42/`) {
+        return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+      }
+      const res = await answer(url, init);
+      const read = res.json.bind(res);
+      res.json = async () => {
+        signal.throwIfAborted();
+        return read();
+      };
+      return res;
+    });
+    try {
+      const res = await request(CALLBACK, COOKIES);
+      expect(res.headers.get("location")).toContain("connected=posthog");
+      expect(upsertServiceAccount.mock.calls[0][7]).toMatchObject({ label: null });
+    } finally {
+      timeouts.mockRestore();
+    }
+  });
+
+  it("stores nothing when the person cannot be read", async () => {
+    unreachable = `${OAUTH}/oauth/userinfo/`;
+    const res = await request(CALLBACK, COOKIES);
+    expect(res.headers.get("location")).toContain("could_not_resolve_account_email");
     expect(upsertServiceAccount).not.toHaveBeenCalled();
   });
 

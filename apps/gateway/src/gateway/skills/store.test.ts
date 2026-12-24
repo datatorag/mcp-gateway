@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { skillRuns, skillSchedules } from "@datatorag-mcp/db";
 import type { Database } from "@datatorag-mcp/db";
 import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb } from "@/test-utils/db";
-import { drizzleScheduleStore } from "./store";
+import { drizzleScheduleStore, INTERRUPTED_RUN_ERROR } from "./store";
 
 /* SCRUM-225: the claim is real SQL against a real Postgres, because the
  * property it guarantees (two claimers, one winner) is exactly the kind a
@@ -112,5 +112,30 @@ describe.skipIf(!docker)("drizzleScheduleStore (real Postgres)", () => {
     });
     const [after] = await db.select().from(skillSchedules).where(eq(skillSchedules.id, sched.id));
     expect(after).toMatchObject({ paused: true, pausedReason: "failures", consecutiveFailures: 3 });
+  });
+
+  it("failInterruptedRuns fails every row still running and leaves finished ones alone", async () => {
+    const sched = await insertSchedule(new Date("2026-09-10T14:00:00Z"), { skillSlug: "daily-digest" });
+    const store = drizzleScheduleStore(db);
+    const open = { scheduleId: sched.id, userId, skillSlug: "daily-digest", runId: "run-x" };
+    const left = await store.startRun(open);
+    const done = await store.startRun(open);
+    const finishedAt = new Date("2026-09-10T14:01:00Z");
+    await store.finishRun(done, {
+      status: "succeeded",
+      toolCalls: {},
+      toolCallCount: 0,
+      delivered: "thread_only",
+      error: null,
+      finishedAt,
+    });
+
+    const now = new Date("2026-09-10T15:00:00Z");
+    expect(await store.failInterruptedRuns(now)).toBe(1);
+    const [swept] = await db.select().from(skillRuns).where(eq(skillRuns.id, left));
+    expect(swept).toMatchObject({ status: "failed", finishedAt: now, error: INTERRUPTED_RUN_ERROR });
+    const [kept] = await db.select().from(skillRuns).where(eq(skillRuns.id, done));
+    expect(kept).toMatchObject({ status: "succeeded", finishedAt, error: null });
+    expect(await store.failInterruptedRuns(now)).toBe(0);
   });
 });

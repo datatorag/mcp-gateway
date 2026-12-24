@@ -9,6 +9,7 @@
  * Brevo's scopes are fixed at the app, so there is no consent interstitial.
  * The account is keyed by its email; its company name is the label.
  */
+import { providerDeadline, readProviderJson } from "../../provider-deadline";
 import { credentialsFor } from "../credentials";
 import { cleanWorkspaceName } from "../../untrusted-text";
 import type { ConnectorOAuth } from "../../connect/connector-oauth";
@@ -73,6 +74,7 @@ export const BREVO_CONNECT: ConnectorOAuth = {
         code,
         redirect_uri: ctx.redirectUri,
       }),
+      signal: providerDeadline(),
     });
     return res.ok ? ((await res.json()) as Record<string, unknown>) : null;
   },
@@ -81,21 +83,19 @@ export const BREVO_CONNECT: ConnectorOAuth = {
   // company the account belongs to, for the label.
   async identify(tokens) {
     const auth = { Authorization: `Bearer ${tokens.accessToken}` };
-    const [userInfoRes, accountRes] = await Promise.all([
-      fetch(BREVO_USERINFO_URL, { headers: auth }),
-      fetch(BREVO_ACCOUNT_URL, { headers: { ...auth, Accept: "application/json" } }),
+    const [userInfo, account] = await Promise.allSettled([
+      readProviderJson(BREVO_USERINFO_URL, auth),
+      readProviderJson(BREVO_ACCOUNT_URL, { ...auth, Accept: "application/json" }),
     ]);
-    if (!userInfoRes.ok) return null;
-    const info = (await userInfoRes.json()) as { email?: unknown; email_verified?: unknown };
-    if (typeof info.email !== "string" || info.email === "") return null;
-    // The label is a nicety: an unreadable account answer leaves it empty
-    // and the connect goes on.
-    let label: string | null = null;
-    try {
-      if (accountRes.ok) label = cleanWorkspaceName(((await accountRes.json()) as { companyName?: unknown }).companyName);
-    } catch {
-      label = null;
-    }
+    const info = (userInfo.status === "fulfilled" ? userInfo.value : null) as {
+      email?: unknown;
+      email_verified?: unknown;
+    } | null;
+    if (typeof info?.email !== "string" || info.email === "") return null;
+    // The label is a nicety: an account call that fails or cannot be read
+    // leaves it empty and the connect goes on.
+    const named = (account.status === "fulfilled" ? account.value : null) as { companyName?: unknown } | null;
+    const label = cleanWorkspaceName(named?.companyName);
     return {
       email: info.email,
       // Verified only when Brevo says so: a missing claim is not a verified
