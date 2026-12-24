@@ -108,6 +108,7 @@ describe("the classes, tool by tool", () => {
       "atlassian-mcp__jira_link_issues",
       "brevo-mcp__campaign_send_test",
       "brevo-mcp__contact_create",
+      "brevo-mcp__contact_update",
       "brevo-mcp__email_send",
       "gws-mcp__calendar_create_event",
       "gws-mcp__drive_share_file",

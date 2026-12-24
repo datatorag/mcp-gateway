@@ -166,6 +166,12 @@ describe("who an approval card says a call reaches", () => {
       expect(recipientLines("brevo-mcp__contact_create", { ...contact, list_ids: [] })).toEqual([]);
     });
 
+    it("shows the lists a change puts a contact on", () => {
+      const change = { identifier: "ana@example.com", unlink_list_ids: [2] };
+      expect(recipientLines("brevo-mcp__contact_update", { ...change, list_ids: [3] })).toEqual([{ field: "list_ids", value: "3" }]);
+      expect(recipientLines("brevo-mcp__contact_update", change)).toEqual([]);
+    });
+
     it("shows which request a generic Google call sends: service, resource, and method", () => {
       expect(
         recipientLines("gws-mcp__gws_run", {
@@ -196,6 +202,7 @@ describe("who an approval card says a call reaches", () => {
       expect(withConditions.map(([name]) => name).sort()).toEqual([
         "atlassian-mcp__jira_link_issues",
         "brevo-mcp__contact_create",
+        "brevo-mcp__contact_update",
         "gws-mcp__calendar_create_event",
         "gws-mcp__gws_run",
       ]);

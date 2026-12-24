@@ -183,7 +183,7 @@ export const OUTWARD_RULES: Readonly<Record<string, OutwardRule>> = {
   "brevo-mcp__campaign_update": ALWAYS,
   // The contact's own address is who the contact is, not a recipient.
   "brevo-mcp__contact_create": { kind: "own-address", targets: [], when: [ON_NO_LIST], inert: ["email", "attributes", "update_enabled"] },
-  "brevo-mcp__contact_update": OWN_WORK,
+  "brevo-mcp__contact_update": { kind: "own-address", targets: [], when: [ON_NO_LIST], inert: ["identifier", "attributes", "unlink_list_ids"] },
   "brevo-mcp__email_send": { kind: "own-address", targets: [required({ field: "to", shape: "email-objects" })], inert: ["template_id", "params", "scheduled_at", "tags"] },
   // A list's members are the audience of every campaign set to send to it.
   "brevo-mcp__list_members_update": ALWAYS,

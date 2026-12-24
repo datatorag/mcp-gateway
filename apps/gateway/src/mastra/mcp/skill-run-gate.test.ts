@@ -357,6 +357,16 @@ describe("campaigns, lists, and deleted issues: what may already be on its way t
     // An argument the rule does not know still holds the call.
     expect(needsPerson("brevo-mcp__contact_create", { ...contact, lists: [3] })).toBe(true);
   });
+
+  it("a change to a contact is automatic unless it puts the contact on a list", () => {
+    const change = { identifier: OTHER, attributes: { FIRSTNAME: "Grace" } };
+    expect(needsPerson("brevo-mcp__contact_update", change)).toBe(false);
+    expect(needsPerson("brevo-mcp__contact_update", { ...change, list_ids: [] })).toBe(false);
+    // Taking a contact off a list sends nothing to anyone.
+    expect(needsPerson("brevo-mcp__contact_update", { ...change, unlink_list_ids: [3] })).toBe(false);
+    expect(needsPerson("brevo-mcp__contact_update", { ...change, list_ids: [3] })).toBe(true);
+    expect(needsPerson("brevo-mcp__contact_update", { ...change, list_ids: "3" })).toBe(true);
+  });
 });
 
 describe("a call whose input is not an object of arguments needs a person", () => {
