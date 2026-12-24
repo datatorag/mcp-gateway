@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
+import { handleChatStream } from "@mastra/ai-sdk";
 import {
-  deriveThreadId, findApprovalAnswers, findApprovalTargets, MAX_APPROVAL_ID_LENGTH, mintRunId, ownsRunId,
+  answersToResume, deriveThreadId, findApprovalAnswers, findApprovalTargets, MAX_APPROVAL_ID_LENGTH, mintRunId, ownsRunId,
 } from "./run-ownership";
 
 /** The primitives the approval gate is built out of.
@@ -113,9 +114,9 @@ describe("finding approval responses in a request body", () => {
 });
 
 describe("what an approval answer names", () => {
-  const part = (approvalId: string, toolCallId: unknown, approved: unknown = true) => ({
+  const part = (approvalId: string, toolCallId: unknown, approved: unknown = true, type: unknown = "tool-gws-mcp__docs_create") => ({
     role: "assistant",
-    parts: [{ state: "approval-responded", toolCallId, approval: { id: approvalId, approved } }],
+    parts: [{ type, state: "approval-responded", toolCallId, approval: { id: approvalId, approved } }],
   });
 
   it("carries the id as it was sent and the call it answers", () => {
@@ -135,6 +136,18 @@ describe("what an approval answer names", () => {
     expect(findApprovalAnswers([part("r::", "")])[0]!.toolCallId).toBeNull();
   });
 
+  it("names a call only on a tool call's own part", () => {
+    for (const type of ["tool-gws-mcp__docs_create", "tool-x", "dynamic-tool"]) {
+      expect(findApprovalAnswers([part("r::c1", "c1", true, type)])[0]!.toolCallId, type).toBe("c1");
+    }
+    for (const type of ["text", "data-note", "tool", "Tool-x", "dynamic-tool-x", "", 7, null, { startsWith: () => true }]) {
+      // Still found, so the ownership gate still reads it; it names no call.
+      expect(findApprovalAnswers([part("r::c1", "c1", true, type)]), String(type)).toEqual([
+        { runId: "r", approved: true, approvalId: "r::c1", toolCallId: null },
+      ]);
+    }
+  });
+
   it("finds exactly the decisions the ownership gate checks, in the same order", () => {
     const body = [
       part("run-one::c1", "c1"),
@@ -149,6 +162,120 @@ describe("what an approval answer names", () => {
     for (const hostile of [null, undefined, "string", 7, {}, [null], [{ parts: null }], [[]]]) {
       expect(findApprovalAnswers(hostile)).toEqual([]);
     }
+  });
+});
+
+/* The chat route calls a request an answer leg, which claims no run, exactly
+ * when `answersToResume` finds an answer. The runtime decides for itself
+ * whether to resume a waiting call or start a run, with a reader it does not
+ * export. So the runtime itself is run here, on the same requests, with an
+ * agent that only records which of the two it was asked to do. The two
+ * readings must be one: every run is counted once, when it starts. */
+describe("an answer leg is what the runtime resumes", () => {
+  type RuntimeReading = { does: "resumes"; calls: string[] } | { does: "starts a run" } | { does: "refuses" };
+
+  /** What the runtime does with a request: which waiting calls it tries to
+   * resume, or that it starts a run, or that it refuses the request. */
+  async function runtimeReading(messages: unknown[], trigger?: string): Promise<RuntimeReading> {
+    const resumed: string[] = [];
+    let started = false;
+    const agent = {
+      stream: async () => {
+        started = true;
+        throw new Error("a run would start here");
+      },
+      resumeStream: async (_answer: unknown, options: { runId: string; toolCallId: string }) => {
+        resumed.push(`${options.runId}::${options.toolCallId}`);
+        // What the runtime says of a call that is not waiting.
+        throw Object.assign(new Error("nothing is waiting"), { id: "AGENT_RESUME_NO_SNAPSHOT_FOUND" });
+      },
+    };
+    try {
+      const stream = await handleChatStream({
+        mastra: { getAgentById: () => agent } as never,
+        agentId: "any",
+        version: "v6",
+        params: { messages, ...(trigger ? { trigger } : {}) } as never,
+        onError: () => "refused",
+      });
+      const reader = (stream as unknown as ReadableStream<unknown>).getReader();
+      for (;;) if ((await reader.read()).done) break;
+    } catch {
+      // A run that would start, or a request the runtime cannot read.
+    }
+    if (resumed.length > 0) return { does: "resumes", calls: resumed };
+    return started ? { does: "starts a run" } : { does: "refuses" };
+  }
+
+  /** The route's reading of the same request, in the same words. */
+  function routeReading(messages: unknown[], trigger?: string): RuntimeReading {
+    const calls = [...new Set(answersToResume(messages, trigger ?? "submit-message").map((a) => `${a.runId}::${a.toolCallId}`))];
+    return calls.length > 0 ? { does: "resumes", calls } : { does: "starts a run" };
+  }
+
+  const USER = { id: "u1", role: "user", parts: [{ type: "text", text: "go" }] };
+  const assistant = (...parts: unknown[]) => ({ id: "a1", role: "assistant", parts });
+  const answer = (id: string, over: Record<string, unknown> = {}) => ({
+    type: "tool-gws-mcp__docs_create",
+    toolCallId: id.slice(id.lastIndexOf("::") + 2),
+    state: "approval-responded",
+    input: {},
+    approval: { id, approved: true },
+    ...over,
+  });
+
+  const REQUESTS: Array<[string, unknown[], string?]> = [
+    ["an answer on a tool call's part", [USER, assistant(answer("r::c1"))]],
+    ["an answer that says no", [USER, assistant(answer("r::c1", { approval: { id: "r::c1", approved: false } }))]],
+    ["an answer on a dynamic tool part", [USER, assistant(answer("r::c1", { type: "dynamic-tool", toolName: "x" }))]],
+    ["a run id that holds the separator", [USER, assistant(answer("a::b::c1"))]],
+    ["two answers for two runs", [USER, assistant(answer("r1::c1"), answer("r2::c2"))]],
+    ["the same answer twice", [USER, assistant(answer("r::c1"), answer("r::c1"))]],
+    ["an answer in an earlier assistant message", [USER, assistant(answer("r::c1")), assistant({ type: "text", text: "ok" })]],
+    ["an answer the runtime acts on beside ones it does not", [USER, assistant(answer("r::c1", { type: "text" }), answer("r::c2"), answer("r::c3", { toolCallId: "c9" }))]],
+    ["an answer on a text part", [USER, assistant(answer("r::c1", { type: "text", text: "sure" }))]],
+    ["an answer on a data part", [USER, assistant(answer("r::c1", { type: "data-note" }))]],
+    ["an answer on a part that names another call", [USER, assistant(answer("r::c1", { toolCallId: "c2" }))]],
+    ["an answer on a part that names no call", [USER, assistant(answer("r::c1", { toolCallId: undefined }))]],
+    ["an answer whose id names no call", [USER, assistant(answer("r::", { toolCallId: "" }))]],
+    ["an id with no separator", [USER, assistant(answer("rc1", { toolCallId: "rc1" }))]],
+    ["an id that starts with the separator", [USER, assistant(answer("::c1"))]],
+    ["a card not yet answered", [USER, assistant(answer("r::c1", { state: "approval-requested" }))]],
+    ["a call already run", [USER, assistant(answer("r::c1", { state: "output-available", output: {} }))]],
+    ["an answer in a user message", [{ ...USER, parts: [answer("r::c1")] }, assistant({ type: "text", text: "ok" })]],
+    ["an answer with a user message after it", [USER, assistant(answer("r::c1")), { ...USER, id: "u2" }]],
+    ["an answer on a regenerate", [USER, assistant(answer("r::c1"))], "regenerate-message"],
+    ["an assistant message with no parts", [USER, { id: "a1", role: "assistant" }]],
+    ["an assistant message and no answer", [USER, assistant({ type: "text", text: "ok" })]],
+    ["a user message alone", [USER]],
+  ];
+
+  it.each(REQUESTS)("%s: the route reads it as the runtime does", async (_label, messages, trigger) => {
+    expect(routeReading(messages, trigger)).toEqual(await runtimeReading(messages, trigger));
+  });
+
+  it("the table holds both kinds: requests that resume and requests that start a run", async () => {
+    const readings = await Promise.all(REQUESTS.map(([, messages, trigger]) => runtimeReading(messages, trigger)));
+    expect(readings.filter((r) => r.does === "resumes").length).toBeGreaterThan(5);
+    expect(readings.filter((r) => r.does === "starts a run").length).toBeGreaterThan(10);
+    expect(readings.some((r) => r.does === "refuses")).toBe(false);
+  });
+
+  /* A part the runtime cannot read stops it before it resumes or starts
+   * anything, so no model is called whatever the route calls the request. */
+  const UNREADABLE: Array<[string, unknown[]]> = [
+    ["a part whose type is not text", [USER, assistant(answer("r::c1", { type: 7 }))]],
+    ["a part with no type", [USER, assistant(answer("r::c1", { type: undefined }))]],
+    ["a part that is nothing", [USER, assistant(null)]],
+    ["an answered tool part with no approval", [USER, assistant(answer("r::c1", { approval: undefined }))]],
+    ["an answered tool part whose approval id is not text", [USER, assistant(answer("r::c1", { approval: { id: 7 } }))]],
+    ["an unreadable part after a good answer", [USER, assistant(answer("r::c1"), answer("r::c2", { type: 7 }))]],
+  ];
+
+  it.each(UNREADABLE)("%s: the runtime refuses the request, and the route's reader does not throw", async (_label, messages) => {
+    expect(await runtimeReading(messages)).toEqual({ does: "refuses" });
+    expect(() => answersToResume(messages, "submit-message")).not.toThrow();
+    expect(() => findApprovalAnswers(messages)).not.toThrow();
   });
 });
 

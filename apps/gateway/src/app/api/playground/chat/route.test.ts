@@ -1736,10 +1736,15 @@ describe("the approvals a request hands the tools", () => {
     expect(approvedCalls()).toEqual(new Set());
   });
 
-  it("an answer on a part that names another call approves neither call", async () => {
-    const part = { ...answered(mintRunId(OWNER), "call-1"), toolCallId: "call-2" };
-    await send({ messages: answerTurn(part) });
-    expect(approvedCalls()).toEqual(new Set());
+  it("an answer on a part that names another call approves neither call: beside a real answer, and alone", async () => {
+    const runId = mintRunId(OWNER);
+    const misplaced = { ...answered(runId, "call-1"), toolCallId: "call-2" };
+    await send({ messages: answerTurn(misplaced, answered(runId, "call-3")) });
+    expect(approvedCalls()).toEqual(new Set(["call-3"]));
+
+    // Alone it is no answer at all, so the request is a fresh turn.
+    await send({ messages: answerTurn(misplaced) });
+    expect(approvedCalls()).toBeUndefined();
   });
 
   it("two cards answered in one request: the approved call, and not the denied one", async () => {
@@ -1793,8 +1798,8 @@ describe("the approvals a request hands the tools", () => {
   it("an answer that names no call is not kept: the same approval on the right part still counts", async () => {
     const runId = mintRunId(OWNER);
     const misplaced = { ...answered(runId, "call-1"), toolCallId: "call-2" };
-    await send({ messages: answerTurn(misplaced) });
-    expect(approvedCalls()).toEqual(new Set());
+    await send({ messages: answerTurn(misplaced, answered(mintRunId(OWNER), "call-3")) });
+    expect(approvedCalls()).toEqual(new Set(["call-3"]));
     expect(wasApprovalAnswered(`${runId}::call-1`)).toBe(false);
 
     await send({ messages: answerTurn(answered(runId, "call-1")) });
@@ -1867,10 +1872,15 @@ describe("the approvals a request hands the tools", () => {
     }
   });
 
-  it("an answer on a part that names another call declines neither call", async () => {
-    const part = { ...answered(mintRunId(OWNER), "call-1", false), toolCallId: "call-2" };
-    await send({ messages: answerTurn(part) });
+  it("an answer on a part that names another call declines neither call: beside a real answer, and alone", async () => {
+    const runId = mintRunId(OWNER);
+    const misplaced = { ...answered(runId, "call-1", false), toolCallId: "call-2" };
+    await send({ messages: answerTurn(misplaced, answered(runId, "call-3")) });
     expect(declinedCalls()).toEqual(new Set());
+
+    // Alone it is no answer at all, so the request is a fresh turn.
+    await send({ messages: answerTurn(misplaced) });
+    expect(declinedCalls()).toBeUndefined();
   });
 
   it("a no stays a no: posted again with a later answer, the call is still declined", async () => {
@@ -2028,11 +2038,20 @@ describe("a watched skill run and its approval answer", () => {
     expectSkillLeg(runId, []);
   });
 
-  it("an answer whose part names another call than its approval id is no answer: the ordinary leg, and nothing approved", async () => {
+  it("an answer whose part names another call than its approval id is no answer: beside a real one the skill leg approves only the real call, and alone the request is a fresh turn", async () => {
     const runId = await startSkillRun("conv-1");
-    const part = { ...answered(runId, "call-1"), toolCallId: "call-2" };
-    await drain(await POST(post({ messages: answerTurn(skillTurn(), part), id: "conv-1" })));
-    expectOrdinaryLeg([]);
+    const misplaced = { ...answered(runId, "call-1"), toolCallId: "call-2" };
+    await drain(await POST(post({ messages: answerTurn(skillTurn(), misplaced, answered(runId, "call-3")), id: "conv-1" })));
+    expectSkillLeg(runId, ["call-3"]);
+
+    // Alone it answers nothing: a fresh turn, which no browser field or old
+    // answer can make a skill leg, and which approves nothing.
+    const again = await startSkillRun("conv-2");
+    await drain(await POST(post({ messages: answerTurn(skillTurn(), { ...answered(again, "call-1"), toolCallId: "call-2" }), id: "conv-2" })));
+    expect(context().get(SKILL_RUN_CONTEXT_KEY)).toBeUndefined();
+    expect(context().get(SKILL_RUN_ATTENDED_KEY)).toBeUndefined();
+    expect(context().get(APPROVED_CALLS_KEY)).toBeUndefined();
+    expect(lastParams().maxSteps).toBe(CHAT_MAX_STEPS);
   });
 
   it("the answer to an ordinary run gets the ordinary leg", async () => {
@@ -2104,5 +2123,122 @@ describe("a watched skill run and its approval answer", () => {
     const response = await POST(post({ messages: answerTurn(skillTurn(), foreign), id: "conv-1", skill: SLUG }));
     expect(response.status).toBe(403);
     expect(handleChatStream).not.toHaveBeenCalled();
+  });
+});
+
+/* A request claims no run only when it is the answer to a waiting call. One
+ * that ends on an assistant message and carries only answers the runtime
+ * does not act on starts a run, so the route treats it as the fresh turn it
+ * is: it is counted, held to the allowance, given a run of its own, and
+ * given back if it dies. */
+describe("a request that starts a run is counted as one", () => {
+  const OWNER = "user-counted";
+  const WRITE = "gws-mcp__docs_create";
+
+  beforeEach(() => {
+    resetRunRegistry();
+    // A user of this block's own, for the dashboard limiter's sake.
+    getSessionUserId.mockResolvedValue(OWNER);
+    handleChatStream.mockImplementation(async () => chunkStream([{ type: "start" }, { type: "finish" }]));
+  });
+
+  /** An answered card for a call of one of the user's own runs. */
+  const answered = (runId: string, over: Record<string, unknown> = {}) => ({
+    type: `tool-${WRITE}`,
+    toolCallId: "call-1",
+    state: "approval-responded",
+    input: { title: "draft" },
+    approval: { id: `${runId}::call-1`, approved: true },
+    ...over,
+  });
+  const endingOn = (...parts: unknown[]) => [...USER_TURN, { id: "a1", role: "assistant", parts }];
+  const context = () => lastParams().requestContext as { get: (k: string) => unknown };
+
+  /* Answers the runtime does not act on. */
+  const NOT_ACTED_ON: Array<[string, (runId: string) => Record<string, unknown>]> = [
+    ["on a part that is not a tool call", (r) => answered(r, { type: "text", text: "sure" })],
+    ["on a data part", (r) => answered(r, { type: "data-note" })],
+    ["on a part that names another call", (r) => answered(r, { toolCallId: "call-2" })],
+    ["on a part that names no call", (r) => answered(r, { toolCallId: undefined })],
+    ["whose id names no call", (r) => answered(r, { toolCallId: "", approval: { id: `${r}::`, approved: true } })],
+  ];
+
+  it.each(NOT_ACTED_ON)("an answer %s: the request is counted, and runs as a run of its own", async (_label, part) => {
+    const borrowed = mintRunId(OWNER);
+    const response = await POST(post({ messages: endingOn(part(borrowed)) }));
+    await drain(response);
+
+    expect(response.status).toBe(200);
+    // Counted, and reported, as any fresh turn is.
+    expect(claimAgentRun).toHaveBeenCalledTimes(1);
+    expect(claimAgentRun).toHaveBeenCalledWith(expect.anything(), OWNER, RUN_CAP);
+    expect(trackPlaygroundMessage).toHaveBeenCalledTimes(1);
+    expect(trackAgentRun).toHaveBeenCalledTimes(1);
+    expect(response.headers.get("x-playground-runs-remaining")).toBe("24");
+    // Nobody answered anything.
+    expect(trackPlaygroundConfirm).not.toHaveBeenCalled();
+    expect(context().get(APPROVED_CALLS_KEY)).toBeUndefined();
+    // A run of its own: a new id, handed to the runtime, and on record. The
+    // run the answer names lends it nothing, its token count included.
+    const runId = lastParams().runId as string;
+    expect(typeof runId).toBe("string");
+    expect(runId).not.toBe(borrowed);
+    expect(ownsRunId(OWNER, runId)).toBe(true);
+    expect(context().get(RUN_ID_CONTEXT_KEY)).toBe(runId);
+    expect(response.headers.get(RUN_ID_HEADER)).toBe(runId);
+    expect(runStatus(response.headers.get(THREAD_ID_HEADER)!)).toMatchObject({ runId });
+    // The answer was handed to nobody, so it is not spent.
+    expect(wasApprovalAnswered(`${borrowed}::call-1`)).toBe(false);
+  });
+
+  it("is refused when the allowance is used up, and reaches no model", async () => {
+    claimAgentRun.mockResolvedValue({ ok: false, used: RUN_CAP });
+    for (const [, part] of NOT_ACTED_ON) {
+      const response = await POST(post({ messages: endingOn(part(mintRunId(OWNER))) }));
+      expect(response.status).toBe(429);
+      expect(await response.json()).toEqual({ error: "cap_exceeded", cap: RUN_CAP });
+    }
+    expect(handleChatStream).not.toHaveBeenCalled();
+    expect(trackPlaygroundCapHit).toHaveBeenCalledTimes(NOT_ACTED_ON.length);
+  });
+
+  it("is given back when the turn dies before it produced anything", async () => {
+    handleChatStream.mockRejectedValue(new Error("the runtime could not read the request"));
+    const response = await POST(post({ messages: endingOn(answered(mintRunId(OWNER), { type: 7 })) }));
+    expect(response.status).toBe(500);
+    expect(claimAgentRun).toHaveBeenCalledTimes(1);
+    expect(refundAgentRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("is still refused whole when one of its answers is for a run that is not the user's", async () => {
+    const response = await POST(
+      post({ messages: endingOn(answered(mintRunId(OWNER), { type: "text" }), answered(mintRunId("someone-else"), { toolCallId: "call-2" })) })
+    );
+    expect(response.status).toBe(403);
+    expect(claimAgentRun).not.toHaveBeenCalled();
+    expect(handleChatStream).not.toHaveBeenCalled();
+  });
+
+  it("the answer to a waiting call beside ones that are not acted on is still an answer: nothing is claimed", async () => {
+    const runId = mintRunId(OWNER);
+    const parts = [answered(runId, { type: "text" }), answered(runId, { toolCallId: "call-2", approval: { id: `${runId}::call-2`, approved: true } })];
+    const response = await POST(post({ messages: endingOn(...parts) }));
+    await drain(response);
+
+    expect(claimAgentRun).not.toHaveBeenCalled();
+    expect(trackAgentRun).not.toHaveBeenCalled();
+    expect(lastParams().runId).toBeUndefined();
+    expect(context().get(RUN_ID_CONTEXT_KEY)).toBe(runId);
+    expect(context().get(APPROVED_CALLS_KEY)).toEqual(new Set(["call-2"]));
+    // The confirm event counts the answers that were given, not the others.
+    expect(trackPlaygroundConfirm).toHaveBeenCalledWith(expect.anything(), OWNER, "approved", 1);
+  });
+
+  it("the run an answer leg belongs to is the answered call's, not the first part's", async () => {
+    const other = mintRunId(OWNER);
+    const resumed = mintRunId(OWNER);
+    const parts = [answered(other, { type: "text" }), answered(resumed)];
+    await drain(await POST(post({ messages: endingOn(...parts) })));
+    expect(context().get(RUN_ID_CONTEXT_KEY)).toBe(resumed);
   });
 });
