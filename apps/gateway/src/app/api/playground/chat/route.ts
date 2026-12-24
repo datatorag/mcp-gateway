@@ -454,11 +454,12 @@ async function skillRunTurn(messages: unknown[], slug: unknown, viewer: string):
  * the ownership gate, and the thread is the session user's own.
  *
  * The runtime resumes every answer in the request with the one context the
- * route hands it, so the leg is a skill run's only when every answer being
- * given now is for the one run this thread's record names as a skill run. An
- * answer already handed to the runtime is not being given now, and neither
- * is one that names no call, which the runtime never acts on. Anything else,
- * a record that is gone included, is the ordinary gated leg.
+ * route hands it, so the leg is a skill run's only when every answer the
+ * runtime will act on is for the one run this thread's record names as a
+ * skill run. That is every such answer, one handed on by an earlier request
+ * included: the runtime tries each of them again. Anything else, a second
+ * run in the request or a record that is gone, is the ordinary gated leg. A
+ * request that answers two of the user's runs is not refused; it is ordinary.
  *
  * It reads the answers and keeps nothing: which calls they approve, and that
  * they have been handed on, is the route's own to say, once, for every leg.
@@ -468,9 +469,8 @@ async function resumedSkillRun(
   threadId: string,
   answers: readonly ApprovalAnswer[]
 ): Promise<{ skill: Skill; slug: string; runId: string } | null> {
-  const given = answers.filter((answer) => answer.toolCallId !== null && !wasApprovalAnswered(answer.approvalId));
-  const runId = given[0]?.runId;
-  if (runId === undefined || given.some((answer) => answer.runId !== runId)) return null;
+  const runId = answers[0]?.runId;
+  if (runId === undefined || answers.some((answer) => answer.runId !== runId)) return null;
   const slug = skillOfRun(threadId, runId);
   if (slug === null) return null;
   // The skill as the viewer has it now, for its step limit and effort. One
@@ -808,6 +808,11 @@ export const POST = withRoute(async (userId, request) => {
     // in-process client of our own MCP, which resolves tokens, accounts and
     // scope gates per call itself. The agent layer no longer loads or
     // threads any credential.
+    //
+    // The context is built holding every policy key at the value that means
+    // "not" (not a skill run, nobody watching, no call approved, no call
+    // declined). What follows sets this request's own over those, so the
+    // tools take their policy from this request alone.
     const requestContext = buildPluginRequestContext({ userId });
 
     // The run this turn belongs to, so each model call can report its tokens
@@ -831,7 +836,8 @@ export const POST = withRoute(async (userId, request) => {
     // a card, a skill run's included. The tools run a call that asks for
     // approval only when its id is here, so this is built from the answers
     // that passed the ownership gate above and from nothing else in the
-    // body. A turn that answers nothing sets nothing, and approves none.
+    // body. A turn that answers nothing keeps the empty set it was built
+    // with, and approves none.
     if (isApprovalLeg) requestContext.set(APPROVED_CALLS_KEY, approvedCallsIn(answers));
     // And the calls the user said no to. The tools never run one of those,
     // whatever a tool's own approval question answers when the run resumes.

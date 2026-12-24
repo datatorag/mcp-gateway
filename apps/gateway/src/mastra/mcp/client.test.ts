@@ -860,3 +860,130 @@ describe("a gated call runs only with an approval this request verified", () => 
     });
   });
 });
+
+/* A resumed run takes its policy from the request that resumes it, and from
+ * no other. One request can answer the cards of two of the user's runs. When
+ * one is a watched skill run and the other an ordinary conversation, the
+ * request is an ordinary one, and what the ordinary run does next is held to
+ * the ordinary write gate. On the production resolver and the real runtime,
+ * with a scripted model; whether a call crossed is read at the plugin call. */
+describe("a resumed run takes its policy from this request alone", () => {
+  const SEND = "gws-mcp__gmail_send";
+  const OTHER = { to: "other@example.test", subject: "Hello", body: "A note." };
+  const MINE = { to: "me@example.com", subject: "Your brief", body: "Today." };
+  const opening = (text: string) => [{ id: "u1", role: "user", parts: [{ type: "text", text }] }];
+
+  /** One model for the whole test. It sends to someone else in each of the
+   * two runs' first turns; when the first run resumes it only talks; when
+   * the second resumes it sends to the user's own address, then talks. */
+  function twoRuns() {
+    let call = 0;
+    const script: Array<{ id: string; args: Record<string, unknown> } | null> = [
+      { id: "call-s", args: OTHER },
+      { id: "call-o", args: OTHER },
+      null,
+      { id: "call-next", args: MINE },
+    ];
+    const model = new MockLanguageModelV3({
+      doStream: async () => {
+        const step = script[call] ?? null;
+        call += 1;
+        const parts: unknown[] = [{ type: "stream-start", warnings: [] }];
+        if (step) {
+          parts.push({ type: "tool-call", toolCallId: step.id, toolName: SEND, input: JSON.stringify(step.args) });
+        } else {
+          parts.push({ type: "text-start", id: "t0" }, { type: "text-delta", id: "t0", delta: "done" }, { type: "text-end", id: "t0" });
+        }
+        parts.push({
+          type: "finish",
+          finishReason: step ? "tool-calls" : "stop",
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        });
+        return {
+          stream: new ReadableStream({
+            start(controller) {
+              for (const part of parts) controller.enqueue(part);
+              controller.close();
+            },
+          }),
+        } as never;
+      },
+    });
+    const storage = new InMemoryStore();
+    const agent = new Agent({
+      id: "two",
+      name: "two",
+      instructions: "test",
+      model: () => model as never,
+      tools: ({ requestContext }: { requestContext: RequestContext }) => resolveUserPluginTools({ requestContext }),
+      memory: new Memory({ storage, options: { lastMessages: 5 } }),
+    } as never);
+    return new Mastra({ storage, agents: { two: agent }, logger: false });
+  }
+
+  async function leg(mastra: Mastra, messages: unknown[], requestContext: RequestContext, run?: { id: string; thread: string }) {
+    const stream = await handleChatStream({
+      mastra,
+      agentId: "two",
+      version: "v6",
+      params: {
+        messages,
+        memory: { thread: run?.thread ?? "thread-s", resource: "user-1" },
+        requestContext,
+        ...(run ? { runId: run.id } : {}),
+      } as never,
+    });
+    const reader = (stream as unknown as ReadableStream<Record<string, unknown>>).getReader();
+    const chunks: Array<Record<string, unknown>> = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+    }
+    return chunks;
+  }
+
+  const answeredCard = (approvalId: unknown, callId: string) => ({
+    type: `tool-${SEND}`,
+    toolCallId: callId,
+    state: "approval-responded",
+    input: OTHER,
+    approval: { id: approvalId, approved: true },
+  });
+
+  beforeEach(() => {
+    cardOn.mockReturnValue(true);
+    listConnectedAccounts.mockResolvedValue([{ accountEmail: "me@example.com" }]);
+  });
+
+  it("an ordinary run resumed beside a watched skill run stays on the ordinary write gate", async () => {
+    const mastra = twoRuns();
+
+    // A watched skill run, as the chat route builds its request, waits on a card.
+    const watched = buildPluginRequestContext({ userId: "user-1" });
+    watched.set(SKILL_RUN_CONTEXT_KEY, "morning-brief");
+    watched.set(SKILL_RUN_ATTENDED_KEY, true);
+    const s = (await leg(mastra, opening("run the skill"), watched, { id: "run-s", thread: "thread-s" })).find((c) => c.type === "tool-approval-request");
+    // An ordinary conversation waits on a card of its own.
+    const o = (await leg(mastra, opening("send it"), buildPluginRequestContext({ userId: "user-1" }), { id: "run-o", thread: "thread-o" })).find(
+      (c) => c.type === "tool-approval-request"
+    );
+    expect(s).toMatchObject({ toolCallId: "call-s" });
+    expect(o).toMatchObject({ toolCallId: "call-o" });
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
+
+    // One request answers both: an ordinary one, as the route builds it.
+    const answering = buildPluginRequestContext({ userId: "user-1" });
+    answering.set(APPROVED_CALLS_KEY, new Set(["call-s", "call-o"]));
+    const messages = [...opening("run the skill"), { id: "a1", role: "assistant", parts: [answeredCard(s!.approvalId, "call-s"), answeredCard(o!.approvalId, "call-o")] }];
+    const chunks = await leg(mastra, messages, answering);
+
+    // Both approved sends went out, once each.
+    expect(callPluginToolOnce.mock.calls.map((c) => (c[0] as { args: unknown }).args)).toEqual([OTHER, OTHER]);
+    // The ordinary run's next send waits on its card, as any ordinary write does.
+    expect(chunks.filter((c) => c.type === "tool-approval-request")).toEqual([expect.objectContaining({ toolCallId: "call-next" })]);
+    // And the request's context still says what the request said.
+    expect(answering.get(SKILL_RUN_CONTEXT_KEY)).toBeNull();
+    expect(answering.get(SKILL_RUN_ATTENDED_KEY)).toBe(false);
+  });
+});

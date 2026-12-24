@@ -69,8 +69,9 @@ describe("mastraEngine and a turn that waits for a person", () => {
     await expect(run()).resolves.toMatchObject({ text: "Brief sent." });
     const context = (generate.mock.calls[0]![1] as { requestContext: { get: (k: string) => unknown } }).requestContext;
     expect(context.get(SKILL_RUN_CONTEXT_KEY)).toBe("morning-brief");
-    expect(context.get(SKILL_RUN_ATTENDED_KEY)).toBeUndefined();
-    expect(context.get(APPROVED_CALLS_KEY)).toBeUndefined();
+    // Each is set, to the value that means not: nobody watching, nothing approved.
+    expect(context.get(SKILL_RUN_ATTENDED_KEY)).toBe(false);
+    expect(context.get(APPROVED_CALLS_KEY)).toEqual(new Set());
   });
 
   it("throws when the turn stopped to wait for an approval, keeping the calls made before it", async () => {

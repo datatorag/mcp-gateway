@@ -138,6 +138,7 @@ import { MAX_APPROVAL_ID_LENGTH, mintRunId } from "@/gateway/playground/run-owne
 import {
   APPROVED_CALLS_KEY,
   DECLINED_CALLS_KEY,
+  POLICY_CONTEXT_DEFAULTS,
   SKILL_RUN_ATTENDED_KEY,
   SKILL_RUN_CONTEXT_KEY,
   USER_ID_CONTEXT_KEY,
@@ -1717,7 +1718,7 @@ describe("the approvals a request hands the tools", () => {
 
   it("a fresh turn hands none", async () => {
     await send({ messages: USER_TURN });
-    expect(approvedCalls()).toBeUndefined();
+    expect(approvedCalls()).toEqual(new Set());
   });
 
   it("an answer hands the call the user approved, by the id its approval names", async () => {
@@ -1742,9 +1743,12 @@ describe("the approvals a request hands the tools", () => {
     await send({ messages: answerTurn(misplaced, answered(runId, "call-3")) });
     expect(approvedCalls()).toEqual(new Set(["call-3"]));
 
-    // Alone it is no answer at all, so the request is a fresh turn.
+    // Alone it is no answer at all, so the request is a fresh turn: it is
+    // counted, and it approves nothing.
+    expect(claimAgentRun).not.toHaveBeenCalled();
     await send({ messages: answerTurn(misplaced) });
-    expect(approvedCalls()).toBeUndefined();
+    expect(claimAgentRun).toHaveBeenCalledTimes(1);
+    expect(approvedCalls()).toEqual(new Set());
   });
 
   it("two cards answered in one request: the approved call, and not the denied one", async () => {
@@ -1834,7 +1838,7 @@ describe("the approvals a request hands the tools", () => {
   it("an answered card left in the history of a new turn approves nothing", async () => {
     const history = [...answerTurn(answered(mintRunId(OWNER), "call-1")), { id: "u2", role: "user", parts: [{ type: "text", text: "and now?" }] }];
     await send({ messages: history });
-    expect(approvedCalls()).toBeUndefined();
+    expect(approvedCalls()).toEqual(new Set());
     // It was not handed to the runtime either, so it is not spent.
     await send({ messages: history.slice(0, 2) });
     expect(approvedCalls()).toEqual(new Set(["call-1"]));
@@ -1842,8 +1846,8 @@ describe("the approvals a request hands the tools", () => {
 
   it("a regenerate approves nothing", async () => {
     await send({ messages: answerTurn(answered(mintRunId(OWNER), "call-1")), trigger: "regenerate-message" });
-    expect(approvedCalls()).toBeUndefined();
-    expect(declinedCalls()).toBeUndefined();
+    expect(approvedCalls()).toEqual(new Set());
+    expect(declinedCalls()).toEqual(new Set());
   });
 
   /* The other half of the answers: the calls the user said no to. The tools
@@ -1853,7 +1857,7 @@ describe("the approvals a request hands the tools", () => {
 
   it("a fresh turn hands no declined call, and a yes declines nothing", async () => {
     await send({ messages: USER_TURN });
-    expect(declinedCalls()).toBeUndefined();
+    expect(declinedCalls()).toEqual(new Set());
     await send({ messages: answerTurn(answered(mintRunId(OWNER), "call-1")) });
     expect(declinedCalls()).toEqual(new Set());
   });
@@ -1880,7 +1884,7 @@ describe("the approvals a request hands the tools", () => {
 
     // Alone it is no answer at all, so the request is a fresh turn.
     await send({ messages: answerTurn(misplaced) });
-    expect(declinedCalls()).toBeUndefined();
+    expect(declinedCalls()).toEqual(new Set());
   });
 
   it("a no stays a no: posted again with a later answer, the call is still declined", async () => {
@@ -1895,7 +1899,7 @@ describe("the approvals a request hands the tools", () => {
   it("a declined card left in the history of a new turn declines nothing there: no call is resumed", async () => {
     const history = [...answerTurn(answered(mintRunId(OWNER), "call-1", false)), { id: "u2", role: "user", parts: [{ type: "text", text: "and now?" }] }];
     await send({ messages: history });
-    expect(declinedCalls()).toBeUndefined();
+    expect(declinedCalls()).toEqual(new Set());
   });
 });
 
@@ -1968,8 +1972,8 @@ describe("a watched skill run and its approval answer", () => {
   /** An ordinary leg, with the calls its answer approved: the route says
    * those for every leg. */
   function expectOrdinaryLeg(approvedCalls: string[]) {
-    expect(context().get(SKILL_RUN_CONTEXT_KEY)).toBeUndefined();
-    expect(context().get(SKILL_RUN_ATTENDED_KEY)).toBeUndefined();
+    expect(context().get(SKILL_RUN_CONTEXT_KEY)).toBeNull();
+    expect(context().get(SKILL_RUN_ATTENDED_KEY)).toBe(false);
     expect(context().get(APPROVED_CALLS_KEY)).toEqual(new Set(approvedCalls));
     expect(lastParams().maxSteps).toBe(CHAT_MAX_STEPS);
     expect(lastParams().providerOptions).toBeUndefined();
@@ -1980,10 +1984,10 @@ describe("a watched skill run and its approval answer", () => {
     expect(context().get(SKILL_RUN_CONTEXT_KEY)).toBe(SLUG);
     expect(context().get(SKILL_RUN_ATTENDED_KEY)).toBe(true);
     // A fresh turn carries no approved call: nobody has been asked anything.
-    expect(context().get(APPROVED_CALLS_KEY)).toBeUndefined();
+    expect(context().get(APPROVED_CALLS_KEY)).toEqual(new Set());
 
     await start({ messages: USER_TURN, id: "conv-2" });
-    expect(context().get(SKILL_RUN_ATTENDED_KEY)).toBeUndefined();
+    expect(context().get(SKILL_RUN_ATTENDED_KEY)).toBe(false);
   });
 
   it("the answer to a run on record as a skill run gets what the first leg got", async () => {
@@ -2048,9 +2052,9 @@ describe("a watched skill run and its approval answer", () => {
     // answer can make a skill leg, and which approves nothing.
     const again = await startSkillRun("conv-2");
     await drain(await POST(post({ messages: answerTurn(skillTurn(), { ...answered(again, "call-1"), toolCallId: "call-2" }), id: "conv-2" })));
-    expect(context().get(SKILL_RUN_CONTEXT_KEY)).toBeUndefined();
-    expect(context().get(SKILL_RUN_ATTENDED_KEY)).toBeUndefined();
-    expect(context().get(APPROVED_CALLS_KEY)).toBeUndefined();
+    expect(context().get(SKILL_RUN_CONTEXT_KEY)).toBeNull();
+    expect(context().get(SKILL_RUN_ATTENDED_KEY)).toBe(false);
+    expect(context().get(APPROVED_CALLS_KEY)).toEqual(new Set());
     expect(lastParams().maxSteps).toBe(CHAT_MAX_STEPS);
   });
 
@@ -2096,14 +2100,16 @@ describe("a watched skill run and its approval answer", () => {
     expectOrdinaryLeg(["call-1", "call-9"]);
   });
 
-  it("an answer already given does not count again: a later run in the conversation is still read from its record", async () => {
+  it("every answer the runtime will act on counts, one handed on before included: a second run among them gives the ordinary leg", async () => {
     const first = await startSkillRun("conv-1");
     const declined = answered(first, "call-1", false);
     await drain(await POST(post({ messages: answerTurn(skillTurn(), declined), id: "conv-1" })));
     expectSkillLeg(first, []);
 
     // Continue starts a new run of the same skill in the same conversation.
-    // The declined card is still on the page, so it is posted again.
+    // The declined card is still on the page, so it is posted again, and the
+    // runtime will try it again. Two runs in one request: the ordinary leg,
+    // though both are runs of the same skill and the first was handed on.
     const again = [
       ...answerTurn(skillTurn(), declined),
       { id: "u2", role: "user", parts: [{ type: "text", text: skillContinueMessage(SLUG) }] },
@@ -2113,7 +2119,54 @@ describe("a watched skill run and its approval answer", () => {
 
     const messages = [...again, { id: "a2", role: "assistant", parts: [answered(second, "call-2")] }];
     await drain(await POST(post({ messages, id: "conv-1" })));
-    expectSkillLeg(second, ["call-2"]);
+    expectOrdinaryLeg(["call-2"]);
+    // The request is not refused, and the new answer still approves its call.
+    expect(lastParams().messages).toEqual(messages);
+  });
+
+  it("several answers for the one skill run, old and new, are still that run's leg", async () => {
+    const runId = await startSkillRun("conv-1");
+    const declined = answered(runId, "call-1", false);
+    await drain(await POST(post({ messages: answerTurn(skillTurn(), declined), id: "conv-1" })));
+
+    const messages = answerTurn(skillTurn(), declined, answered(runId, "call-2"));
+    await drain(await POST(post({ messages, id: "conv-1" })));
+    expectSkillLeg(runId, ["call-2"]);
+  });
+
+  /* The tools take their policy from the request alone, so the route leaves
+   * no policy key without a value, on any kind of request. */
+  it("no policy key is ever left unset, whatever kind of request it is", async () => {
+    const skillRunId = await startSkillRun("conv-1");
+    const has = () => {
+      const held = lastParams().requestContext as { has: (k: string) => boolean; get: (k: string) => unknown };
+      for (const key of [USER_ID_CONTEXT_KEY, RUN_ID_CONTEXT_KEY, ...Object.keys(POLICY_CONTEXT_DEFAULTS)]) {
+        expect(held.has(key), key).toBe(true);
+        expect(held.get(key), key).not.toBeUndefined();
+      }
+      return held;
+    };
+    // A fresh skill-run turn.
+    expect(has().get(SKILL_RUN_CONTEXT_KEY)).toBe(SLUG);
+    // The answer to a skill run's card.
+    await drain(await POST(post({ messages: answerTurn(skillTurn(), answered(skillRunId, "call-1")), id: "conv-1" })));
+    expect(has().get(SKILL_RUN_ATTENDED_KEY)).toBe(true);
+    // A fresh ordinary turn.
+    const ordinaryRunId = await start({ messages: USER_TURN, id: "conv-2" });
+    expect(has().get(SKILL_RUN_CONTEXT_KEY)).toBeNull();
+    // The answer to an ordinary run's card.
+    await drain(await POST(post({ messages: answerTurn(USER_TURN, answered(ordinaryRunId, "call-2")), id: "conv-2" })));
+    expect(has().get(SKILL_RUN_ATTENDED_KEY)).toBe(false);
+    // Answers to two runs at once.
+    const two = answerTurn(skillTurn(), answered(await startSkillRun("conv-3"), "call-3"), answered(await start({ messages: USER_TURN, id: "conv-4" }), "call-4"));
+    await drain(await POST(post({ messages: two, id: "conv-3" })));
+    expect(has().get(SKILL_RUN_CONTEXT_KEY)).toBeNull();
+    // A regenerate, and a request that ends on an assistant message and
+    // answers nothing the runtime acts on.
+    await drain(await POST(post({ messages: answerTurn(USER_TURN, answered(mintRunId("user-watching"), "call-5")), trigger: "regenerate-message" })));
+    expect(has().get(APPROVED_CALLS_KEY)).toEqual(new Set());
+    await drain(await POST(post({ messages: answerTurn(USER_TURN, { ...answered(mintRunId("user-watching"), "call-6"), type: "text" }) })));
+    expect(has().get(APPROVED_CALLS_KEY)).toEqual(new Set());
   });
 
   it("an answer for a run that is not the user's is refused before anything is read", async () => {
@@ -2177,7 +2230,7 @@ describe("a request that starts a run is counted as one", () => {
     expect(response.headers.get("x-playground-runs-remaining")).toBe("24");
     // Nobody answered anything.
     expect(trackPlaygroundConfirm).not.toHaveBeenCalled();
-    expect(context().get(APPROVED_CALLS_KEY)).toBeUndefined();
+    expect(context().get(APPROVED_CALLS_KEY)).toEqual(new Set());
     // A run of its own: a new id, handed to the runtime, and on record. The
     // run the answer names lends it nothing, its token count included.
     const runId = lastParams().runId as string;

@@ -58,13 +58,13 @@ export const USER_ID_CONTEXT_KEY = "userId";
 /** Request-context key set to the skill slug when the turn is a SKILL RUN
  * (SCRUM-223). A skill run has its own approval policy (see
  * skill-run-gate.ts); the tool wrapper reads this key to swap the policy for
- * that one request. Absent on every ordinary turn, where the write gate
- * stays exactly as it was. */
+ * that one request. Null on every ordinary turn, where the write gate stays
+ * exactly as it was; only a string names a skill run. */
 export const SKILL_RUN_CONTEXT_KEY = "skillRun";
 
 /** Request-context key set to `true` when a person started the skill run and
- * is watching it. Only the dashboard chat route sets it. Absent means nobody
- * is there: a scheduled run never carries it, and a run without it never
+ * is watching it. Only the dashboard chat route sets it. Anything else means
+ * nobody is there: a scheduled run leaves it false, and such a run never
  * waits for anyone. */
 export const SKILL_RUN_ATTENDED_KEY = "skillRunAttended";
 
@@ -77,21 +77,21 @@ export const SKILL_BUILTIN_COUNT_KEY = "skillBuiltinCount";
 
 /** Request-context key a scheduled run sets to a `Map<toolCallId,
  * CallRecord>` (SCRUM-225): the tool wrapper fills it from each uncapped
- * result, and the engine reads it back. Absent on every other turn, where
- * the wrapper records nothing. */
+ * result, and the engine reads it back. Null on every other turn, where the
+ * wrapper records nothing; only a map is written to. */
 export const SKILL_RUN_CALLS_KEY = "skillRunCalls";
 
 /** Request-context key holding the ids of the tool calls the user approved
  * in this request, a `Set<string>`. The chat route sets it when it is posted
  * an approval answer, from the answers it verified, and the tools take an id
- * out as they dispatch its call. Absent means none: a turn with no answer in
- * it approves nothing. */
+ * out as they dispatch its call. It starts empty: a turn with no answer in
+ * it approves nothing. Anything that is not a set approves nothing either. */
 export const APPROVED_CALLS_KEY = "approvedCalls";
 
 /** Request-context key holding the ids of the tool calls the user declined
  * in this request, a `Set<string>`. The chat route sets it beside the
  * approved calls, from the same answers. The tools never dispatch a call
- * whose id is here. Absent means none. */
+ * whose id is here. It starts empty. */
 export const DECLINED_CALLS_KEY = "declinedCalls";
 
 /** The part of the runtime's tool-execution context the wrapper reads. The
@@ -115,16 +115,47 @@ export const AGENT_CLIENT_NAME = "datatorag-agent";
  * minted for the agent, per the ruling that it needs no second identity. */
 export const WEB_OAUTH_CLIENT_ID = "web";
 
+/**
+ * Every request-context key that decides what a request's tools may do, with
+ * the value each starts at: the one that means "not".
+ *
+ * A request's tools take their policy from that request alone. So no such
+ * key is ever left without a value: the context is built holding all of
+ * them, and a request that is a skill run, is watched, or answers a card
+ * sets its own over these. The runtime keeps the context of a run that is
+ * waiting and offers its keys to the request that resumes it, for any key
+ * that request has no value for; a key that always has one takes nothing
+ * from an earlier request. Each reader treats the starting value as it
+ * would a key that is not there.
+ *
+ * A new key that decides policy is added here, or `request-context.test.ts`
+ * fails. The sets are made new for each context.
+ */
+export const POLICY_CONTEXT_DEFAULTS: Readonly<Record<string, () => unknown>> = {
+  /** Not a skill run. */
+  [SKILL_RUN_CONTEXT_KEY]: () => null,
+  /** Nobody is watching. */
+  [SKILL_RUN_ATTENDED_KEY]: () => false,
+  /** No call was approved in this request. */
+  [APPROVED_CALLS_KEY]: () => new Set<string>(),
+  /** No call was declined in this request. */
+  [DECLINED_CALLS_KEY]: () => new Set<string>(),
+  /** Nothing keeps a record of each call. */
+  [SKILL_RUN_CALLS_KEY]: () => null,
+};
+
 /** Builds the per-request identity the tool resolver reads from.
  *
  * Must be a real RequestContext, not a plain object that looks like one: the
  * value is consumed via `.get()` inside the resolver and the model factory,
  * so an object literal type-errors here and would fail at call time rather
  * than at construction. Token/account/scope threading is gone (SCRUM-188):
- * identity is the only thing the agent layer still carries. */
+ * identity is the only thing the agent layer still carries, beside the
+ * policy keys, which all start at "not" (`POLICY_CONTEXT_DEFAULTS`). */
 export function buildPluginRequestContext(opts: { userId: string }): RequestContext {
   const requestContext = new RequestContext();
   requestContext.set(USER_ID_CONTEXT_KEY, opts.userId);
+  for (const [key, startsAt] of Object.entries(POLICY_CONTEXT_DEFAULTS)) requestContext.set(key, startsAt());
   return requestContext;
 }
 
@@ -242,7 +273,9 @@ export function wrapMcpTools(
         const args = (input ?? {}) as Record<string, unknown>;
         // A skill run records what it needs from the UNCAPPED result beside
         // it (SCRUM-225); the model sees only the capped one, as before.
-        const records = ctx?.requestContext?.get(SKILL_RUN_CALLS_KEY) as Map<string, CallRecord> | undefined;
+        // Only a map this request was given is written to.
+        const kept = ctx?.requestContext?.get(SKILL_RUN_CALLS_KEY);
+        const records = kept instanceof Map ? (kept as Map<string, CallRecord>) : undefined;
         const record = (result: unknown) => {
           if (records && ctx?.toolCallId) records.set(ctx.toolCallId, callRecordOf(def.name, args, result));
         };
