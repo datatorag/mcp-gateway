@@ -14,8 +14,8 @@ import { cleanupAll, cleanupOk } from "../cleanup";
  *
  * Everything happens inside the fixture folder: a subfolder made here, a
  * copy of the fixture doc made here, both removed here. The trash is of
- * the copy this step made, and the permanent delete afterwards is the same
- * cleanup the other Drive steps use.
+ * the copy this step made, and the cleanup afterwards is the one the other
+ * Drive steps use, which leaves both in the Trash.
  */
 export const dr4DriveMoveTrash: TestCase = {
   id: "DR4",
