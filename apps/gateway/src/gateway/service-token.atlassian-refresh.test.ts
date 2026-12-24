@@ -474,12 +474,28 @@ describe.skipIf(!isDockerAvailable())("refreshAtlassianToken", () => {
   });
 
   describe("30 calls at once for one account", () => {
-    /** The bound on the provider call, cut short for a test. */
+    /** What happened, in the order it happened: a provider bound running
+     * out, and a caller being answered. */
+    let order: Array<"the bound ran out" | "a caller was answered">;
+    beforeEach(() => {
+      order = [];
+    });
+
+    /** The bound on the provider call, cut short for a test. `started`
+     * counts the provider calls that were put under it. Its listener is the
+     * signal's first, so the bound running out is written down before the
+     * request it ends is. */
     function shortProviderBound(ms: number) {
       const realTimeout = AbortSignal.timeout.bind(AbortSignal);
-      return vi
-        .spyOn(AbortSignal, "timeout")
-        .mockImplementation((asked: number) => realTimeout(asked === LOCKED_TOKEN_TIMEOUT_MS ? ms : asked));
+      const bound = { started: 0, restore: () => spy.mockRestore() };
+      const spy = vi.spyOn(AbortSignal, "timeout").mockImplementation((asked: number) => {
+        if (asked !== LOCKED_TOKEN_TIMEOUT_MS) return realTimeout(asked);
+        bound.started += 1;
+        const signal = realTimeout(ms);
+        signal.addEventListener("abort", () => order.push("the bound ran out"));
+        return signal;
+      });
+      return bound;
     }
 
     /** What 30 calls at once left: at Atlassian, with the callers, on the
@@ -487,7 +503,14 @@ describe.skipIf(!isDockerAvailable())("refreshAtlassianToken", () => {
     async function afterThirtyCalls() {
       const { userId, connId } = await connected();
       const started = Date.now();
-      const results = await Promise.all(Array.from({ length: 30 }, () => resolve(userId)));
+      const results = await Promise.all(
+        Array.from({ length: 30 }, () =>
+          resolve(userId).then((result) => {
+            order.push("a caller was answered");
+            return result;
+          })
+        )
+      );
       const elapsedMs = Date.now() - started;
       await vi.waitFor(() => expect(failuresReported(userId).length).toBeGreaterThan(0));
       await sleep(300);
@@ -525,11 +548,18 @@ describe.skipIf(!isDockerAvailable())("refreshAtlassianToken", () => {
 
     it("Atlassian hung: asked once, every caller told it did not answer at one bound, recorded once with no strike", async () => {
       atlassian.neverAnswers = true;
-      const bound = 500;
-      const timeouts = shortProviderBound(bound);
+      const bound = shortProviderBound(500);
       try {
         const { seen, elapsedMs } = await afterThirtyCalls();
-        expect({ ...seen, providerBoundsUntilAllWereAnswered: Math.round(elapsedMs / bound) }).toEqual({
+        // "At one bound" is read from what happened, never from the clock,
+        // which a busy machine stretches: one provider call was put under a
+        // bound, that bound ran out once, and all thirty callers were
+        // answered after it and by nothing else.
+        expect({
+          ...seen,
+          providerCallsPutUnderABound: bound.started,
+          whatHappenedInOrder: order,
+        }).toEqual({
           timesTheRefreshTokenWasSent: 1,
           strikes: 0,
           lastRefreshError: "timeout",
@@ -537,10 +567,13 @@ describe.skipIf(!isDockerAvailable())("refreshAtlassianToken", () => {
           callersToldTheGrantWasRefusedOnce: 0,
           callersToldToReconnect: 0,
           callersToldItDidNotAnswer: 30,
-          providerBoundsUntilAllWereAnswered: 1,
+          providerCallsPutUnderABound: 1,
+          whatHappenedInOrder: ["the bound ran out", ...Array.from({ length: 30 }, () => "a caller was answered")],
         });
+        // A ceiling only, far above one bound and far below thirty in a row.
+        expect(elapsedMs).toBeLessThan(10_000);
       } finally {
-        timeouts.mockRestore();
+        bound.restore();
       }
     });
   });
