@@ -4,7 +4,9 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../create-server.js";
 import { GwsClient } from "../gws-client.js";
 import { retryClock } from "../google-api/rate-limit-retry.js";
+import { MAX_RESPONSE_BYTES } from "../google-api/direct-transport.js";
 import { ANSWER_BUDGET } from "../tools/response.js";
+import { masked } from "./field-mask.test-helper.js";
 
 /* GWS step 2, PR 1: the document reader returns the content the text read
  * used to leave out (tables as rows, link targets, headers, footers, and
@@ -16,7 +18,8 @@ import { ANSWER_BUDGET } from "../tools/response.js";
  * Document (legacy first-tab fields), Tab (`tabs[].documentTab`, `childTabs`),
  * Table (`table.tableRows[].tableCells[].content[]`), FootnoteReference,
  * `headers`, `footers`, and `footnotes` keyed by id. The stub routes on the
- * request, never on call order. */
+ * request, never on call order, and answers only what the request's `fields`
+ * mask names, as Google does. */
 
 const TOKEN = "fixture-bearer-not-a-real-token";
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -140,8 +143,7 @@ function docs(legacy: unknown, tabbed: { tabs: Array<{ tabProperties: unknown }>
   return google(({ url }) => {
     if (url.hostname !== "docs.googleapis.com") return json(file ?? { name: "Budget", mimeType: GOOGLE_DOC });
     if (isTreeCall(url)) return json(tree(tabbed));
-    if (isTabsContentCall(url)) return json(tabbed);
-    return json(legacy);
+    return json(masked(url, isTabsContentCall(url) ? tabbed : legacy));
   });
 }
 
@@ -223,7 +225,7 @@ describe("drive_read_file on a Doc goes through the same reader", () => {
     const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     const answer = (tab: string) => {
       google(({ method, url }) => {
-        if (url.hostname === "docs.googleapis.com") return json(isTabsContentCall(url) ? tabbedDoc : isTreeCall(url) ? tree(tabbedDoc) : legacyDoc);
+        if (url.hostname === "docs.googleapis.com") return json(masked(url, isTabsContentCall(url) || isTreeCall(url) ? tabbedDoc : legacyDoc));
         if (method === "POST" && url.pathname.endsWith("/copy")) return json({ id: "tmp-1", mimeType: GOOGLE_DOC });
         if (method === "DELETE") return new Response(null, { status: 204 });
         return json({ name: "Budget.docx", mimeType: DOCX });
@@ -891,5 +893,167 @@ describe("a docs_get call made the old way keeps the old answer shape", () => {
     expect(out.text).toBe(" start [image:kix.img1] then caf\u00e9\u000bnext line.\n\nClosing");
     expect(out).toMatchObject({ totalEndIndex: 71, clipped: true, nextStartIndex: 60 });
     expect(Object.keys(out)).toEqual(["documentId", "title", "text", "totalEndIndex", "clipped", "nextStartIndex", "coverage"]);
+  });
+});
+
+/* ---------- what is asked of Google ---------- */
+
+/* Google's answer carries every element's styles, many times the size of the
+ * text, and the transport refuses an answer over MAX_RESPONSE_BYTES. The
+ * reader asks only for what it renders. */
+describe("a text read asks Google only for what it renders", () => {
+  const style = {
+    bold: true,
+    weightedFontFamily: { fontFamily: "Arial", weight: 400 },
+    foregroundColor: { color: { rgbColor: { red: 0.1, green: 0.2, blue: 0.3 } } },
+  };
+  const link = (url: string) => ({ ...style, link: { url } });
+  const textCell = (text: string) => ({
+    tableCellStyle: { contentAlignment: "TOP" },
+    content: [{ paragraph: { paragraphStyle: { direction: "LEFT_TO_RIGHT" }, elements: [{ textRun: { content: `${text}\n`, textStyle: style } }] } }],
+  });
+  /** Each kind of element the reader renders, once, in and out of a table. */
+  const everyKind = {
+    body: {
+      content: [
+        { endIndex: 1, sectionBreak: { sectionStyle: {} } },
+        para(
+          1,
+          { textRun: { content: "docs", textStyle: link("https://example.com/docs") }, len: 4 },
+          " by ",
+          { person: { personId: "p1", personProperties: { name: "Ada", email: "ada@example.com" } } },
+          { richLink: { richLinkId: "r1", richLinkProperties: { title: "Plan", uri: "https://example.com/plan", mimeType: "x/y" } } },
+          { inlineObjectElement: { inlineObjectId: "kix.img", textStyle: link("https://example.com/img") } },
+          { footnoteReference: { footnoteId: "kix.fn1", footnoteNumber: "1", textStyle: style } },
+          "\n"
+        ),
+        {
+          startIndex: 20,
+          endIndex: 60,
+          table: {
+            tableStyle: {},
+            tableRows: [
+              {
+                startIndex: 21,
+                endIndex: 60,
+                tableCells: [
+                  {
+                    content: [
+                      para(
+                        22,
+                        { textRun: { content: "in", textStyle: link("https://example.com/in") }, len: 2 },
+                        { person: { personProperties: { email: "bo@example.com" } } },
+                        { richLink: { richLinkProperties: { title: "Sheet", uri: "https://example.com/sheet" } } },
+                        { inlineObjectElement: { inlineObjectId: "kix.img2", textStyle: style } },
+                        { footnoteReference: { footnoteId: "kix.fn2", footnoteNumber: "2" } },
+                        "\n"
+                      ),
+                      { startIndex: 30, endIndex: 40, table: { tableRows: [{ tableCells: [textCell("deep"), textCell("er")] }] } },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        { startIndex: 60, endIndex: 70, tableOfContents: { content: [para(61, "docs\n")] } },
+      ],
+    },
+    headers: {
+      "kix.h1": { headerId: "kix.h1", ...segment("Usual\n") },
+      "kix.h2": { headerId: "kix.h2", ...segment("First\n") },
+      "kix.h3": { headerId: "kix.h3", ...segment("Even\n") },
+    },
+    footers: {
+      "kix.f1": { footerId: "kix.f1", ...segment("Usual foot\n") },
+      "kix.f2": { footerId: "kix.f2", ...segment("First foot\n") },
+      "kix.f3": { footerId: "kix.f3", ...segment("Even foot\n") },
+    },
+    footnotes: { "kix.fn1": { footnoteId: "kix.fn1", ...segment(" One\n") } },
+    documentStyle: {
+      background: { color: {} },
+      defaultHeaderId: "kix.h1",
+      firstPageHeaderId: "kix.h2",
+      evenPageHeaderId: "kix.h3",
+      defaultFooterId: "kix.f1",
+      firstPageFooterId: "kix.f2",
+      evenPageFooterId: "kix.f3",
+    },
+    inlineObjects: { "kix.img": { objectId: "kix.img", inlineObjectProperties: { embeddedObject: { title: "Logo" } } } },
+    namedStyles: { styles: [{ namedStyleType: "NORMAL_TEXT", textStyle: style }] },
+    lists: { "kix.l1": { listProperties: {} } },
+  };
+  const EVERY_KIND_TEXT =
+    "docs (https://example.com/docs) by Ada (ada@example.com)Plan (https://example.com/plan)[image:kix.img] (https://example.com/img)[^1]\n" +
+    "| in (https://example.com/in)bo@example.comSheet (https://example.com/sheet)[image:kix.img2][^2]<br>| deep | er | |\n" +
+    "=== Header ===\nUsual\n=== Header (first page) ===\nFirst\n=== Header (even pages) ===\nEven\n" +
+    "=== Footer ===\nUsual foot\n=== Footer (first page) ===\nFirst foot\n=== Footer (even pages) ===\nEven foot\n" +
+    "=== Footnotes ===\n[^1]: One\n";
+  const everyKindDoc = { documentId: "doc-1", title: "Budget", revisionId: "r", ...everyKind };
+  /** The same content four tabs deep, as deep as the reader's masks reach. */
+  const deepTab = (depth: number): Record<string, unknown> => ({
+    tabProperties: { tabId: `t.${depth}`, title: `Level ${depth}`, index: 0 },
+    documentTab: everyKind,
+    ...(depth < 4 ? { childTabs: [deepTab(depth + 1)] } : {}),
+  });
+  const deepDoc = { documentId: "doc-1", title: "Budget", tabs: [deepTab(1)] } as unknown as typeof tabbedDoc;
+
+  it("every kind of element renders the same from the masked answer, on the default read", async () => {
+    docs(everyKindDoc, ONE_TAB);
+    const out = body(await call("docs_get", { document_id: "doc-1" }));
+    expect(out.text).toBe(EVERY_KIND_TEXT);
+    expect(out.inlineObjects).toEqual(everyKind.inlineObjects);
+    expect(out.title).toBe("Budget");
+    expect((out.coverage as { skipped: unknown }).skipped).toMatchObject({ table_of_contents: 1 });
+  });
+
+  it("and from a named tab and from every tab, four deep", async () => {
+    docs(everyKindDoc, deepDoc);
+    const named = body(await call("docs_get", { document_id: "doc-1", tab: "Level 4" }));
+    expect(named).toMatchObject({ documentId: "doc-1", title: "Budget", text: EVERY_KIND_TEXT });
+    expect(named.inlineObjects).toEqual(everyKind.inlineObjects);
+    const all = body(await call("docs_get", { document_id: "doc-1", tab: "all" }));
+    expect((all.tabs as Array<{ title: string; text: string }>).map((t) => [t.title, t.text])).toEqual(
+      [1, 2, 3, 4].map((n) => [`Level ${n}`, EVERY_KIND_TEXT])
+    );
+  });
+
+  it("a range still knows where the tab ends and what lies past it", async () => {
+    docs(everyKindDoc, deepDoc);
+    for (const args of [{}, { tab: "Level 2" }]) {
+      const out = body(await call("docs_get", { document_id: "doc-1", start_index: 1, end_index: 50, ...args }));
+      expect(out).toMatchObject({ totalEndIndex: 70, clipped: true, nextStartIndex: 50 });
+      expect((out.coverage as { range: unknown }).range).toMatchObject({ total_end_index: 70, outside: { table_of_contents: 1 } });
+    }
+  });
+
+  it("a document whose full answer is over the transport's limit is read, because its styles are not asked for", async () => {
+    const heavy = { ...style, note: "s".repeat(20_000) };
+    const lines = Array.from({ length: 600 }, (_, n) => `line ${String(n).padStart(4, "0")}\n`);
+    const content = lines.map((t, n) => para(1 + n * 10, { textRun: { content: t, textStyle: heavy }, len: 10 }));
+    const legacy = { documentId: "doc-1", title: "Heavy", body: { content } };
+    expect(JSON.stringify(legacy).length).toBeGreaterThan(MAX_RESPONSE_BYTES);
+    docs(legacy, oneTab({ content }));
+    for (const args of [{}, { tab: "Tab 1" }]) {
+      const res = await call("docs_get", { document_id: "doc-1", ...args });
+      expect(res.isError, res.content[0].text.slice(0, 200)).toBeFalsy();
+      expect(body(res).text).toBe(lines.join(""));
+    }
+    const viaDrive = await call("drive_read_file", { file_id: "doc-1" });
+    expect(body(viaDrive).content).toBe(lines.join(""));
+  });
+
+  it("image details are asked for only by the tool that returns them", async () => {
+    const asked = async (name: string, args: Record<string, unknown>) => {
+      const sent = docs(everyKindDoc, deepDoc);
+      await call(name, args);
+      const read = sent.find((s) => s.url.hostname === "docs.googleapis.com" && !isTreeCall(s.url))!;
+      vi.restoreAllMocks();
+      return /\binlineObjects\b/.test(read.url.searchParams.get("fields") ?? "inlineObjects");
+    };
+    expect(await asked("docs_get", { document_id: "doc-1" })).toBe(true);
+    expect(await asked("docs_get", { document_id: "doc-1", tab: "Level 1" })).toBe(true);
+    expect(await asked("docs_get", { document_id: "doc-1", tab: "all" })).toBe(false);
+    expect(await asked("drive_read_file", { file_id: "doc-1" })).toBe(false);
   });
 });

@@ -49,6 +49,7 @@ import { upsertServiceAccount } from "./connected-accounts";
 import { LOCKED_TOKEN_TIMEOUT_MS, resolveServiceToken } from "./service-token";
 import { refreshAtlassianToken } from "./connectors/atlassian/tokens";
 import { connectionDead } from "./refresh-failure";
+import { MAX_REFRESH_FLIGHTS_PER_PROVIDER } from "./refresh-limits";
 import { sealedColumns } from "./token-crypto";
 import { storedTokens } from "../test-utils/stored-tokens";
 
@@ -350,7 +351,7 @@ describe.skipIf(!isDockerAvailable())("refreshAtlassianToken", () => {
       // Answer once the reconnect has written, or is queued on the row lock.
       for (let i = 0; i < 100 && !reconnectDone; i++) {
         const waiting = await db.execute(
-          sql`select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and query ilike 'update "service_connections"%'`
+          sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query ilike 'update "service_connections"%'`
         );
         if ((waiting as unknown as Array<{ n: number }>)[0]?.n > 0) return;
         await sleep(20);
@@ -474,12 +475,28 @@ describe.skipIf(!isDockerAvailable())("refreshAtlassianToken", () => {
   });
 
   describe("30 calls at once for one account", () => {
-    /** The bound on the provider call, cut short for a test. */
+    /** What happened, in the order it happened: a provider bound running
+     * out, and a caller being answered. */
+    let order: Array<"the bound ran out" | "a caller was answered">;
+    beforeEach(() => {
+      order = [];
+    });
+
+    /** The bound on the provider call, cut short for a test. `started`
+     * counts the provider calls that were put under it. Its listener is the
+     * signal's first, so the bound running out is written down before the
+     * request it ends is. */
     function shortProviderBound(ms: number) {
       const realTimeout = AbortSignal.timeout.bind(AbortSignal);
-      return vi
-        .spyOn(AbortSignal, "timeout")
-        .mockImplementation((asked: number) => realTimeout(asked === LOCKED_TOKEN_TIMEOUT_MS ? ms : asked));
+      const bound = { started: 0, restore: () => spy.mockRestore() };
+      const spy = vi.spyOn(AbortSignal, "timeout").mockImplementation((asked: number) => {
+        if (asked !== LOCKED_TOKEN_TIMEOUT_MS) return realTimeout(asked);
+        bound.started += 1;
+        const signal = realTimeout(ms);
+        signal.addEventListener("abort", () => order.push("the bound ran out"));
+        return signal;
+      });
+      return bound;
     }
 
     /** What 30 calls at once left: at Atlassian, with the callers, on the
@@ -487,7 +504,14 @@ describe.skipIf(!isDockerAvailable())("refreshAtlassianToken", () => {
     async function afterThirtyCalls() {
       const { userId, connId } = await connected();
       const started = Date.now();
-      const results = await Promise.all(Array.from({ length: 30 }, () => resolve(userId)));
+      const results = await Promise.all(
+        Array.from({ length: 30 }, () =>
+          resolve(userId).then((result) => {
+            order.push("a caller was answered");
+            return result;
+          })
+        )
+      );
       const elapsedMs = Date.now() - started;
       await vi.waitFor(() => expect(failuresReported(userId).length).toBeGreaterThan(0));
       await sleep(300);
@@ -525,11 +549,18 @@ describe.skipIf(!isDockerAvailable())("refreshAtlassianToken", () => {
 
     it("Atlassian hung: asked once, every caller told it did not answer at one bound, recorded once with no strike", async () => {
       atlassian.neverAnswers = true;
-      const bound = 500;
-      const timeouts = shortProviderBound(bound);
+      const bound = shortProviderBound(500);
       try {
         const { seen, elapsedMs } = await afterThirtyCalls();
-        expect({ ...seen, providerBoundsUntilAllWereAnswered: Math.round(elapsedMs / bound) }).toEqual({
+        // "At one bound" is read from what happened, never from the clock,
+        // which a busy machine stretches: one provider call was put under a
+        // bound, that bound ran out once, and all thirty callers were
+        // answered after it and by nothing else.
+        expect({
+          ...seen,
+          providerCallsPutUnderABound: bound.started,
+          whatHappenedInOrder: order,
+        }).toEqual({
           timesTheRefreshTokenWasSent: 1,
           strikes: 0,
           lastRefreshError: "timeout",
@@ -537,10 +568,13 @@ describe.skipIf(!isDockerAvailable())("refreshAtlassianToken", () => {
           callersToldTheGrantWasRefusedOnce: 0,
           callersToldToReconnect: 0,
           callersToldItDidNotAnswer: 30,
-          providerBoundsUntilAllWereAnswered: 1,
+          providerCallsPutUnderABound: 1,
+          whatHappenedInOrder: ["the bound ran out", ...Array.from({ length: 30 }, () => "a caller was answered")],
         });
+        // A ceiling only, far above one bound and far below thirty in a row.
+        expect(elapsedMs).toBeLessThan(10_000);
       } finally {
-        timeouts.mockRestore();
+        bound.restore();
       }
     });
   });
@@ -599,18 +633,19 @@ describe.skipIf(!isDockerAvailable())("refreshAtlassianToken", () => {
     });
 
     it("no place free within the bound: the transient outcome, no strike, nothing recorded", async () => {
-      // Four other accounts fill every place, each waiting on Atlassian.
+      // Other accounts fill every place one provider may hold, each waiting
+      // on Atlassian.
       atlassian.neverAnswers = true;
-      const others = await Promise.all(Array.from({ length: 4 }, () => connected()));
+      const others = await Promise.all(Array.from({ length: MAX_REFRESH_FLIGHTS_PER_PROVIDER }, () => connected()));
       const inProgress = others.map((o) => resolve(o.userId));
-      await vi.waitFor(() => expect(atlassian.requests).toHaveLength(4));
+      await vi.waitFor(() => expect(atlassian.requests).toHaveLength(others.length));
 
       limits.slotWaitMs = 300;
       const { userId, connId } = await connected();
       const started = Date.now();
       const result = await resolve(userId);
       expect(Date.now() - started).toBeGreaterThanOrEqual(250);
-      expect(atlassian.requests).toHaveLength(4);
+      expect(atlassian.requests).toHaveLength(others.length);
       await expectNothingRecorded(userId, connId, result);
 
       atlassian.hangUp();

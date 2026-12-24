@@ -4,6 +4,7 @@
  * of a consent that granted no service, and the partial-grant report.
  * Sign-in (`/auth/google`) is a different flow and stays in `auth.ts`.
  */
+import { providerDeadline } from "../../provider-deadline";
 import type { Request, Response } from "express";
 import { eq } from "drizzle-orm";
 import { users } from "@datatorag-mcp/db";
@@ -138,6 +139,7 @@ export const GOOGLE_CONNECT: ConnectorOAuth = {
         redirect_uri: ctx.redirectUri,
         grant_type: "authorization_code",
       }),
+      signal: providerDeadline(),
     });
     return res.ok ? ((await res.json()) as Record<string, unknown>) : null;
   },
@@ -184,7 +186,10 @@ export const GOOGLE_CONNECT: ConnectorOAuth = {
   },
 
   async identify(tokens) {
-    const res = await fetch(GOOGLE_USERINFO_URL, { headers: { Authorization: `Bearer ${tokens.accessToken}` } });
+    const res = await fetch(GOOGLE_USERINFO_URL, {
+      headers: { Authorization: `Bearer ${tokens.accessToken}` },
+      signal: providerDeadline(),
+    });
     if (!res.ok) return null;
     const info = (await res.json()) as { email?: unknown; verified_email?: unknown };
     if (typeof info.email !== "string" || info.email === "") return null;
