@@ -72,8 +72,8 @@ services:
       PLAYGROUND_MESSAGE_CAP: ${PLAYGROUND_MESSAGE_CAP:-20}
       SLACK_CHANNEL_FEEDBACK: ${SLACK_CHANNEL_FEEDBACK:-}
       # Whether a watched skill run asks through the approval card before a
-      # call that reaches someone else. The fallback is the schema's default:
-      # an empty value would not parse, and the gateway would not start.
+      # call that reaches someone else. On only for exactly "true"; every
+      # other value is off. The fallback is the schema's default.
       SKILL_RUN_APPROVAL_CARD: ${SKILL_RUN_APPROVAL_CARD:-false}
       # Scraping (SCRUM-510). Without the token or the hash key the scrape
       # tools are not served. The ceiling's fallback is the schema's default:

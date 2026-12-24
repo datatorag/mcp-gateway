@@ -72,16 +72,21 @@ describe("the production compose file passes the config through (SCRUM-76)", () 
     expect(parse("SCRAPE_FETCH_PROXY", "datacenter").success).toBe(false);
   });
 
-  /* The switch for a watched skill run's approval card. Off unless the host
-   * says `true`; the fallback is the schema's default, because an empty
-   * value would not parse. */
+  /* The switch for a watched skill run's approval card. On only when the
+   * host says exactly `true`. Every other value is off, as with the schema's
+   * other on-or-off key, POSTHOG_ALLOW_NONPRODUCTION: a value nobody can
+   * read never turns anything on, and never keeps the gateway from starting. */
   it("passes the skill-run approval card switch, off by default in the file and in the schema", () => {
     expect(passed("SKILL_RUN_APPROVAL_CARD")).toBe("${SKILL_RUN_APPROVAL_CARD:-false}");
     const parse = (value: string | undefined) => envSchema.shape.SKILL_RUN_APPROVAL_CARD.safeParse(value);
-    expect(parse(undefined)).toMatchObject({ success: true, data: false });
-    expect(parse("false")).toMatchObject({ success: true, data: false });
-    expect(parse("true")).toMatchObject({ success: true, data: true });
-    for (const other of ["", "TRUE", "1", "on", "yes"]) expect(parse(other).success, other).toBe(false);
+    expect(parse(undefined)).toEqual({ success: true, data: false });
+    expect(parse("false")).toEqual({ success: true, data: false });
+    expect(parse("true")).toEqual({ success: true, data: true });
+    for (const other of ["", " ", "TRUE", "True", " true", "true ", "1", "on", "yes", "enabled", "truthy", "false,true"]) {
+      expect(parse(other), JSON.stringify(other)).toEqual({ success: true, data: false });
+    }
+    // The schema's other on-or-off key takes any text too.
+    expect(envSchema.shape.POSTHOG_ALLOW_NONPRODUCTION.safeParse("anything")).toEqual({ success: true, data: "anything" });
   });
 
   it("falls back to the gateway's own base URL for the links in emails, never the localhost default", () => {

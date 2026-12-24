@@ -168,10 +168,11 @@ const envSchema = z.object({
   /** Whether a skill run a person started and is watching asks them, through
    * the approval card, before a call that reaches someone other than them.
    * Off by default: such a call is refused, as it is in a run nobody is
-   * watching. The text `true` turns it on; a value that is neither `true`
-   * nor `false` does not parse, and the gateway does not start. */
+   * watching. Exactly the text `true` turns it on. Every other value is
+   * off, as with POSTHOG_ALLOW_NONPRODUCTION above: a value nobody can read
+   * never turns anything on. */
   SKILL_RUN_APPROVAL_CARD: z
-    .enum(["true", "false"])
+    .string()
     .default("false")
     .transform((value) => value === "true"),
   /** The keys provider OAuth tokens are sealed with (SCRUM-442). Required,
