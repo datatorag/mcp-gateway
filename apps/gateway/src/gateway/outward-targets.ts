@@ -302,9 +302,11 @@ export function comparableAddress(written: string): string | null {
   return PRINTABLE_ASCII.test(written) ? written.toLowerCase() : null;
 }
 
-/** `Name <address>`: the name is one quoted string, or plain words holding no
- * address of their own. */
-const NAMED_MAILBOX = /^(?:"[^"]*"\s*|[^"<>@]*)<([^<>"\s]+)>$/;
+/** `Name <address>`: the name is one quoted string, or plain words. Neither
+ * holds an address of its own, and a quoted name holds no comma: whoever
+ * delivers the message reads the header with its own parser, and a name is
+ * read here as a name only where no reader could take it for a recipient. */
+const NAMED_MAILBOX = /^(?:"[^"@,]*"\s*|[^"<>@]*)<([^<>"\s]+)>$/;
 
 /** Every address in a comma-separated string, lowercased. Null when the
  * string holds anything this table cannot account for. */

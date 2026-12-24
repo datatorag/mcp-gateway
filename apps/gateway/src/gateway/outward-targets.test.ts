@@ -229,8 +229,31 @@ describe("how each shape of target is read", () => {
     expect(named(`${ME}, ${OTHER}`)).toEqual([ME, OTHER]);
     expect(named(`"Ada L." <Ada@Example.COM>`)).toEqual([ME]);
     expect(named(`Ada Lovelace <${ME}>`, { cc: `<${ALSO_ME}>`, bcc: OTHER })).toEqual([ME, ALSO_ME, OTHER]);
-    expect(named(`"Lovelace, Ada" <${ME}>`)).toEqual([ME]);
     expect(named(`  ${ME} ,${ALSO_ME}  `)).toEqual([ME, ALSO_ME]);
+  });
+
+  it("an ordinary quoted name is read, beside others and with spaces in it", () => {
+    expect(named(`"Ada" <${ME}>`)).toEqual([ME]);
+    expect(named(`"Ada Lovelace" <${ME}>`)).toEqual([ME]);
+    expect(named(`"Ada L." <${ME}>, "A. Lovelace" <${ALSO_ME}>`)).toEqual([ME, ALSO_ME]);
+  });
+
+  /* The name is the one part of a recipient no reader has to agree on. A
+   * quoted name that holds an address, or a comma, is where one reader sees
+   * a name and another may see a recipient, so it is never read as a name. */
+  it.each([
+    ["an address", `"${OTHER}" <${ME}>`],
+    ["an address beside a name", `"Ada ${OTHER}" <${ME}>`],
+    ["the user's own address", `"${ME}" <${ME}>`],
+    ["a lone at sign", `"Ada @ work" <${ME}>`],
+    ["a comma", `"Lovelace, Ada" <${ME}>`],
+    ["a comma and an address", `"Ada, ${OTHER}" <${ME}>`],
+    ["only a comma", `"," <${ME}>`],
+  ])("a quoted name holding %s cannot be read", (_label, to) => {
+    expect(named(to)).toBeNull();
+    // Nor as one recipient among readable ones, nor in an optional field.
+    expect(named(`${ME}, ${to}`)).toBeNull();
+    expect(named(ME, { cc: to })).toBeNull();
   });
 
   it("an optional field left out, null, or empty names nobody", () => {
