@@ -6,7 +6,7 @@ import { withRoute } from "@/lib/with-route";
 import { getEnv } from "@datatorag-mcp/config";
 import { getMastra, DATATORAG_AGENT_ID } from "@/mastra";
 import { RUN_ID_CONTEXT_KEY } from "@/mastra/llm-usage";
-import { buildPluginRequestContext, SKILL_RUN_CONTEXT_KEY } from "@/mastra/mcp/client";
+import { APPROVED_CALLS_KEY, buildPluginRequestContext, SKILL_RUN_CONTEXT_KEY } from "@/mastra/mcp/client";
 import { getSkillBySlug, runAccountsFrom, runClockLine, skillContinueMessage, skillRunMessage, type RunClock, type Skill } from "@/lib/skills";
 import { skillRunProviderOptions } from "@/mastra/run-effort";
 import { isValidTimezone } from "@/gateway/skills/schedule-time";
@@ -15,7 +15,7 @@ import { accessFor, usableAccounts } from "@/gateway/access/access";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import { CHAT_RUN_TIMEOUT_MS, SKILL_RUN_TIMEOUT_MS } from "@/mastra/run-timeout";
 import {
-  deriveThreadId, findApprovalTargets, mintRunId, ownsRunId,
+  deriveThreadId, findApprovalAnswers, MAX_APPROVAL_ID_LENGTH, mintRunId, ownsRunId, type ApprovalAnswer,
 } from "@/gateway/playground/run-ownership";
 import {
   RUN_ID_HEADER,
@@ -46,7 +46,9 @@ import { withKeepalive } from "./keepalive";
 import { runReasoningTokensUsed, runUsage } from "@/mastra/run-token-budget";
 import { recordRunUsage } from "@/gateway/usage/run-usage";
 import { costUsd } from "@/gateway/usage/model-prices";
-import { runEnded, runStarted, runStep, type RunLimit } from "@/gateway/playground/run-registry";
+import {
+  approvalAnswered, runEnded, runStarted, runStep, wasApprovalAnswered, type RunLimit,
+} from "@/gateway/playground/run-registry";
 import { MAX_CHAT_MESSAGES, readChatBody } from "./read-body";
 
 /**
@@ -436,6 +438,25 @@ async function skillRunTurn(messages: unknown[], slug: unknown, viewer: string):
   return isRun ? skill : null;
 }
 
+/**
+ * The tool calls the user approved in this request, by call id.
+ *
+ * From the answers the request carries, which have passed the ownership
+ * gate: one that says yes (exactly `true`), on a part that names the same
+ * call its approval id names, and that has not been handed to the runtime
+ * by an earlier request. An approval counts once: the tools take a call's
+ * id out of this set as they dispatch it.
+ */
+function approvedCallsIn(answers: readonly ApprovalAnswer[]): Set<string> {
+  const approved = new Set<string>();
+  for (const answer of answers) {
+    if (answer.approved && answer.toolCallId !== null && !wasApprovalAnswered(answer.approvalId)) {
+      approved.add(answer.toolCallId);
+    }
+  }
+  return approved;
+}
+
 /** The messages with the clock line appended to the last user text part
  * (SCRUM-242). The turn was recognised as a skill run before this, so the
  * last message is known to be all text parts. Nothing is mutated. */
@@ -546,8 +567,12 @@ export const POST = withRoute(async (userId, request) => {
    * All-or-nothing on purpose: one unowned target rejects the request rather
    * than being dropped from it. A partially honoured approval batch would be a
    * much harder thing to reason about later than a refusal. */
-  const approvals = findApprovalTargets(messages);
-  const foreign = approvals.filter((target) => !ownsRunId(userId, target.runId));
+  const approvals = findApprovalAnswers(messages);
+  // An id longer than any this process issues is not one of ours either, and
+  // is refused the same way, before it is hashed, compared or kept.
+  const foreign = approvals.filter(
+    (target) => target.approvalId.length > MAX_APPROVAL_ID_LENGTH || !ownsRunId(userId, target.runId)
+  );
   if (foreign.length > 0) {
     console.warn(
       `[playground] rejected ${foreign.length} approval(s) not owned by the session user`
@@ -561,6 +586,9 @@ export const POST = withRoute(async (userId, request) => {
     approvals.length > 0 &&
     trigger !== "regenerate-message" &&
     (messages[messages.length - 1] as { role?: unknown })?.role === "assistant";
+  // The answers this request hands the runtime: all of them on an approval
+  // leg, none on any other turn, whatever its history still carries.
+  const answers = isApprovalLeg ? approvals : [];
 
   // Quota headers ride on the streaming response; an approval leg claims
   // nothing and so reports nothing, leaving the client's notion of the quota
@@ -729,6 +757,11 @@ export const POST = withRoute(async (userId, request) => {
     // skill-run-gate.ts); the tool resolver reads this key and swaps the
     // approval policy for this one request.
     if (skillSlug) requestContext.set(SKILL_RUN_CONTEXT_KEY, skillSlug);
+    // The calls the user approved in this request. The tools run a call that
+    // asks for approval only when its id is here, so this is built from the
+    // answers that passed the ownership gate above and from nothing else in
+    // the body. A turn that answers nothing sets nothing, and approves none.
+    if (isApprovalLeg) requestContext.set(APPROVED_CALLS_KEY, approvedCallsIn(answers));
 
     // One event per RUN, not per leg. An approval leg resumes a run that was
     // already counted and already claimed, so emitting here would report two
@@ -831,6 +864,16 @@ export const POST = withRoute(async (userId, request) => {
   const stepCap = skillSlug ? SKILL_RUN_MAX_STEPS : CHAT_MAX_STEPS;
   if (!isApprovalLeg && usageRunId) {
     runStarted(threadForTurn, { runId: usageRunId, skill: skillSlug, cap: stepCap });
+  }
+  // The runtime took this request and handed back a stream. That is all that
+  // is known here: each run is resumed as the stream is read, and a resume
+  // can still fail. An answer counts once from this point all the same. An
+  // answered card can stay on the user's page and come back with every later
+  // answer, and it must not approve anything then; if its resume failed, the
+  // user asks again and answers a new card. Only an answer that names a call
+  // is kept: no other can approve one.
+  for (const answer of answers) {
+    if (answer.toolCallId !== null) approvalAnswered(answer.approvalId);
   }
 
   // The keepalive wraps OUTSIDE the instrumented stream, so a keepalive never

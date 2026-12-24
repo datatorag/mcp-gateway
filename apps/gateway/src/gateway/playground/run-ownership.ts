@@ -110,8 +110,32 @@ export type ApprovalTarget = { runId: string; approved: boolean };
  * Written against `unknown` on purpose: this reads a request body, so every
  * level of it is hostile until proven otherwise. */
 export function findApprovalTargets(messages: unknown): ApprovalTarget[] {
+  return findApprovalAnswers(messages).map(({ runId, approved }) => ({ runId, approved }));
+}
+
+/**
+ * The longest approval id the chat route accepts.
+ *
+ * An approval id is a run id, the separator, and the tool call's id. A run
+ * id minted here is always 66 characters (see {@link mintRunId}: a 22
+ * character nonce, the separator, a 43 character tag), and a provider's
+ * tool call id is a few dozen, so a real id is around a hundred. Anything
+ * longer was not issued here. The route refuses it exactly as it refuses an
+ * approval for a run that is not the user's, before it is used for anything.
+ */
+export const MAX_APPROVAL_ID_LENGTH = 256;
+
+/** One approval decision with the whole of what it names: the approval id as
+ * the browser sent it, and the tool call it answers. `toolCallId` is the id's
+ * own tail when the part it sits on names that same call, and null when the
+ * part names another, which the runtime never acts on. */
+export type ApprovalAnswer = ApprovalTarget & { approvalId: string; toolCallId: string | null };
+
+/** The same decisions {@link findApprovalTargets} finds, from the same walk,
+ * with the id and the call each one names. */
+export function findApprovalAnswers(messages: unknown): ApprovalAnswer[] {
   if (!Array.isArray(messages)) return [];
-  const targets: ApprovalTarget[] = [];
+  const targets: ApprovalAnswer[] = [];
   for (const message of messages) {
     const parts = (message as { parts?: unknown })?.parts;
     if ((message as { role?: unknown })?.role !== "assistant" || !Array.isArray(parts)) continue;
@@ -125,7 +149,13 @@ export function findApprovalTargets(messages: unknown): ApprovalTarget[] {
       // `<= 0` rather than `=== -1`: an id that STARTS with the separator has
       // an empty run id, which is not something we ever minted.
       if (at <= 0) continue;
-      targets.push({ runId: approval.id.slice(0, at), approved: approval.approved === true });
+      const named = approval.id.slice(at + "::".length);
+      targets.push({
+        runId: approval.id.slice(0, at),
+        approved: approval.approved === true,
+        approvalId: approval.id,
+        toolCallId: named !== "" && (part as { toolCallId?: unknown }).toolCallId === named ? named : null,
+      });
     }
   }
   return targets;

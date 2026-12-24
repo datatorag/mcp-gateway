@@ -134,12 +134,12 @@ vi.mock("@mastra/ai-sdk", () => ({
   handleChatStream: (...args: unknown[]) => handleChatStream(...args),
 }));
 
-import { mintRunId } from "@/gateway/playground/run-ownership";
-import { USER_ID_CONTEXT_KEY } from "@/mastra/mcp/client";
+import { MAX_APPROVAL_ID_LENGTH, mintRunId } from "@/gateway/playground/run-ownership";
+import { APPROVED_CALLS_KEY, USER_ID_CONTEXT_KEY } from "@/mastra/mcp/client";
 import { readSkillFiles, runAccountsFrom, skillContinueMessage, skillRunMessage } from "@/lib/skills";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import { RUN_ID_HEADER, THREAD_ID_HEADER } from "@/gateway/playground/quota-headers";
-import { resetRunRegistry, runStatus } from "@/gateway/playground/run-registry";
+import { resetRunRegistry, runStatus, wasApprovalAnswered } from "@/gateway/playground/run-registry";
 import { ownsRunId } from "@/gateway/playground/run-ownership";
 import { STOP_REASON } from "@/mastra/user-stop";
 import { KEEPALIVE_INTERVAL_MS } from "./keepalive";
@@ -1672,5 +1672,164 @@ describe("a run that passes its time limit", () => {
     handleChatStream.mockResolvedValue(timedOut([]));
     await drain(await POST(post({ messages: USER_TURN })));
     expect(refundAgentRun).toHaveBeenCalledTimes(1);
+  });
+});
+
+/* The tools dispatch a gated call only for an approval this request
+ * verified. The route is what verifies: it reads the answers in the posted
+ * conversation, after the ownership gate, and puts the approved calls on the
+ * request context. Nothing else in the body can add to them. */
+describe("the approvals a request hands the tools", () => {
+  const OWNER = "user-approving";
+  const WRITE = "gws-mcp__docs_create";
+
+  beforeEach(() => {
+    resetRunRegistry();
+    // A user of this block's own: the dashboard limiter counts requests per
+    // user, and the rest of the file has spent most of the first user's.
+    getSessionUserId.mockResolvedValue(OWNER);
+    // Every request reads its own stream: a test here posts more than once.
+    handleChatStream.mockImplementation(async () => chunkStream([{ type: "start" }, { type: "finish" }]));
+  });
+
+  /** One answered approval card, as the browser keeps it on the message. */
+  function answered(runId: string, callId: string, approved: unknown = true) {
+    return {
+      type: `tool-${WRITE}`,
+      toolCallId: callId,
+      state: "approval-responded",
+      input: { title: "draft" },
+      approval: { id: `${runId}::${callId}`, approved },
+    };
+  }
+  /** The conversation the browser posts once every card has an answer. */
+  const answerTurn = (...parts: unknown[]) => [...USER_TURN, { id: "a1", role: "assistant", parts }];
+  const approvedCalls = () =>
+    (lastParams().requestContext as { get: (k: string) => unknown }).get(APPROVED_CALLS_KEY);
+  const send = async (body: Record<string, unknown>) => drain(await POST(post(body)));
+
+  it("a fresh turn hands none", async () => {
+    await send({ messages: USER_TURN });
+    expect(approvedCalls()).toBeUndefined();
+  });
+
+  it("an answer hands the call the user approved, by the id its approval names", async () => {
+    await send({ messages: answerTurn(answered(mintRunId(OWNER), "call-1")) });
+    expect(approvedCalls()).toEqual(new Set(["call-1"]));
+  });
+
+  it("a denied answer approves nothing, and only an explicit yes approves", async () => {
+    for (const approved of [false, "yes", "true", 1, null, [true]]) {
+      await send({ messages: answerTurn(answered(mintRunId(OWNER), "call-1", approved)) });
+      expect(approvedCalls(), String(approved)).toEqual(new Set());
+    }
+    // An answer that says neither yes nor no.
+    const part = answered(mintRunId(OWNER), "call-1");
+    await send({ messages: answerTurn({ ...part, approval: { id: part.approval.id } }) });
+    expect(approvedCalls()).toEqual(new Set());
+  });
+
+  it("an answer on a part that names another call approves neither call", async () => {
+    const part = { ...answered(mintRunId(OWNER), "call-1"), toolCallId: "call-2" };
+    await send({ messages: answerTurn(part) });
+    expect(approvedCalls()).toEqual(new Set());
+  });
+
+  it("two cards answered in one request: the approved call, and not the denied one", async () => {
+    const runId = mintRunId(OWNER);
+    await send({ messages: answerTurn(answered(runId, "call-1"), answered(runId, "call-2", false), answered(runId, "call-3")) });
+    expect(approvedCalls()).toEqual(new Set(["call-1", "call-3"]));
+  });
+
+  it("nothing else in the body adds an approval", async () => {
+    await send({
+      messages: answerTurn(answered(mintRunId(OWNER), "call-1", false)),
+      [APPROVED_CALLS_KEY]: ["call-1"],
+      requestContext: { [APPROVED_CALLS_KEY]: ["call-1"] },
+      approved: true,
+    });
+    expect(approvedCalls()).toEqual(new Set());
+  });
+
+  it("an answer for a run that is not the user's refuses the whole request, so it approves nothing", async () => {
+    handleChatStream.mockClear();
+    const response = await POST(
+      post({ messages: answerTurn(answered(mintRunId(OWNER), "call-1"), answered(mintRunId("someone-else"), "call-2")) })
+    );
+    expect(response.status).toBe(403);
+    expect(handleChatStream).not.toHaveBeenCalled();
+  });
+
+  it("an answer already handed to the runtime does not approve again", async () => {
+    const first = answered(mintRunId(OWNER), "call-1");
+    await send({ messages: answerTurn(first) });
+    expect(approvedCalls()).toEqual(new Set(["call-1"]));
+
+    // The same answer posted again approves nothing.
+    await send({ messages: answerTurn(first) });
+    expect(approvedCalls()).toEqual(new Set());
+
+    // Posted again beside a new answer, only the new one counts.
+    await send({ messages: answerTurn(first, answered(mintRunId(OWNER), "call-2")) });
+    expect(approvedCalls()).toEqual(new Set(["call-2"]));
+  });
+
+  it("an answer the runtime was never handed still counts the next time", async () => {
+    const part = answered(mintRunId(OWNER), "call-1");
+    handleChatStream.mockRejectedValueOnce(new Error("the runtime did not start"));
+    expect((await POST(post({ messages: answerTurn(part) }))).status).toBe(500);
+
+    await send({ messages: answerTurn(part) });
+    expect(approvedCalls()).toEqual(new Set(["call-1"]));
+  });
+
+  it("an answer that names no call is not kept: the same approval on the right part still counts", async () => {
+    const runId = mintRunId(OWNER);
+    const misplaced = { ...answered(runId, "call-1"), toolCallId: "call-2" };
+    await send({ messages: answerTurn(misplaced) });
+    expect(approvedCalls()).toEqual(new Set());
+    expect(wasApprovalAnswered(`${runId}::call-1`)).toBe(false);
+
+    await send({ messages: answerTurn(answered(runId, "call-1")) });
+    expect(approvedCalls()).toEqual(new Set(["call-1"]));
+    expect(wasApprovalAnswered(`${runId}::call-1`)).toBe(true);
+  });
+
+  it("an approval id longer than any this process issues refuses the whole request, as one that is not the user's does", async () => {
+    const runId = mintRunId(OWNER);
+    const callId = "c".repeat(MAX_APPROVAL_ID_LENGTH);
+    const oversized = answered(runId, callId);
+    expect(oversized.approval.id.length).toBeGreaterThan(MAX_APPROVAL_ID_LENGTH);
+    handleChatStream.mockClear();
+
+    const refused = await POST(post({ messages: answerTurn(answered(runId, "call-1"), oversized) }));
+    const foreign = await POST(post({ messages: answerTurn(answered(mintRunId("someone-else"), "call-1")) }));
+
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).toBe(await foreign.text());
+    expect(handleChatStream).not.toHaveBeenCalled();
+    // Nothing of the request was kept: not the long id, not the good one beside it.
+    expect(wasApprovalAnswered(oversized.approval.id)).toBe(false);
+    expect(wasApprovalAnswered(`${runId}::call-1`)).toBe(false);
+
+    // An id at the limit is taken.
+    const fits = answered(runId, "c".repeat(MAX_APPROVAL_ID_LENGTH - runId.length - 2));
+    expect(fits.approval.id).toHaveLength(MAX_APPROVAL_ID_LENGTH);
+    await send({ messages: answerTurn(fits) });
+    expect(approvedCalls()).toEqual(new Set([fits.toolCallId]));
+  });
+
+  it("an answered card left in the history of a new turn approves nothing", async () => {
+    const history = [...answerTurn(answered(mintRunId(OWNER), "call-1")), { id: "u2", role: "user", parts: [{ type: "text", text: "and now?" }] }];
+    await send({ messages: history });
+    expect(approvedCalls()).toBeUndefined();
+    // It was not handed to the runtime either, so it is not spent.
+    await send({ messages: history.slice(0, 2) });
+    expect(approvedCalls()).toEqual(new Set(["call-1"]));
+  });
+
+  it("a regenerate approves nothing", async () => {
+    await send({ messages: answerTurn(answered(mintRunId(OWNER), "call-1")), trigger: "regenerate-message" });
+    expect(approvedCalls()).toBeUndefined();
   });
 });
