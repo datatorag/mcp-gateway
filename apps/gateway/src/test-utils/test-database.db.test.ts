@@ -1,10 +1,18 @@
 import postgres from "postgres";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { users } from "@datatorag-mcp/db";
 import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb, testDbUrl } from "./db";
 import { databaseUrl, TEMPLATE_DATABASE } from "./postgres-setup";
 
 describe.skipIf(!isDockerAvailable())("a test file's database", () => {
+  // The first ask waits for the server to start, which a hook has time for.
+  beforeAll(async () => {
+    await getTestDb();
+  });
+  afterAll(async () => {
+    await stopTestDb();
+  });
+
   const nameIn = (url: string) => new URL(url).pathname.slice(1);
 
   /** Whether the server behind `url` has a database called `name`, and
@@ -37,20 +45,11 @@ describe.skipIf(!isDockerAvailable())("a test file's database", () => {
 
     // Asked again, the file gets a new one with nothing in it.
     const second = await getTestDb();
-    try {
-      expect(nameIn(testDbUrl())).not.toBe(nameIn(firstUrl));
-      expect(await second.select().from(users)).toEqual([]);
-    } finally {
-      await stopTestDb();
-    }
+    expect(nameIn(testDbUrl())).not.toBe(nameIn(firstUrl));
+    expect(await second.select().from(users)).toEqual([]);
   });
 
   it("comes from a template nobody can connect to, so a copy can always be made", async () => {
-    await getTestDb();
-    try {
-      expect(await lookUp(testDbUrl(), TEMPLATE_DATABASE)).toEqual([{ datallowconn: false }]);
-    } finally {
-      await stopTestDb();
-    }
+    expect(await lookUp(testDbUrl(), TEMPLATE_DATABASE)).toEqual([{ datallowconn: false }]);
   });
 });

@@ -17,7 +17,8 @@ import { getTestDb, stopTestDb, isDockerAvailable } from "../test-utils/db";
 import { revokeUpstream } from "./service-token";
 import { refreshPostHogToken } from "./connectors/posthog/tokens";
 import { sealedColumns } from "./token-crypto";
-import { connectedUser, storedRefreshState } from "../test-utils/seed";
+import { connectedUser } from "../test-utils/seed";
+import { storedTokens } from "../test-utils/stored-tokens";
 
 const TOKEN_URL = "https://oauth.posthog.com/oauth/token/";
 const REVOKE_URL = "https://oauth.posthog.com/oauth/revoke/";
@@ -90,7 +91,7 @@ describe.skipIf(!isDockerAvailable())("SCRUM-471: refreshPostHogToken", () => {
       expiresAt: new Date(Date.now() - 1000),
     });
 
-  const stored = (connId: string) => storedRefreshState(db, connId);
+  const stored = (connId: string) => storedTokens(db, { id: connId });
 
   it("refreshes with the client id and no secret, and stores the new pair and its expiry", async () => {
     const { connId, userId } = await connected();

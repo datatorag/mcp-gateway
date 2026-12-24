@@ -53,7 +53,7 @@ export default defineConfig({
     // Its start gives up before `hookTimeout` does, so the suite that waited
     // for it says why.
     globalSetup: ["src/test-utils/postgres-setup.ts"],
-    hookTimeout: 60_000,
+    hookTimeout: 120_000,
   },
   resolve: {
     alias: {

@@ -9,6 +9,7 @@ import { hostname } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { TestProject } from "vitest/node";
+import { drizzleDir } from "./previous-image";
 
 /**
  * One Postgres for a whole test run (vitest's `globalSetup`).
@@ -35,10 +36,14 @@ import type { TestProject } from "vitest/node";
 /** The database every test database is copied from. */
 export const TEMPLATE_DATABASE = "migrated_template";
 
-/** How long the container and the template get, together. Below vitest's
- * `hookTimeout`, so a suite waiting in `beforeAll` fails with the reason
- * given here and not with "hook timed out". */
-export const START_LIMIT_MS = 50_000;
+/** How long the container and the template get, together: enough to download
+ * the image on a new machine. Below vitest's `hookTimeout`, so a suite
+ * waiting in `beforeAll` fails with the reason given here and not with "hook
+ * timed out". */
+const START_LIMIT_MS = 100_000;
+
+/** How long each docker command that clears up after killed runs gets. */
+const CLEAR_UP_LIMIT_MS = 10_000;
 
 const IMAGE = "postgres:16-alpine";
 
@@ -68,10 +73,11 @@ export function isOver(owner: string): boolean {
   }
 }
 
-/** Removes the containers of runs that were killed. Best effort: two runs
- * may both be at it, and a container left behind breaks nothing. */
+/** Removes the containers of runs that were killed. Best effort, and never
+ * for long: two runs may both be at it, and a container left behind breaks
+ * nothing. */
 async function removeAbandoned(): Promise<void> {
-  const docker = (...args: string[]) => promisify(execFile)("docker", args);
+  const docker = (...args: string[]) => promisify(execFile)("docker", args, { timeout: CLEAR_UP_LIMIT_MS });
   try {
     const { stdout } = await docker(
       "ps", "--all", "--filter", `label=${OWNER_LABEL}`, "--format", `{{.ID}}\t{{.Label "${OWNER_LABEL}"}}`
@@ -101,7 +107,9 @@ async function startPostgres(at: (step: string) => void): Promise<TestPostgres> 
     .withDatabase("postgres")
     .withUsername("datatoragmcp")
     .withPassword("test")
-    .withCommand(["postgres", "-c", `max_connections=${MAX_CONNECTIONS}`])
+    // No autovacuum: some suites count the open transactions in their
+    // database, and its workers' would be among them.
+    .withCommand(["postgres", "-c", `max_connections=${MAX_CONNECTIONS}`, "-c", "autovacuum=off"])
     .withLabels({ [OWNER_LABEL]: `${hostname()} ${process.pid}` })
     .withTmpFs({ "/var/lib/postgresql/data": "rw" })
     .start();
@@ -117,7 +125,6 @@ async function startPostgres(at: (step: string) => void): Promise<TestPostgres> 
 }
 
 async function buildTemplate(serverUrl: string): Promise<void> {
-  const migrationsFolder = path.resolve(__dirname, "../../../../packages/db/drizzle");
   const admin = postgres(serverUrl, { max: 1, onnotice: () => {} });
   try {
     await admin.unsafe(`CREATE DATABASE ${TEMPLATE_DATABASE}`);
@@ -129,8 +136,8 @@ async function buildTemplate(serverUrl: string): Promise<void> {
       // (0033) fails on a fresh database. Production has the table. The test
       // database gets it the same way, before the journal: it has no foreign
       // keys, so it does not depend on anything the journal creates.
-      await client.unsafe(readFileSync(path.join(migrationsFolder, "0004_leads.sql"), "utf8"));
-      await migrate(drizzle(client), { migrationsFolder });
+      await client.unsafe(readFileSync(path.join(drizzleDir, "0004_leads.sql"), "utf8"));
+      await migrate(drizzle(client), { migrationsFolder: drizzleDir });
     } finally {
       await client.end();
     }

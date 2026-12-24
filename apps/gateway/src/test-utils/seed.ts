@@ -51,10 +51,12 @@ export async function connectedUser(
     accessToken: accessToken ?? seeded.accessToken,
     refreshToken: refreshToken ?? `refresh-${connId}`,
   };
-  await db
-    .update(serviceConnections)
-    .set(sealedColumns("service_connections", { userId, rowId: connId }, tokens))
-    .where(eq(serviceConnections.id, connId));
+  if (accessToken || refreshToken) {
+    await db
+      .update(serviceConnections)
+      .set(sealedColumns("service_connections", { userId, rowId: connId }, tokens))
+      .where(eq(serviceConnections.id, connId));
+  }
   return { userId, connId, accountId: seeded.accountId, email, ...tokens };
 }
 
