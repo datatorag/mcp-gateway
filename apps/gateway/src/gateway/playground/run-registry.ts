@@ -103,6 +103,47 @@ export function runStatus(threadId: string): RunRecord | undefined {
   return record ? { ...record } : undefined;
 }
 
+/**
+ * The skill a run was started with, from the record the chat route made when
+ * it claimed the run: the slug for a skill run, null for an ordinary one.
+ * Null too when this process has no record of that run on that thread (it
+ * restarted, the record expired, or a later run replaced it), so a caller
+ * that cannot be told treats the run as ordinary.
+ */
+export function skillOfRun(threadId: string, runId: string): string | null {
+  const record = live(threadId);
+  return record && record.runId === runId ? record.skill : null;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Approval answers already handed to the runtime                              */
+/* -------------------------------------------------------------------------- */
+
+/** Approval ids the chat route has handed to the runtime once already. A
+ * declined card stays on the browser's page as answered and is posted again
+ * with every later answer, so the route has to tell the answer being given
+ * now from one it has seen. Same bound and time to live as the run records;
+ * an id this forgets reads as not yet answered. */
+const answered = new Map<string, number>();
+
+export function approvalAnswered(approvalId: string): void {
+  if (!answered.has(approvalId) && answered.size >= MAX_TRACKED_THREADS) {
+    const oldest = answered.keys().next().value;
+    if (oldest !== undefined) answered.delete(oldest);
+  }
+  answered.set(approvalId, Date.now());
+}
+
+export function wasApprovalAnswered(approvalId: string): boolean {
+  const at = answered.get(approvalId);
+  if (at === undefined) return false;
+  if (Date.now() - at > RUN_REGISTRY_TTL_MS) {
+    answered.delete(approvalId);
+    return false;
+  }
+  return true;
+}
+
 /* -------------------------------------------------------------------------- */
 /* The user's Stop (SCRUM-258)                                                 */
 /* -------------------------------------------------------------------------- */
@@ -135,4 +176,5 @@ export function stopRequested(runId: string): boolean {
 export function resetRunRegistry(): void {
   records.clear();
   stops.clear();
+  answered.clear();
 }

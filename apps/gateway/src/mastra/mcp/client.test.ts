@@ -73,7 +73,12 @@ vi.mock("@/gateway/user-email", async (importOriginal) => ({
 // addresses.
 vi.mock("./skill-run-gate", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./skill-run-gate")>();
-  return { ...actual, skillRunNeedsPerson: vi.fn(actual.skillRunNeedsPerson) };
+  return {
+    ...actual,
+    skillRunNeedsPerson: vi.fn(actual.skillRunNeedsPerson),
+    // The switch for a watched skill run's approval card, set per test.
+    skillRunApprovalCardOn: vi.fn(actual.skillRunApprovalCardOn),
+  };
 });
 
 // SCRUM-366: which services request_connection may offer.
@@ -92,6 +97,8 @@ vi.mock("@/lib/db", () => ({ getDb: () => dbMock }));
 
 const {
   resolveUserPluginTools,
+  SKILL_RUN_APPROVED_CALLS_KEY,
+  SKILL_RUN_ATTENDED_KEY,
   SKILL_RUN_CONTEXT_KEY,
   SKILL_TOOL_COUNT_KEY,
   SKILL_BUILTIN_COUNT_KEY,
@@ -102,6 +109,7 @@ const {
 } = await import("./client");
 const { BUILT_IN_TOOLS } = await import("@/gateway/mcp-server");
 const needsPerson = vi.mocked((await import("./skill-run-gate")).skillRunNeedsPerson);
+const cardOn = vi.mocked((await import("./skill-run-gate")).skillRunApprovalCardOn);
 const { heldForApprovalResult } = await import("@/gateway/held-for-approval");
 
 type ResolvedTool = {
@@ -116,6 +124,9 @@ beforeEach(() => {
   trackToolCall.mockClear();
   trackSkillCallHeld.mockClear();
   needsPerson.mockClear();
+  // Off, as it is by default, unless a test turns it on.
+  cardOn.mockReset();
+  cardOn.mockReturnValue(false);
   listConnectedAccounts.mockReset();
   listConnectedAccounts.mockResolvedValue([]);
   resolveUserEmail.mockReset();
@@ -482,5 +493,90 @@ describe("a skill run and the user's own addresses", () => {
     expect(trackToolCall).toHaveBeenCalledTimes(1);
     expect(needsPerson).not.toHaveBeenCalled();
     expect(trackSkillCallHeld).not.toHaveBeenCalled();
+  });
+});
+
+/* Whether a skill run asks a person or refuses is two things together: the
+ * key only the chat route sets on the request context, and the one switch.
+ * A scheduled run sets no key, so it refuses whatever the switch says. */
+describe("a skill run and who is watching it", () => {
+  const SEND = "gws-mcp__gmail_send";
+  const SEARCH = "gws-mcp__gmail_search";
+  const OTHER = { to: "other@example.test", subject: "Hello", body: "A note." };
+  type Asking = {
+    requireApproval?: unknown;
+    execute: (input: unknown, ctx?: unknown) => Promise<unknown>;
+  };
+
+  async function resolveSkillRun(attended?: unknown) {
+    listConnectedAccounts.mockResolvedValue([{ accountEmail: "me@example.com" }]);
+    const requestContext = buildPluginRequestContext({ userId: "user-1" });
+    requestContext.set(SKILL_RUN_CONTEXT_KEY, "morning-brief");
+    if (attended !== undefined) requestContext.set(SKILL_RUN_ATTENDED_KEY, attended);
+    const tools = (await resolveUserPluginTools({ requestContext })) as unknown as Record<string, Asking>;
+    return { tools, requestContext };
+  }
+
+  async function expectRefuses(tools: Record<string, Asking>) {
+    expect(tools[SEND]!.requireApproval).toBe(false);
+    expect(tools[SEARCH]!.requireApproval).toBe(false);
+    expect(await tools[SEND]!.execute(OTHER)).toEqual(heldForApprovalResult());
+    expect(trackToolCall).not.toHaveBeenCalled();
+    expect(trackSkillCallHeld.mock.calls).toEqual([["user-1", { tool: SEND, skill: "morning-brief" }]]);
+  }
+
+  it("watched, with the switch on: each tool asks per call, and a call the person approved crosses with no event saying held", async () => {
+    cardOn.mockReturnValue(true);
+    const { tools, requestContext } = await resolveSkillRun(true);
+
+    const ask = tools[SEND]!.requireApproval as (input: unknown) => boolean;
+    expect(typeof ask).toBe("function");
+    expect(ask(OTHER)).toBe(true);
+    expect(ask({ to: "me@example.com", subject: "s", body: "b" })).toBe(false);
+    expect((tools[SEARCH]!.requireApproval as (input: unknown) => boolean)({ query: "is:unread" })).toBe(false);
+
+    // The answer leg: the route names the call the person approved.
+    requestContext.set(SKILL_RUN_APPROVED_CALLS_KEY, new Set(["call-1"]));
+    await tools[SEND]!.execute(OTHER, { toolCallId: "call-1", requestContext });
+    expect(trackToolCall).toHaveBeenCalledTimes(1);
+    expect((trackToolCall.mock.calls[0] as [unknown, { toolName: string }])[1].toolName).toBe(SEND);
+    expect(trackSkillCallHeld).not.toHaveBeenCalled();
+
+    // A call nobody approved is still refused, and that is a held call.
+    expect(await tools[SEND]!.execute(OTHER, { toolCallId: "call-2", requestContext })).toEqual(heldForApprovalResult());
+    expect(trackToolCall).toHaveBeenCalledTimes(1);
+    expect(trackSkillCallHeld.mock.calls).toEqual([["user-1", { tool: SEND, skill: "morning-brief" }]]);
+  });
+
+  it("watched, with the switch off: the run refuses", async () => {
+    const { tools } = await resolveSkillRun(true);
+    await expectRefuses(tools);
+  });
+
+  it("with no key, the path a scheduled run takes: the run refuses whatever the switch says", async () => {
+    cardOn.mockReturnValue(true);
+    const { tools } = await resolveSkillRun();
+    await expectRefuses(tools);
+    // Nobody is there, so the switch is not even read.
+    expect(cardOn).not.toHaveBeenCalled();
+  });
+
+  it("only the value the chat route sets counts as someone watching", async () => {
+    cardOn.mockReturnValue(true);
+    for (const value of ["true", 1, {}, false]) {
+      const { tools } = await resolveSkillRun(value);
+      expect(tools[SEND]!.requireApproval, String(value)).toBe(false);
+    }
+  });
+
+  it("the key on an ordinary turn changes nothing", async () => {
+    cardOn.mockReturnValue(true);
+    const requestContext = buildPluginRequestContext({ userId: "user-1" });
+    requestContext.set(SKILL_RUN_ATTENDED_KEY, true);
+    const tools = (await resolveUserPluginTools({ requestContext })) as Record<string, ResolvedTool>;
+    expect(tools[SEND]!.requireApproval).toBe(true);
+    expect(tools[SEARCH]!.requireApproval).toBe(false);
+    expect(Object.keys(tools)).toContain("gws-mcp__totally_new_tool");
+    expect(needsPerson).not.toHaveBeenCalled();
   });
 });

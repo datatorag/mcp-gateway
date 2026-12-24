@@ -1,3 +1,4 @@
+import { getEnv } from "@datatorag-mcp/config";
 import { BUILT_IN_TOOLS } from "@/gateway/mcp-server";
 import { addressesNamed, comparableAddress, outwardRuleFor } from "@/gateway/outward-targets";
 import { classifyWrite } from "@/gateway/playground/tools";
@@ -7,9 +8,12 @@ import { classifyWrite } from "@/gateway/playground/tools";
  *
  * A skill run works without stopping, with one exception: a call that
  * reaches anyone other than the user needs a person, and does not go out on
- * the run's own say. Nothing prompts and nothing is suspended: the tool
- * wrapper (`wrapMcpTools` in `client.ts`) refuses such a call before it is
- * dispatched, with the fixed answer in `gateway/held-for-approval.ts`.
+ * the run's own say. In a run nobody is watching, nothing prompts and
+ * nothing is suspended: the tool wrapper (`wrapMcpTools` in `client.ts`)
+ * refuses such a call before it is dispatched, with the fixed answer in
+ * `gateway/held-for-approval.ts`. In a run a person started and is watching,
+ * and with `skillRunApprovalCardOn`, such a call waits for their answer on
+ * the approval card instead, as a write does in an ordinary conversation.
  *
  * What needs a person: a send, a share, an invitation, a post, or a comment
  * that goes to someone else, and any call whose reach cannot be read from
@@ -32,11 +36,21 @@ import { classifyWrite } from "@/gateway/playground/tools";
  * per write tool. This file holds the decision and knows no tool by name.
  */
 
-/** The approval a skill run's tools are wrapped with: none, so the runtime
- * never suspends one. A call that needs a person is refused inside the
- * wrapper's `execute` instead, on `skillRunNeedsPerson`. */
+/** The approval a skill run's tools are wrapped with when it refuses: none,
+ * so the runtime never suspends one. A call that needs a person is refused
+ * inside the wrapper's `execute` instead, on `skillRunNeedsPerson`. */
 export function skillRunApproval(_toolName: string): boolean {
   return false;
+}
+
+/**
+ * Whether a skill run a person started and is watching asks them through
+ * the approval card, where a run nobody is watching refuses. One switch,
+ * `SKILL_RUN_APPROVAL_CARD` in the config, off by default, and this is the
+ * one place it is read. With it off a watched run refuses too.
+ */
+export function skillRunApprovalCardOn(): boolean {
+  return getEnv().SKILL_RUN_APPROVAL_CARD === true;
 }
 
 /** Declared approvals for the gateway built-ins, read the way the ordinary

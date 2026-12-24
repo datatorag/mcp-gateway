@@ -72,6 +72,18 @@ describe("the production compose file passes the config through (SCRUM-76)", () 
     expect(parse("SCRAPE_FETCH_PROXY", "datacenter").success).toBe(false);
   });
 
+  /* The switch for a watched skill run's approval card. Off unless the host
+   * says `true`; the fallback is the schema's default, because an empty
+   * value would not parse. */
+  it("passes the skill-run approval card switch, off by default in the file and in the schema", () => {
+    expect(passed("SKILL_RUN_APPROVAL_CARD")).toBe("${SKILL_RUN_APPROVAL_CARD:-false}");
+    const parse = (value: string | undefined) => envSchema.shape.SKILL_RUN_APPROVAL_CARD.safeParse(value);
+    expect(parse(undefined)).toMatchObject({ success: true, data: false });
+    expect(parse("false")).toMatchObject({ success: true, data: false });
+    expect(parse("true")).toMatchObject({ success: true, data: true });
+    for (const other of ["", "TRUE", "1", "on", "yes"]) expect(parse(other).success, other).toBe(false);
+  });
+
   it("falls back to the gateway's own base URL for the links in emails, never the localhost default", () => {
     expect(passed("PUBLIC_APP_URL")).toBe("${PUBLIC_APP_URL:-${GATEWAY_BASE_URL:-http://localhost}}");
   });

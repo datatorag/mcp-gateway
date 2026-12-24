@@ -21,7 +21,7 @@ import { getEnv } from "@datatorag-mcp/config";
 import type { Database } from "@datatorag-mcp/db";
 import { buildIntrospectionTools } from "@/mastra/tools/introspection";
 import { offeredServiceIdsFor } from "@/gateway/service-launch";
-import { ownAddresses, skillRunApproval, skillRunNeedsPerson } from "./skill-run-gate";
+import { ownAddresses, skillRunApproval, skillRunApprovalCardOn, skillRunNeedsPerson } from "./skill-run-gate";
 import { skillRunIntrospection, skillRunTools } from "./skill-run-tools";
 
 /**
@@ -56,11 +56,23 @@ import { skillRunIntrospection, skillRunTools } from "./skill-run-tools";
 export const USER_ID_CONTEXT_KEY = "userId";
 
 /** Request-context key set to the skill slug when the turn is a SKILL RUN
- * (SCRUM-223). A skill run is a background process and prompts for nothing
- * mid-run (per HQ decision, see skill-run-gate.ts); the tool wrapper reads
- * this key to swap the approval policy for that one request. Absent on every
- * ordinary turn, where the write gate stays exactly as it was. */
+ * (SCRUM-223). A skill run has its own approval policy (see
+ * skill-run-gate.ts); the tool wrapper reads this key to swap the policy for
+ * that one request. Absent on every ordinary turn, where the write gate
+ * stays exactly as it was. */
 export const SKILL_RUN_CONTEXT_KEY = "skillRun";
+
+/** Request-context key set to `true` when a person started the skill run and
+ * is watching it. Only the dashboard chat route sets it. Absent means nobody
+ * is there: a scheduled run never carries it, and a run without it never
+ * waits for anyone. */
+export const SKILL_RUN_ATTENDED_KEY = "skillRunAttended";
+
+/** Request-context key holding the ids of the tool calls the person approved
+ * in this request, a `ReadonlySet<string>`. The chat route sets it on the
+ * approval leg of a watched skill run, from the answer it was posted. Absent
+ * on a fresh turn, where nobody has been asked anything yet. */
+export const SKILL_RUN_APPROVED_CALLS_KEY = "skillRunApprovedCalls";
 
 /** What the skill filter left for the model (SCRUM-255): the count of tools
  * handed to it and how many of those are gateway built-ins. Written by the
@@ -147,6 +159,14 @@ function approvalOf(name: string, byName: (name: string) => boolean): boolean | 
 /** The own-address set of a skill run that was given none. */
 const NO_ADDRESSES: ReadonlySet<string> = new Set();
 
+/** Whether the person approved this call: its id is one of those the chat
+ * route read from their answer in this request. A call with no id, or a
+ * request that carries no such set, was approved by nobody. */
+function approvedByPerson(ctx: ToolCallContext | undefined): boolean {
+  const approved = ctx?.requestContext?.get(SKILL_RUN_APPROVED_CALLS_KEY);
+  return approved instanceof Set && typeof ctx?.toolCallId === "string" && approved.has(ctx.toolCallId);
+}
+
 /** The MCP tool-definition fields the wrapper consumes. */
 type McpToolDef = {
   name: string;
@@ -174,6 +194,11 @@ export function wrapMcpTools(
      * a call that would reach someone other than the user is refused before
      * it is dispatched. */
     skillRun?: boolean;
+    /** A person started this skill run and is watching it. With the approval
+     * card on (`skillRunApprovalCardOn`), a call that would reach someone
+     * other than the user waits for their answer instead of being refused.
+     * Left out, nobody is there, and the run refuses. */
+    attended?: boolean;
     /** The user's own addresses, as `ownAddresses` builds them, for a skill
      * run. Left out, it is the empty set: every send is refused, and the
      * user's own work still runs. */
@@ -186,12 +211,19 @@ export function wrapMcpTools(
   const skillRun = Boolean(opts?.skillRun);
   const approvalFor = skillRun ? skillRunApproval : requireApprovalFor;
   const own = opts?.own ?? NO_ADDRESSES;
+  // A watched skill run asks the person; every other skill run refuses. The
+  // switch is read only for a run somebody is watching.
+  const asksPerson = skillRun && opts?.attended === true && skillRunApprovalCardOn();
   const resolved: ToolsInput = {};
   for (const def of defs) {
     resolved[def.name] = {
       description: def.description ?? "",
       inputSchema: jsonSchema(def.inputSchema as JSONSchema7),
-      requireApproval: approvalOf(def.name, approvalFor),
+      // Per call, on the call's own arguments, when the run asks: the same
+      // decision `execute` makes below, with the same name and addresses.
+      requireApproval: asksPerson
+        ? (input: unknown) => skillRunNeedsPerson(def.name, input ?? {}, own)
+        : approvalOf(def.name, approvalFor),
       // The result is returned as the MCP server shaped it — including its
       // worded scope refusals and error rewrites — capped for context size.
       // No metering, no rewriting, no account handling here: the server did
@@ -211,7 +243,9 @@ export function wrapMcpTools(
           // A call that reaches anyone other than the user does not go out
           // on the run's own say: the tool is never called, and the answer
           // is the gateway's fixed refusal, recorded like any other result.
-          if (skillRunNeedsPerson(def.name, args, own)) {
+          // In a run that asks, it goes out only on the person's own yes to
+          // this very call, which the chat route read from their answer.
+          if (skillRunNeedsPerson(def.name, args, own) && !(asksPerson && approvedByPerson(ctx))) {
             const refusal = heldForApprovalResult();
             record(refusal);
             try {
@@ -349,6 +383,9 @@ export async function resolveUserPluginTools({
     skillRun
       ? {
           skillRun,
+          // Only the chat route says a person is there. A scheduled run
+          // never sets the key, so it never waits for anyone.
+          attended: requestContext.get(SKILL_RUN_ATTENDED_KEY) === true,
           // Read once here, for every call of the request. An ordinary turn
           // reads nothing.
           own: await skillRunOwnAddresses(db, userId),

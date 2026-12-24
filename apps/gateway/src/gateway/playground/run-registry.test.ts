@@ -2,13 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   RUN_REGISTRY_TTL_MS,
+  approvalAnswered,
   requestStop,
   resetRunRegistry,
   runEnded,
   runStarted,
   runStatus,
   runStep,
+  skillOfRun,
   stopRequested,
+  wasApprovalAnswered,
 } from "./run-registry";
 
 /**
@@ -113,5 +116,79 @@ describe("a stop request (SCRUM-258)", () => {
     requestStop("r-old");
     vi.advanceTimersByTime(RUN_REGISTRY_TTL_MS + 1);
     expect(stopRequested("r-old")).toBe(false);
+  });
+});
+
+/* The chat route reads what a run is from this record when an approval
+ * answer comes back, because the answer itself does not say. */
+describe("the skill a run was started with", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetRunRegistry();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is the slug for a skill run and null for an ordinary one", () => {
+    runStarted("t1", { runId: "r1", skill: "morning-brief", cap: 60 });
+    runStarted("t2", { runId: "r2", skill: null, cap: 12 });
+    expect(skillOfRun("t1", "r1")).toBe("morning-brief");
+    expect(skillOfRun("t2", "r2")).toBeNull();
+  });
+
+  it("stays the same after the run stops for an approval, steps again, and ends", () => {
+    runStarted("t1", { runId: "r1", skill: "morning-brief", cap: 60 });
+    runEnded("t1", { state: "completed" });
+    runStep("t1");
+    runEnded("t1", { state: "stopped", limit: "steps" });
+    expect(skillOfRun("t1", "r1")).toBe("morning-brief");
+  });
+
+  it("is null for a run this thread's record does not name", () => {
+    runStarted("t1", { runId: "r1", skill: "morning-brief", cap: 60 });
+    // Another run id on the thread, the same run id on another thread, and
+    // a thread nobody started.
+    expect(skillOfRun("t1", "r-other")).toBeNull();
+    expect(skillOfRun("t2", "r1")).toBeNull();
+    expect(skillOfRun("t-none", "r1")).toBeNull();
+    // A later run on the thread replaces the record.
+    runStarted("t1", { runId: "r2", skill: null, cap: 12 });
+    expect(skillOfRun("t1", "r1")).toBeNull();
+  });
+
+  it("is null once the record has expired or the process has forgotten it", () => {
+    runStarted("t1", { runId: "r1", skill: "morning-brief", cap: 60 });
+    vi.advanceTimersByTime(RUN_REGISTRY_TTL_MS + 1);
+    expect(skillOfRun("t1", "r1")).toBeNull();
+    runStarted("t1", { runId: "r1", skill: "morning-brief", cap: 60 });
+    resetRunRegistry();
+    expect(skillOfRun("t1", "r1")).toBeNull();
+  });
+});
+
+describe("approval answers already handed to the runtime", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetRunRegistry();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("an id is not answered until it is marked, and only that id is", () => {
+    expect(wasApprovalAnswered("r1::c1")).toBe(false);
+    approvalAnswered("r1::c1");
+    expect(wasApprovalAnswered("r1::c1")).toBe(true);
+    expect(wasApprovalAnswered("r1::c2")).toBe(false);
+  });
+
+  it("an id it has forgotten reads as not answered", () => {
+    approvalAnswered("r1::c1");
+    vi.advanceTimersByTime(RUN_REGISTRY_TTL_MS + 1);
+    expect(wasApprovalAnswered("r1::c1")).toBe(false);
+    approvalAnswered("r1::c1");
+    resetRunRegistry();
+    expect(wasApprovalAnswered("r1::c1")).toBe(false);
   });
 });

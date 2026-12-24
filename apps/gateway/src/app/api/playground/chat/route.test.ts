@@ -135,7 +135,13 @@ vi.mock("@mastra/ai-sdk", () => ({
 }));
 
 import { mintRunId } from "@/gateway/playground/run-ownership";
-import { USER_ID_CONTEXT_KEY } from "@/mastra/mcp/client";
+import {
+  SKILL_RUN_APPROVED_CALLS_KEY,
+  SKILL_RUN_ATTENDED_KEY,
+  SKILL_RUN_CONTEXT_KEY,
+  USER_ID_CONTEXT_KEY,
+} from "@/mastra/mcp/client";
+import { RUN_ID_CONTEXT_KEY } from "@/mastra/llm-usage";
 import { readSkillFiles, runAccountsFrom, skillContinueMessage, skillRunMessage } from "@/lib/skills";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import { RUN_ID_HEADER, THREAD_ID_HEADER } from "@/gateway/playground/quota-headers";
@@ -1672,5 +1678,219 @@ describe("a run that passes its time limit", () => {
     handleChatStream.mockResolvedValue(timedOut([]));
     await drain(await POST(post({ messages: USER_TURN })));
     expect(refundAgentRun).toHaveBeenCalledTimes(1);
+  });
+});
+
+/* A skill run a person started is one they are watching, and the route says
+ * so on the request context. When such a run stops for an approval, the
+ * answer comes back with no skill in the body, so the route learns what the
+ * run is from its own record of it, and from nothing the browser sends. */
+describe("a watched skill run and its approval answer", () => {
+  const SLUG = "morning-brief";
+  const SEND = "gws-mcp__gmail_send";
+  const TOOL_STEP = (id: string): UIMessageChunk[] => [
+    { type: "start-step" },
+    { type: "tool-input-start", toolCallId: id, toolName: "gws-mcp__gmail_search" },
+    { type: "tool-input-available", toolCallId: id, toolName: "gws-mcp__gmail_search", input: {} },
+    { type: "tool-output-available", toolCallId: id, output: { messages: [] } },
+    { type: "finish-step" },
+  ];
+
+  function skillTurn() {
+    const skill = readSkillFiles().find((s) => s.slug === SLUG)!;
+    return [{ id: "u1", role: "user", parts: [{ type: "text", text: skillRunMessage(skill) }] }];
+  }
+
+  beforeEach(() => {
+    resetRunRegistry();
+    // A user of this block's own: the dashboard limiter counts requests per
+    // user, and the rest of the file has spent most of the first user's.
+    getSessionUserId.mockResolvedValue("user-watching");
+    // Every leg reads its own stream: a test here posts more than once.
+    handleChatStream.mockImplementation(async () => chunkStream([{ type: "start" }, { type: "finish" }]));
+  });
+
+  /** Starts a run in a conversation and hands back the id the route gave it. */
+  async function start(body: Record<string, unknown>): Promise<string> {
+    const response = await POST(post(body));
+    await drain(response);
+    return response.headers.get(RUN_ID_HEADER)!;
+  }
+  const startSkillRun = (conversation: string) =>
+    start({ messages: skillTurn(), id: conversation, skill: SLUG, skillTrigger: "manual" });
+
+  /** One answered approval card, as the browser keeps it on the message. */
+  function answered(runId: string, callId: string, approved = true) {
+    return {
+      type: `tool-${SEND}`,
+      toolCallId: callId,
+      state: "approval-responded",
+      input: { to: "other@example.test", subject: "Hello", body: "A note." },
+      approval: { id: `${runId}::${callId}`, approved },
+    };
+  }
+  /** The conversation the browser posts once every card has an answer. */
+  function answerTurn(opening: unknown[], ...parts: unknown[]) {
+    return [...opening, { id: "a1", role: "assistant", parts }];
+  }
+
+  const context = () => lastParams().requestContext as { get: (k: string) => unknown };
+  const SKILL_EFFORT = { anthropic: { thinking: { type: "adaptive" }, effort: SKILL_RUN_EFFORT } };
+
+  function expectSkillLeg(runId: string, approvedCalls: string[]) {
+    expect(context().get(SKILL_RUN_CONTEXT_KEY)).toBe(SLUG);
+    expect(context().get(SKILL_RUN_ATTENDED_KEY)).toBe(true);
+    expect(context().get(RUN_ID_CONTEXT_KEY)).toBe(runId);
+    expect(context().get(SKILL_RUN_APPROVED_CALLS_KEY)).toEqual(new Set(approvedCalls));
+    expect(lastParams().maxSteps).toBe(SKILL_RUN_MAX_STEPS);
+    expect(lastParams().providerOptions).toEqual(SKILL_EFFORT);
+  }
+  function expectOrdinaryLeg() {
+    expect(context().get(SKILL_RUN_CONTEXT_KEY)).toBeUndefined();
+    expect(context().get(SKILL_RUN_ATTENDED_KEY)).toBeUndefined();
+    expect(context().get(SKILL_RUN_APPROVED_CALLS_KEY)).toBeUndefined();
+    expect(lastParams().maxSteps).toBe(CHAT_MAX_STEPS);
+    expect(lastParams().providerOptions).toBeUndefined();
+  }
+
+  it("a skill-run turn says a person is there, and an ordinary turn says nothing", async () => {
+    await startSkillRun("conv-1");
+    expect(context().get(SKILL_RUN_CONTEXT_KEY)).toBe(SLUG);
+    expect(context().get(SKILL_RUN_ATTENDED_KEY)).toBe(true);
+    // A fresh turn carries no approved call: nobody has been asked anything.
+    expect(context().get(SKILL_RUN_APPROVED_CALLS_KEY)).toBeUndefined();
+
+    await start({ messages: USER_TURN, id: "conv-2" });
+    expect(context().get(SKILL_RUN_ATTENDED_KEY)).toBeUndefined();
+  });
+
+  it("the answer to a run on record as a skill run gets what the first leg got", async () => {
+    const runId = await startSkillRun("conv-1");
+    const spy = vi.spyOn(AbortSignal, "timeout");
+    const messages = answerTurn(skillTurn(), answered(runId, "call-1"));
+
+    await drain(await POST(post({ messages, id: "conv-1" })));
+
+    expectSkillLeg(runId, ["call-1"]);
+    expect(spy).toHaveBeenLastCalledWith(SKILL_RUN_TIMEOUT_MS);
+    spy.mockRestore();
+    // What is for a fresh turn stays there: the conversation goes on as it
+    // was posted, with no clock line, and nothing is claimed or counted again.
+    expect(lastParams().messages).toEqual(messages);
+    expect(lastParams().runId).toBeUndefined();
+    expect(claimAgentRun).toHaveBeenCalledTimes(1);
+    expect(trackAgentRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("the resumed leg's stop card, its run-ended event, and its soft ceiling carry the skill", async () => {
+    const runId = await startSkillRun("conv-1");
+    trackPlaygroundRunEnded.mockClear();
+    let call = 0;
+    const totals = [100_000, 130_000, 130_000];
+    runTokensUsed.mockImplementation(() => totals[Math.min(call++, totals.length - 1)] ?? 0);
+    handleChatStream.mockResolvedValue(
+      chunkStream([
+        { type: "start" },
+        ...TOOL_STEP("c1"),
+        ...TOOL_STEP("c2"),
+        { type: "finish", finishReason: "tool-calls" } as UIMessageChunk,
+      ])
+    );
+
+    const chunks = await drain(
+      await POST(post({ messages: answerTurn(skillTurn(), answered(runId, "call-1")), id: "conv-1" }))
+    );
+
+    const stopped = chunks.find((c) => c.type === "data-run-stopped") as { data: Record<string, unknown> };
+    expect(stopped.data).toMatchObject({ limit: "steps", cap: SKILL_RUN_MAX_STEPS, skill: SLUG });
+    expect(trackPlaygroundRunEnded).toHaveBeenCalledTimes(1);
+    expect(trackPlaygroundRunEnded.mock.calls[0]![2]).toMatchObject({ reason: "step_budget", skill: SLUG, run_id: runId });
+    const soft = trackPlaygroundRunCeilingHit.mock.calls.filter((c) => (c[2] as { reason?: string })?.reason === "soft");
+    expect(soft).toHaveLength(1);
+    expect(soft[0]![2]).toMatchObject({ skill: SLUG, run_id: runId });
+  });
+
+  it("a declined answer restores the skill and approves no call", async () => {
+    const runId = await startSkillRun("conv-1");
+    await drain(await POST(post({ messages: answerTurn(skillTurn(), answered(runId, "call-1", false)), id: "conv-1" })));
+    expectSkillLeg(runId, []);
+  });
+
+  it("an answer whose part names another call than its approval id approves nothing", async () => {
+    const runId = await startSkillRun("conv-1");
+    const part = { ...answered(runId, "call-1"), toolCallId: "call-2" };
+    await drain(await POST(post({ messages: answerTurn(skillTurn(), part), id: "conv-1" })));
+    expectSkillLeg(runId, []);
+  });
+
+  it("the answer to an ordinary run gets the ordinary leg", async () => {
+    const runId = await start({ messages: USER_TURN, id: "conv-1" });
+    await drain(await POST(post({ messages: answerTurn(USER_TURN, answered(runId, "call-1")), id: "conv-1" })));
+    expectOrdinaryLeg();
+  });
+
+  it("a skill the browser names on the answer changes nothing: an ordinary run stays ordinary", async () => {
+    const runId = await start({ messages: USER_TURN, id: "conv-1" });
+    const messages = answerTurn(USER_TURN, answered(runId, "call-1"));
+    await drain(await POST(post({ messages, id: "conv-1", skill: SLUG, skillTrigger: "manual" })));
+    expectOrdinaryLeg();
+  });
+
+  it("a skill the browser names on the answer changes nothing: the run keeps the skill it started with", async () => {
+    const runId = await startSkillRun("conv-1");
+    const messages = answerTurn(skillTurn(), answered(runId, "call-1"));
+    await drain(await POST(post({ messages, id: "conv-1", skill: "slack-digest", skillTrigger: "manual" })));
+    expectSkillLeg(runId, ["call-1"]);
+  });
+
+  it("a record that is gone gives the ordinary leg", async () => {
+    const runId = await startSkillRun("conv-1");
+    resetRunRegistry();
+    await drain(await POST(post({ messages: answerTurn(skillTurn(), answered(runId, "call-1")), id: "conv-1" })));
+    expectOrdinaryLeg();
+  });
+
+  it("the record is the conversation's: the answer posted into another conversation gets the ordinary leg", async () => {
+    const runId = await startSkillRun("conv-1");
+    await start({ messages: USER_TURN, id: "conv-2" });
+    await drain(await POST(post({ messages: answerTurn(skillTurn(), answered(runId, "call-1")), id: "conv-2" })));
+    expectOrdinaryLeg();
+  });
+
+  it("an answer for a second run riding along gives every run the ordinary leg", async () => {
+    const skillRunId = await startSkillRun("conv-1");
+    const ordinaryRunId = await start({ messages: USER_TURN, id: "conv-2" });
+    const messages = answerTurn(skillTurn(), answered(skillRunId, "call-1"), answered(ordinaryRunId, "call-9"));
+    await drain(await POST(post({ messages, id: "conv-1" })));
+    expectOrdinaryLeg();
+  });
+
+  it("an answer already given does not count again: a later run in the conversation is still read from its record", async () => {
+    const first = await startSkillRun("conv-1");
+    const declined = answered(first, "call-1", false);
+    await drain(await POST(post({ messages: answerTurn(skillTurn(), declined), id: "conv-1" })));
+    expectSkillLeg(first, []);
+
+    // Continue starts a new run of the same skill in the same conversation.
+    // The declined card is still on the page, so it is posted again.
+    const again = [
+      ...answerTurn(skillTurn(), declined),
+      { id: "u2", role: "user", parts: [{ type: "text", text: skillContinueMessage(SLUG) }] },
+    ];
+    const second = await start({ messages: again, id: "conv-1", skill: SLUG, skillTrigger: "manual" });
+    expect(second).not.toBe(first);
+
+    const messages = [...again, { id: "a2", role: "assistant", parts: [answered(second, "call-2")] }];
+    await drain(await POST(post({ messages, id: "conv-1" })));
+    expectSkillLeg(second, ["call-2"]);
+  });
+
+  it("an answer for a run that is not the user's is refused before anything is read", async () => {
+    await startSkillRun("conv-1");
+    handleChatStream.mockClear();
+    const foreign = answered(mintRunId("someone-else"), "call-1");
+    const response = await POST(post({ messages: answerTurn(skillTurn(), foreign), id: "conv-1", skill: SLUG }));
+    expect(response.status).toBe(403);
+    expect(handleChatStream).not.toHaveBeenCalled();
   });
 });

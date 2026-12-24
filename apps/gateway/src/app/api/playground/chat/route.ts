@@ -6,7 +6,12 @@ import { withRoute } from "@/lib/with-route";
 import { getEnv } from "@datatorag-mcp/config";
 import { getMastra, DATATORAG_AGENT_ID } from "@/mastra";
 import { RUN_ID_CONTEXT_KEY } from "@/mastra/llm-usage";
-import { buildPluginRequestContext, SKILL_RUN_CONTEXT_KEY } from "@/mastra/mcp/client";
+import {
+  buildPluginRequestContext,
+  SKILL_RUN_APPROVED_CALLS_KEY,
+  SKILL_RUN_ATTENDED_KEY,
+  SKILL_RUN_CONTEXT_KEY,
+} from "@/mastra/mcp/client";
 import { getSkillBySlug, runAccountsFrom, runClockLine, skillContinueMessage, skillRunMessage, type RunClock, type Skill } from "@/lib/skills";
 import { skillRunProviderOptions } from "@/mastra/run-effort";
 import { isValidTimezone } from "@/gateway/skills/schedule-time";
@@ -15,7 +20,7 @@ import { accessFor, usableAccounts } from "@/gateway/access/access";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import { CHAT_RUN_TIMEOUT_MS, SKILL_RUN_TIMEOUT_MS } from "@/mastra/run-timeout";
 import {
-  deriveThreadId, findApprovalTargets, mintRunId, ownsRunId,
+  deriveThreadId, findApprovalAnswers, findApprovalTargets, mintRunId, ownsRunId,
 } from "@/gateway/playground/run-ownership";
 import {
   RUN_ID_HEADER,
@@ -46,7 +51,9 @@ import { withKeepalive } from "./keepalive";
 import { runReasoningTokensUsed, runUsage } from "@/mastra/run-token-budget";
 import { recordRunUsage } from "@/gateway/usage/run-usage";
 import { costUsd } from "@/gateway/usage/model-prices";
-import { runEnded, runStarted, runStep, type RunLimit } from "@/gateway/playground/run-registry";
+import {
+  approvalAnswered, runEnded, runStarted, runStep, skillOfRun, wasApprovalAnswered, type RunLimit,
+} from "@/gateway/playground/run-registry";
 import { MAX_CHAT_MESSAGES, readChatBody } from "./read-body";
 
 /**
@@ -436,6 +443,44 @@ async function skillRunTurn(messages: unknown[], slug: unknown, viewer: string):
   return isRun ? skill : null;
 }
 
+/**
+ * The skill run an approval answer resumes, or null when it resumes an
+ * ordinary run.
+ *
+ * Read from this process's own record of the run, made when the run was
+ * claimed, and never from the request: the answer carries no skill, and one
+ * it did carry would be the browser's word. The ids below have already
+ * passed the ownership gate, and the thread is the session user's own.
+ *
+ * The runtime resumes every answer in the request with the one context the
+ * route hands it, so the leg is a skill run's only when every answer being
+ * given now is for the one run this thread's record names as a skill run. An
+ * answer already handed to the runtime is not being given now. Anything
+ * else, a record that is gone included, is the ordinary gated leg.
+ *
+ * `approvedCalls` is the tool calls the person approved in this request.
+ */
+async function resumedSkillRun(
+  viewer: string,
+  threadId: string,
+  messages: unknown[]
+): Promise<{ skill: Skill; slug: string; runId: string; approvedCalls: ReadonlySet<string> } | null> {
+  const given = findApprovalAnswers(messages).filter((answer) => !wasApprovalAnswered(answer.approvalId));
+  const runId = given[0]?.runId;
+  if (runId === undefined || given.some((answer) => answer.runId !== runId)) return null;
+  const slug = skillOfRun(threadId, runId);
+  if (slug === null) return null;
+  // The skill as the viewer has it now, for its step limit and effort. One
+  // they can no longer see leaves an ordinary leg.
+  const skill = await getSkillBySlug(slug, viewer);
+  if (!skill) return null;
+  const approvedCalls = new Set<string>();
+  for (const answer of given) {
+    if (answer.approved && answer.toolCallId !== null) approvedCalls.add(answer.toolCallId);
+  }
+  return { skill, slug, runId, approvedCalls };
+}
+
 /** The messages with the clock line appended to the last user text part
  * (SCRUM-242). The turn was recognised as a skill run before this, so the
  * last message is known to be all text parts. Nothing is mutated. */
@@ -478,10 +523,10 @@ export const POST = withRoute(async (userId, request) => {
    * sees is in `messages` like any other turn. The client sends the trigger
    * under `skillTrigger` because `trigger` already means something else on
    * this body (the AI SDK's submit/regenerate). */
-  const skillRun = await skillRunTurn(messages, body?.skill, userId);
-  const skillSlug = skillRun ? (body!.skill as string) : null;
+  const seededSkill = await skillRunTurn(messages, body?.skill, userId);
+  const seededSlug = seededSkill ? (body!.skill as string) : null;
   const skillTrigger =
-    skillSlug && (body?.skillTrigger === "manual" || body?.skillTrigger === "scheduled")
+    seededSlug && (body?.skillTrigger === "manual" || body?.skillTrigger === "scheduled")
       ? body.skillTrigger
       : undefined;
 
@@ -492,8 +537,8 @@ export const POST = withRoute(async (userId, request) => {
    * with this server's time, so a browser's clock decides nothing and the
    * zone is only ever an IANA name this process can format in. */
   const zone =
-    skillSlug && typeof body?.zone === "string" && isValidTimezone(body.zone) ? body.zone : null;
-  const runMessages = skillSlug ? withRunClock(messages, { now: new Date(), zone }) : messages;
+    seededSlug && typeof body?.zone === "string" && isValidTimezone(body.zone) ? body.zone : null;
+  const runMessages = seededSlug ? withRunClock(messages, { now: new Date(), zone }) : messages;
 
   /* WHICH CONVERSATION THIS TURN BELONGS TO.
    *
@@ -561,6 +606,15 @@ export const POST = withRoute(async (userId, request) => {
     approvals.length > 0 &&
     trigger !== "regenerate-message" &&
     (messages[messages.length - 1] as { role?: unknown })?.role === "assistant";
+
+  /* WHAT THIS LEG IS A LEG OF. A fresh turn is a skill run when it was seeded
+   * as one above. An approval answer carries no skill, and a skill it did
+   * carry would be the browser's word, so the run it resumes is read from
+   * this process's own record of that run. From here on `skillRun` and
+   * `skillSlug` are the leg's, whichever way they were learned. */
+  const resumed = isApprovalLeg ? await resumedSkillRun(userId, threadForTurn, messages) : null;
+  const skillRun = seededSkill ?? resumed?.skill ?? null;
+  const skillSlug = seededSlug ?? resumed?.slug ?? null;
 
   // Quota headers ride on the streaming response; an approval leg claims
   // nothing and so reports nothing, leaving the client's notion of the quota
@@ -721,14 +775,21 @@ export const POST = withRoute(async (userId, request) => {
     // the id comes off the approval that was just verified rather than being
     // minted again — otherwise a run that paused for approval would report as
     // two runs and halve its own token total.
-    usageRunId = isApprovalLeg ? approvals[0]?.runId : mintRunId(userId);
+    usageRunId = isApprovalLeg ? (resumed?.runId ?? approvals[0]?.runId) : mintRunId(userId);
     if (usageRunId) requestContext.set(RUN_ID_CONTEXT_KEY, usageRunId);
     // Told to the client so its Stop can name this run (SCRUM-258).
     if (usageRunId) quotaHeaders[RUN_ID_HEADER] = usageRunId;
-    // A skill run prompts for nothing mid-run (per HQ decision, see
-    // skill-run-gate.ts); the tool resolver reads this key and swaps the
-    // approval policy for this one request.
-    if (skillSlug) requestContext.set(SKILL_RUN_CONTEXT_KEY, skillSlug);
+    // A skill run has its own approval policy (see skill-run-gate.ts); the
+    // tool resolver reads this key and swaps the policy for this one request.
+    if (skillSlug) {
+      requestContext.set(SKILL_RUN_CONTEXT_KEY, skillSlug);
+      // A person started this run from the dashboard and is watching it. Only
+      // this route says so; a run nobody is watching never carries the key.
+      requestContext.set(SKILL_RUN_ATTENDED_KEY, true);
+      // The calls the person approved in this very request, for the tool
+      // wrapper to hold each call that needs a person against.
+      if (resumed) requestContext.set(SKILL_RUN_APPROVED_CALLS_KEY, resumed.approvedCalls);
+    }
 
     // One event per RUN, not per leg. An approval leg resumes a run that was
     // already counted and already claimed, so emitting here would report two
@@ -831,6 +892,12 @@ export const POST = withRoute(async (userId, request) => {
   const stepCap = skillSlug ? SKILL_RUN_MAX_STEPS : CHAT_MAX_STEPS;
   if (!isApprovalLeg && usageRunId) {
     runStarted(threadForTurn, { runId: usageRunId, skill: skillSlug, cap: stepCap });
+  }
+  // The runtime has these answers now. A card the user declined stays on
+  // their page as answered and comes back with every later answer; it must
+  // not be read as an answer being given then.
+  if (isApprovalLeg) {
+    for (const answer of findApprovalAnswers(messages)) approvalAnswered(answer.approvalId);
   }
 
   // The keepalive wraps OUTSIDE the instrumented stream, so a keepalive never

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { deriveThreadId, findApprovalTargets, mintRunId, ownsRunId } from "./run-ownership";
+import { deriveThreadId, findApprovalAnswers, findApprovalTargets, mintRunId, ownsRunId } from "./run-ownership";
 
 /** The primitives the approval gate is built out of.
  *
@@ -107,6 +107,46 @@ describe("finding approval responses in a request body", () => {
     expect(findApprovalTargets([target("r::c1", "yes" as never)])).toEqual([
       { runId: "r", approved: false },
     ]);
+  });
+});
+
+describe("what an approval answer names", () => {
+  const part = (approvalId: string, toolCallId: unknown, approved: unknown = true) => ({
+    role: "assistant",
+    parts: [{ state: "approval-responded", toolCallId, approval: { id: approvalId, approved } }],
+  });
+
+  it("carries the id as it was sent and the call it answers", () => {
+    expect(findApprovalAnswers([part("run-one::c1", "c1"), part("a::b::c2", "c2", false)])).toEqual([
+      { runId: "run-one", approved: true, approvalId: "run-one::c1", toolCallId: "c1" },
+      { runId: "a::b", approved: false, approvalId: "a::b::c2", toolCallId: "c2" },
+    ]);
+  });
+
+  it("names no call when the part is for another call, or for none", () => {
+    for (const toolCallId of ["c2", undefined, null, 7, ""]) {
+      expect(findApprovalAnswers([part("r::c1", toolCallId)])).toEqual([
+        { runId: "r", approved: true, approvalId: "r::c1", toolCallId: null },
+      ]);
+    }
+    // An id with nothing after the separator names no call either.
+    expect(findApprovalAnswers([part("r::", "")])[0]!.toolCallId).toBeNull();
+  });
+
+  it("finds exactly the decisions the ownership gate checks, in the same order", () => {
+    const body = [
+      part("run-one::c1", "c1"),
+      { role: "user", parts: [{ state: "approval-responded", approval: { id: "r::c" } }] },
+      { role: "assistant", parts: [{ state: "approval-responded", approval: { id: "::c" } }] },
+      part("run-two::c2", "other", "yes"),
+    ];
+    expect(findApprovalAnswers(body).map(({ runId, approved }) => ({ runId, approved }))).toEqual(
+      findApprovalTargets(body)
+    );
+    expect(findApprovalTargets(body)).toHaveLength(2);
+    for (const hostile of [null, undefined, "string", 7, {}, [null], [{ parts: null }], [[]]]) {
+      expect(findApprovalAnswers(hostile)).toEqual([]);
+    }
   });
 });
 
