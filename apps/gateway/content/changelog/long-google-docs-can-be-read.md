@@ -1,6 +1,6 @@
 ---
 title: "Long and heavily formatted Google Docs can be read"
-date: "2026-12-23"
+date: "2026-12-24"
 tags: ["docs", "drive", "tools"]
 connector: "google-workspace"
 ---
