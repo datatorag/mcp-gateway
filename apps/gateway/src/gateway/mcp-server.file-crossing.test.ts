@@ -52,8 +52,9 @@ import { markNotConnected, notConnectedServiceOf } from "./not-connected";
 import { GENERIC_ERROR_MESSAGE, UserFacingError } from "../lib/errors";
 
 const selectLimit = vi.fn();
+const where = () => ({ limit: selectLimit });
 const dbMock = {
-  select: () => ({ from: () => ({ where: () => ({ limit: selectLimit }) }) }),
+  select: () => ({ from: () => ({ where, leftJoin: () => ({ where }) }) }),
 } as unknown as Database;
 
 const poolMock = { acquire: vi.fn(), release: vi.fn() } as unknown as ConnectionPool;
@@ -184,9 +185,9 @@ describe("a tool that takes a file", () => {
     });
     const opts = crossFile.mock.calls[0][0] as CrossFileOptions;
     selectLimit.mockResolvedValueOnce([{ slug: "gws-mcp", containerPort: 40002, githubRepoUrl: null }]);
-    expect(await opts.resolvePluginUrl("gws-mcp")).toBe("http://127.0.0.1:40000/gws-mcp/mcp");
+    expect(await opts.resolvePluginUrl("gws-mcp", "gws-mcp__gmail_export_message")).toBe("http://127.0.0.1:40000/gws-mcp/mcp");
     selectLimit.mockResolvedValueOnce([]);
-    expect(await opts.resolvePluginUrl("gws-mcp")).toBeNull();
+    expect(await opts.resolvePluginUrl("gws-mcp", "gws-mcp__gmail_export_message")).toBeNull();
   });
 
   it("is one tool call, tracked once, under the destination's service and account", async () => {

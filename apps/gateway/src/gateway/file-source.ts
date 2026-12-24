@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
-import { mcpServers } from "@datatorag-mcp/db";
+import { mcpServers, tools } from "@datatorag-mcp/db";
 import { SOURCE_ACCESS_OFF, type CrossFileOptions } from "./file-crossing";
 import { resolveServiceToken } from "./service-token";
 import { buildPluginServerUrl } from "./user-tools";
@@ -21,6 +21,11 @@ import { accessFor, type AccessView } from "./access/access";
  * mark that would pause a schedule. One view for the
  * resolvers' life, built on first use; it reads nothing to decide a public
  * tool.
+ *
+ * The registry's own switches are another matter: a read tool with
+ * `enabled = false`, or a plugin that is not active, is off for everyone, and
+ * the connection is fine. There the plugin has no address, and the crossing
+ * says the connector is not available.
  */
 export function sourceResolversFor(
   db: Database,
@@ -38,17 +43,20 @@ export function sourceResolversFor(
       if ((await view.tool(readTool)).state === "off") return SOURCE_ACCESS_OFF;
       return resolveServiceToken(db, userId, service, account);
     },
-    resolvePluginUrl: async (slug) => {
+    resolvePluginUrl: async (slug, readTool) => {
       const [row] = await db
         .select({
           slug: mcpServers.slug,
           containerPort: mcpServers.containerPort,
           githubRepoUrl: mcpServers.githubRepoUrl,
+          // Null for a tool with no row, which is not switched off.
+          toolEnabled: tools.enabled,
         })
         .from(mcpServers)
-        .where(eq(mcpServers.slug, slug))
+        .leftJoin(tools, eq(tools.namespacedName, readTool))
+        .where(and(eq(mcpServers.slug, slug), eq(mcpServers.status, "active")))
         .limit(1);
-      return row ? buildPluginServerUrl(row) : null;
+      return row && row.toolEnabled !== false ? buildPluginServerUrl(row) : null;
     },
   };
 }

@@ -25,7 +25,13 @@ vi.mock("../user-email", () => ({
 import { executeUserTool, ToolCallError } from "./tools";
 
 const db = {
-  select: () => ({ from: () => ({ where: () => ({ limit: () => Promise.resolve([{ id: "s", containerPort: 40000, githubRepoUrl: null }]) }) }) }),
+  select: () => ({
+    from: () => ({
+      leftJoin: () => ({
+        where: () => ({ limit: () => Promise.resolve([{ id: "s", containerPort: 40000, githubRepoUrl: null }]) }),
+      }),
+    }),
+  }),
 } as unknown as Database;
 const ARGS = { service: "drive", resource: "files", method: "list" };
 
