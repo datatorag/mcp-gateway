@@ -4,6 +4,7 @@ import { classifyRun, runSchedule, MAX_CONSECUTIVE_FAILURES, type RunDeps } from
 import { memoryScheduleStore, type ScheduleRow } from "./store";
 import type { NotConnectedMark } from "../not-connected";
 import { callUsesOf } from "./call-record";
+import { HELD_FOR_APPROVAL_MESSAGE } from "../held-for-approval";
 
 /* SCRUM-225: one scheduled run, from claim to history row to the one email.
  * The engine, the claim, the mail and the clock are injected; the store is
@@ -400,5 +401,93 @@ describe("runSchedule: the outcome table", () => {
     const { d, store } = deps();
     await runSchedule(schedule({ consecutiveFailures: 2 }), skill, d);
     expect(store.schedules[0]).toMatchObject({ consecutiveFailures: 0, paused: false });
+  });
+});
+
+/* A call the gateway held back because it would reach someone other than the
+ * user. It is an errored call like any other to the outcome table (not a
+ * delivery, no pause of its own); the run's row also says which tool was
+ * held, and the email's words do not change. */
+describe("runSchedule: a call held for approval", () => {
+  /** The refused call as the engine reports it, with the record's held flag. */
+  const held = (toolName: string) => ({ ...call(toolName, HELD_FOR_APPROVAL_MESSAGE, true), heldForApproval: true });
+  const HELD_SEND_NOTE = "Held back, because it would reach someone other than you: gws-mcp__gmail_send.";
+
+  it("one held call in a run that is otherwise fine: succeeded, the row names the held tool, one summary email", async () => {
+    const toolCalls = [call("gws-mcp__gmail_search"), call("gws-mcp__gmail_search"), held("gws-mcp__gmail_send")];
+    const { d, store, sendEmail, track } = deps({
+      engine: vi.fn().mockResolvedValue({ text: "I held back one email.", toolCalls }),
+    });
+
+    const report = await runSchedule(schedule(), skill, d);
+
+    expect(report.status).toBe("succeeded");
+    expect(store.runs[0]).toMatchObject({
+      status: "succeeded",
+      toolCalls: { "gws-mcp__gmail_search": 2, "gws-mcp__gmail_send": 1 },
+      toolCallCount: 3,
+      // The held send delivered nothing, so the one summary email goes out.
+      delivered: "notification_email",
+      error: HELD_SEND_NOTE,
+    });
+    expect(store.schedules[0]).toMatchObject({ paused: false, pausedReason: null, consecutiveFailures: 0 });
+    expect(track).not.toHaveBeenCalledWith("skill_schedule_paused", expect.anything(), expect.anything());
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it("the email is word for word the one the same run gets without the held flag", async () => {
+    const mail = async (last: ReturnType<typeof call>) => {
+      const { d, sendEmail } = deps({
+        engine: vi.fn().mockResolvedValue({ text: "I held back one email.", toolCalls: [call("gws-mcp__gmail_search"), last] }),
+      });
+      await runSchedule(schedule(), skill, d);
+      expect(sendEmail).toHaveBeenCalledTimes(1);
+      const { subject, text, html } = sendEmail.mock.calls[0]![0] as { subject: string; text: string; html: string };
+      // The thread id is derived from the run row, which both runs number alike.
+      return { subject, text, html };
+    };
+    const withFlag = await mail(held("gws-mcp__gmail_send"));
+    const without = await mail(call("gws-mcp__gmail_send", HELD_FOR_APPROVAL_MESSAGE, true));
+    expect(withFlag).toEqual(without);
+    expect(withFlag.subject).toMatch(/^your scheduled skill ran:/);
+    expect(withFlag.text).not.toContain("Held back, because");
+  });
+
+  it("counts each held tool, in the order the run met them", async () => {
+    const { d, store } = deps({
+      engine: vi.fn().mockResolvedValue({
+        text: "",
+        toolCalls: [held("gws-mcp__gmail_send"), held("atlassian-mcp__jira_add_comment"), held("gws-mcp__gmail_send")],
+      }),
+    });
+    await runSchedule(schedule(), skill, d);
+    expect(store.runs[0]).toMatchObject({
+      status: "succeeded",
+      error: "Held back, because it would reach someone other than you: gws-mcp__gmail_send (2), atlassian-mcp__jira_add_comment.",
+    });
+  });
+
+  it("a run that failed after a held call keeps both in the row, and the email gives only the failure", async () => {
+    const engine = vi.fn().mockImplementation(async () => {
+      throw Object.assign(new Error("calendar timed out"), { toolCalls: [held("gws-mcp__gmail_send")] });
+    });
+    const { d, store, sendEmail } = deps({ engine });
+    await runSchedule(schedule(), skill, d);
+    expect(store.runs[0]).toMatchObject({ status: "failed", error: `${HELD_SEND_NOTE} calendar timed out` });
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    const email = sendEmail.mock.calls[0]![0] as { text: string };
+    expect(email.text).toContain("The reason it reported: calendar timed out");
+    expect(email.text).not.toContain("Held back, because");
+  });
+
+  it("an errored call without the flag is not said to be held, whatever its words", async () => {
+    const { d, store } = deps({
+      engine: vi.fn().mockResolvedValue({
+        text: "",
+        toolCalls: [call("gws-mcp__gmail_send", HELD_FOR_APPROVAL_MESSAGE, true)],
+      }),
+    });
+    await runSchedule(schedule(), skill, d);
+    expect(store.runs[0]).toMatchObject({ status: "succeeded", error: null });
   });
 });

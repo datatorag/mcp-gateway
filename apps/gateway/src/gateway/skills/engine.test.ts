@@ -54,7 +54,7 @@ describe("normalizeToolResult", () => {
 
   it("prefers the record the wrapper kept from the uncapped result, by call id", () => {
     const records = new Map([
-      ["call-9", { mark: null, isError: false, succeeded: true, uses: [{ service: "google-workspace", access: "Gmail" }] }],
+      ["call-9", { mark: null, isError: false, succeeded: true, uses: [{ service: "google-workspace", access: "Gmail" }], heldForApproval: false }],
     ]);
     expect(
       normalizeToolResult({ payload: { toolName: "gws-mcp__gmail_list", toolCallId: "call-9", result: "capped" } }, records)

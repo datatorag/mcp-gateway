@@ -1,4 +1,5 @@
 import { notConnectedMarkOf, type NotConnectedMark } from "../not-connected";
+import { isHeldForApproval } from "../held-for-approval";
 import { CONNECTOR_REGISTRY } from "../connectors/registry";
 import { requiredScopeForTool } from "../scope-grant";
 import { crossingSourcesFor } from "../file-crossing";
@@ -24,6 +25,10 @@ export type CallRecord = {
   succeeded: boolean;
   /** The services and accesses the call exercised (`callUsesOf`). */
   uses: CallUse[];
+  /** The gateway refused the call before dispatch because it would reach
+   * someone other than the user (`HELD_FOR_APPROVAL_META_KEY`). Read from the
+   * gateway's own mark, never from the words. */
+  heldForApproval: boolean;
 };
 
 /** One service, and the access within it (our display name for the scope,
@@ -59,5 +64,11 @@ export function callRecordOf(toolName: string, args: Record<string, unknown>, re
   const mark = notConnectedMarkOf(result);
   const isObject = result !== null && typeof result === "object";
   const isError = isObject && (result as { isError?: unknown }).isError === true;
-  return { mark, isError, succeeded: isObject && !isError && !mark, uses: callUsesOf(toolName, args) };
+  return {
+    mark,
+    isError,
+    succeeded: isObject && !isError && !mark,
+    uses: callUsesOf(toolName, args),
+    heldForApproval: isHeldForApproval(result),
+  };
 }

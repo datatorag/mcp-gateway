@@ -11,12 +11,17 @@ import { classifyWrite } from "@/gateway/playground/tools";
 import { hasUpstreamCallRule, upstreamCallMayChangeData } from "@/gateway/upstream-tools";
 import { capToolOutput } from "@/gateway/playground/cap";
 import { callRecordOf, type CallRecord } from "@/gateway/skills/call-record";
+import { heldForApprovalResult, withoutHeldForApprovalMark } from "@/gateway/held-for-approval";
+import { listConnectedAccounts } from "@/gateway/connected-accounts";
+import { resolveUserEmail } from "@/gateway/user-email";
+import { trackSkillCallHeld } from "@/gateway/track";
 import { EPHEMERAL_CACHE_OPTIONS } from "@/mastra/agents/datatorag";
 import { getDb } from "@/lib/db";
 import { getEnv } from "@datatorag-mcp/config";
+import type { Database } from "@datatorag-mcp/db";
 import { buildIntrospectionTools } from "@/mastra/tools/introspection";
 import { offeredServiceIdsFor } from "@/gateway/service-launch";
-import { skillRunApproval } from "./skill-run-gate";
+import { ownAddresses, skillRunApproval, skillRunNeedsPerson } from "./skill-run-gate";
 import { skillRunIntrospection, skillRunTools } from "./skill-run-tools";
 
 /**
@@ -139,6 +144,9 @@ function approvalOf(name: string, byName: (name: string) => boolean): boolean | 
     upstreamCallMayChangeData(name, input !== null && typeof input === "object" ? (input as Record<string, unknown>) : {}) ?? true;
 }
 
+/** The own-address set of a skill run that was given none. */
+const NO_ADDRESSES: ReadonlySet<string> = new Set();
+
 /** The MCP tool-definition fields the wrapper consumes. */
 type McpToolDef = {
   name: string;
@@ -162,11 +170,22 @@ export function wrapMcpTools(
   callTool: (name: string, args: Record<string, unknown>) => Promise<unknown>,
   opts?: {
     /** SCRUM-223: this request is a skill run. The approval policy comes
-     * from skill-run-gate.ts (nothing prompts) instead of the write gate. */
+     * from skill-run-gate.ts instead of the write gate: nothing prompts, and
+     * a call that would reach someone other than the user is refused before
+     * it is dispatched. */
     skillRun?: boolean;
+    /** The user's own addresses, as `ownAddresses` builds them, for a skill
+     * run. Left out, it is the empty set: every send is refused, and the
+     * user's own work still runs. */
+    own?: ReadonlySet<string>;
+    /** Told the listed name of each call a skill run held back, and nothing
+     * of the call. A throw from it never reaches the call. */
+    onHeld?: (toolName: string) => void;
   }
 ): ToolsInput {
-  const approvalFor = opts?.skillRun ? skillRunApproval : requireApprovalFor;
+  const skillRun = Boolean(opts?.skillRun);
+  const approvalFor = skillRun ? skillRunApproval : requireApprovalFor;
+  const own = opts?.own ?? NO_ADDRESSES;
   const resolved: ToolsInput = {};
   for (const def of defs) {
     resolved[def.name] = {
@@ -178,21 +197,69 @@ export function wrapMcpTools(
       // No metering, no rewriting, no account handling here: the server did
       // all of that, for this client like any other.
       execute: async (input: unknown, ctx?: ToolCallContext) => {
-        const result = await callTool(
-          def.name,
-          (input ?? {}) as Record<string, unknown>
-        );
+        // The arguments as the model sent them. Nothing here adds to them or
+        // takes from them, so what a skill run decides on below is what is
+        // dispatched.
+        const args = (input ?? {}) as Record<string, unknown>;
         // A skill run records what it needs from the UNCAPPED result beside
         // it (SCRUM-225); the model sees only the capped one, as before.
         const records = ctx?.requestContext?.get(SKILL_RUN_CALLS_KEY) as Map<string, CallRecord> | undefined;
-        if (records && ctx?.toolCallId) {
-          records.set(ctx.toolCallId, callRecordOf(def.name, (input ?? {}) as Record<string, unknown>, result));
+        const record = (result: unknown) => {
+          if (records && ctx?.toolCallId) records.set(ctx.toolCallId, callRecordOf(def.name, args, result));
+        };
+        if (skillRun) {
+          // A call that reaches anyone other than the user does not go out
+          // on the run's own say: the tool is never called, and the answer
+          // is the gateway's fixed refusal, recorded like any other result.
+          if (skillRunNeedsPerson(def.name, args, own)) {
+            const refusal = heldForApprovalResult();
+            record(refusal);
+            try {
+              opts?.onHeld?.(def.name);
+            } catch {
+              // Whoever listens must not be able to change the answer.
+            }
+            return capToolOutput(refusal);
+          }
+          // Only the refusal above carries the held mark: it is taken out of
+          // whatever a tool answered, so no plugin or vendor can set it.
+          const result = withoutHeldForApprovalMark(await callTool(def.name, args));
+          record(result);
+          return capToolOutput(result);
         }
+        const result = await callTool(def.name, args);
+        record(result);
         return capToolOutput(result);
       },
     } as ToolsInput[string];
   }
   return applyPromptCacheBreakpoint(resolved);
+}
+
+/**
+ * A skill run's own addresses, read once for the request: the addresses of
+ * every account the user has connected in their personal space, and the
+ * address they sign in with.
+ *
+ * It fails closed and never fails the turn. If the accounts cannot be read
+ * the set is empty, so the run keeps working on the user's own things and
+ * every send is refused. The sign-in reader answers null when it cannot
+ * read, which leaves that one address out.
+ */
+async function skillRunOwnAddresses(db: Database, userId: string): Promise<ReadonlySet<string>> {
+  try {
+    const [accounts, signIn] = await Promise.all([listConnectedAccounts(db, userId), resolveUserEmail(db, userId)]);
+    return ownAddresses(
+      accounts.map((account) => account.accountEmail),
+      signIn
+    );
+  } catch (err) {
+    // The message only: an error from a query can carry the values it was given.
+    console.warn(
+      `[skill-run] own addresses could not be read for user=${userId}: ${err instanceof Error ? err.message : "unknown error"}`
+    );
+    return NO_ADDRESSES;
+  }
 }
 
 /** Attaches the tool-schema half of the prompt-cache pair to a resolved set.
@@ -279,7 +346,15 @@ export async function resolveUserPluginTools({
     // A call that moves a file outlasts the crossing's own deadline; every
     // other call keeps the SDK's default (`crossingCallOptions`).
     (name, args) => client.callTool({ name, arguments: args }, undefined, crossingCallOptions(name, args)),
-    { skillRun }
+    skillRun
+      ? {
+          skillRun,
+          // Read once here, for every call of the request. An ordinary turn
+          // reads nothing.
+          own: await skillRunOwnAddresses(db, userId),
+          onHeld: (tool) => void trackSkillCallHeld(userId, { tool, skill: skillSlug }),
+        }
+      : { skillRun }
   );
 
   // Introspection tools are OURS, not a plugin's: UI actions on this user's

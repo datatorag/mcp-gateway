@@ -28,9 +28,11 @@ const trackToolCall = vi.fn().mockResolvedValue(undefined);
 // every entry. The non-admin case is asserted on its own, further down.
 vi.mock("@/gateway/admin", () => ({ isAdmin: vi.fn().mockResolvedValue(true) }));
 
+const trackSkillCallHeld = vi.fn().mockResolvedValue(undefined);
 vi.mock("@/gateway/track", () => ({
   trackToolCall: (...args: unknown[]) => trackToolCall(...args),
   trackConnectCardShown: vi.fn(),
+  trackSkillCallHeld: (...args: unknown[]) => trackSkillCallHeld(...args),
 }));
 vi.mock("@/gateway/mcp-analytics", () => ({
   trackMcpToolsListed: vi.fn().mockResolvedValue(undefined),
@@ -55,11 +57,24 @@ vi.mock("@/gateway/service-token", () => ({
     scopes: null,
   }),
 }));
+const listConnectedAccounts = vi.fn();
 vi.mock("@/gateway/connected-accounts", () => ({
-  listConnectedAccounts: vi.fn().mockResolvedValue([]),
+  listConnectedAccounts: (...args: unknown[]) => listConnectedAccounts(...args),
   accountsGrantingScope: vi.fn().mockResolvedValue([]),
   disconnectService: vi.fn(),
 }));
+// The sign-in address a skill run counts among the user's own.
+const resolveUserEmail = vi.fn();
+vi.mock("@/gateway/user-email", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/gateway/user-email")>()),
+  resolveUserEmail: (...args: unknown[]) => resolveUserEmail(...args),
+}));
+// The real decision, watched: which calls it was asked about, and with whose
+// addresses.
+vi.mock("./skill-run-gate", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./skill-run-gate")>();
+  return { ...actual, skillRunNeedsPerson: vi.fn(actual.skillRunNeedsPerson) };
+});
 
 // SCRUM-366: which services request_connection may offer.
 const launchedServiceIds = vi.fn();
@@ -86,6 +101,8 @@ const {
   WEB_OAUTH_CLIENT_ID,
 } = await import("./client");
 const { BUILT_IN_TOOLS } = await import("@/gateway/mcp-server");
+const needsPerson = vi.mocked((await import("./skill-run-gate")).skillRunNeedsPerson);
+const { heldForApprovalResult } = await import("@/gateway/held-for-approval");
 
 type ResolvedTool = {
   requireApproval?: boolean;
@@ -97,6 +114,12 @@ beforeEach(() => {
   launchedServiceIds.mockReset();
   launchedServiceIds.mockResolvedValue(new Set(["google-workspace", "atlassian"]));
   trackToolCall.mockClear();
+  trackSkillCallHeld.mockClear();
+  needsPerson.mockClear();
+  listConnectedAccounts.mockReset();
+  listConnectedAccounts.mockResolvedValue([]);
+  resolveUserEmail.mockReset();
+  resolveUserEmail.mockResolvedValue(null);
   selectLimit.mockReset();
   listUserToolRows.mockReset();
   // The registry the MCP server lists: one read, one write, one name the
@@ -355,5 +378,109 @@ describe("request_connection and the launch gate (SCRUM-366)", () => {
     launchedServiceIds.mockResolvedValue(new Set(["google-workspace", "atlassian", "notion"]));
     const tools = (await resolve()) as unknown as Record<string, WithSchema>;
     expect(tools.request_connection.inputSchema.safeParse({ service: "notion" }).success).toBe(true);
+  });
+});
+
+/* A skill run does not reach other people on its own. The resolver reads the
+ * user's own addresses once for the request, and the wrapper refuses a call
+ * that names anyone else before it reaches the MCP layer. Whether a call
+ * crossed is read from the MCP layer's one event per call. */
+describe("a skill run and the user's own addresses", () => {
+  const SEND = "gws-mcp__gmail_send";
+
+  async function resolveSkillRun() {
+    const requestContext = buildPluginRequestContext({ userId: "user-1" });
+    requestContext.set(SKILL_RUN_CONTEXT_KEY, "morning-brief");
+    return (await resolveUserPluginTools({ requestContext })) as Record<string, ResolvedTool>;
+  }
+
+  function signedInWithTwoAccounts() {
+    listConnectedAccounts.mockResolvedValue([
+      { accountEmail: "Me@Example.com" },
+      { accountEmail: "work@example.test" },
+    ]);
+    resolveUserEmail.mockResolvedValue("SignIn@example.com");
+  }
+
+  it("builds the set once per request, from the connected accounts and the sign-in address", async () => {
+    signedInWithTwoAccounts();
+    const tools = await resolveSkillRun();
+    expect(listConnectedAccounts.mock.calls).toEqual([[dbMock, "user-1"]]);
+    expect(resolveUserEmail.mock.calls).toEqual([[dbMock, "user-1"]]);
+
+    await tools[SEND]!.execute!({ to: "other@example.test", subject: "s", body: "b" });
+    await tools[SEND]!.execute!({ to: "another@example.test", subject: "s", body: "b" });
+
+    // Two calls later it is still the one read, and the same set.
+    expect(listConnectedAccounts).toHaveBeenCalledTimes(1);
+    expect(resolveUserEmail).toHaveBeenCalledTimes(1);
+    expect(needsPerson).toHaveBeenCalledTimes(2);
+    for (const call of needsPerson.mock.calls) {
+      expect(call[2]).toEqual(new Set(["me@example.com", "work@example.test", "signin@example.com"]));
+    }
+  });
+
+  it("a send to someone else never reaches the MCP layer, and one event names the tool and the skill and nothing else", async () => {
+    signedInWithTwoAccounts();
+    const tools = await resolveSkillRun();
+
+    const result = await tools[SEND]!.execute!({ to: "other@example.test", subject: "Hello", body: "A note." });
+
+    expect(result).toEqual(heldForApprovalResult());
+    expect(trackToolCall).not.toHaveBeenCalled();
+    expect(trackSkillCallHeld.mock.calls).toEqual([["user-1", { tool: SEND, skill: "morning-brief" }]]);
+  });
+
+  it("a send to one of the user's own addresses reaches the MCP layer, and no event says held", async () => {
+    signedInWithTwoAccounts();
+    const tools = await resolveSkillRun();
+
+    await tools[SEND]!.execute!({ to: "WORK@example.test, signin@example.com", subject: "Your brief", body: "Today." });
+
+    expect(trackToolCall).toHaveBeenCalledTimes(1);
+    const [, props] = trackToolCall.mock.calls[0] as [unknown, Record<string, unknown>];
+    expect(props.toolName).toBe(SEND);
+    expect(trackSkillCallHeld).not.toHaveBeenCalled();
+  });
+
+  it("an account read that throws gives the empty set: the run keeps its tools, and every send is refused", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    listConnectedAccounts.mockRejectedValue(new Error("database unavailable"));
+    resolveUserEmail.mockResolvedValue("signin@example.com");
+
+    const tools = await resolveSkillRun();
+    expect(Object.keys(tools)).toContain(SEND);
+    const result = await tools[SEND]!.execute!({ to: "signin@example.com", subject: "s", body: "b" });
+
+    expect(result).toEqual(heldForApprovalResult());
+    expect(needsPerson.mock.calls[0]![2]).toEqual(new Set());
+    expect(trackToolCall).not.toHaveBeenCalled();
+    // A read still runs.
+    await tools["gws-mcp__gmail_search"]!.execute!({});
+    expect(trackToolCall).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it("a sign-in address that cannot be read leaves the accounts' addresses, and nothing more", async () => {
+    listConnectedAccounts.mockResolvedValue([{ accountEmail: "me@example.com" }]);
+    resolveUserEmail.mockResolvedValue(null);
+    const tools = await resolveSkillRun();
+    await tools[SEND]!.execute!({ to: "me@example.com", subject: "s", body: "b" });
+    expect(needsPerson.mock.calls[0]![2]).toEqual(new Set(["me@example.com"]));
+    expect(trackToolCall).toHaveBeenCalledTimes(1);
+  });
+
+  it("an ordinary turn reads neither, and never consults the decision", async () => {
+    signedInWithTwoAccounts();
+    const tools = await resolve();
+    expect(listConnectedAccounts).not.toHaveBeenCalled();
+    expect(resolveUserEmail).not.toHaveBeenCalled();
+    expect(tools[SEND]!.requireApproval).toBe(true);
+
+    // Approved, the send crosses to the MCP layer as it always has.
+    await tools[SEND]!.execute!({ to: "other@example.test", subject: "Hello", body: "A note." });
+    expect(trackToolCall).toHaveBeenCalledTimes(1);
+    expect(needsPerson).not.toHaveBeenCalled();
+    expect(trackSkillCallHeld).not.toHaveBeenCalled();
   });
 });
