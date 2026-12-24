@@ -1,6 +1,6 @@
 ---
 title: "Updating a contact keeps the rest of it"
-date: "2026-12-23"
+date: "2026-12-24"
 tags: ["contacts", "tasks", "tools"]
 connector: "google-workspace"
 ---
