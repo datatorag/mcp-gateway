@@ -170,6 +170,14 @@ export const notionTools: ToolDef[] = [
   },
 ];
 
+/** The order the query argument's description states for a search with no
+ * query: the most recently edited at the top. Notion's reference for
+ * `POST /v1/search` states no default order, so the handler asks for this
+ * one, on every page: the reference's pagination rule is to keep the same
+ * sort between requests. A search with a query sends no sort, because the
+ * description states no order for one and Notion's own order applies. */
+const NEWEST_EDIT_FIRST = { direction: "descending", timestamp: "last_edited_time" };
+
 /** A page size argument as a number Notion accepts, or the default. */
 function pageSize(value: unknown, dflt: number): number {
   if (value === undefined || value === null) return dflt;
@@ -332,6 +340,7 @@ export async function handleNotion(client: NotionClient, name: string, args: Rec
     case "notion_search": {
       const body: Obj = { page_size: pageSize(args.page_size, 20) };
       if (typeof args.query === "string" && args.query !== "") body.query = args.query;
+      else body.sort = NEWEST_EDIT_FIRST;
       if (args.object !== undefined) {
         if (args.object !== "page" && args.object !== "data_source") {
           throw new Error('object takes "page" or "data_source".');

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NotionClient } from "../notion-client.js";
-import { handleNotion } from "./notion.js";
+import { handleNotion, notionTools } from "./notion.js";
 import { fakeFetch } from "../fixtures/fake-fetch.js";
 import { recorded } from "../fixtures/load.js";
 import { COMMENTS_PAGE } from "../fixtures/comments-documented.js";
@@ -28,28 +28,78 @@ async function call(name: string, args: Record<string, unknown>) {
 
 const ok = (name: string) => ({ status: 200, body: recorded(name).body });
 
+/* Shape from Notion's API reference (Search by title, one request body for
+ * versions 2026-03-11 and 2026-12-01), not recorded: `sort` is {timestamp:
+ * "last_edited_time", direction: "ascending" or "descending"}, both required
+ * and no other key. The recorded searches in fixtures/ were sent without a
+ * sort, so no recorded answer shows Notion taking this body or the order it
+ * gives back; the answers below are a stub's. */
+const NEWEST_EDIT_FIRST = { direction: "descending", timestamp: "last_edited_time" };
+
 describe("notion_search", () => {
-  it("sends POST /v1/search with the default page size and nothing else when given nothing", async () => {
+  it("sends POST /v1/search with the default page size and the sort when given nothing", async () => {
     const f = fakeFetch([ok("search")]);
     await call("notion_search", {});
     expect(f.sent[0].method).toBe("POST");
     expect(f.sent[0].url.pathname).toBe("/v1/search");
-    expect(f.sent[0].body).toEqual({ page_size: 20 });
+    expect(f.sent[0].headers["Notion-Version"]).toBe("2026-03-11");
+    expect(f.sent[0].body).toEqual({ page_size: 20, sort: NEWEST_EDIT_FIRST });
   });
 
-  it("sends the query, the object filter, the cursor and the page size as Notion names them", async () => {
+  it("an empty query is no query, so the sort is sent and the query is not", async () => {
+    const f = fakeFetch([ok("search")]);
+    await call("notion_search", { query: "" });
+    expect(f.sent[0].body).toEqual({ page_size: 20, sort: NEWEST_EDIT_FIRST });
+  });
+
+  it("with no query, the object filter, the cursor and the page size go beside the sort", async () => {
+    const f = fakeFetch([ok("search-empty")]);
+    await call("notion_search", { object: "data_source", cursor: CUR2 });
+    expect(f.sent[0].body).toEqual({
+      page_size: 20,
+      sort: NEWEST_EDIT_FIRST,
+      filter: { property: "object", value: "data_source" },
+      start_cursor: CUR2,
+    });
+
+    const g = fakeFetch([ok("search-empty")]);
+    await call("notion_search", { object: "page", page_size: 7 });
+    expect(g.sent[0].body).toEqual({
+      page_size: 7,
+      sort: NEWEST_EDIT_FIRST,
+      filter: { property: "object", value: "page" },
+    });
+  });
+
+  it("with no query, every page carries the sort: the opening one and each one a cursor continues", async () => {
+    const more = { ...recorded("search").body, has_more: true, next_cursor: CUR2 };
+    const f = fakeFetch([{ status: 200, body: more }, ok("search-empty")]);
+    const opening = await call("notion_search", { page_size: 13 });
+    await call("notion_search", { page_size: 13, cursor: opening.next_cursor });
+    expect(f.sent.map((r) => r.body)).toEqual([
+      { page_size: 13, sort: NEWEST_EDIT_FIRST },
+      { page_size: 13, sort: NEWEST_EDIT_FIRST, start_cursor: CUR2 },
+    ]);
+  });
+
+  it("with a query, sends what the recorded search sent: the query, the object filter and the page size, and no sort", async () => {
     const rec = recorded("search-filter-page");
     const f = fakeFetch([ok("search-filter-page")]);
     await call("notion_search", { query: "Getting", object: "page", page_size: 5 });
     expect(f.sent[0].body).toEqual(rec.request.body);
+    expect(f.sent[0].body).not.toHaveProperty("sort");
 
     const g = fakeFetch([ok("search-empty")]);
-    await call("notion_search", { object: "data_source", cursor: CUR2 });
-    expect(g.sent[0].body).toEqual({
-      page_size: 20,
-      filter: { property: "object", value: "data_source" },
-      start_cursor: CUR2,
-    });
+    await call("notion_search", { query: "Getting", cursor: CUR2 });
+    expect(g.sent[0].body).toEqual({ page_size: 20, query: "Getting", start_cursor: CUR2 });
+  });
+
+  it("the query argument's description states the order the handler asks for", () => {
+    const tool = notionTools.find((t) => t.name === "notion_search");
+    const query = (tool?.inputSchema.properties as Record<string, { description: string }>).query;
+    expect(query.description).toBe(
+      "Text matched against titles. Absent or empty returns every shared page and data source, most recently edited at the top."
+    );
   });
 
   it("reduces each result to id, object, title, url, parent and last_edited_time", async () => {
