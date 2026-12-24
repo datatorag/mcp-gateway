@@ -16,7 +16,12 @@ import {
   refreshSucceededFields,
   type RefreshFailure,
 } from "./refresh-failure";
-import { MAX_REFRESH_FLIGHTS, REFRESH_LOCK_TIMEOUT_MS, REFRESH_SLOT_WAIT_MS } from "./refresh-limits";
+import {
+  MAX_REFRESH_FLIGHTS,
+  MAX_REFRESH_FLIGHTS_PER_PROVIDER,
+  REFRESH_LOCK_TIMEOUT_MS,
+  REFRESH_SLOT_WAIT_MS,
+} from "./refresh-limits";
 
 /** The row a refresh writes, and the user it belongs to: what each sealed
  * value it writes is bound to (SCRUM-442). */
@@ -214,8 +219,11 @@ export const REFRESH_JOIN_MAX_MS = 60_000;
  *   a timeout is the provider's answer to one request, not to one per
  *   caller, and `resolveServiceToken` records it once.
  * - At most `MAX_REFRESH_FLIGHTS` refreshes are in progress across all
- *   connections. The rest wait in memory, in order, holding no connection,
- *   for at most `REFRESH_SLOT_WAIT_MS`.
+ *   connections, and at most `MAX_REFRESH_FLIGHTS_PER_PROVIDER` of them for
+ *   one provider, so a provider that hangs leaves a place for the others.
+ *   The rest wait in memory, holding no connection, for at most
+ *   `REFRESH_SLOT_WAIT_MS`; a place given back goes to the first in line
+ *   whose provider may take it.
  * - The wait for the row lock is at most `REFRESH_LOCK_TIMEOUT_MS`.
  *
  * A refresh that gave up waiting for a place or for its row never asked the
@@ -290,15 +298,19 @@ type RotatingProvider = {
 };
 
 /** The refreshes of this process: the one in progress per connection, how
- * many locked ones are in progress, who waits for a place, and what became
- * of each failure one handed out. Kept on `globalThis` because the server bundle and
- * the app bundle each load this module, each with a pool of its own, and the
- * bounds are on the process. */
+ * many locked ones are in progress, in all and for each provider, who waits
+ * for a place, and what became of each failure one handed out. Kept on
+ * `globalThis` because the server bundle and the app bundle each load this
+ * module, each with a pool of its own, and the bounds are on the process. */
 type RefreshFlights = {
   byConnection: Map<string, Promise<RefreshOutcome>>;
   inProgress: number;
-  /** Each grants its caller a place. */
-  waiting: Array<() => void>;
+  /** How many of the places in progress each provider holds, by its label.
+   * A provider that holds none has no entry. */
+  placesByProvider: Map<string, number>;
+  /** The callers in line, in arrival order: each one's provider, and what
+   * tells it that it now holds a place. */
+  waiting: Array<{ label: string; granted: () => void }>;
   /** A failure a refresh handed out, and the one record made of it. Every
    * caller of that refresh holds the same failure, so the first to ask
    * records it and the rest are given the same answer. */
@@ -309,38 +321,70 @@ const flights: RefreshFlights = ((globalThis as Record<symbol, unknown>)[FLIGHTS
   ((globalThis as Record<symbol, unknown>)[FLIGHTS] = {
     byConnection: new Map(),
     inProgress: 0,
+    placesByProvider: new Map(),
     waiting: [],
     records: new WeakMap(),
   } satisfies RefreshFlights);
 
+/** Whether a provider may take a place now: one is free, and the provider
+ * holds fewer than it may. */
+function placeFreeFor(label: string): boolean {
+  return (
+    flights.inProgress < MAX_REFRESH_FLIGHTS &&
+    (flights.placesByProvider.get(label) ?? 0) < MAX_REFRESH_FLIGHTS_PER_PROVIDER
+  );
+}
+
+/** Count one place more (`by` 1) or one fewer (`by` -1) as held, in all and
+ * for its provider. */
+function countPlace(label: string, by: 1 | -1): void {
+  flights.inProgress += by;
+  const held = (flights.placesByProvider.get(label) ?? 0) + by;
+  if (held > 0) flights.placesByProvider.set(label, held);
+  else flights.placesByProvider.delete(label);
+}
+
 /** Take one of the places a locked refresh runs in. False when none came
- * free within `REFRESH_SLOT_WAIT_MS`; the wait holds no database connection. */
-function takeRefreshPlace(): Promise<boolean> {
-  if (flights.inProgress < MAX_REFRESH_FLIGHTS) {
-    flights.inProgress += 1;
+ * free for this provider within `REFRESH_SLOT_WAIT_MS`; the wait holds no
+ * database connection, and a caller that gave up never held a place. */
+function takeRefreshPlace(label: string): Promise<boolean> {
+  // Nobody in line could take this place: whenever one is given back, the
+  // first who may take it does.
+  if (placeFreeFor(label)) {
+    countPlace(label, 1);
     return Promise.resolve(true);
   }
   return new Promise((resolve) => {
-    const granted = () => {
-      clearTimeout(gaveUp);
-      resolve(true);
+    const waiter = {
+      label,
+      granted: () => {
+        clearTimeout(gaveUp);
+        resolve(true);
+      },
     };
     const gaveUp = setTimeout(() => {
-      const at = flights.waiting.indexOf(granted);
+      const at = flights.waiting.indexOf(waiter);
       if (at !== -1) flights.waiting.splice(at, 1);
       resolve(false);
     }, REFRESH_SLOT_WAIT_MS);
     // A wait must not keep a stopping process alive.
     gaveUp.unref?.();
-    flights.waiting.push(granted);
+    flights.waiting.push(waiter);
   });
 }
 
-/** Give a place back: to the first caller in line, or to nobody. */
-function giveRefreshPlaceBack(): void {
-  const next = flights.waiting.shift();
-  if (next) next();
-  else flights.inProgress -= 1;
+/** Give a place back, and hand it to the first caller in line whose provider
+ * may take it, or to nobody. A caller whose provider holds all it may keeps
+ * its position in line. One place came back, so at most one caller takes
+ * one: once it has, either the counts are as they were before, or every
+ * place is held again. */
+function giveRefreshPlaceBack(label: string): void {
+  countPlace(label, -1);
+  const at = flights.waiting.findIndex((waiter) => placeFreeFor(waiter.label));
+  if (at === -1) return;
+  const [next] = flights.waiting.splice(at, 1);
+  countPlace(next.label, 1);
+  next.granted();
 }
 
 /** A refresh that gave up waiting, for a place or for its row, before the
@@ -368,7 +412,7 @@ async function refreshInTurn(
   presentedRefreshToken: string,
   provider: RotatingProvider
 ): Promise<RefreshOutcome> {
-  if (!(await takeRefreshPlace())) {
+  if (!(await takeRefreshPlace(provider.label))) {
     console.warn(
       `[service-token] ${provider.label} refresh waited ${REFRESH_SLOT_WAIT_MS} ms for one of ${MAX_REFRESH_FLIGHTS} places and was not sent`
     );
@@ -377,7 +421,7 @@ async function refreshInTurn(
   try {
     return await refreshUnderLock(db, conn, presentedRefreshToken, provider);
   } finally {
-    giveRefreshPlaceBack();
+    giveRefreshPlaceBack(provider.label);
   }
 }
 
