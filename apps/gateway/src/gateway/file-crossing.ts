@@ -41,11 +41,13 @@ export const FILE_CONSUMING_TOOLS: Readonly<Record<string, { fileArg: string }>>
 };
 
 /** Reference types: the plugin that can answer the bytes, the service whose
- * token that takes, the fields a reference of the type must carry, and a tool
- * of the same family whose scope the read needs (the scope pre-check judges
- * by tool name). That tool, on that plugin, is also the source's read tool
- * (`sourceReadTool`): a caller whose access view switches it off is answered
- * as if the source were not connected. */
+ * token that takes, the fields a reference of the type must carry, and the
+ * tool that reads the same content, whose scope the read needs (the scope
+ * pre-check judges by tool name). That tool, on that plugin, is also the
+ * source's read tool (`sourceReadTool`): a caller whose access view switches
+ * it off is answered as if the source were not connected, and the registry's
+ * switch on it stops the file for everyone. So it must be a real tool: a
+ * name with no registry row cannot be switched off. */
 export const FILE_REFERENCE_TYPES: Readonly<
   Record<
     string,
@@ -58,11 +60,13 @@ export const FILE_REFERENCE_TYPES: Readonly<
     }
   >
 > = {
+  /** The original message, attachments included. `gmail_read` reads the same
+   * message, so switching that tool off stops this too. */
   gmail_message: {
     plugin: "gws-mcp",
     service: "google-workspace",
     requiredStrings: ["message_id"],
-    scopeTool: "gmail_export_message",
+    scopeTool: "gmail_read",
     describes: "a Gmail message",
   },
   /** One attachment of a message, by its PART id (SCRUM-395). Gmail issues

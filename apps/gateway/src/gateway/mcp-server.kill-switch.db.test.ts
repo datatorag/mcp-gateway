@@ -188,6 +188,17 @@ describe.skipIf(!isDockerAvailable())("the registry's switches (real Postgres)",
         expect(fetchFn).not.toHaveBeenCalled();
       });
 
+      it("is not read as a whole message either, which carries its attachments", async () => {
+        const message = { type: "gmail_message", message_id: "m1" };
+        expect((await cross(message)).isError).toBe(false);
+        fetchFn.mockClear();
+        await switchOff(FILE_TOOL);
+        const result = await cross(message);
+        expect(result.isError).toBe(true);
+        expect(JSON.stringify(result.content)).toContain("the connector that holds it is not available");
+        expect(fetchFn).not.toHaveBeenCalled();
+      });
+
       it("is still read when only another tool is switched off", async () => {
         await switchOff(LIST_TOOL);
         expect((await cross(ATTACHMENT)).isError).toBe(false);
