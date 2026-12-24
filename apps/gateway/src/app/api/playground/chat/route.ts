@@ -9,6 +9,7 @@ import { RUN_ID_CONTEXT_KEY } from "@/mastra/llm-usage";
 import {
   APPROVED_CALLS_KEY,
   buildPluginRequestContext,
+  DECLINED_CALLS_KEY,
   SKILL_RUN_ATTENDED_KEY,
   SKILL_RUN_CONTEXT_KEY,
 } from "@/mastra/mcp/client";
@@ -498,6 +499,21 @@ function approvedCallsIn(answers: readonly ApprovalAnswer[]): Set<string> {
   return approved;
 }
 
+/**
+ * The tool calls the user declined in this request, by call id.
+ *
+ * From the same answers: one that does not say yes, on a part that names the
+ * same call its approval id names. A no stays a no, so an answer posted again
+ * with a later one declines its call again.
+ */
+function declinedCallsIn(answers: readonly ApprovalAnswer[]): Set<string> {
+  const declined = new Set<string>();
+  for (const answer of answers) {
+    if (!answer.approved && answer.toolCallId !== null) declined.add(answer.toolCallId);
+  }
+  return declined;
+}
+
 /** The messages with the clock line appended to the last user text part
  * (SCRUM-242). The turn was recognised as a skill run before this, so the
  * last message is known to be all text parts. Nothing is mutated. */
@@ -817,6 +833,9 @@ export const POST = withRoute(async (userId, request) => {
     // that passed the ownership gate above and from nothing else in the
     // body. A turn that answers nothing sets nothing, and approves none.
     if (isApprovalLeg) requestContext.set(APPROVED_CALLS_KEY, approvedCallsIn(answers));
+    // And the calls the user said no to. The tools never run one of those,
+    // whatever a tool's own approval question answers when the run resumes.
+    if (isApprovalLeg) requestContext.set(DECLINED_CALLS_KEY, declinedCallsIn(answers));
 
     // One event per RUN, not per leg. An approval leg resumes a run that was
     // already counted and already claimed, so emitting here would report two

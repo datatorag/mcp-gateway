@@ -12,8 +12,13 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { RequestContext } from "@mastra/core/request-context";
-import type { ToolsInput } from "@mastra/core/agent";
-import { APPROVED_CALLS_KEY, UNAPPROVED_CALL_MESSAGE, approvedCallsOnly, wrapMcpTools } from "./client";
+import { Agent, type ToolsInput } from "@mastra/core/agent";
+import { Mastra } from "@mastra/core/mastra";
+import { InMemoryStore } from "@mastra/core/storage";
+import { Memory } from "@mastra/memory";
+import { handleChatStream } from "@mastra/ai-sdk";
+import { MockLanguageModelV3 } from "ai/test";
+import { APPROVED_CALLS_KEY, DECLINED_CALLS_KEY, UNAPPROVED_CALL_MESSAGE, approvedCallsOnly, wrapMcpTools } from "./client";
 
 const WRITE = "gws-mcp__docs_create";
 const UNKNOWN = "gws-mcp__totally_new_tool";
@@ -338,6 +343,205 @@ describe("the refusal is always told, and telling never changes it", () => {
     expect(await tools.broken!.execute({}, call("call-1"))).toEqual(REFUSAL);
     expect(execute).not.toHaveBeenCalled();
     expect(await tools.broken!.execute({}, call("call-1", new Set(["call-1"])))).toBe(OK);
+  });
+});
+
+/* A call the user said no to in this request is never dispatched. A tool
+ * decided per call is asked again when a run resumes, and its answer can
+ * have changed since the card was shown; the user's no has not. */
+describe("a call the user declined in this request", () => {
+  /** The context of a call on a request that carries the given answers. */
+  function answeredCall(toolCallId: string, answers: { approved?: unknown; declined?: unknown }) {
+    const requestContext = new RequestContext();
+    if (answers.approved !== undefined) requestContext.set(APPROVED_CALLS_KEY, answers.approved);
+    if (answers.declined !== undefined) requestContext.set(DECLINED_CALLS_KEY, answers.declined);
+    return { toolCallId, requestContext };
+  }
+
+  /** A tool decided per call, whose rule answers whatever it is set to. */
+  function perCall() {
+    const rule = vi.fn((_input: unknown): boolean => true);
+    const execute = vi.fn(async () => OK);
+    const onRefused = vi.fn();
+    const tools = approvedCallsOnly(
+      { changing: { description: "", requireApproval: rule, execute } } as unknown as ToolsInput,
+      onRefused
+    ) as unknown as Record<string, Guarded>;
+    return { tools, rule, execute, onRefused };
+  }
+
+  it("is refused even when its own rule now says the call needs no approval", async () => {
+    const { tools, rule, execute, onRefused } = perCall();
+    // The rule asked for approval when the card was shown, and no longer does.
+    rule.mockReturnValue(false);
+    const declined = new Set(["call-1"]);
+
+    expect(await tools.changing!.execute({}, answeredCall("call-1", { approved: new Set(), declined }))).toEqual(REFUSAL);
+    expect(execute).not.toHaveBeenCalled();
+    expect(onRefused.mock.calls).toEqual([["changing"]]);
+    // The no stands for every later look at that call in the request.
+    expect(await tools.changing!.execute({}, answeredCall("call-1", { declined }))).toEqual(REFUSAL);
+    expect(execute).not.toHaveBeenCalled();
+
+    // Another call of the same tool, which nobody declined, runs on the rule.
+    expect(await tools.changing!.execute({}, answeredCall("call-2", { declined }))).toBe(OK);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it("is refused for a tool that always asks, and a no beats a yes for the same call", async () => {
+    const { tools, callTool, onRefused } = build();
+    const both = answeredCall("call-1", { approved: new Set(["call-1"]), declined: new Set(["call-1"]) });
+
+    expect(await tools[WRITE]!.execute({ title: "draft" }, both)).toEqual(REFUSAL);
+    expect(await tools[PER_CALL]!.execute({ command: "info project-get" }, both)).toEqual(REFUSAL);
+
+    expect(callTool).not.toHaveBeenCalled();
+    expect(onRefused.mock.calls).toEqual([[WRITE], [PER_CALL]]);
+  });
+
+  it("is read from the context of a tool the runtime calls as its own kind, too", async () => {
+    const { tools, execute, rule } = perCall();
+    rule.mockReturnValue(false);
+    const requestContext = new RequestContext();
+    requestContext.set(DECLINED_CALLS_KEY, new Set(["call-1"]));
+    expect(await tools.changing!.execute({}, { agent: { toolCallId: "call-1" }, requestContext })).toEqual(REFUSAL);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("only a set of call ids declines anything", async () => {
+    for (const declined of [["call-1"], true, { "call-1": true }, "call-1", new Set(["call-2"]), new Set()]) {
+      const { tools, execute, rule } = perCall();
+      rule.mockReturnValue(false);
+      expect(await tools.changing!.execute({}, answeredCall("call-1", { declined })), JSON.stringify(declined)).toBe(OK);
+      expect(execute).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("does not reach a tool that asks for nothing: nobody was ever asked about its calls", async () => {
+    const { tools, callTool } = build();
+    expect(await tools[READ]!.execute({}, answeredCall("call-1", { declined: new Set(["call-1"]) }))).toBe(OK);
+    expect(callTool).toHaveBeenCalledTimes(1);
+  });
+
+  /* The same under the agent runtime, with a scripted model: a tool whose
+   * rule asks when the card is shown and no longer asks when the run is
+   * resumed with the user's no. */
+  describe("under the runtime", () => {
+    const CALL_ID = "call-1";
+    const OPENING = [{ id: "u1", role: "user", parts: [{ type: "text", text: "go" }] }];
+
+    function setup() {
+      let step = 0;
+      const model = new MockLanguageModelV3({
+        doStream: async () => {
+          step += 1;
+          const parts: unknown[] = [{ type: "stream-start", warnings: [] }];
+          if (step === 1) {
+            parts.push({ type: "tool-call", toolCallId: CALL_ID, toolName: "changing", input: JSON.stringify({ title: "draft" }) });
+          } else {
+            parts.push({ type: "text-start", id: "t0" }, { type: "text-delta", id: "t0", delta: "done" }, { type: "text-end", id: "t0" });
+          }
+          parts.push({
+            type: "finish",
+            finishReason: step === 1 ? "tool-calls" : "stop",
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          });
+          return {
+            stream: new ReadableStream({
+              start(controller) {
+                for (const part of parts) controller.enqueue(part);
+                controller.close();
+              },
+            }),
+          } as never;
+        },
+      });
+      const rule = { asks: true };
+      const execute = vi.fn(async () => OK);
+      const onRefused = vi.fn();
+      const tools = approvedCallsOnly(
+        {
+          changing: {
+            description: "",
+            inputSchema: { type: "object", properties: { title: { type: "string" } } },
+            requireApproval: () => rule.asks,
+            execute,
+          },
+        } as unknown as ToolsInput,
+        onRefused
+      );
+      const storage = new InMemoryStore();
+      const agent = new Agent({
+        id: "changing",
+        name: "changing",
+        instructions: "test",
+        model: () => model as never,
+        tools: () => tools as never,
+        memory: new Memory({ storage, options: { lastMessages: 5 } }),
+      });
+      const mastra = new Mastra({ storage, agents: { changing: agent }, logger: false });
+      return { mastra, rule, execute, onRefused };
+    }
+
+    async function leg(mastra: Mastra, messages: unknown[], requestContext: RequestContext, runId?: string) {
+      const stream = await handleChatStream({
+        mastra,
+        agentId: "changing",
+        version: "v6",
+        params: { messages, memory: { thread: "thread-1", resource: "user-1" }, requestContext, ...(runId ? { runId } : {}) } as never,
+      });
+      const reader = (stream as unknown as ReadableStream<Record<string, unknown>>).getReader();
+      const chunks: Array<Record<string, unknown>> = [];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+      }
+      return chunks;
+    }
+
+    /** The card is shown, the rule stops asking, and the user answers. */
+    async function answerAfterTheRuleChanged(approved: boolean) {
+      const { mastra, rule, execute, onRefused } = setup();
+      const first = await leg(mastra, OPENING, new RequestContext(), "run-1");
+      const asked = first.find((c) => c.type === "tool-approval-request");
+      expect(asked).toMatchObject({ approvalId: `run-1::${CALL_ID}`, toolCallId: CALL_ID });
+      expect(execute).not.toHaveBeenCalled();
+
+      rule.asks = false;
+      // The answer leg, as the route builds it: both sets on the context.
+      const requestContext = new RequestContext();
+      requestContext.set(APPROVED_CALLS_KEY, new Set(approved ? [CALL_ID] : []));
+      requestContext.set(DECLINED_CALLS_KEY, new Set(approved ? [] : [CALL_ID]));
+      const messages = [
+        ...OPENING,
+        {
+          id: "a1",
+          role: "assistant",
+          parts: [
+            { type: "tool-changing", toolCallId: CALL_ID, state: "approval-responded", input: { title: "draft" }, approval: { id: asked!.approvalId, approved } },
+          ],
+        },
+      ];
+      const chunks = await leg(mastra, messages, requestContext);
+      return { chunks, execute, onRefused };
+    }
+
+    it("the user's no holds: the tool is not run, though its rule would now let the call through", async () => {
+      const { chunks, execute, onRefused } = await answerAfterTheRuleChanged(false);
+
+      expect(execute).not.toHaveBeenCalled();
+      // The runtime dispatched the call, and the tool answered with the refusal.
+      const output = chunks.find((c) => c.type === "tool-output-available") as { output?: unknown } | undefined;
+      expect(output?.output).toEqual(REFUSAL);
+      expect(onRefused.mock.calls).toEqual([["changing"]]);
+    });
+
+    it("the user's yes runs it once", async () => {
+      const { execute, onRefused } = await answerAfterTheRuleChanged(true);
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(onRefused).not.toHaveBeenCalled();
+    });
   });
 });
 

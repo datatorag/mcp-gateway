@@ -88,6 +88,12 @@ export const SKILL_RUN_CALLS_KEY = "skillRunCalls";
  * it approves nothing. */
 export const APPROVED_CALLS_KEY = "approvedCalls";
 
+/** Request-context key holding the ids of the tool calls the user declined
+ * in this request, a `Set<string>`. The chat route sets it beside the
+ * approved calls, from the same answers. The tools never dispatch a call
+ * whose id is here. Absent means none. */
+export const DECLINED_CALLS_KEY = "declinedCalls";
+
 /** The part of the runtime's tool-execution context the wrapper reads. The
  * call's id is `toolCallId` for a tool handed over as a plain object, and
  * `agent.toolCallId` for one built with the runtime's own tool helper. */
@@ -315,6 +321,14 @@ function takeApproval(ctx: ToolCallContext | undefined): boolean {
   return approved instanceof Set && typeof callId === "string" && callId !== "" && approved.delete(callId);
 }
 
+/** Whether the user declined this call in this request: its id is one of
+ * those the chat route read a no for. */
+function declinedInThisRequest(ctx: ToolCallContext | undefined): boolean {
+  const declined = ctx?.requestContext?.get(DECLINED_CALLS_KEY);
+  const callId = ctx?.toolCallId ?? ctx?.agent?.toolCallId;
+  return declined instanceof Set && typeof callId === "string" && declined.has(callId);
+}
+
 /**
  * Holds every tool that asks for approval to the approvals this request
  * verified.
@@ -335,6 +349,10 @@ function takeApproval(ctx: ToolCallContext | undefined): boolean {
  * An approval is used up by the call it dispatches. The runtime calls
  * `execute` once for a call in a request: its tool step runs each call once,
  * and the gateway turns on neither step retries nor background tasks.
+ *
+ * A call the user declined in this request (`DECLINED_CALLS_KEY`) is refused
+ * before anything else is asked. A per-call question is put again when a run
+ * resumes, and a no must hold whatever it answers then.
  *
  * `onRefused` is told the listed name of each refused call and nothing of
  * the call. It is required, so no caller can leave a refusal untold, and a
@@ -362,7 +380,7 @@ export function approvedCallsOnly(tools: ToolsInput, onRefused: (toolName: strin
     held[name] = {
       ...tool,
       execute: async (input: unknown, ctx?: ToolCallContext) => {
-        if ((await needsApproval(input)) && !takeApproval(ctx)) {
+        if (declinedInThisRequest(ctx) || ((await needsApproval(input)) && !takeApproval(ctx))) {
           try {
             onRefused(name);
           } catch {

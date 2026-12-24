@@ -137,6 +137,7 @@ vi.mock("@mastra/ai-sdk", () => ({
 import { MAX_APPROVAL_ID_LENGTH, mintRunId } from "@/gateway/playground/run-ownership";
 import {
   APPROVED_CALLS_KEY,
+  DECLINED_CALLS_KEY,
   SKILL_RUN_ATTENDED_KEY,
   SKILL_RUN_CONTEXT_KEY,
   USER_ID_CONTEXT_KEY,
@@ -1837,6 +1838,54 @@ describe("the approvals a request hands the tools", () => {
   it("a regenerate approves nothing", async () => {
     await send({ messages: answerTurn(answered(mintRunId(OWNER), "call-1")), trigger: "regenerate-message" });
     expect(approvedCalls()).toBeUndefined();
+    expect(declinedCalls()).toBeUndefined();
+  });
+
+  /* The other half of the answers: the calls the user said no to. The tools
+   * never dispatch one of those in this request, whatever else they decide. */
+  const declinedCalls = () =>
+    (lastParams().requestContext as { get: (k: string) => unknown }).get(DECLINED_CALLS_KEY);
+
+  it("a fresh turn hands no declined call, and a yes declines nothing", async () => {
+    await send({ messages: USER_TURN });
+    expect(declinedCalls()).toBeUndefined();
+    await send({ messages: answerTurn(answered(mintRunId(OWNER), "call-1")) });
+    expect(declinedCalls()).toEqual(new Set());
+  });
+
+  it("an answer hands the calls the user declined, beside the ones they approved", async () => {
+    const runId = mintRunId(OWNER);
+    await send({ messages: answerTurn(answered(runId, "call-1"), answered(runId, "call-2", false), answered(runId, "call-3", false)) });
+    expect(approvedCalls()).toEqual(new Set(["call-1"]));
+    expect(declinedCalls()).toEqual(new Set(["call-2", "call-3"]));
+  });
+
+  it("anything other than an explicit yes is a no", async () => {
+    for (const approved of [false, "yes", "true", 1, null, [true]]) {
+      await send({ messages: answerTurn(answered(mintRunId(OWNER), "call-1", approved)) });
+      expect(declinedCalls(), String(approved)).toEqual(new Set(["call-1"]));
+    }
+  });
+
+  it("an answer on a part that names another call declines neither call", async () => {
+    const part = { ...answered(mintRunId(OWNER), "call-1", false), toolCallId: "call-2" };
+    await send({ messages: answerTurn(part) });
+    expect(declinedCalls()).toEqual(new Set());
+  });
+
+  it("a no stays a no: posted again with a later answer, the call is still declined", async () => {
+    const no = answered(mintRunId(OWNER), "call-1", false);
+    await send({ messages: answerTurn(no) });
+    expect(declinedCalls()).toEqual(new Set(["call-1"]));
+    await send({ messages: answerTurn(no, answered(mintRunId(OWNER), "call-2")) });
+    expect(approvedCalls()).toEqual(new Set(["call-2"]));
+    expect(declinedCalls()).toEqual(new Set(["call-1"]));
+  });
+
+  it("a declined card left in the history of a new turn declines nothing there: no call is resumed", async () => {
+    const history = [...answerTurn(answered(mintRunId(OWNER), "call-1", false)), { id: "u2", role: "user", parts: [{ type: "text", text: "and now?" }] }];
+    await send({ messages: history });
+    expect(declinedCalls()).toBeUndefined();
   });
 });
 
