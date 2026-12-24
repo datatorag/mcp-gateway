@@ -87,7 +87,7 @@ beforeEach(() => {
         return new Response(JSON.stringify({ access_token: "at", expires_in: 3600 }), { status: 200 });
       }
       if (u.startsWith("https://www.googleapis.com/oauth2/v2/userinfo")) {
-        return new Response(JSON.stringify({ email: "new@example.com", name: "New" }), { status: 200 });
+        return new Response(JSON.stringify({ email: "new@example.com", verified_email: true, name: "New" }), { status: 200 });
       }
       throw new Error(`unexpected fetch in test: ${u}`);
     })
