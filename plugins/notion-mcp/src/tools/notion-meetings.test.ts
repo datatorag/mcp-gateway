@@ -21,6 +21,7 @@ import {
   children,
 } from "../fixtures/meeting-notes-documented.js";
 import {
+  MAX_BLOCK_REQUESTS,
   MAX_TITLE_CHARS,
   MAX_USER_LOOKUPS,
   MEETING_NOTES_TOOL,
@@ -181,7 +182,7 @@ describe("the answer", () => {
       ok(SUMMARY_NEW_CHILDREN),
       ok(NOTES_NEW_CHILDREN),
       ok(SUMMARY_OLD_CHILDREN),
-      ok(NOTES_OLD_CHILDREN),
+      // Its summary alone does not fit, so its notes are not asked for.
     ]);
     const out = await call({ max_body_chars: 1000 });
     expect(out.left_out).toEqual([NOTE_OLD]);
@@ -328,6 +329,107 @@ const note = (attendees: string[], id = QUERY_ANSWER.results[0].id) => {
   return n;
 };
 const empty = { results: [], has_more: false, next_cursor: null };
+
+describe("the budget, while the text is being read", () => {
+  const para = (text: string) => ({ id: "x", type: "paragraph", has_children: false, paragraph: { rich_text: [{ plain_text: text }] } });
+  const pageOf = (texts: string[], next?: string) => ok({ results: texts.map(para), has_more: next !== undefined, next_cursor: next ?? null });
+  const one = ok({ ...QUERY_ANSWER, results: [QUERY_ANSWER.results[0]] });
+  const textOf = (n: { summary: string | null; notes: string | null; transcript?: string | null }) =>
+    (n.summary ?? "").length + (n.notes ?? "").length + (n.transcript ?? "").length;
+
+  it("a first note over the budget is cut to it, says which part, and its transcript is not read to the end", async () => {
+    // The transcript has more pages; asking for the second would find no answer here.
+    const f = fakeFetch([one, pageOf(["s".repeat(300)]), pageOf(["n".repeat(300)]), pageOf(["a".repeat(250), "b".repeat(250)], "more")]);
+    const out = await call({ include_transcript: true, max_body_chars: 1000 });
+    const [note] = out.results;
+    expect(textOf(note)).toBe(1000);
+    expect(note.summary).toBe("s".repeat(300));
+    expect(note.notes).toBe("n".repeat(300));
+    expect(note.transcript).toBe(`${"a".repeat(250)}\n${"b".repeat(149)}`);
+    expect(note.cut).toEqual({
+      parts: ["transcript"],
+      reason:
+        "These parts are cut short or missing: the text of one answer is held to max_body_chars (1,000); set max_body_chars higher, up to 200,000, for more.",
+    });
+    expect(out.left_out).toBeUndefined();
+    expect(f.pending()).toBe(0);
+  });
+
+  it("at the highest max_body_chars, the cut does not say to raise it", async () => {
+    fakeFetch([one, pageOf(["s".repeat(200_001)])]);
+    const [note] = (await call({ max_body_chars: 200_000 })).results;
+    expect(note.summary).toHaveLength(200_000);
+    expect(note.cut.reason).toMatch(/the most one call returns, so the rest of it can only be read in Notion/);
+    expect(note.cut.reason).not.toMatch(/higher/);
+  });
+
+  it("does not cut between the two halves of one character", async () => {
+    fakeFetch([one, pageOf([`${"s".repeat(999)}\u{1F600}`])]);
+    const [note] = (await call({ max_body_chars: 1000 })).results;
+    expect(note.summary).toBe("s".repeat(999));
+  });
+
+  it("a part never reached is named as cut, and is not an empty part", async () => {
+    fakeFetch([one, pageOf(["s".repeat(5000)])]);
+    const [note] = (await call({ include_transcript: true, max_body_chars: 1000 })).results;
+    expect(note.summary).toHaveLength(1000);
+    expect([note.notes, note.transcript]).toEqual([null, null]);
+    expect(note.cut.parts).toEqual(["summary", "notes", "transcript"]);
+  });
+
+  it("a first note that is exactly the budget is whole", async () => {
+    fakeFetch([one, pageOf(["s".repeat(400)]), pageOf(["n".repeat(598), "n"])]);
+    const [note] = (await call({ max_body_chars: 1000 })).results;
+    expect(textOf(note)).toBe(1000);
+    expect(note.cut).toBeUndefined();
+  });
+
+  it("an older note that does not fit is left out as soon as it is over, without reading its other pages", async () => {
+    const f = fakeFetch([ok(QUERY_ANSWER), pageOf(["s".repeat(600)]), pageOf(["n"]), pageOf(["o".repeat(600)], "more")]);
+    const out = await call({ max_body_chars: 1000 });
+    expect(out.left_out).toEqual([NOTE_OLD]);
+    expect(out.results[1]).toMatchObject({ summary: null, notes: null, action_items: [] });
+    expect(out.results[1].cut).toBeUndefined();
+    expect(f.pending()).toBe(0);
+  });
+
+  it("a newer note with nothing in it does not push out one that is over the budget", async () => {
+    fakeFetch([ok(QUERY_ANSWER), pageOf([]), pageOf([]), pageOf(["o".repeat(5000)])]);
+    const out = await call({ max_body_chars: 1000 });
+    expect(out.results[0].summary).toBe("");
+    expect(out.results[1].summary).toHaveLength(1000);
+    expect(out.left_out).toBeUndefined();
+  });
+
+  it("stops at the cap on block requests, and says that is why", async () => {
+    let n = 0;
+    const f = fakeFetch([one, ...Array.from({ length: MAX_BLOCK_REQUESTS }, () => pageOf(["line"], `c${++n}`))]);
+    const out = await call({});
+    expect(f.pending()).toBe(0);
+    const [note] = out.results;
+    expect(note.summary.split("\n")).toHaveLength(MAX_BLOCK_REQUESTS);
+    expect(note.cut).toEqual({
+      parts: ["summary", "notes"],
+      reason: expect.stringMatching(new RegExp(`${MAX_BLOCK_REQUESTS} requests.*this note used them all, so the rest of it can only be read in Notion`)),
+    });
+  });
+
+  it("when newer notes with no text used some of the requests, the cut says what leaves more", async () => {
+    let n = 0;
+    fakeFetch([ok(QUERY_ANSWER), pageOf([]), pageOf([]), ...Array.from({ length: MAX_BLOCK_REQUESTS - 2 }, () => pageOf(["l"], `c${++n}`))]);
+    const out = await call({});
+    expect(out.results[1].cut.reason).toMatch(/a narrower date range or a title leaves more for this one/);
+  });
+
+  it("past the cap an older note is left out, for that reason", async () => {
+    let n = 0;
+    fakeFetch([ok(QUERY_ANSWER), ...Array.from({ length: MAX_BLOCK_REQUESTS - 2 }, (_, i) => pageOf(["l"], i < MAX_BLOCK_REQUESTS - 3 ? `c${++n}` : undefined)), pageOf(["n"]), pageOf(["old"])]);
+    const out = await call({});
+    expect(out.left_out).toEqual([NOTE_OLD]);
+    expect(out.left_out_reason).toMatch(new RegExp(`${MAX_BLOCK_REQUESTS} requests`));
+    expect(out.left_out_reason).not.toMatch(/did not fit/);
+  });
+});
 
 describe("attendees", () => {
   it("those the user list does not hold are looked up one by one, concurrently, and named", async () => {
