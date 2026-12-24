@@ -513,12 +513,12 @@ describe.skipIf(!isDockerAvailable())("sign-in rows stay in their space (real db
       expect((await resolveBearer(db, mine.access)).ok).toBe(false);
       expect((await refreshRow(mine.refresh)).revokedAt).toBeNull();
       expect((await accessRow(second.access)).revokedAt).toBeNull();
-      expect(revokedFor.mock.calls).toEqual([[userId]]);
+      // Nor are the user's live sessions closed.
+      expect(revokedFor).not.toHaveBeenCalled();
       // Sent again, it is a token already ended: nothing more happens.
       const { revokedAt } = await accessRow(mine.access);
       expect((await revoke(mine.access, clientId)).status).toBe(200);
       expect((await accessRow(mine.access)).revokedAt).toEqual(revokedAt);
-      expect(revokedFor).toHaveBeenCalledTimes(1);
     });
 
     it("of an access token answers another client's, another space's, an expired one, and a dashboard session as one nobody issued", async () => {

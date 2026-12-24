@@ -17,7 +17,9 @@ type Tx = Parameters<typeof revokeAccessTokensForClient>[0];
 type Revoked = { userId: string; clientId: string; familyId: string | null };
 
 /** End one live access token of a client, and only it: the client keeps its
- * refresh token, which it revokes by presenting that. A dashboard session is
+ * refresh token, which it revokes by presenting that. The user's open links
+ * and live sessions are left alone too: a client may do this after every
+ * refresh, and they belong to the user's other clients as well. A dashboard session is
  * in the same table and is not a client's, so it is unknown here. */
 async function revokeAccessToken(tx: Tx, hash: string, clientId: string, space: Space): Promise<Revoked | null> {
   const [row] = await tx
@@ -43,8 +45,9 @@ async function revokeAccessToken(tx: Tx, hash: string, clientId: string, space: 
  * grant; an access token ends itself.
  *
  * `onRevoked` fires (after the transaction commits) with the userId whose
- * grant was revoked — server.ts uses it to tear down the user's live MCP
- * sessions/SSE streams (SEC-8), which DB-side revocation alone can't reach.
+ * grant was revoked, so for a refresh token only. server.ts uses it to tear
+ * down the user's live MCP sessions/SSE streams (SEC-8), which DB-side
+ * revocation alone can't reach.
  *
  * The endpoint serves one space, the personal one unless `space` names
  * another. A token of any other space is unknown to it: the lookup
@@ -101,9 +104,12 @@ export function createRevokeRouter(
 
     if (revoked) {
       // Only once the revoke is committed. The user's open download links go
-      // with it (SCRUM-420): a link is not tied to the credential that made it.
-      dropLinksForUser(revoked.userId);
-      opts?.onRevoked?.(revoked.userId);
+      // with a grant (SCRUM-420): a link is not tied to the credential that
+      // made it.
+      if (revoked.familyId !== null) {
+        dropLinksForUser(revoked.userId);
+        opts?.onRevoked?.(revoked.userId);
+      }
       const ph = getPosthog();
       if (ph) {
         const email = await resolveUserEmail(db, revoked.userId);

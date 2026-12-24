@@ -24,16 +24,19 @@ type UpdateSpy = ReturnType<typeof vi.fn>;
 function build(
   row: Record<string, unknown> | undefined,
   onRevoked?: (userId: string) => void,
-  commit: () => Promise<void> = async () => {}
+  commit: () => Promise<void> = async () => {},
+  accessRow?: Record<string, unknown>
 ) {
   const update: UpdateSpy = vi.fn(() => ({
     set: () => ({ where: vi.fn().mockResolvedValue(undefined) }),
   }));
   const tx = {
     select: () => ({
-      from: () => ({
+      from: (table: unknown) => ({
         where: () => ({
-          for: () => ({ limit: () => Promise.resolve(row ? [row] : []) }),
+          for: () => ({
+            limit: async () => [table === oauthAccessTokens ? accessRow : row].filter(Boolean),
+          }),
         }),
       }),
     }),
@@ -136,6 +139,31 @@ describe("POST /oauth/revoke", () => {
       distinctId: "user-1",
       properties: { clientId: "mcp-client-1", familyId: "fam-1" },
     });
+  });
+
+  it("of a refresh token drops the user's links and closes their sessions", async () => {
+    const onRevoked = vi.fn();
+    const { handler } = build(liveRow, onRevoked);
+    await handler({ body: { token: "raw-refresh", client_id: "mcp-client-1" } } as Request, mockRes());
+    expect(dropLinksForUser.mock.calls).toEqual([["user-1"]]);
+    expect(onRevoked.mock.calls).toEqual([["user-1"]]);
+  });
+
+  // A client may revoke its old access token after every refresh. The user's
+  // other clients and open links are not part of that.
+  it("of an access token records the event, and leaves the user's links and sessions", async () => {
+    const onRevoked = vi.fn();
+    const access = { id: "at-1", userId: "user-1", clientId: "mcp-client-1" };
+    const { handler, update } = build(undefined, onRevoked, undefined, access);
+    const res = mockRes();
+    await handler({ body: { token: "raw-access", client_id: "mcp-client-1" } } as Request, res);
+    expect(update.mock.calls.map((c) => c[0])).toEqual([oauthAccessTokens]);
+    expect(capture.mock.calls.map((c) => c[0])).toMatchObject([
+      { distinctId: "user-1", properties: { clientId: "mcp-client-1", familyId: null } },
+    ]);
+    expect(dropLinksForUser).not.toHaveBeenCalled();
+    expect(onRevoked).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
   });
 
   it("does neither when the revoke did not commit", async () => {
