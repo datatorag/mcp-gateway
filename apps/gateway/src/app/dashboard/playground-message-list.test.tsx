@@ -29,8 +29,10 @@ import {
   MessageList,
   isToolPart,
   pendingApprovalId,
+  type MessageListProps,
   type PlaygroundMessage,
 } from "./playground-presentation";
+import { recipientLines } from "./approval-recipients";
 
 /** An approval id in the shape the server actually mints: a nonce, `~`, a
  * base64url HMAC tag, then `::` and the tool-call id.
@@ -104,10 +106,15 @@ let container: HTMLDivElement;
 let root: Root;
 const onDecide = vi.fn();
 
-function render(messages: PlaygroundMessage[], awaitingConfirm: boolean) {
+function render(
+  messages: PlaygroundMessage[],
+  awaitingConfirm: boolean,
+  extra: Pick<MessageListProps, "recipientsOf"> = {}
+) {
   act(() => {
     root.render(
       <MessageList
+        {...extra}
         awaitingConfirm={awaitingConfirm}
         busy={false}
         comments={{}}
@@ -244,6 +251,59 @@ describe("what the user sees for a suspended turn", () => {
     });
 
     expect(onDecide).toHaveBeenCalledWith(APPROVAL_ID, false);
+  });
+});
+
+/* The summary line is cut at 160 characters, and a cut can fall before a
+ * recipient. A surface that asks for it gets every recipient, whole, above
+ * the summary. */
+describe("who the confirm card says a send reaches", () => {
+  const HIDDEN = Array.from({ length: 12 }, (_, i) => `person-${i}@example.test`).join(", ");
+  const MARKUP = '<img src=x onerror="alert(1)"> ana@example.com';
+  const SEND_TURN: UIMessageChunk[] = [
+    { type: "start", messageId: "assistant-1" },
+    { type: "start-step" },
+    { type: "tool-input-start", toolCallId: "call-2", toolName: "gws-mcp__gmail_send" },
+    {
+      type: "tool-input-available",
+      toolCallId: "call-2",
+      toolName: "gws-mcp__gmail_send",
+      input: { subject: "Quarterly numbers", body: "x".repeat(200), to: MARKUP, bcc: HIDDEN },
+    },
+    { type: "tool-approval-request", toolCallId: "call-2", approvalId: APPROVAL_ID },
+  ];
+  const card = () => buttonLabelled("Approve & run").closest("div.rounded-2xl") as HTMLElement;
+
+  it("shows every recipient in full, each field on its own line, before the summary", async () => {
+    render([await assemble(SEND_TURN)], true, { recipientsOf: recipientLines });
+
+    const lines = Array.from(card().querySelectorAll("dl > div")).map((line) => [
+      line.querySelector("dt")!.textContent,
+      line.querySelector("dd")!.textContent,
+    ]);
+    expect(lines).toEqual([
+      ["to", MARKUP],
+      ["bcc", HIDDEN],
+    ]);
+    const text = card().textContent ?? "";
+    expect(text).toContain("person-11@example.test");
+    // Above the one-line summary, which is still there and still cut.
+    expect(text.indexOf("person-11@example.test")).toBeLessThan(text.indexOf('{ "subject"'));
+    expect(text).toContain("gmail_send");
+    // The value is text: nothing in it became an element.
+    expect(card().querySelector("img")).toBeNull();
+  });
+
+  it("shows nothing more on a surface that does not ask for it", async () => {
+    render([await assemble(SEND_TURN)], true);
+    expect(card().querySelector("dl")).toBeNull();
+    expect(card().textContent).not.toContain("person-11@example.test");
+  });
+
+  it("shows nothing more for a call that names nobody", async () => {
+    render([await assemble(SUSPENDED_TURN)], true, { recipientsOf: recipientLines });
+    expect(card().querySelector("dl")).toBeNull();
+    expect(visibleText()).toContain('{ "title": "Q3 report" }');
   });
 });
 

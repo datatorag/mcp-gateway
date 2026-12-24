@@ -4,6 +4,7 @@ import { skillContinueMessage } from "@/lib/skill-links";
 import posthog from "posthog-js";
 import { EVENTS } from "@/lib/analytics";
 import { connectLandingLine } from "./agent-connect-copy";
+import { recipientLines } from "./approval-recipients";
 import type {
   Suggestion as SuggestionItem,
   SuggestionContext,
@@ -1166,6 +1167,8 @@ export const Playground = forwardRef<PlaygroundHandle, PlaygroundProps>(
                 onRate={handleRate}
                 onRegenerate={handleRegenerate}
                 onSendComment={handleSendComment}
+                // The confirm card names everyone a call reaches, in full.
+                recipientsOf={recipientLines}
                 // Closed cards say what they were called with (SCRUM-409).
                 summarizeTools
                 textSize={style.body}
