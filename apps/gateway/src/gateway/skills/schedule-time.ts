@@ -35,6 +35,9 @@ export type LocalParts = {
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
+/** Keyed by the zone's resolved name, never by the text that was asked for:
+ * `Intl` takes a zone in any letter case, and the text can come from a
+ * request, so keying by it would let one zone fill the cache. */
 const formatters = new Map<string, Intl.DateTimeFormat>();
 function formatter(timezone: string): Intl.DateTimeFormat {
   let f = formatters.get(timezone);
@@ -50,7 +53,7 @@ function formatter(timezone: string): Intl.DateTimeFormat {
       minute: "2-digit",
       second: "2-digit",
     });
-    formatters.set(timezone, f);
+    formatters.set(f.resolvedOptions().timeZone, f);
   }
   return f;
 }

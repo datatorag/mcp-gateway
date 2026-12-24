@@ -144,6 +144,8 @@ import { ownsRunId } from "@/gateway/playground/run-ownership";
 import { STOP_REASON } from "@/mastra/user-stop";
 import { KEEPALIVE_INTERVAL_MS } from "./keepalive";
 import { RUN_SOFT_CEILING, SKILL_RUN_EFFORT } from "@/gateway/billing/plans";
+import { CHAT_RUN_TIMEOUT_MS, SKILL_RUN_TIMEOUT_MS } from "@/mastra/run-timeout";
+import { MAX_CHAT_BODY_BYTES, MAX_CHAT_MESSAGES } from "./read-body";
 import { POST } from "./route";
 
 const USER = "user-1";
@@ -1572,5 +1574,103 @@ describe("the refund gate and reasoning (SCRUM-262)", () => {
     expect(chunks.some((c) => c.type === "reasoning-delta")).toBe(true);
     expect(chunks.some((c) => c.type === "error")).toBe(true);
     expect(refundAgentRun).toHaveBeenCalledWith(expect.anything(), USER);
+  });
+});
+
+describe("a posted conversation that is too large", () => {
+  const turn = (text: string) => ({ id: "u", role: "user", parts: [{ type: "text", text }] });
+
+  async function expectRefused(request: NextRequest) {
+    const res = await POST(request);
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ error: "conversation_too_large" });
+    expect(claimAgentRun).not.toHaveBeenCalled();
+    expect(handleChatStream).not.toHaveBeenCalled();
+  }
+
+  it("refuses a body over the limit before a run is claimed", async () => {
+    await expectRefused(post({ messages: [turn("x".repeat(MAX_CHAT_BODY_BYTES))] }));
+  });
+
+  it("counts bytes, not characters", async () => {
+    await expectRefused(post({ messages: [turn("\u00e9".repeat(MAX_CHAT_BODY_BYTES / 2))] }));
+  });
+
+  it("stops reading at the limit when no length is declared", async () => {
+    let sent = 0;
+    const chunk = new Uint8Array(64 * 1024).fill(120);
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += chunk.byteLength;
+        controller.enqueue(chunk);
+        if (sent >= 4 * MAX_CHAT_BODY_BYTES) controller.close();
+      },
+    });
+    const init = { method: "POST", body, duplex: "half" };
+    await expectRefused(new NextRequest("http://localhost/api/playground/chat", init as never));
+    expect(sent).toBeLessThan(MAX_CHAT_BODY_BYTES + 4 * chunk.byteLength);
+  });
+
+  it("refuses a history over the message limit, and takes one at it", async () => {
+    await expectRefused(post({ messages: Array.from({ length: MAX_CHAT_MESSAGES + 1 }, () => turn("hi")) }));
+    expect((await POST(post({ messages: Array.from({ length: MAX_CHAT_MESSAGES }, () => turn("hi")) }))).status).toBe(200);
+  });
+
+  it("takes a long conversation just under the byte limit", async () => {
+    expect((await POST(post({ messages: [turn("x".repeat(MAX_CHAT_BODY_BYTES - 1_000))] }))).status).toBe(200);
+  });
+
+  it("still answers 400 to a body that is not JSON", async () => {
+    const request = new NextRequest("http://localhost/api/playground/chat", { method: "POST", body: "{not json" });
+    expect((await POST(request)).status).toBe(400);
+  });
+});
+
+describe("a run that passes its time limit", () => {
+  /** What the runtime sends when its signal fires (`run-timeout.test.ts`). */
+  const timedOut = (before: UIMessageChunk[]) =>
+    chunkStream([{ type: "start" }, { type: "start-step" }, ...before, { type: "abort" }, { type: "finish" }] as UIMessageChunk[]);
+  const TOOL_RESULT = { type: "tool-output-available", toolCallId: "c1", output: {} } as UIMessageChunk;
+
+  it("hands the runtime a signal set to the limit of its kind of run", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    await POST(post({ messages: USER_TURN }));
+    expect(timeout).toHaveBeenLastCalledWith(CHAT_RUN_TIMEOUT_MS);
+    expect(lastParams().abortSignal).toBe(timeout.mock.results.at(-1)!.value);
+
+    const skill = readSkillFiles()[0]!;
+    const parts = [{ type: "text", text: skillRunMessage(skill, runAccountsFrom([])) }];
+    await POST(post({ messages: [{ id: "u1", role: "user", parts }], skill: skill.slug }));
+    expect(timeout).toHaveBeenLastCalledWith(SKILL_RUN_TIMEOUT_MS);
+
+    await POST(post({ messages: approvalTurn(USER) }));
+    expect(lastParams().abortSignal).toBeInstanceOf(AbortSignal);
+    timeout.mockRestore();
+  });
+
+  it("ends as failed with an error in the thread, not as completed", async () => {
+    handleChatStream.mockResolvedValue(timedOut([{ type: "text-delta", id: "t", delta: "half" } as UIMessageChunk]));
+    const res = await POST(post({ messages: USER_TURN }));
+    const chunks = await drain(res);
+    expect(chunks.filter((c) => c.type === "error")).toHaveLength(1);
+    expect(chunks.some((c) => c.type === "abort")).toBe(false);
+    expect(runStatus(res.headers.get(THREAD_ID_HEADER)!)?.state).toBe("failed");
+    expect(trackPlaygroundRunEnded).toHaveBeenCalledTimes(1);
+    expect(trackPlaygroundRunEnded.mock.calls[0]![2]).toMatchObject({ reason: "failed" });
+    // Half an answer was delivered, so the run stays spent.
+    expect(refundAgentRun).not.toHaveBeenCalled();
+  });
+
+  it("does not claim the step limit stopped it when the last thing was a tool result", async () => {
+    handleChatStream.mockResolvedValue(timedOut([TOOL_RESULT]));
+    const chunks = await drain(await POST(post({ messages: USER_TURN })));
+    expect(chunks.some((c) => c.type === "data-run-stopped")).toBe(false);
+    expect(chunks.some((c) => c.type === "error")).toBe(true);
+  });
+
+  it("gives the run back when nothing was delivered", async () => {
+    handleChatStream.mockResolvedValue(timedOut([]));
+    await drain(await POST(post({ messages: USER_TURN })));
+    expect(refundAgentRun).toHaveBeenCalledTimes(1);
   });
 });
