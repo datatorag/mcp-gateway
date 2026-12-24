@@ -3,6 +3,8 @@ import { CREATE, MUTATE, READ } from "./annotations.js";
 import { driveTools, handleDrive } from "./drive.js";
 import { fakeClient, payload } from "./fake-client.test-helper.js";
 import { validateArgs } from "./validate.js";
+import { GwsApiError, TransientGwsError } from "../google-api/errors.js";
+import { errorMetaFor } from "../error-meta.js";
 
 /** SCRUM-170: a file created through this server could not be renamed or
  * copied through it. The gws CLI is not a fallback — it is authed as another
@@ -152,9 +154,6 @@ describe("drive_read_file Office conversion", () => {
 
     const result = await handleDrive(client, "drive_read_file", { file_id: "office-1" });
 
-    // Deletion is fire-and-forget, so give it the tick it needs to be recorded.
-    await new Promise((r) => setImmediate(r));
-
     expect(calls.map((c) => `${c.resource}.${c.method}`)).toEqual([
       "files.get",
       "files.copy",
@@ -168,19 +167,66 @@ describe("drive_read_file Office conversion", () => {
       jsonBody: {
         name: "Budget.xlsx [MCP temp]",
         mimeType: "application/vnd.google-apps.spreadsheet",
+        // My Drive's root, never beside the original, where others could see it.
+        parents: ["root"],
       },
     });
     expect(Object.keys(calls[1].params as object).sort()).toEqual(["fileId", "supportsAllDrives"]);
-    expect(Object.keys(calls[1].jsonBody as object).sort()).toEqual(["mimeType", "name"]);
+    expect(Object.keys(calls[1].jsonBody as object).sort()).toEqual(["mimeType", "name", "parents"]);
     expect(calls[2].params).toMatchObject({ spreadsheetId: "tmp-1" });
     expect(calls[3].params).toMatchObject({ spreadsheetId: "tmp-1", fields: "sheets.properties(title,hidden,gridProperties)" });
     expect(calls[4].params).toMatchObject({ fileId: "tmp-1" });
+    // The answer waits for the delete, so the wait is bounded.
+    expect(calls[4].timeoutMs).toBeLessThanOrEqual(10_000);
     expect(payload(result)).toMatchObject({
       fileId: "office-1",
       name: "Budget.xlsx",
       mimeType: xlsx,
       content: [["a", "b"]],
     });
+    expect(payload(result).coverage).not.toHaveProperty("temp_copy_left");
+  });
+
+  const xlsxRead = (...rest: Parameters<typeof fakeClient>[0]) =>
+    fakeClient([
+      { data: { name: "Budget.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" } },
+      { data: { id: "tmp-1", mimeType: "application/vnd.google-apps.spreadsheet" } },
+      ...rest,
+    ]).client;
+  const read = [
+    { data: { values: [["a", "b"]] } },
+    { data: { sheets: [{ properties: { title: "Sheet1", gridProperties: { rowCount: 1000, columnCount: 26 } } }] } },
+  ];
+
+  it("a copy that could not be deleted is named, and the read still answers", async () => {
+    const out = payload(
+      await handleDrive(xlsxRead(...read, { throws: new GwsApiError("no", 403) }), "drive_read_file", { file_id: "office-1" })
+    );
+    expect(out.content).toEqual([["a", "b"]]);
+    expect(out.coverage).toMatchObject({ complete: true, temp_copy_left: { id: "tmp-1" } });
+  });
+
+  it("a copy Drive says is already gone is not reported as left", async () => {
+    const out = payload(
+      await handleDrive(xlsxRead(...read, { throws: new GwsApiError("gone", 404) }), "drive_read_file", { file_id: "office-1" })
+    );
+    expect(out.coverage).not.toHaveProperty("temp_copy_left");
+  });
+
+  it("a failed read whose copy is left too names it, and keeps its class", async () => {
+    // Both of the reader's requests go out together, so both fail.
+    const down = () => new TransientGwsError("Backend Error", 503);
+    const err = await handleDrive(
+      xlsxRead({ throws: down() }, { throws: down() }, { throws: new GwsApiError("no", 403) }),
+      "drive_read_file",
+      { file_id: "office-1" }
+    ).then(
+      () => null,
+      (e: unknown) => e
+    );
+    expect((err as Error).message).toMatch(/Backend Error/);
+    expect((err as Error).message).toContain("temporary copy tmp-1");
+    expect(errorMetaFor(err)).toEqual({ kind: "transient", status: 503 });
   });
 });
 

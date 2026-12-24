@@ -1,6 +1,7 @@
 import type { GwsClient } from "../gws-client.js";
 import type { ByteAttachment } from "../mime/build.js";
 import { safeFilename, safeMimeType } from "../mime/build.js";
+import { reworded } from "../google-api/errors.js";
 import { ByteBudget, mb, opener, type ByteSource, type Opener } from "./fetch.js";
 
 /**
@@ -173,6 +174,7 @@ const DRIVE_ID = /^[A-Za-z0-9_-]{1,200}$/;
 const NATIVE = "application/vnd.google-apps.";
 const FOLDER = "application/vnd.google-apps.folder";
 
+/** The caller's own mistake. A failure of Google's is `reworded` instead. */
 function refuse(message: string): never {
   throw new Error(`${message} Nothing was sent.`);
 }
@@ -267,8 +269,10 @@ async function driveMetadata(client: GwsClient, fileId: string): Promise<DriveMe
     });
     return (res.data ?? {}) as DriveMeta;
   } catch (err) {
-    const why = err instanceof Error ? err.message : String(err);
-    refuse(`Drive file ${fileId} could not be read (missing, or not shared with this account): ${why}.`);
+    throw reworded(
+      err,
+      (why) => `Drive file ${fileId} could not be read (missing, or not shared with this account): ${why}. Nothing was sent.`
+    );
   }
 }
 
@@ -283,8 +287,7 @@ async function sheetTabs(client: GwsClient, spreadsheetId: string, name: string)
     const sheets = (res.data as { sheets?: Array<{ properties?: { title?: string } }> } | undefined)?.sheets ?? [];
     titles = sheets.map((s) => s.properties?.title).filter((t): t is string => typeof t === "string");
   } catch (err) {
-    const why = err instanceof Error ? err.message : String(err);
-    refuse(`The tabs of "${name}" could not be read: ${why}.`);
+    throw reworded(err, (why) => `The tabs of "${name}" could not be read: ${why}. Nothing was sent.`);
   }
   if (titles.length === 0) refuse(`"${name}" reports no tabs to export.`);
   return titles;

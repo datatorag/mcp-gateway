@@ -125,6 +125,10 @@ export interface CoverageParts {
    * its old form; no call returns it whole, so `next` moves past it. A
    * document names its positions, a deck its slide, a workbook its row. */
   full_form_too_large?: { start_index: number; end_index: number } | { start_slide: number } | { start_row: number };
+  /** The temporary Google copy an Office file was read from, when Drive did
+   * not confirm its delete: it may still be in My Drive. It says nothing
+   * about the read, which is as complete as it would have been. */
+  temp_copy_left?: { id: string };
 }
 
 export interface Coverage extends CoverageParts {
@@ -186,6 +190,7 @@ export function buildCoverage(parts: CoverageParts, truncated: boolean): Coverag
     ...(parts.next ? { next: parts.next } : {}),
     ...(parts.paragraphs_only_from !== undefined ? { paragraphs_only_from: parts.paragraphs_only_from } : {}),
     ...(parts.full_form_too_large ? { full_form_too_large: parts.full_form_too_large } : {}),
+    ...(parts.temp_copy_left ? { temp_copy_left: parts.temp_copy_left } : {}),
     truncated,
   };
 }

@@ -1,6 +1,11 @@
 import type { GwsClient } from "../gws-client.js";
 import { textResponse } from "./response.js";
 import { googleTypeFor } from "./office-files.js";
+import { GwsApiError } from "../google-api/errors.js";
+
+/** The answer waits for the temporary copy's delete, so a slow one is given
+ * up on well before the default timeout. */
+const TEMP_DELETE_TIMEOUT_MS = 5_000;
 
 /** Drive's permanent delete: it skips the Trash and, on a folder, deletes
  * what is in it. Its one caller is `drive_read_file`, removing the temporary
@@ -9,10 +14,23 @@ import { googleTypeFor } from "./office-files.js";
  * can empty the Trash. Lives here rather than in response.ts so the response
  * module stays pure formatting and anyone auditing what can delete files
  * finds every path in one place. */
-export function deleteDriveFile(client: GwsClient, fileId: unknown) {
+function deleteDriveFile(client: GwsClient, fileId: unknown) {
   return client.api("drive", "files", "delete", {
     params: { fileId, supportsAllDrives: true },
+    timeoutMs: TEMP_DELETE_TIMEOUT_MS,
   });
+}
+
+/** Deletes `drive_read_file`'s temporary copy. False when Drive did not
+ * confirm it is gone: refused, unreachable, or too slow. Never throws, so a
+ * cleanup cannot fail a read. */
+export async function removeTempCopy(client: GwsClient, fileId: string): Promise<boolean> {
+  try {
+    await deleteDriveFile(client, fileId);
+    return true;
+  } catch (err) {
+    return err instanceof GwsApiError && err.status === 404;
+  }
 }
 
 /** The one move to the Trash: `files.update` writing `trashed` and no other
