@@ -433,12 +433,21 @@ export function encodeSchemaUpdates(map: unknown): Obj {
 const ids = (v: unknown): string[] =>
   (Array.isArray(v) ? v : []).map((x) => (isObj(x) && typeof x.id === "string" ? x.id : "")).filter((x) => x !== "");
 
+/** `copyValue`, and for a list Notion says goes on past what a page read holds
+ * (`has_more`), the same value with the rest named as dropped. */
+export function copyableValue(prop: unknown): { value: unknown; dropped?: string } | undefined {
+  const copied = copyValue(prop);
+  if (!copied || !isObj(prop) || prop.has_more !== true) return copied;
+  const rest = `the ${Array.isArray(copied.value) ? "entries past those" : "text past what"} a page read holds`;
+  return { value: copied.value, dropped: copied.dropped ? `${copied.dropped}, and ${rest}` : rest };
+}
+
 /** A property as read from a page, as the plain value ENCODERS takes, or
  * undefined for a type a page write cannot set or this copy does not carry.
  * `dropped` names what part of the value could not be carried. Unlike the
  * reader's plain values, people and relations stay ids, so they can be
  * written back. */
-export function copyableValue(prop: unknown): { value: unknown; dropped?: string } | undefined {
+function copyValue(prop: unknown): { value: unknown; dropped?: string } | undefined {
   if (!isObj(prop) || typeof prop.type !== "string") return undefined;
   const v = prop[prop.type];
   switch (prop.type) {

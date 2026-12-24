@@ -40,6 +40,11 @@ export const MAX_TITLE_CHARS = 2000;
  * budget, the newest notes keep their text and the oldest are left out. */
 export const DEFAULT_BODY_CHARS = 100_000;
 const MAX_BODY_CHARS = 200_000;
+/** Requests for block children in one call, all notes together. Notion allows
+ * about three a second and the gateway gives a call a minute, so a call that
+ * went on past this would likely be cut off with nothing; it answers with what
+ * it read instead. Looking up attendees is not counted here. */
+export const MAX_BLOCK_REQUESTS = 150;
 /** How deep nested blocks are read under a summary, notes, or transcript. */
 const MAX_DEPTH = 3;
 /** Relative dates Notion's date filter accepts by name. */
@@ -237,35 +242,70 @@ function blockLine(block: Obj, depth: number): Line | null {
   }
 }
 
-/** Every block under one parent, depth first, as lines. Pages of children
- * are followed with Notion's cursor. */
-async function readLines(client: NotionClient, blockId: string, depth = 0): Promise<Line[]> {
-  const lines: Line[] = [];
-  let cursor: string | undefined;
-  do {
-    const res = await client.get(`/v1/blocks/${notionId(blockId, "block_id")}/children`, { page_size: 100, start_cursor: cursor });
-    for (const child of list(isObj(res) ? res.results : undefined)) {
-      if (!isObj(child)) continue;
-      const line = blockLine(child, depth);
-      if (line) lines.push(line);
-      const id = str(child.id);
-      if (child.has_children === true && id && depth + 1 < MAX_DEPTH) lines.push(...(await readLines(client, id, depth + 1)));
-    }
-    cursor = isObj(res) && res.has_more === true ? str(res.next_cursor) ?? undefined : undefined;
-  } while (cursor);
-  return lines;
-}
+const lineText = (l: Line): string => {
+  const indent = "  ".repeat(l.depth);
+  if (l.done !== undefined) return `${indent}- [${l.done ? "x" : " "}] ${l.text}`;
+  if (l.heading) return `${indent}## ${l.text}`;
+  if (l.listItem) return `${indent}- ${l.text}`;
+  return `${indent}${l.text}`;
+};
 
-function linesToText(lines: Line[]): string {
-  return lines
-    .map((l) => {
-      const indent = "  ".repeat(l.depth);
-      if (l.done !== undefined) return `${indent}- [${l.done ? "x" : " "}] ${l.text}`;
-      if (l.heading) return `${indent}## ${l.text}`;
-      if (l.listItem) return `${indent}- ${l.text}`;
-      return `${indent}${l.text}`;
-    })
-    .join("\n");
+const linesToText = (lines: Line[]): string => lines.map(lineText).join("\n");
+
+type Stop = "size" | "requests";
+
+/** Reads parts of notes as lines, for as long as there is room for their text
+ * and requests left to spend. */
+class PartReader {
+  /** Requests for block children so far, all notes together. */
+  requests = 0;
+
+  constructor(private readonly client: NotionClient) {}
+
+  /** Every block under `blockId`, depth first, at most `room` characters of
+   * text. `stop` says why it is not all of it. The line that does not fit is
+   * cut to what does, and nothing after it is asked for. */
+  async read(blockId: string, room: number): Promise<{ lines: Line[]; stop: Stop | null }> {
+    const lines: Line[] = [];
+    let left = room;
+    let stop: Stop | null = null;
+
+    const add = (line: Line): void => {
+      const size = lineText(line).length + (lines.length > 0 ? 1 : 0);
+      if (size > left) {
+        stop = "size";
+        // Not between the two halves of one character, which strict JSON readers refuse.
+        const text = line.text.slice(0, Math.max(0, line.text.length - (size - left))).replace(/[\uD800-\uDBFF]$/, "");
+        if (text !== "") lines.push({ ...line, text });
+        return;
+      }
+      left -= size;
+      lines.push(line);
+    };
+
+    const under = async (id: string, depth: number): Promise<void> => {
+      let cursor: string | undefined;
+      do {
+        if (this.requests >= MAX_BLOCK_REQUESTS) {
+          stop = "requests";
+          return;
+        }
+        this.requests++;
+        const res = await this.client.get(`/v1/blocks/${notionId(id, "block_id")}/children`, { page_size: 100, start_cursor: cursor });
+        for (const child of list(isObj(res) ? res.results : undefined)) {
+          if (!isObj(child)) continue;
+          const line = blockLine(child, depth);
+          if (line) add(line);
+          const childId = str(child.id);
+          if (!stop && child.has_children === true && childId && depth + 1 < MAX_DEPTH) await under(childId, depth + 1);
+          if (stop) return;
+        }
+        cursor = isObj(res) && res.has_more === true ? str(res.next_cursor) ?? undefined : undefined;
+      } while (cursor);
+    };
+    await under(blockId, 0);
+    return { lines, stop };
+  }
 }
 
 /** Only the headings Notion AI uses for action items. A "to-do list" heading
@@ -377,6 +417,9 @@ interface NoteOut {
   notes: string | null;
   action_items: Array<{ text: string; done: boolean | null }>;
   transcript?: string | null;
+  /** Only when the note's text is not all here: the parts that are cut or
+   * were not reached, and why. */
+  cut?: { parts: string[]; reason: string };
 }
 
 export async function handleMeetingNotes(client: NotionClient, _name: string, args: Obj) {
@@ -413,7 +456,14 @@ export async function handleMeetingNotes(client: NotionClient, _name: string, ar
   const users = withAttendees ? await attendeeDirectory(client, blocks.flatMap(attendeeIds)) : new Map<string, string>();
   const results: NoteOut[] = [];
   const leftOut: string[] = [];
+  const reader = new PartReader(client);
   let used = 0;
+  /** Set once the requests are spent: no later note is read. */
+  let spent = false;
+  /** Set when a note is left out because its text does not fit. */
+  let outOfRoom = false;
+  const outOfRequests = `reading stops after ${MAX_BLOCK_REQUESTS} requests to Notion in one call`;
+  const limit = `max_body_chars (${budget.toLocaleString("en-US")})`;
 
   // Newest first, as asked of Notion, so the budget keeps the newest text.
   for (const block of blocks) {
@@ -438,31 +488,61 @@ export async function handleMeetingNotes(client: NotionClient, _name: string, ar
       ...(withTranscript ? { transcript: null } : {}),
     };
 
-    if (used < budget) {
-      const summaryId = str(children.summary_block_id);
-      const notesId = str(children.notes_block_id);
-      const summaryLines = summaryId ? await readLines(client, summaryId) : [];
-      const notesLines = notesId ? await readLines(client, notesId) : [];
-      note.summary = summaryId ? linesToText(summaryLines) : null;
-      note.notes = notesId ? linesToText(notesLines) : null;
-      // Each part on its own: a heading in the summary says nothing about the notes.
-      note.action_items = [...actionItems(summaryLines), ...actionItems(notesLines)];
-      const transcriptId = str(children.transcript_block_id);
-      if (withTranscript) note.transcript = transcriptId ? linesToText(await readLines(client, transcriptId)) : null;
-      const size = (note.summary ?? "").length + (note.notes ?? "").length + (note.transcript ?? "").length;
-      if (used + size > budget && results.some((r) => r.summary !== null || r.notes !== null)) {
-        // Over the budget, and not the first note with text: this one keeps
-        // its title and times only.
+    if (used < budget && !spent) {
+      const parts = [
+        { name: "summary" as const, id: str(children.summary_block_id) },
+        { name: "notes" as const, id: str(children.notes_block_id) },
+        ...(withTranscript ? [{ name: "transcript" as const, id: str(children.transcript_block_id) }] : []),
+      ].filter((p): p is typeof p & { id: string } => p.id !== null);
+      const requestsBefore = reader.requests;
+      let size = 0;
+      let stop: Stop | null = null;
+      const cutParts: string[] = [];
+      for (const part of parts) {
+        if (stop === null) {
+          const read = await reader.read(part.id, budget - used - size);
+          stop = read.stop;
+          const text = linesToText(read.lines);
+          // A part that stopped before its first line was not read, which is
+          // not the same as one with nothing in it.
+          note[part.name] = stop !== null && text === "" ? null : text;
+          size += text.length;
+          // Each part on its own: a heading in the summary says nothing about the notes.
+          if (part.name !== "transcript") note.action_items.push(...actionItems(read.lines));
+        }
+        if (stop !== null) cutParts.push(part.name);
+      }
+      spent = stop === "requests";
+      if (stop !== null && used > 0) {
+        // Not all of it can be here, and a newer note has text: this one
+        // keeps its title and times only.
         note.summary = null;
         note.notes = null;
         note.action_items = [];
         if (withTranscript) note.transcript = null;
         leftOut.push(id);
+        if (!spent) outOfRoom = true;
       } else {
         used += size;
+        if (stop !== null) {
+          // Each says what gets the rest, or that this tool cannot.
+          let why: string;
+          if (stop === "requests") {
+            why =
+              requestsBefore > 0
+                ? `${outOfRequests}, and other notes used some of them; a narrower date range or a title leaves more for this one`
+                : `${outOfRequests}, and this note used them all, so the rest of it can only be read in Notion`;
+          } else if (budget < MAX_BODY_CHARS) {
+            why = `the text of one answer is held to ${limit}; set max_body_chars higher, up to ${MAX_BODY_CHARS.toLocaleString("en-US")}, for more`;
+          } else {
+            why = `the text of one answer is held to ${limit}, the most one call returns, so the rest of it can only be read in Notion`;
+          }
+          note.cut = { parts: cutParts, reason: `These parts are cut short or missing: ${why}.` };
+        }
       }
     } else {
       leftOut.push(id);
+      if (!spent) outOfRoom = true;
     }
     results.push(note);
   }
@@ -475,7 +555,10 @@ export async function handleMeetingNotes(client: NotionClient, _name: string, ar
     ...(leftOut.length > 0
       ? {
           left_out: leftOut,
-          left_out_reason: `The text of these notes did not fit in max_body_chars (${budget.toLocaleString("en-US")}); a narrower date range or a title reads them.`,
+          left_out_reason: `The text of these notes ${[
+            ...(outOfRoom ? [`did not fit in ${limit}`] : []),
+            ...(spent ? [`was not read in full, since ${outOfRequests}`] : []),
+          ].join(", or ")}; a narrower date range or a title reads them.`,
         }
       : {}),
     ...(results.length === 0
