@@ -188,7 +188,9 @@ export function trackRegistrationRefused(
 /* Authorize, callback and consent refusals                                    */
 /* -------------------------------------------------------------------------- */
 
-export type OauthRefusalStep = "authorize" | "callback" | "consent";
+/** `dashboard_sign_in` is our own site's sign-in, not a client's: a step of
+ * its own, so a count of the clients' callback refusals leaves it out. */
+export type OauthRefusalStep = "authorize" | "callback" | "consent" | "dashboard_sign_in";
 
 export type OauthRefusalReason =
   // authorize
@@ -208,7 +210,9 @@ export type OauthRefusalReason =
   | "cross_origin"
   | "consent_bad_request"
   | "consent_not_found"
-  | "consent_expired";
+  | "consent_expired"
+  // dashboard sign-in
+  | "google_email_unverified";
 
 /** A 400 or 500 on the way to a code. The client is named only when it is
  * a registered one: an unknown `client_id` is whatever the caller typed. */
