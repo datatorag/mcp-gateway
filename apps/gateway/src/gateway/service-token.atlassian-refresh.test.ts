@@ -350,7 +350,7 @@ describe.skipIf(!isDockerAvailable())("refreshAtlassianToken", () => {
       // Answer once the reconnect has written, or is queued on the row lock.
       for (let i = 0; i < 100 && !reconnectDone; i++) {
         const waiting = await db.execute(
-          sql`select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and query ilike 'update "service_connections"%'`
+          sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query ilike 'update "service_connections"%'`
         );
         if ((waiting as unknown as Array<{ n: number }>)[0]?.n > 0) return;
         await sleep(20);
