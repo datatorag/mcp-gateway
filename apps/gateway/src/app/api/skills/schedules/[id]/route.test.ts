@@ -5,6 +5,12 @@ import type { NextRequest } from "next/server";
  * module's; the route pins that a foreign or unknown id is one
  * indistinguishable 404, and that each change reports its event. */
 
+const flag = vi.hoisted(() => ({ on: true }));
+vi.mock("@/gateway/skills/scheduling-flag", () => ({
+  get SCHEDULING_UI() {
+    return flag.on;
+  },
+}));
 vi.mock("@/lib/session", () => ({ getSessionUserId: vi.fn().mockResolvedValue("user-1") }));
 vi.mock("@/lib/db", () => ({ db: {} }));
 const setSchedulePaused = vi.fn();
@@ -31,6 +37,7 @@ const req = (body?: unknown) =>
 const VIEW = { id: "s-1", skillSlug: "morning-brief", paused: true, pausedReason: "user" };
 
 beforeEach(() => {
+  flag.on = true;
   vi.clearAllMocks();
   setSchedulePaused.mockResolvedValue(VIEW);
   deleteSchedule.mockResolvedValue({ skillSlug: "morning-brief" });
@@ -89,5 +96,18 @@ describe("DELETE /api/skills/schedules/[id]", () => {
     expect((await PATCH(req({ paused: true }), ctx("not-a-uuid"))).status).toBe(404);
     expect(deleteSchedule).not.toHaveBeenCalled();
     expect(setSchedulePaused).not.toHaveBeenCalled();
+  });
+});
+
+describe("while scheduling is off", () => {
+  it("answers 404 to a pause and to a delete of the user's own schedule, and reaches nothing", async () => {
+    flag.on = false;
+    for (const res of [await PATCH(req({ paused: true }), ctx(S1)), await DELETE(req(), ctx(S1))]) {
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: "Not found" });
+    }
+    expect(setSchedulePaused).not.toHaveBeenCalled();
+    expect(deleteSchedule).not.toHaveBeenCalled();
+    expect(trackSkillEvent).not.toHaveBeenCalled();
   });
 });
