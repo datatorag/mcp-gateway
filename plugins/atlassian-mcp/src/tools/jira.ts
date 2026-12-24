@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { AtlassianHttpError, type AtlassianClient } from "../atlassian-client.js";
+import { errorMetaField, errorMetaFor } from "../error-meta.js";
 import { jsonResponse, textResponse } from "./response.js";
 import { addWorklog, linkIssues, listIssueLinks, listWorklogs } from "./jira-work.js";
 
@@ -81,8 +82,14 @@ function notAnIssueKey(value: unknown): string {
   return `Not a Jira issue key: ${JSON.stringify(value)}. Expected the form PROJ-123.`;
 }
 
-function errorResponse(text: string) {
-  return { content: [{ type: "text" as const, text }], isError: true };
+/** A refusal in words. `cause` is the error it stands for, when there is one,
+ * so the result says whose failure it was as a thrown error does. */
+function errorResponse(text: string, cause?: unknown) {
+  return {
+    content: [{ type: "text" as const, text }],
+    isError: true,
+    ...(cause === undefined ? {} : { _meta: errorMetaField(errorMetaFor(cause)) }),
+  };
 }
 
 function reason(err: unknown): string {
@@ -146,6 +153,7 @@ export async function addJiraAttachment(
   } catch (err) {
     return errorResponse(
       `Could not read issue ${issueKey}, so nothing was sent. ${reason(err)}`,
+      err,
     );
   }
 
@@ -155,6 +163,7 @@ export async function addJiraAttachment(
   } catch (err) {
     return errorResponse(
       `Could not read this site's attachment settings, so nothing was sent. ${reason(err)}`,
+      err,
     );
   }
   if (meta.enabled !== true) {
@@ -192,10 +201,12 @@ export async function addJiraAttachment(
     if (err instanceof AtlassianHttpError && err.status >= 400 && err.status < 500) {
       return errorResponse(
         `Jira refused the attachment on ${issueKey}, so nothing was attached. It was not retried. ${err.message}`,
+        err,
       );
     }
     return errorResponse(
       `The upload to ${issueKey} did not complete and was not retried. It is not known whether Jira stored the file, so look at the issue's attachments before calling again. ${reason(err)}`,
+      err,
     );
   }
 

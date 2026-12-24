@@ -1,4 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Agent } from "@mastra/core/agent";
+import { Mastra } from "@mastra/core/mastra";
+import { InMemoryStore } from "@mastra/core/storage";
+import type { RequestContext } from "@mastra/core/request-context";
+import { Memory } from "@mastra/memory";
+import { handleChatStream } from "@mastra/ai-sdk";
+import { MockLanguageModelV3 } from "ai/test";
 import type { Database } from "@datatorag-mcp/db";
 import { isRestricted } from "@/gateway/access/visibility";
 
@@ -28,9 +35,11 @@ const trackToolCall = vi.fn().mockResolvedValue(undefined);
 // every entry. The non-admin case is asserted on its own, further down.
 vi.mock("@/gateway/admin", () => ({ isAdmin: vi.fn().mockResolvedValue(true) }));
 
+const trackUnapprovedCall = vi.fn().mockResolvedValue(undefined);
 vi.mock("@/gateway/track", () => ({
   trackToolCall: (...args: unknown[]) => trackToolCall(...args),
   trackConnectCardShown: vi.fn(),
+  trackUnapprovedCall: (...args: unknown[]) => trackUnapprovedCall(...args),
 }));
 vi.mock("@/gateway/mcp-analytics", () => ({
   trackMcpToolsListed: vi.fn().mockResolvedValue(undefined),
@@ -77,6 +86,8 @@ vi.mock("@/lib/db", () => ({ getDb: () => dbMock }));
 
 const {
   resolveUserPluginTools,
+  APPROVED_CALLS_KEY,
+  UNAPPROVED_CALL_MESSAGE,
   SKILL_RUN_CONTEXT_KEY,
   SKILL_TOOL_COUNT_KEY,
   SKILL_BUILTIN_COUNT_KEY,
@@ -86,6 +97,8 @@ const {
   WEB_OAUTH_CLIENT_ID,
 } = await import("./client");
 const { BUILT_IN_TOOLS } = await import("@/gateway/mcp-server");
+const callPluginToolOnce = vi.mocked((await import("@/gateway/user-tools")).callPluginToolOnce);
+const disconnectService = vi.mocked((await import("@/gateway/connected-accounts")).disconnectService);
 
 type ResolvedTool = {
   requireApproval?: boolean;
@@ -97,6 +110,9 @@ beforeEach(() => {
   launchedServiceIds.mockReset();
   launchedServiceIds.mockResolvedValue(new Set(["google-workspace", "atlassian"]));
   trackToolCall.mockClear();
+  trackUnapprovedCall.mockClear();
+  callPluginToolOnce.mockClear();
+  disconnectService.mockReset();
   selectLimit.mockReset();
   listUserToolRows.mockReset();
   // The registry the MCP server lists: one read, one write, one name the
@@ -355,5 +371,242 @@ describe("request_connection and the launch gate (SCRUM-366)", () => {
     launchedServiceIds.mockResolvedValue(new Set(["google-workspace", "atlassian", "notion"]));
     const tools = (await resolve()) as unknown as Record<string, WithSchema>;
     expect(tools.request_connection.inputSchema.safeParse({ service: "notion" }).success).toBe(true);
+  });
+});
+
+/* A tool that asks for approval is dispatched only for a call the user
+ * approved in this request. The check sits on the set of tools the model is
+ * handed, plugin tools, built-ins and the account tools alike, so a gated
+ * call that was not approved in this request is refused, whatever the
+ * runtime decided. Whether a call crossed is read past the agent layer: the
+ * plugin call, the MCP layer's one event per call, the account change. */
+describe("a gated call runs only with an approval this request verified", () => {
+  const SEND = "gws-mcp__gmail_send";
+  const SEARCH = "gws-mcp__gmail_search";
+  const REFUSAL = { content: [{ type: "text", text: UNAPPROVED_CALL_MESSAGE }], isError: true };
+  type Callable = {
+    requireApproval?: unknown;
+    execute: (input: unknown, ctx?: unknown) => Promise<unknown>;
+  };
+
+  /** One request: its context, with the approvals it verified when given. */
+  async function request(approved?: ReadonlySet<string>, skill?: string) {
+    const requestContext = buildPluginRequestContext({ userId: "user-1" });
+    if (approved) requestContext.set(APPROVED_CALLS_KEY, approved);
+    if (skill) requestContext.set(SKILL_RUN_CONTEXT_KEY, skill);
+    const tools = (await resolveUserPluginTools({ requestContext })) as unknown as Record<string, Callable>;
+    return { tools, requestContext };
+  }
+
+  it("every tool that asks for approval refuses a call nobody approved, and nothing crosses", async () => {
+    const { tools, requestContext } = await request();
+    const gated = Object.keys(tools).filter((name) => tools[name]!.requireApproval !== false);
+    // A plugin write, a name the classifier has never seen, a built-in that
+    // writes, and the account tool that declares its own approval.
+    expect(gated).toEqual(expect.arrayContaining([SEND, "gws-mcp__totally_new_tool", "file_download_link", "disconnect_service"]));
+
+    for (const name of gated) {
+      expect(await tools[name]!.execute({}, { toolCallId: `call-${name}`, requestContext }), name).toEqual(REFUSAL);
+      expect(await tools[name]!.execute({}), name).toEqual(REFUSAL);
+    }
+
+    expect(trackToolCall).not.toHaveBeenCalled();
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
+    expect(disconnectService).not.toHaveBeenCalled();
+    // One event per refusal: who, and the tool's listed name. Nothing else.
+    expect(trackUnapprovedCall.mock.calls).toEqual(gated.flatMap((name) => [["user-1", name], ["user-1", name]]));
+  });
+
+  it("a tool that asks for nothing runs as it always has", async () => {
+    const { tools } = await request();
+    await tools[SEARCH]!.execute({ query: "is:unread" });
+    await tools.echo!.execute({ message: "hi" });
+    expect(trackToolCall).toHaveBeenCalledTimes(2);
+    expect(trackUnapprovedCall).not.toHaveBeenCalled();
+  });
+
+  it("a call the user approved in this request crosses once, with exactly its arguments", async () => {
+    const { tools, requestContext } = await request(new Set(["call-1"]));
+    const args = { to: "ana@example.com", subject: "Hello", body: "A note." };
+
+    await tools[SEND]!.execute(args, { toolCallId: "call-1", requestContext });
+
+    expect(callPluginToolOnce).toHaveBeenCalledTimes(1);
+    expect(callPluginToolOnce.mock.calls[0]![0]).toMatchObject({ toolName: "gmail_send", args });
+    expect(trackToolCall).toHaveBeenCalledTimes(1);
+    expect(trackUnapprovedCall).not.toHaveBeenCalled();
+
+    // The same approval does not cover the next call.
+    expect(await tools[SEND]!.execute(args, { toolCallId: "call-2", requestContext })).toEqual(REFUSAL);
+    expect(callPluginToolOnce).toHaveBeenCalledTimes(1);
+  });
+
+  it("the account tool that declares its own approval is held to the same check", async () => {
+    disconnectService.mockResolvedValue({ disconnected: 1 });
+    const { tools, requestContext } = await request(new Set(["call-1"]));
+
+    expect(await tools.disconnect_service!.execute({ service: "atlassian" }, { toolCallId: "call-9", requestContext })).toEqual(REFUSAL);
+    expect(disconnectService).not.toHaveBeenCalled();
+
+    const done = await tools.disconnect_service!.execute({ service: "atlassian" }, { toolCallId: "call-1", requestContext });
+    expect(done).toMatchObject({ service: "atlassian", disconnected: 1 });
+    expect(disconnectService).toHaveBeenCalledTimes(1);
+    expect(disconnectService.mock.calls[0]!.slice(1)).toEqual(["user-1", "atlassian", "agent_tool"]);
+  });
+
+  it("a skill run is left as it was: it asks for nothing, and its calls cross", async () => {
+    const { tools } = await request(undefined, "morning-brief");
+    expect(tools[SEND]!.requireApproval).toBe(false);
+    await tools[SEND]!.execute({ to: "ana@example.com", subject: "s", body: "b" });
+    expect(callPluginToolOnce).toHaveBeenCalledTimes(1);
+    expect(trackUnapprovedCall).not.toHaveBeenCalled();
+  });
+
+  /* The same tool set under the agent runtime, with a scripted model. */
+  describe("under the runtime", () => {
+    const CALL_ID = "call-send";
+    const OPENING = [{ id: "u1", role: "user", parts: [{ type: "text", text: "go" }] }];
+    const ARGS = { to: "ana@example.com", subject: "Hello", body: "A note." };
+
+    /** Calls the send once, then talks. */
+    function scriptedModel() {
+      let step = 0;
+      return new MockLanguageModelV3({
+        doStream: async () => {
+          step += 1;
+          const parts: unknown[] = [{ type: "stream-start", warnings: [] }];
+          if (step === 1) {
+            parts.push({ type: "tool-call", toolCallId: CALL_ID, toolName: SEND, input: JSON.stringify(ARGS) });
+          } else {
+            parts.push({ type: "text-start", id: "t0" }, { type: "text-delta", id: "t0", delta: "done" }, { type: "text-end", id: "t0" });
+          }
+          parts.push({
+            type: "finish",
+            finishReason: step === 1 ? "tool-calls" : "stop",
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          });
+          return {
+            stream: new ReadableStream({
+              start(controller) {
+                for (const part of parts) controller.enqueue(part);
+                controller.close();
+              },
+            }),
+          } as never;
+        },
+      });
+    }
+
+    /** The agent on the production tool resolver. With `asks` off, the
+     * runtime is handed the resolver's tools with their approval flag turned
+     * off, so it dispatches every call and asks about none; the tools' own
+     * check kept the real flag when the resolver built them. */
+    function runtime({ asks = true }: { asks?: boolean } = {}) {
+      const storage = new InMemoryStore();
+      const model = scriptedModel();
+      const agent = new Agent({
+        id: "gated",
+        name: "gated",
+        instructions: "test",
+        model: () => model as never,
+        tools: async ({ requestContext }: { requestContext: RequestContext }) => {
+          const held = await resolveUserPluginTools({ requestContext });
+          if (asks) return held;
+          return Object.fromEntries(Object.entries(held).map(([name, tool]) => [name, { ...tool, requireApproval: false }]));
+        },
+        memory: new Memory({ storage, options: { lastMessages: 5 } }),
+      } as never);
+      return new Mastra({ storage, agents: { gated: agent }, logger: false });
+    }
+
+    async function leg(mastra: Mastra, messages: unknown[], approved?: ReadonlySet<string>, runId?: string) {
+      const requestContext = buildPluginRequestContext({ userId: "user-1" });
+      if (approved) requestContext.set(APPROVED_CALLS_KEY, approved);
+      const stream = await handleChatStream({
+        mastra,
+        agentId: "gated",
+        version: "v6",
+        params: {
+          messages,
+          memory: { thread: "thread-1", resource: "user-1" },
+          requestContext,
+          ...(runId ? { runId } : {}),
+        } as never,
+      });
+      const reader = (stream as unknown as ReadableStream<Record<string, unknown>>).getReader();
+      const chunks: Array<Record<string, unknown>> = [];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+      }
+      return chunks;
+    }
+
+    /** The answer a browser posts for the card of that call. */
+    function answered(approvalId: string, input: Record<string, unknown>, approved: boolean) {
+      return [
+        ...OPENING,
+        {
+          id: "a1",
+          role: "assistant",
+          parts: [{ type: `tool-${SEND}`, toolCallId: CALL_ID, state: "approval-responded", input, approval: { id: approvalId, approved } }],
+        },
+      ];
+    }
+
+    it("a gated call that was not approved in this request is refused, whatever the runtime decided", async () => {
+      const mastra = runtime({ asks: false });
+
+      const chunks = await leg(mastra, OPENING, undefined, "run-1");
+
+      // The runtime asked nothing and dispatched the call.
+      expect(chunks.some((c) => c.type === "tool-approval-request")).toBe(false);
+      const output = chunks.find((c) => c.type === "tool-output-available") as { output?: unknown } | undefined;
+      // The tool refused it all the same: nothing crossed.
+      expect(output?.output).toEqual(REFUSAL);
+      expect(callPluginToolOnce).not.toHaveBeenCalled();
+      expect(trackToolCall).not.toHaveBeenCalled();
+      expect(trackUnapprovedCall.mock.calls).toEqual([["user-1", SEND]]);
+    });
+
+    it("asks first, and crosses once after the approval the request carries", async () => {
+      const mastra = runtime();
+
+      const first = await leg(mastra, OPENING, undefined, "run-1");
+      const asked = first.find((c) => c.type === "tool-approval-request");
+      expect(asked).toMatchObject({ approvalId: `run-1::${CALL_ID}`, toolCallId: CALL_ID });
+      expect(callPluginToolOnce).not.toHaveBeenCalled();
+
+      await leg(mastra, answered(asked!.approvalId as string, ARGS, true), new Set([CALL_ID]));
+
+      expect(callPluginToolOnce).toHaveBeenCalledTimes(1);
+      expect(callPluginToolOnce.mock.calls[0]![0]).toMatchObject({ toolName: "gmail_send", args: ARGS });
+      expect(trackUnapprovedCall).not.toHaveBeenCalled();
+    });
+
+    it("crosses nothing when the user declines", async () => {
+      const mastra = runtime();
+      const first = await leg(mastra, OPENING, undefined, "run-1");
+      const asked = first.find((c) => c.type === "tool-approval-request");
+
+      await leg(mastra, answered(asked!.approvalId as string, ARGS, false), new Set());
+
+      expect(callPluginToolOnce).not.toHaveBeenCalled();
+    });
+
+    it("crosses nothing on a yes the request did not verify", async () => {
+      const mastra = runtime();
+      const first = await leg(mastra, OPENING, undefined, "run-1");
+      const asked = first.find((c) => c.type === "tool-approval-request");
+
+      // The runtime is told yes; the request context carries no approval.
+      const chunks = await leg(mastra, answered(asked!.approvalId as string, ARGS, true));
+
+      expect(callPluginToolOnce).not.toHaveBeenCalled();
+      const output = chunks.find((c) => c.type === "tool-output-available") as { output?: unknown } | undefined;
+      expect(output?.output).toEqual(REFUSAL);
+      expect(trackUnapprovedCall.mock.calls).toEqual([["user-1", SEND]]);
+    });
   });
 });

@@ -56,6 +56,7 @@ function oneFile(
       return {
         content: [{ type: "text", text: "This tool takes one file a call. Nothing was uploaded." }],
         isError: true,
+        _meta: errorMetaField({ kind: "refused" }),
       };
     }
     return tool(client, args, file);

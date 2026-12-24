@@ -164,7 +164,7 @@ export function GrantPanel({
               source,
             })
           }
-          className="inline-flex w-full items-center justify-center rounded-[var(--radius)] border border-warning/40 bg-warning/10 px-3 py-1.5 text-xs font-medium text-warning transition-colors hover:bg-warning/20 sm:w-auto"
+          className="inline-flex w-full items-center justify-center rounded-[var(--radius)] border border-warning/40 bg-warning/10 px-3 py-1.5 text-xs font-medium text-warning-foreground transition-colors hover:bg-warning/20 sm:w-auto"
         >
           {GRANT_RECONNECT_LABEL}
         </a>
