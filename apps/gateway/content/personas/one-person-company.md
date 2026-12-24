@@ -36,11 +36,11 @@ faqs:
   - q: Will it send mail or change my files without asking?
     a: >-
       Not in a conversation with the dashboard Agent, where every write is
-      shown to you and waits for a yes. A skill you start with Run does not
-      stop to ask before it works on things like your drafts, labels,
-      documents, and tasks, because clicking Run is the approval, and it waits
-      for your approval before an email to an address that is not yours, a
-      calendar invitation, a file share, a post, or a comment. In your own client,
+      shown to you and waits for a yes. A skill you start with Run works on
+      your drafts, labels, documents, and tasks without stopping, because
+      clicking Run is the approval. It waits for your approval before, for
+      example, an email to an address that is not yours, a calendar
+      invitation, a file share, or a comment. In your own client,
       the client decides whether to ask before each call. These skills are
       narrow on purpose. Inbox triage labels the noise, marks it read,
       and sends exactly one message, addressed to you, and nothing else: it never

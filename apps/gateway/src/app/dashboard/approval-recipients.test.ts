@@ -200,6 +200,7 @@ describe("who an approval card says a call reaches", () => {
     it("covers every argument every rule's conditions read, each once, after the rule's targets", () => {
       const withConditions = Object.entries(OUTWARD_RULES).filter(([, rule]) => rule.kind === "own-address" && (rule.when ?? []).length > 0);
       expect(withConditions.map(([name]) => name).sort()).toEqual([
+        "atlassian-mcp__jira_add_worklog",
         "atlassian-mcp__jira_link_issues",
         "brevo-mcp__contact_create",
         "brevo-mcp__contact_update",

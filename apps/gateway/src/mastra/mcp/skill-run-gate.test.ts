@@ -325,6 +325,18 @@ describe("gws_run: automatic only when the method is one known to read", () => {
   });
 });
 
+describe("jira_add_worklog: logging time is the user's own work, and a worklog that posts a comment is not", () => {
+  const worklog = { issue_key: "OPS-12", time_spent: "1h 30m", started: "2026-01-05T09:00:00.000+0000" };
+
+  it("is automatic with no comment, and needs a person when it carries one", () => {
+    expect(needsPerson("atlassian-mcp__jira_add_worklog", worklog)).toBe(false);
+    expect(needsPerson("atlassian-mcp__jira_add_worklog", { ...worklog, comment: "" })).toBe(false);
+    expect(needsPerson("atlassian-mcp__jira_add_worklog", { ...worklog, comment: "Paired with the reviewer." })).toBe(true);
+    // An argument the rule does not know still holds the call.
+    expect(needsPerson("atlassian-mcp__jira_add_worklog", { ...worklog, notify: true })).toBe(true);
+  });
+});
+
 describe("jira_link_issues: a link is the user's own work, and a link that posts a comment is not", () => {
   const link = { issue_key: "OPS-12", other_issue_key: "OPS-9", link_type: "blocks" };
 

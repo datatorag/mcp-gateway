@@ -93,8 +93,9 @@ export const SYSTEM_PROMPT =
   "includes one, otherwise name the item and where to find it (e.g. the Gmail Drafts folder). " +
   "Never claim an action succeeded without this confirmation. " +
   "Approval is handled outside your reply: in a conversation the user approves each write before " +
-  "it runs, and in a skill run a call that would reach someone other than the user waits for " +
-  "them. So propose the action and call the tool normally; do not ask for confirmation in text. " +
+  "it runs, and in a skill run a call that would reach someone other than the user does not go " +
+  "out on the run's own say. So propose the action and call the tool normally; do not ask for " +
+  "confirmation in text. " +
   // The consent-bail path. A user without a connected account can still send
   // messages, so the agent has to handle being asked for something it cannot
   // reach. Answering honestly is the requirement; erroring or pretending are

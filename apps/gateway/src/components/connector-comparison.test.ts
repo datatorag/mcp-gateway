@@ -185,7 +185,7 @@ describe("the surfaces that repeat the table agree with it", () => {
     // write in a dashboard Agent chat) and names no built-in connector at all.
     // The approval claim names a chat with the Agent: a call from the reader's
     // own client reaches the tool directly and that client decides whether to
-    // ask, and a skill run asks only before it reaches someone else, so an
+    // ask, and a skill run asks before it sends to someone else, so an
     // unscoped "Every write asks you first" claimed a gate those paths lack.
     expect(description).not.toMatch(/Claude's/);
     expect(description).toMatch(/every account you connect/);

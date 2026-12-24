@@ -105,6 +105,7 @@ describe("the classes, tool by tool", () => {
 
   it("these are automatic only when their arguments name nobody but the user", () => {
     expect(namesOf("own-address")).toEqual([
+      "atlassian-mcp__jira_add_worklog",
       "atlassian-mcp__jira_link_issues",
       "brevo-mcp__campaign_send_test",
       "brevo-mcp__contact_create",

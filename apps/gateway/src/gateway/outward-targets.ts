@@ -111,9 +111,10 @@ const GWS_RUN_READS: Condition = {
   },
 };
 
-/** A link made with a comment posts that comment on the issue. */
+/** A link or a worklog made with a comment posts that comment on the issue,
+ * where the people watching it are told. */
 const NO_COMMENT: Condition = {
-  says: "no comment is posted with the link",
+  says: "no comment is posted on the issue",
   reads: ["comment"],
   holds: (args) => blank(arg(args, "comment")),
 };
@@ -165,7 +166,7 @@ export const OUTWARD_RULES: Readonly<Record<string, OutwardRule>> = {
   "atlassian-mcp__confluence_edit_page": OWN_WORK,
   "atlassian-mcp__jira_add_attachment": OWN_WORK,
   "atlassian-mcp__jira_add_comment": ALWAYS,
-  "atlassian-mcp__jira_add_worklog": OWN_WORK,
+  "atlassian-mcp__jira_add_worklog": { kind: "own-address", targets: [], when: [NO_COMMENT], inert: ["issue_key", "time_spent", "started"] },
   "atlassian-mcp__jira_create_issue": OWN_WORK,
   "atlassian-mcp__jira_delete_comment": OWN_WORK,
   // Gone for good, for everyone who could see the issue.
