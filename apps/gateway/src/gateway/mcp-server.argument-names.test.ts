@@ -65,8 +65,9 @@ const SEARCH_SCHEMA = {
 };
 
 const selectLimit = vi.fn();
+const where = () => ({ limit: selectLimit });
 const dbMock = {
-  select: () => ({ from: () => ({ where: () => ({ limit: selectLimit }) }) }),
+  select: () => ({ from: () => ({ where, leftJoin: () => ({ where }) }) }),
 } as unknown as Database;
 const poolMock = { acquire: vi.fn(), release: vi.fn() } as unknown as ConnectionPool;
 
