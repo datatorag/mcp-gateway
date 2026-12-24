@@ -14,6 +14,8 @@ import path from "node:path";
 /** The manifest, relative to `apps/gateway`. */
 export const DOCS_DATES_FILE = "content/docs-dates.json";
 const DOCS_DIR = "content/docs";
+/** Starts a commit's line in the log, which no file name does. */
+const DAY_MARK = "commit ";
 
 function git(cwd: string, args: string[]): string | null {
   try {
@@ -38,21 +40,37 @@ export function today(): string {
   return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
 }
 
-/** The day a file last changed: today when it holds changes that are not
- * committed (or is new), otherwise the day of the last commit that changed
- * it. Null when git knows nothing about the file. */
-export function lastChanged(cwd: string, file: string): string | null {
-  const uncommitted = git(cwd, ["status", "--porcelain", "--", file]);
-  if (uncommitted === null) return null;
-  if (uncommitted !== "") return today();
-  return git(cwd, ["log", "-1", "--format=%cs", "--", file]) || null;
-}
-
-/** Every docs page's slug with the day it last changed, in slug order. */
+/** Every docs page's slug with the day it last changed, in slug order: today
+ * when the page holds changes that are not committed (or is new), otherwise
+ * the day of the last commit that changed it. Null when git knows nothing
+ * about the page.
+ *
+ * Git is asked once for the whole folder, not once per page: on a busy
+ * machine starting a process is the slow part. */
 export function docsLastChanged(cwd: string): Record<string, string | null> {
   const slugs = readdirSync(path.join(cwd, DOCS_DIR))
     .filter((name) => name.endsWith(".md"))
     .map((name) => name.slice(0, -".md".length))
     .sort();
-  return Object.fromEntries(slugs.map((slug) => [slug, lastChanged(cwd, `${DOCS_DIR}/${slug}.md`)]));
+  const uncommitted = git(cwd, ["status", "--porcelain", "--no-renames", "-z", "--", DOCS_DIR]);
+  // Newest first: a line with the commit's day, then the files it changed. A
+  // merge lists only files that differ from every parent (`-c`).
+  const log = git(cwd, ["log", "-c", "--name-only", "--relative", `--format=${DAY_MARK}%cs`, "--", DOCS_DIR]);
+  if (uncommitted === null || log === null) return Object.fromEntries(slugs.map((slug) => [slug, null]));
+
+  const changed = new Map<string, string>();
+  let day = "";
+  for (const line of log.split("\n")) {
+    if (line.startsWith(DAY_MARK)) day = line.slice(DAY_MARK.length);
+    else if (line && !changed.has(line)) changed.set(line, day);
+  }
+  const dirty = uncommitted.split("\0");
+  return Object.fromEntries(
+    slugs.map((slug) => {
+      const file = `${DOCS_DIR}/${slug}.md`;
+      // Status names files from the top of the repository, the log from `cwd`.
+      if (dirty.some((entry) => entry.endsWith(`/${file}`))) return [slug, today()];
+      return [slug, changed.get(file) ?? null];
+    })
+  );
 }

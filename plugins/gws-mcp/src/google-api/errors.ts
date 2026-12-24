@@ -79,6 +79,18 @@ export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** The same failure in fuller words. The error itself is changed and handed
+ * back, never wrapped in a new one: its class, status, and request are what
+ * decide whose failure it was (`error-meta.ts`) and which answer it gets
+ * (`create-server.ts`), and a plain `Error` in its place reads as the
+ * caller's bad argument. Defined and not assigned, because a timeout is a
+ * `DOMException`, whose `message` cannot be assigned. */
+export function reworded(err: unknown, words: (message: string) => string): Error {
+  const message = words(errorMessage(err));
+  if (!(err instanceof Error)) return new Error(message);
+  return Object.defineProperty(err, "message", { value: message, configurable: true, writable: true });
+}
+
 /** A response over the most one call may return (`MAX_RESPONSE_BYTES`). Its
  * message states the limit; what to ask for instead depends on the tool, so
  * the advice is added where the tool is known (`tooLargeAdvice` in

@@ -33,7 +33,7 @@ export const GWS_RUN_REFUSAL =
   "gws_run is not available on this account; use the gmail_, calendar_, drive_, sheets_, docs_ or tasks_ tools.";
 
 /** The where-clause every public read of the tools table carries: the home
- * and pricing counts, /tools/<slug> and the servers listing. It leaves out
+ * and pricing counts, and /tools/<slug>. It leaves out
  * every restricted plugin tool (`RESTRICTED_PLUGIN_TOOL_NAMES`, gws_run),
  * entitled or not: the public surface describes what a new user gets. A
  * filter here rather than a mark on the row, because the only mark the row

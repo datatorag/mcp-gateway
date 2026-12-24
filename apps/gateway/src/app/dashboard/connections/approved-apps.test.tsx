@@ -182,7 +182,7 @@ describe("Apps you approved", () => {
     await click(button(rows()[0], COPY.REMOVE_LABEL));
     await click(button(rows()[0], COPY.REMOVE_CONFIRM_LABEL));
     expect(rows()).toHaveLength(1);
-    expect(rows()[0].textContent).toContain(COPY.REMOVE_ERROR);
+    expect(rows()[0].querySelector('[role="alert"]')?.textContent).toBe(COPY.REMOVE_ERROR);
   });
 });
 

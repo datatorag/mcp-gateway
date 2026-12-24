@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { buildRequest, requestUrl } from "./request.js";
+import { ConnectorFaultError } from "../connector-fault.js";
 import { MEDIA_TIMEOUT_MS, parseBody, readCapped, sendAuthorized, throwApiError, type ApiResult } from "./direct-transport.js";
 
 /** Below this the media goes up in one multipart request; above it, as a
@@ -75,7 +76,7 @@ export async function directUpload(
   }
 
   const resumablePath = request.entry.mediaUpload?.resumable;
-  if (!resumablePath) throw new Error(`${label} does not accept a resumable upload.`);
+  if (!resumablePath) throw new ConnectorFaultError(`${label} does not accept a resumable upload.`);
   const sessionUrl = requestUrl(
     { ...request, url: request.url.replace(request.entry.mediaUpload?.simple ?? "", resumablePath) },
     [["uploadType", "resumable"]]
@@ -87,7 +88,7 @@ export async function directUpload(
   });
   if (!open.ok) throwApiError(open.status, await readCapped(open, label));
   const session = open.headers.get("location");
-  if (!session) throw new Error(`${label}: Google opened no upload session.`);
+  if (!session) throw new ConnectorFaultError(`${label}: Google opened no upload session.`);
 
   let offset = 0;
   let carry: Buffer = Buffer.concat([first.chunk, first.rest]);
@@ -119,7 +120,7 @@ export async function directUpload(
     const held = /^bytes=0-(\d+)$/.exec(res.headers.get("range") ?? "");
     if (!held || Number(held[1]) !== end - 1) {
       await res.body?.cancel().catch(() => {});
-      throw new Error(
+      throw new ConnectorFaultError(
         `${label}: Google's upload session received ${held ? Number(held[1]) + 1 : 0} of the ${end} bytes sent (range header ${JSON.stringify(res.headers.get("range"))}).`
       );
     }
@@ -178,5 +179,5 @@ export async function* base64urlFieldBytes(
       finished = true;
     }
   }
-  if (!inData) throw new Error(missing);
+  if (!inData) throw new ConnectorFaultError(missing);
 }

@@ -177,11 +177,11 @@ describe("confluence_search refusals, by Atlassian's own answer (SCRUM-536)", ()
     expect((await search(CQL)).content[0].text).toBe(PLAIN("Site name (https://your-domain.atlassian.net)"));
   });
 
-  it("leaves any other refusal as it was", async () => {
+  it("leaves any other refusal to the client's words, which leave the query out", async () => {
     atlassian(F.sites_confluence, { status: 403, body: { message: "forbidden" } });
     const res = await search(CQL);
     expect(res.content[0].text).toBe(
-      `Error: Confluence v1 GET /search?cql=${encodeURIComponent(CQL)}&limit=25&expand=content.version failed (403): {"message":"forbidden"}`
+      "Error: Confluence v1 GET /search failed (403): forbidden"
     );
   });
 
