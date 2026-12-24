@@ -20,6 +20,7 @@ import { serviceConnections, type Database } from "@datatorag-mcp/db";
 import { getTestDb, stopTestDb, insertTestUser, isDockerAvailable } from "../test-utils/db";
 import { storedTokens } from "../test-utils/stored-tokens";
 import { upsertServiceAccount } from "./connected-accounts";
+import { MAX_REFRESH_FLIGHTS } from "./refresh-limits";
 import {
   EARLY_REFRESH_WAIT_MS,
   LOCKED_TOKEN_TIMEOUT_MS,
@@ -126,6 +127,63 @@ describe.skipIf(!isDockerAvailable())("Google's refresh", () => {
       await resolveServiceToken(db, userId, GOOGLE);
       await resolveServiceToken(db, userId, GOOGLE);
       expect(asked).toHaveLength(2);
+    });
+  });
+
+  // A place is for a refresh that holds a database connection while its
+  // provider answers. Google's holds none.
+  describe("takes none of the places the locked refreshes share", () => {
+    /** A locked refresh of a connection of its own, answered by `call`. */
+    async function lockedRefresh(call: () => Promise<Response>, label = "Example") {
+      const userId = await connected(3600_000);
+      const [{ id }] = await db
+        .select({ id: serviceConnections.id })
+        .from(serviceConnections)
+        .where(eq(serviceConnections.userId, userId));
+      return refreshRotatingToken(db, { id, userId }, "refresh-1", { label, call, expiresAt: () => null });
+    }
+    const newPair = () =>
+      new Response(JSON.stringify({ access_token: "locked-2", refresh_token: "locked-refresh-2" }), { status: 200 });
+
+    it("so a hung Google endpoint leaves them all for the others", async () => {
+      const count = MAX_REFRESH_FLIGHTS + 1;
+      const users = await Promise.all(Array.from({ length: count }, () => connected(-1000)));
+      const calls = users.map((userId) => resolveServiceToken(db, userId, GOOGLE));
+      try {
+        await vi.waitFor(() => expect(asked).toHaveLength(count), { timeout: 5_000 });
+        expect(await lockedRefresh(async () => newPair())).toEqual({ token: "locked-2" });
+      } finally {
+        answerWith = NEW_TOKEN;
+        for (const request of asked) request.answer(NEW_TOKEN);
+        await Promise.all(calls);
+      }
+    });
+
+    it("so Google is asked while the others hold them all", async () => {
+      let holding = 0;
+      // Every held call waits on this, so one that arrives late ends too.
+      let release = () => {};
+      const released = new Promise<void>((resolve) => (release = resolve));
+      const hold = async () => {
+        holding += 1;
+        await released;
+        return newPair();
+      };
+      // Two providers share the places, so neither needs all of them.
+      const locked = Array.from({ length: MAX_REFRESH_FLIGHTS }, (_, i) =>
+        lockedRefresh(hold, i % 2 === 0 ? "Example" : "Another")
+      );
+      try {
+        await vi.waitFor(() => expect(holding).toBe(MAX_REFRESH_FLIGHTS), { timeout: 5_000 });
+        const userId = await connected(-1000);
+        answerWith = NEW_TOKEN;
+        const google = resolveServiceToken(db, userId, GOOGLE);
+        await vi.waitFor(() => expect(asked).toHaveLength(1), { timeout: 5_000 });
+        expect(await google).toMatchObject({ token: "access-2" });
+      } finally {
+        release();
+        await Promise.all(locked);
+      }
     });
   });
 
