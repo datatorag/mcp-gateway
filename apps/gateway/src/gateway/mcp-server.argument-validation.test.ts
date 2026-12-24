@@ -119,6 +119,41 @@ describe("a call the tool cannot take is refused before any plugin is reached", 
   });
 });
 
+/** MCP makes `arguments` optional, and some clients leave out an empty one. */
+describe("a call sent with no arguments at all", () => {
+  it("runs a tool that needs none", async () => {
+    selectLimit.mockReset();
+    selectLimit
+      .mockResolvedValueOnce([SERVER_ROW])
+      .mockResolvedValueOnce([{ schema: { type: "object", properties: {} }, enabled: true }]);
+    const client = await connectedClient();
+    const result = await client.callTool({ name: "atlassian-mcp__jira_list_fields" });
+    expect(result.isError).toBeFalsy();
+    expect(text(result)).toBe("plugin answered");
+    expect((callPluginToolOnce.mock.calls[0][0] as { args: unknown }).args).toEqual({});
+  });
+
+  it("is still told what a tool requires", async () => {
+    const client = await connectedClient();
+    const result = await client.callTool({ name: "atlassian-mcp__jira_add_comment" });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain("missing required argument");
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
+  });
+});
+
+it("a refused call records no account, since the argument is only the caller's text", async () => {
+  const client = await connectedClient();
+  await client.callTool({
+    name: "atlassian-mcp__jira_add_comment",
+    arguments: { account: "please look in my private mailbox" },
+  });
+  expect(trackToolCall).toHaveBeenCalledTimes(1);
+  const event = trackToolCall.mock.calls[0][1] as { accountEmail?: string };
+  expect(event.accountEmail).toBeUndefined();
+  expect(JSON.stringify(event)).not.toContain("private mailbox");
+});
+
 describe("calls the tool can take are untouched", () => {
   it("passes a valid call through to the plugin, with the injected account allowed", async () => {
     const client = await connectedClient();

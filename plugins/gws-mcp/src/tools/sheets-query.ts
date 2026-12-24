@@ -1,4 +1,5 @@
 import type { GwsClient } from "../gws-client.js";
+import { TransientGwsError } from "../google-api/errors.js";
 import { READ, ToolDef } from "./annotations.js";
 import { jsonResponse } from "./response.js";
 import { listTabs, quoteTabForRange, resolveRange, splitRange as splitA1, tabTitles } from "./sheets-grid.js";
@@ -221,7 +222,13 @@ export async function runSheetsQuery(client: GwsClient, args: Record<string, unk
 
   const url = buildQueryUrl(spreadsheetId, query, range, hasHeader);
   const { status, text } = await client.fetchText(url);
-  if (status === 401 || status === 403) {
+  // Google's failure, not the caller's query: classed as one, because the
+  // gateway meters a plain Error as a refused request.
+  if (status === 429 || status >= 500) {
+    throw new TransientGwsError(`sheets_query: the query endpoint answered ${status}: ${text.slice(0, 200)}`, status);
+  }
+  // A redirect goes to a login page and is never followed, so it is a refusal.
+  if (status === 401 || status === 403 || (status >= 300 && status < 400)) {
     throw new Error(
       `sheets_query: the query endpoint refused the request (${status}). The account needs read access to the spreadsheet.`
     );

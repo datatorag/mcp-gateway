@@ -258,6 +258,12 @@ export const EVENTS = {
    * step, and the thinking total. Emitted once per run, from the chat route. */
   PLAYGROUND_RUN_ENDED: "playground_run_ended",
   PLAYGROUND_CONFIRM: "playground_confirm",
+  /** The agent's tools refused a call that asks for approval, because no
+   * approval for that call was verified in the request. Carries `tool`, the
+   * name the tool is listed under, and nothing of the call. An ordinary
+   * conversation never produces one: a write waits on its card and runs
+   * after the user's yes. */
+  PLAYGROUND_CALL_UNAPPROVED: "playground_call_unapproved",
   PLAYGROUND_FEEDBACK: "playground_feedback",
   /** The agent offered a connection: its in-thread connect ask reached a
    * decision point (SCRUM-112). NOT an impression of any control, despite the

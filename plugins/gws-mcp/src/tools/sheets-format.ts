@@ -330,10 +330,14 @@ async function formatRange(client: GwsClient, args: Record<string, unknown>) {
 }
 
 async function formatTable(client: GwsClient, args: Record<string, unknown>) {
+  const headerRows = (args.header_rows as number) ?? 1;
+  if (!Number.isInteger(headerRows) || headerRows < 0) {
+    throw new Error(`sheets_format_table: header_rows must be a whole number, 0 or more, not ${headerRows}.`);
+  }
+
   const resolve = await gridRangeResolver(client, args.spreadsheet_id);
   const grid = resolve(args.range as string);
 
-  const headerRows = (args.header_rows as number) ?? 1;
   const wrap = args.wrap !== false;
   const freezeHeader = args.freeze_header !== false;
   const widths = (args.column_widths as number[]) ?? [];
@@ -344,6 +348,16 @@ async function formatTable(client: GwsClient, args: Record<string, unknown>) {
   const { sheetId } = grid;
   const size = resolve.gridSize(sheetId);
   const requests: unknown[] = [];
+
+  // Past the range, the header style and the freeze would land on rows that
+  // are not the table's.
+  const lastRow = grid.endRowIndex ?? size?.rowCount;
+  const rows = lastRow === undefined ? undefined : Math.max(0, lastRow - firstRow);
+  if (rows !== undefined && headerRows > rows) {
+    throw new Error(
+      `sheets_format_table: header_rows is ${headerRows}, but "${args.range}" has ${rows} row${rows === 1 ? "" : "s"}.`
+    );
+  }
 
   // TRIM FIRST. Deleting rows or columns SHIFTS every index after it, and
   // every other request below is index-stable, so putting the deletes anywhere
