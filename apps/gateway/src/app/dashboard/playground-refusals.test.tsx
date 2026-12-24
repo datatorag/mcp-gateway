@@ -1,23 +1,30 @@
 // @vitest-environment jsdom
 
 /**
- * Two different refusals answer 429 on the chat route: the run allowance,
- * and the per-user request limiter in front of every dashboard route. The
- * chat read both as the allowance, so a limiter refusal told the user they
- * had used all 0 of their runs and took the composer away.
+ * What the chat shows for each way the chat route refuses a turn. A status
+ * alone does not say which refusal it is, so each pair below shares one.
+ *
+ * 429 is the run allowance, and also the per-user request limiter in front
+ * of every dashboard route. The chat read both as the allowance, so a limiter
+ * refusal told the user they had used all 0 of their runs and took the
+ * composer away.
+ *
+ * 403 is the agent switched off here, and also an approval that is not this
+ * user's. The chat read both as switched off.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
-import { Playground, RATE_LIMITED, type PlaygroundHandle } from "./playground";
+import { CONVERSATION_TOO_LONG, Playground, RATE_LIMITED, type PlaygroundHandle } from "./playground";
+import { GENERIC_ERROR } from "./playground-presentation";
 import { agentCapTitle } from "./agent-cap-copy";
 
 let container: HTMLDivElement;
 let root: Root;
 let handle: PlaygroundHandle | null;
-let refusal: { body: Record<string, unknown>; headers?: Record<string, string> };
+let refusal: { status?: number; body: Record<string, unknown>; headers?: Record<string, string> };
 
 async function settle(): Promise<void> {
   for (let i = 0; i < 20; i++) {
@@ -41,7 +48,7 @@ beforeEach(() => {
       }
       return Promise.resolve(
         new Response(JSON.stringify(refusal.body), {
-          status: 429,
+          status: refusal.status ?? 429,
           headers: { "content-type": "application/json", ...refusal.headers },
         })
       );
@@ -116,5 +123,34 @@ describe("a 429 on the chat route", () => {
     const text = await sendOne();
     expect(text).toContain(RATE_LIMITED);
     expect(text).not.toMatch(/used all/);
+  });
+});
+
+describe("a 413 on the chat route", () => {
+  it("says the conversation is too long and what to do, not to try again", async () => {
+    refusal = { status: 413, body: { error: "conversation_too_large" } };
+    const text = await sendOne();
+    expect(text).toContain(CONVERSATION_TOO_LONG);
+    expect(text).not.toContain(GENERIC_ERROR);
+  });
+
+  it("names the button that starts one", () => {
+    // The rail's button is labeled "New chat" (`agent/thread-list.tsx`).
+    expect(CONVERSATION_TOO_LONG).toMatch(/new chat/);
+  });
+});
+
+describe("a 403 on the chat route", () => {
+  it("that says the agent is off hides the chat, without crashing it", async () => {
+    refusal = { status: 403, body: { error: "playground_disabled" } };
+    // No error boundary here: a render that throws fails this test.
+    expect(await sendOne()).toBe("");
+  });
+
+  it("for anything else is an error in a chat that stays", async () => {
+    refusal = { status: 403, body: { error: "approval_not_found" } };
+    const text = await sendOne();
+    expect(text).toContain(GENERIC_ERROR);
+    expect(container.querySelector("textarea")).not.toBeNull();
   });
 });
