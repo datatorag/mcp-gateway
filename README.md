@@ -107,7 +107,7 @@ In text:
 1. **Client.** Any MCP client sends Streamable HTTP to `POST /mcp` with a bearer token: an OAuth access token from the gateway's own authorization server, the only credential it accepts.
 2. **Gateway** (`apps/gateway`, one Node.js process: Express plus Next.js). It authenticates the bearer, opens or reuses the session, and answers `tools/list` from the `tools` table in Postgres, filtered to the services the user has connected. A `tools/call` is split on `__` into the plugin and the tool, the user's token for that service is resolved (and refreshed if expired), and the call is forwarded to the plugin. Every call is metered. The same process serves the dashboard and its agent, the docs, the changelog and the status page.
 3. **Built-ins.** `list_connected_accounts`, `skills_*`, `file_upload_link` and `file_download_link` are answered by the gateway itself, with no plugin and no registry row.
-4. **Plugins.** Each connector is an MCP server under `plugins/`. The gateway starts each one as a child process under its own non-root account, with an environment of `PATH`, `NODE_ENV` and `PORT` only, and passes the user's token on each call in the `X-User-Token` header. A crashing plugin is restarted up to three times a minute, and `/health` reports each plugin as up or down.
+4. **Plugins.** Each connector is an MCP server under `plugins/`. The gateway starts each one as a child process under its own non-root account, with an environment of `PATH`, `NODE_ENV` and `PORT` only, and passes the user's token on each call in the `X-User-Token` header. A crashing plugin is restarted up to three times a minute, and `/health` reports each publicly listed plugin as up or down.
 5. **Registry.** Postgres holds users, connected accounts, provider tokens and the tool registry (name, description and input schema for each plugin tool). Changes to the registry in production are SQL files under `registry/`, applied by the `registry` workflow after an approval.
 
 ## Self-hosting
@@ -137,7 +137,7 @@ The gateway listens on `http://localhost:8285` (set by `GATEWAY_PORT`):
 | `/mcp` | The MCP endpoint |
 | `/dashboard` | Sign in, connect accounts, the agent |
 | `/docs/getting-started` | The docs |
-| `/health` | Liveness, and each plugin's state |
+| `/health` | Liveness, and each publicly listed plugin's state |
 | `/.well-known/oauth-authorization-server` | OAuth metadata for MCP clients |
 
 On a laptop the gateway loads plugins from `~/.datatorag/plugins`, or from `DATATORAG_PLUGINS_DIR` when it is set. Build them with `pnpm --filter @datatorag-mcp/gws-mcp run build` (and the same for `atlassian-mcp` and `notion-mcp`).
