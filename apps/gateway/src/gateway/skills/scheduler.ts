@@ -10,7 +10,8 @@ import { trackSkillEvent } from "../track";
 import { mastraEngine } from "./engine";
 import { RUN_EMAIL_SENDER_NAME } from "./notify";
 import { runSchedule, type RunDeps } from "./run";
-import { drizzleScheduleStore } from "./store";
+import { SCHEDULING_UI } from "./scheduling-flag";
+import { drizzleScheduleStore, type ScheduleStore } from "./store";
 
 /**
  * The per-minute tick (SCRUM-225). Claims what is due, runs each schedule
@@ -19,11 +20,30 @@ import { drizzleScheduleStore } from "./store";
  * SAFE TO RUN TWICE. The claim in the store is the guarantee: a second
  * process or an overlapping tick advances nothing and runs nothing for a row
  * the first one took. The module flag below only stops one process from
- * stacking ticks on itself while a slow turn is in flight, and its loser
- * logs nothing, because there is nothing to report.
+ * stacking ticks on itself while a slow turn is in flight. A tick it skips
+ * is logged, because until the slow one ends nobody's schedule runs.
+ *
+ * While scheduling is off (`scheduling-flag.ts`) a tick does nothing at all.
  */
 
 let inFlight = false;
+
+/** Whether this process has failed the runs an earlier one left `running`. */
+let swept = false;
+
+/** Runs die with their process, so the first tick closes the rows a restart
+ * left open. A failure here is logged, retried on the next tick, and does not
+ * stop this one. */
+async function sweepInterruptedRuns(store: ScheduleStore, now: Date): Promise<void> {
+  if (swept) return;
+  try {
+    const failed = await store.failInterruptedRuns(now);
+    swept = true;
+    if (failed > 0) console.warn(`[skills] failed ${failed} scheduled run(s) left running by a restart`);
+  } catch (err) {
+    console.error("[skills] could not close scheduled runs left running by a restart", err);
+  }
+}
 
 /**
  * The runner's real dependencies. `over` exists for tests and for nothing
@@ -80,11 +100,16 @@ export async function runDueSchedules(
   db: Database,
   opts: { now?: Date; deps?: Partial<RunDeps> } = {}
 ): Promise<{ claimed: number; ran: number }> {
-  if (inFlight) return { claimed: 0, ran: 0 };
+  if (!SCHEDULING_UI) return { claimed: 0, ran: 0 };
+  if (inFlight) {
+    console.warn("[skills] tick skipped: an earlier one is still running, so no schedule is claimed until it ends");
+    return { claimed: 0, ran: 0 };
+  }
   inFlight = true;
   try {
     const deps = buildRunDeps(db, opts.deps);
     const now = opts.now ?? deps.now();
+    await sweepInterruptedRuns(deps.store, now);
     const due = await deps.store.claimDue(now);
     let ran = 0;
     for (const schedule of due) {
