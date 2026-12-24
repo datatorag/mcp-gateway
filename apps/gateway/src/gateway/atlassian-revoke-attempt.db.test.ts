@@ -10,7 +10,8 @@
  *
  * One request for each connection as the disconnect read it. A connection
  * that was connected, or whose token pair was replaced, between that read
- * and the removal gets a request of its own once the rows are gone.
+ * and the removal gets a request of its own once the rows are gone, unless
+ * someone holds the account by then.
  *
  * Real Postgres via testcontainers: "the rows are deleted regardless" and
  * the other-holder skip are statements about rows.
@@ -28,10 +29,10 @@ vi.mock("@/lib/google-revoke", () => ({
   revokeGoogleToken: (token: string) => revokeGoogleToken(token),
 }));
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { connectedAccounts, serviceConnections, type Database } from "@datatorag-mcp/db";
 import { getTestDb, stopTestDb, insertTestUser, isDockerAvailable } from "../test-utils/db";
-import { disconnectAccount, disconnectService, upsertServiceAccount } from "./connected-accounts";
+import { disconnectAccount, disconnectService, lockDefaultOf, upsertServiceAccount } from "./connected-accounts";
 import { clearUserIdentityCache } from "./user-email";
 import { ATLASSIAN_REVOKE_URL } from "./connectors/atlassian/oauth";
 import { ATLASSIAN_REVOKE_TIMEOUT_MS, attemptAtlassianRevoke } from "./connectors/atlassian/tokens";
@@ -412,6 +413,76 @@ describe.skipIf(!isDockerAvailable())("the Atlassian revoke attempt on disconnec
         hold.release();
       }
     });
+
+    it("a replaced pair is not sent once the same user has connected the account again, and the one event keeps the first request's outcome", async () => {
+      const userId = await insertTestUser(db);
+      const accountId = await connect(userId, "again@example.com");
+      const [{ connectionId }] = await db
+        .select({ connectionId: connectedAccounts.serviceConnectionId })
+        .from(connectedAccounts)
+        .where(eq(connectedAccounts.id, accountId));
+      // The writers' lock of this login's service, held: the disconnect
+      // sends its request for the pair it read, then waits to remove the row.
+      let letGo!: () => void;
+      const released = new Promise<void>((r) => (letGo = r));
+      let holding!: () => void;
+      const held = new Promise<void>((r) => (holding = r));
+      const holder = db.transaction(async (tx) => {
+        await lockDefaultOf(tx, userId, ATLASSIAN);
+        holding();
+        await released;
+      });
+      await held;
+      const writersWaiting = async (count: number) => {
+        const deadline = Date.now() + 10_000;
+        for (;;) {
+          const [{ n }] = [...(await db.execute(sql`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`))];
+          if (Number(n) === count) return;
+          if (Date.now() > deadline) throw new Error(`timed out waiting for ${count} writers to wait`);
+          await new Promise((r) => setTimeout(r, 20));
+        }
+      };
+      try {
+        const disconnecting = disconnectAccount(db, userId, accountId, "dashboard_button");
+        disconnecting.catch(() => undefined);
+        await writersWaiting(1);
+        await db
+          .update(serviceConnections)
+          .set(sealedColumns("service_connections", { userId, rowId: connectionId }, { accessToken: "access-rotated", refreshToken: "refresh-rotated" }))
+          .where(eq(serviceConnections.id, connectionId));
+        // The same user connects the account again, behind the disconnect.
+        const reconnecting = upsertServiceAccount(db, userId, ATLASSIAN, "again@example.com", { access_token: "access-again", refresh_token: "refresh-again" }, null, inAnHour());
+        reconnecting.catch(() => undefined);
+        await writersWaiting(2);
+        letGo();
+        await holder;
+
+        // No note: no other user holds the account.
+        expect(await disconnecting).toEqual({});
+        await reconnecting;
+        // The one request, for the pair that was read. Nothing for the
+        // replaced pair, and nothing that could end the new connection.
+        expect(sent.map((s) => bodyOf(s).get("token"))).toEqual([REFRESH]);
+        expect(outcomeLines()).toEqual(["[disconnect] atlassian revoke outcome=200"]);
+        expect(logged).toContain("[disconnect] revoke after removal skipped: the account is connected again");
+        expect(await rowsLeft(userId)).toBe(2);
+        // One event, as the first pass found it. `revoke_skipped_shared`
+        // says another user holds the account, and none does.
+        expect(events()).toHaveLength(1);
+        expect(events()[0].properties).toMatchObject({
+          account_email: "again@example.com",
+          revoke_skipped_shared: false,
+          atlassian_revoke_outcome: "200",
+        });
+        const recorded = [...logged, JSON.stringify(capture.mock.calls)].join("\n");
+        for (const secret of [ACCESS, REFRESH, "access-rotated", "refresh-rotated", "access-again", "refresh-again", CLIENT_SECRET, BODY_MARK]) {
+          expect(recorded).not.toContain(secret);
+        }
+      } finally {
+        letGo();
+        await holder;
+      }
+    }, 20_000);
   });
 
   it("the registry still does not claim Atlassian can be told to drop a grant", () => {

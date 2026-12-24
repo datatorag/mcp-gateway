@@ -94,17 +94,32 @@ export async function heldByAnotherUser(
   accountEmail: string,
   externalAccountId: string | null
 ): Promise<boolean> {
-  const [other] = await db
+  return providerAccountHeld(db, connectorType, accountEmail, externalAccountId, userId);
+}
+
+/** Whether any row holds this provider account. With `exceptPersonalOf`,
+ * that user's personal-space rows are left out, which is
+ * `heldByAnotherUser`; without it every row counts, that user's included. */
+async function providerAccountHeld(
+  db: Database | Tx,
+  connectorType: string,
+  accountEmail: string,
+  externalAccountId: string | null,
+  exceptPersonalOf?: string
+): Promise<boolean> {
+  const [holder] = await db
     .select({ id: connectedAccounts.id })
     .from(connectedAccounts)
     .where(
       and(
         sameProviderAccount(connectorType, accountEmail, externalAccountId),
-        or(ne(connectedAccounts.userId, userId), isNotNull(connectedAccounts.organizationId))
+        exceptPersonalOf === undefined
+          ? undefined
+          : or(ne(connectedAccounts.userId, exceptPersonalOf), isNotNull(connectedAccounts.organizationId))
       )
     )
     .limit(1);
-  return other !== undefined;
+  return holder !== undefined;
 }
 
 /**
@@ -622,7 +637,8 @@ export async function setDefaultAccount(
  *
  * The provider is told about the connection as it was read, before the
  * rows go, and again once they are gone if the row that was removed held a
- * different token pair (`settleDisconnect`).
+ * different token pair and nobody holds the account by then
+ * (`settleDisconnect`).
  */
 export async function disconnectAccount(
   db: Database,
@@ -740,7 +756,8 @@ export async function disconnectAccount(
  * those: a connect can commit after the read, and a refresh the removal
  * waited behind can have written a new token pair. So the removal returns
  * what it removed, and once it has committed the provider is told about
- * every connection the first pass did not cover (`settleDisconnect`).
+ * every connection the first pass did not cover, unless someone holds its
+ * account by then (`settleDisconnect`).
  */
 export async function disconnectService(
   db: Database,
@@ -861,30 +878,71 @@ type RemovedConnection = {
 /** What the provider was asked about one connection. */
 type ProviderTold = Pick<DisconnectedConnection, "revokeSkippedShared" | "atlassianRevokeOutcome">;
 
-/** One connection, what the provider was asked about it, and its event,
- * started and not yet sent. */
-type ToldConnection = { conn: RemovedConnection; revoked: ProviderTold; report: (revoked: ProviderTold) => Promise<void> };
+/** Who holds a connection's provider account, the rows a disconnect is
+ * removing aside: a row outside the disconnecting user's personal space
+ * (`heldByAnotherUser`), that user's own personal space again (a connect
+ * that committed after the removal), or no row at all. */
+type Holder = "another_user" | "caller" | "nobody";
+
+/** One connection, who held its account when the provider was last to be
+ * asked, what the provider was asked about it, and its event, started and
+ * not yet sent. */
+type ToldConnection = {
+  conn: RemovedConnection;
+  holder: Holder;
+  revoked: ProviderTold;
+  report: (revoked: ProviderTold) => Promise<void>;
+};
+
+/**
+ * Who holds one connection's provider account, the one place a disconnect
+ * asks. A legacy connection has no account to ask about: nobody.
+ *
+ * Before the removal the disconnecting user's own personal rows are the
+ * ones about to go, so only another holder counts (`heldByAnotherUser`).
+ *
+ * After the removal every row counts, that user's included: a row of
+ * theirs is a new connection of the same account, and a revoke could end
+ * the grant it uses. The same user's connect is a writer of the default,
+ * and waits behind the removal for the writers' lock. So the question is
+ * asked under that lock, in a transaction of its own that ends before any
+ * provider is called: a connect that was waiting when the removal
+ * committed has committed by the time this reads.
+ */
+async function holderOf(
+  db: Database,
+  userId: string,
+  service: string,
+  conn: RemovedConnection,
+  when: "before_removal" | "after_removal"
+): Promise<Holder> {
+  const { accountEmail, externalAccountId } = conn;
+  if (typeof accountEmail !== "string") return "nobody";
+  if (when === "before_removal") {
+    return (await heldByAnotherUser(db, userId, service, accountEmail, externalAccountId)) ? "another_user" : "nobody";
+  }
+  return db.transaction(async (tx): Promise<Holder> => {
+    await lockDefaultOf(tx, userId, service);
+    if (await providerAccountHeld(tx, service, accountEmail, externalAccountId, userId)) return "another_user";
+    return (await providerAccountHeld(tx, service, accountEmail, externalAccountId)) ? "caller" : "nobody";
+  });
+}
 
 /**
  * Tells the provider to drop one connection's grant: the one place a
  * disconnect does it, for a connection read before the removal and for one
  * the removal returned.
  *
- * Not when another user holds the same account (`heldByAnotherUser`), which
- * is asked here, at the moment of the request. A legacy connection has no
- * account to ask about, and is revoked. The sealed pair is handed on
- * unopened. Throws only if the other-holder read fails or `revokeUpstream`
+ * Not when another user holds the same account (`shared`, from `holderOf`).
+ * The sealed pair is handed on unopened. Throws only if `revokeUpstream`
  * does, which it is written never to do.
  */
 async function revokeRemovedConnection(
-  db: Database,
   userId: string,
   service: string,
-  conn: RemovedConnection
+  conn: RemovedConnection,
+  shared: boolean
 ): Promise<ProviderTold> {
-  const shared =
-    typeof conn.accountEmail === "string" &&
-    (await heldByAnotherUser(db, userId, service, conn.accountEmail, conn.externalAccountId));
   const row = { userId, rowId: conn.id };
   if (conn.sealed && !shared) await revokeUpstream(service, conn.sealed, row);
   const atlassianRevokeOutcome = await atlassianRevokeAttempt(service, shared, conn.sealed, row);
@@ -903,7 +961,8 @@ async function tellProvider(
   conn: RemovedConnection
 ): Promise<ToldConnection> {
   const report = startDisconnectReport(db, userId, trigger, service, conn);
-  return { conn, report, revoked: await revokeRemovedConnection(db, userId, service, conn) };
+  const holder = await holderOf(db, userId, service, conn, "before_removal");
+  return { conn, holder, report, revoked: await revokeRemovedConnection(userId, service, conn, holder === "another_user") };
 }
 
 /** Whether the removed row held the pair that was read. Compared as sealed
@@ -921,8 +980,6 @@ function samePair(read: SealedPair | null, removed: SealedPair | null): boolean 
  * The second pass of a disconnect, after its removal has committed and
  * never while the writers' lock is held: tells the provider about every
  * removed connection the first pass did not cover, then sends the events.
- * Returns whether any request was skipped because another user holds the
- * account, which is what the caller's note says.
  *
  * Not covered: a connection the first read never saw (a connect committed
  * after it), and one whose removed row held a different pair than the one
@@ -930,12 +987,25 @@ function samePair(read: SealedPair | null, removed: SealedPair | null): boolean 
  * waited). Either would leave a live credential at the provider with no row
  * of ours to show for it.
  *
+ * Not while anyone holds the account, asked again now (`holderOf`). Another
+ * user, as in the first pass. And the disconnecting user themselves, who
+ * can have connected the same account again since the removal: nothing is
+ * sent, because a revoke could end the grant their new connection uses.
+ *
  * One event for each removed connection, as before. A connection the first
  * read never saw gets its own, built from the rows as they were removed. A
  * connection asked about twice keeps the one event started for it, and that
  * event says what became of the second request, the one for the pair the
  * row held when it was removed; a second event would count one disconnect
- * twice.
+ * twice. When the second request was not made because the same user holds
+ * the account again, the event keeps what the first pass found, or for a
+ * connection the first read never saw says only that no revoke was skipped
+ * for another user: that property means another user, and none does.
+ *
+ * Returns whether the last word on any removed connection was that another
+ * user holds its account, which is what the caller's note says. A skip of
+ * the first pass that the second pass overtook does not count, and neither
+ * does the same user's own new connection.
  *
  * Never throws for a provider or a read that fails here: the rows are
  * gone, and the disconnect is done.
@@ -955,21 +1025,27 @@ async function settleDisconnect(
       .map(async (conn): Promise<ToldConnection> => {
         const before = first.get(conn.id);
         const report = before?.report ?? startDisconnectReport(db, userId, trigger, service, conn);
-        let revoked: ProviderTold;
+        // What stands when nothing is asked now: the first pass's answer,
+        // or for a connection it never saw, that nothing was skipped.
+        const unasked = { holder: before?.holder ?? "nobody", revoked: before?.revoked ?? { revokeSkippedShared: false } } as const;
         try {
-          revoked = await revokeRemovedConnection(db, userId, service, conn);
+          const holder = await holderOf(db, userId, service, conn, "after_removal");
+          if (holder === "caller") {
+            console.log("[disconnect] revoke after removal skipped: the account is connected again");
+            return { conn, report, holder, revoked: unasked.revoked };
+          }
+          return { conn, report, holder, revoked: await revokeRemovedConnection(userId, service, conn, holder === "another_user") };
         } catch (err) {
           // The name only: a message can carry a request's values.
           console.warn(`[disconnect] revoke after removal failed: ${err instanceof Error ? err.name : "unknown error"}`);
-          revoked = before?.revoked ?? { revokeSkippedShared: false };
+          return { conn, report, ...unasked };
         }
-        return { conn, report, revoked };
       })
   );
   const askedAgain = new Set(second.map((t) => t.conn.id));
-  const events = [...told.filter((t) => !askedAgain.has(t.conn.id)), ...second];
-  await Promise.all(events.map((t) => t.report(t.revoked)));
-  return [...told, ...second].some((t) => t.revoked.revokeSkippedShared);
+  const last = [...told.filter((t) => !askedAgain.has(t.conn.id)), ...second];
+  await Promise.all(last.map((t) => t.report(t.revoked)));
+  return last.some((t) => t.holder === "another_user");
 }
 
 /**

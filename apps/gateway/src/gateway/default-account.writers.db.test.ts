@@ -37,7 +37,8 @@
  * removes whatever is there. What it removes can differ from what it read:
  * a connect can commit in between, and a refresh it waited behind can have
  * written a new token pair. The provider is told about those too, once the
- * rows are gone.
+ * rows are gone, unless someone holds the account by then: another user,
+ * or the same login, connected again behind the disconnect.
  */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -47,7 +48,7 @@ import { connectedAccounts, serviceConnections, type Database } from "@datatorag
 import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb } from "../test-utils/db";
 import { seedConnection } from "../test-utils/seed-connection";
 import { storedTokens } from "../test-utils/stored-tokens";
-import { openToken } from "./token-crypto";
+import { openToken, sealedColumns } from "./token-crypto";
 
 vi.mock("../lib/posthog-server", () => ({ getPosthog: () => null, shutdownPosthog: vi.fn() }));
 vi.mock("./service-token", async (orig) => ({
@@ -550,6 +551,110 @@ describe.skipIf(!isDockerAvailable())("the default account flag", () => {
 
     const connectionsLeft = async (userId: string) =>
       (await db.select({ id: serviceConnections.id }).from(serviceConnections).where(eq(serviceConnections.userId, userId))).length;
+
+    /**
+     * Holds the writers' lock of a login's service. A disconnect started
+     * now reads its rows, tells the provider about them, and then waits
+     * here before it removes anything. `release` lets the waiting writers
+     * go, in the order they arrived.
+     */
+    async function holdWritersLock(userId: string) {
+      let letGo!: () => void;
+      const released = new Promise<void>((r) => (letGo = r));
+      let holding!: () => void;
+      const held = new Promise<void>((r) => (holding = r));
+      const holder = db.transaction(async (tx) => {
+        await lockDefaultOf(tx, userId, GWS);
+        holding();
+        await released;
+      });
+      await held;
+      return {
+        release: async () => {
+          letGo();
+          await holder;
+        },
+      };
+    }
+
+    const writersWaiting = (count: number, what: string) => until(what, async () => (await waitingForALock()) === count);
+
+    /** What a refresh that rotates the pair writes to the row. */
+    const rotate = (userId: string, connectionId: string) =>
+      db
+        .update(serviceConnections)
+        .set(sealedColumns("service_connections", { userId, rowId: connectionId }, { accessToken: "rotated-access", refreshToken: "rotated-refresh" }))
+        .where(eq(serviceConnections.id, connectionId));
+    const rotatedPair = { access: "rotated-access", refresh: "rotated-refresh" };
+
+    /** Both disconnects, for a login with one account. */
+    const DISCONNECTS = [
+      { of: "one account", disconnect: (userId: string, accountId: string) => disconnectAccount(db, userId, accountId, "dashboard_button"), done: {} },
+      { of: "the whole service", disconnect: (userId: string, _accountId: string) => disconnectService(db, userId, GWS, "service_wide"), done: { disconnected: 1 } },
+    ];
+
+    it.each(DISCONNECTS)(
+      "a disconnect of $of does not revoke a rotated pair once the same login has connected the account again",
+      async ({ disconnect, done }) => {
+        const userId = await insertTestUser(db);
+        const a = await account(userId, at("a"), 1);
+        const lock = await holdWritersLock(userId);
+        try {
+          const disconnecting = watched(disconnect(userId, a.accountId));
+          await writersWaiting(1, "the disconnect to wait before its removal");
+          await rotate(userId, a.connectionId);
+          // The same login connects the account again. It waits its turn
+          // behind the disconnect, and finds no account when it gets it.
+          const reconnecting = watched(connect(userId, at("a")));
+          await writersWaiting(2, "the reconnect to wait behind the disconnect");
+          await lock.release();
+
+          // Completed, and with no note: no other user holds the account.
+          expect(await disconnecting.done).toEqual(done);
+          await reconnecting.done;
+          const again = await connectionOf(userId, at("a"));
+          expect(again).not.toBe(a.connectionId);
+          // Only the pair that was read. The rotated pair is not sent:
+          // revoking it could end the grant the new connection uses.
+          expect({ removed: revokesOf(a.connectionId), again: revokesOf(again) }).toEqual({ removed: [seededPair(a)], again: [] });
+          expect(await storedTokens(db, { id: again })).toMatchObject({ access: `t-${at("a")}`, refresh: "r" });
+          expect(await serviceState(userId)).toEqual({ accounts: [at("a")], defaults: [at("a")] });
+        } finally {
+          await lock.release();
+        }
+      },
+      20_000
+    );
+
+    it.each(DISCONNECTS)(
+      "a disconnect of $of revokes a rotated pair once the other user who held the account has left, and says nothing of them",
+      async ({ disconnect, done }) => {
+        const other = await insertTestUser(db);
+        const theirs = await seedConnection(db, { userId: other, service: GWS, email: at("shared"), isDefault: true, scopes: FULL_GRANT });
+        const userId = await insertTestUser(db);
+        const mine = await account(userId, at("shared"), 1);
+        const lock = await holdWritersLock(userId);
+        try {
+          const disconnecting = watched(disconnect(userId, mine.accountId));
+          await writersWaiting(1, "the disconnect to wait before its removal");
+          // Another user held the account, so the provider was not asked.
+          expect(revokesOf(mine.connectionId)).toEqual([]);
+          // That user leaves, and a refresh rotates the pair.
+          await disconnectService(db, other, GWS, "service_wide");
+          await rotate(userId, mine.connectionId);
+          await lock.release();
+
+          // Nobody holds the account now: the pair the row held is revoked,
+          // and no note says another user still holds it.
+          expect(await disconnecting.done).toEqual(done);
+          expect({ mine: revokesOf(mine.connectionId), theirs: revokesOf(theirs.connectionId) }).toEqual({ mine: [rotatedPair], theirs: [] });
+          expect(await connectionsLeft(userId)).toBe(0);
+        } finally {
+          await lock.release();
+        }
+      },
+      20_000
+    );
 
     it("with nothing changed in between, the provider is told once for each connection", async () => {
       const userId = await insertTestUser(db);
