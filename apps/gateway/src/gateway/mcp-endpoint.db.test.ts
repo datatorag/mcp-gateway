@@ -12,7 +12,16 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database } from "@datatorag-mcp/db";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb } from "../test-utils/db";
-import { INITIALIZE, mcpClient, mcpFetch, rpc, signIn, startMcpApp, type McpTestApp } from "../test-utils/mcp-app";
+import {
+  INITIALIZE,
+  initializeAs,
+  mcpClient,
+  mcpFetch,
+  rpc,
+  signIn,
+  startMcpApp,
+  type McpTestApp,
+} from "../test-utils/mcp-app";
 
 /** Every analytics event the process captured, in order. */
 const events = vi.hoisted(() => [] as { distinctId: string; event: string; properties: Record<string, unknown> }[]);
@@ -314,20 +323,50 @@ describe.skipIf(!isDockerAvailable())("the MCP endpoint at /mcp", () => {
   });
 
   describe("what a request leaves as events", () => {
-    const named = (event: string, where: Record<string, unknown> = {}) =>
-      events.filter(
-        (e) => e.event === event && Object.entries(where).every(([k, v]) => e.properties[k] === v)
-      );
-    /** The captures are not awaited by the handler; wait for one to land. */
-    const one = (event: string, where: Record<string, unknown> = {}) =>
-      vi.waitFor(() => {
-        const found = named(event, where);
-        expect(found, `${event} ${JSON.stringify(where)}`).toHaveLength(1);
-        return found[0];
-      });
+    type Captured = (typeof events)[number];
+    type Where = Record<string, unknown>;
+
+    /**
+     * The events of one test. A capture is not awaited by the handler, so an
+     * event can land after its request is answered, during whichever test is
+     * running by then. The list is therefore never emptied, and a test counts
+     * only the events `own` picks out, by something its own requests carry.
+     */
+    const eventsOf = (own: (e: Captured, at: number) => boolean) => {
+      const named = (event: string, where: Where = {}) =>
+        events.filter(
+          (e, at) => e.event === event && own(e, at) && Object.entries(where).every(([k, v]) => e.properties[k] === v)
+        );
+      /** Waits for exactly one to land, and returns as soon as it has. The
+       * timeout is long for a busy machine; it is never what passes a test. */
+      const one = (event: string, where: Where = {}) =>
+        vi.waitFor(
+          () => {
+            const found = named(event, where);
+            expect(found, `${event} ${JSON.stringify(where)}`).toHaveLength(1);
+            return found[0];
+          },
+          { timeout: 10_000, interval: 10 }
+        );
+      return { named, one };
+    };
+
+    /** A user only the calling test signs in: every event under the id is
+     * that test's own. */
+    const newCaller = async (token: { clientId?: string } = {}) => {
+      const user = await insertTestUser(db);
+      const bearer = await signIn(db, user, token);
+      return { user, bearer, ...eventsOf((e) => e.distinctId === user) };
+    };
 
     it("a refused request: received and refused, under no user", async () => {
-      events.length = 0;
+      // This request has no user and names no client, so nothing in its
+      // events is its own. They are the ones under no user from here on: such
+      // an event is captured before its request is answered, and every such
+      // request in this file waits for its answer, so no earlier one is
+      // still to come.
+      const from = events.length;
+      const { one } = eventsOf((e, at) => at >= from && e.distinctId === "mcp_anonymous");
       await (await mcpFetch(app, "/mcp", { method: "DELETE" })).text();
       const received = await one("mcp_request_received");
       expect(received.distinctId).toBe("mcp_anonymous");
@@ -344,22 +383,24 @@ describe.skipIf(!isDockerAvailable())("the MCP endpoint at /mcp", () => {
     });
 
     it("a discovery request: received as discovery, and its own event", async () => {
-      events.length = 0;
-      await (await mcpFetch(app, "/mcp", { body: INITIALIZE })).text();
+      // No user here either, but the request names its client, and each of
+      // its events repeats the name.
+      const clientName = "discovery-event-probe";
+      const { named, one } = eventsOf((e) => e.properties.client_name === clientName);
+      await (await mcpFetch(app, "/mcp", { body: initializeAs(clientName) })).text();
       const received = await one("mcp_request_received");
       expect(received.properties).toMatchObject({ action: "initialize", authenticated: false, open_discovery: true });
       const discovery = await one("mcp_discovery");
-      expect(discovery.properties).toMatchObject({ method: "initialize", outcome: "served", client_name: "probe" });
+      expect(discovery.properties).toMatchObject({ method: "initialize", outcome: "served", client_name: clientName });
       expect(named("mcp_auth_failed")).toHaveLength(0);
     });
 
     it("a session: each request, the handshake, the listing, and the call, under the user and the token's client", async () => {
-      const bearer = await signIn(db, userA, { clientId: "client-under-test" });
-      events.length = 0;
+      const { user, bearer, named, one } = await newCaller({ clientId: "client-under-test" });
       const { client } = await mcpClient(app, "/mcp", bearer, "event-probe");
       try {
         const received = await one("mcp_request_received", { action: "initialize" });
-        expect(received.distinctId).toBe(userA);
+        expect(received.distinctId).toBe(user);
         expect(received.properties).toMatchObject({
           http_method: "POST",
           authenticated: true,
@@ -373,7 +414,7 @@ describe.skipIf(!isDockerAvailable())("the MCP endpoint at /mcp", () => {
           pool_size: expect.any(Number),
         });
         const started = await one("mcp_session_initialized");
-        expect(started.distinctId).toBe(userA);
+        expect(started.distinctId).toBe(user);
         expect(started.properties).toMatchObject({
           client_name: "event-probe",
           client_version: "1.0.0",
@@ -397,7 +438,7 @@ describe.skipIf(!isDockerAvailable())("the MCP endpoint at /mcp", () => {
 
         await client.callTool({ name: "echo", arguments: { message: "hi" } });
         const call = await one("tool_call");
-        expect(call.distinctId).toBe(userA);
+        expect(call.distinctId).toBe(user);
         expect(call.properties).toMatchObject({
           tool_name: "echo",
           status: "success",
@@ -407,14 +448,18 @@ describe.skipIf(!isDockerAvailable())("the MCP endpoint at /mcp", () => {
           client_name: "event-probe",
         });
         expect(named("mcp_request_received", { action: "route" }).length).toBeGreaterThan(0);
-
-        events.length = 0;
-        await (await mcpFetch(app, "/mcp", { bearer, sessionId: STALE_SESSION, body: rpc("tools/list", 2) })).text();
-        const stale = await one("mcp_request_received");
-        expect(stale.properties).toMatchObject({ action: "unknown_session", authenticated: true, stale_session: true });
       } finally {
         await client.close();
       }
+    });
+
+    it("a session id nobody holds: received once, as an unknown session and a stale one", async () => {
+      // The one request this caller ever makes, so the one event under them.
+      const { user, bearer, one } = await newCaller();
+      await (await mcpFetch(app, "/mcp", { bearer, sessionId: STALE_SESSION, body: rpc("tools/list", 2) })).text();
+      const stale = await one("mcp_request_received");
+      expect(stale.distinctId).toBe(user);
+      expect(stale.properties).toMatchObject({ action: "unknown_session", authenticated: true, stale_session: true });
     });
   });
 
