@@ -164,3 +164,36 @@ describe("tasks_create with tasks[] (SCRUM-250)", () => {
     expect(JSON.stringify(t.inputSchema)).not.toContain("\u2014");
   });
 });
+
+describe("the task lists page", () => {
+  const params = async (tool: string, args: Record<string, unknown>) => {
+    const { client, calls } = fakeClient([{ data: { nextPageToken: "n2" } }]);
+    expect(payload(await handleTasks(client, tool, args))).toEqual({ nextPageToken: "n2" });
+    return calls[0].params ?? {};
+  };
+
+  it("a call without the new arguments sends what it always sent", async () => {
+    expect(await params("tasks_list", {})).toEqual({});
+    expect(await params("tasks_list_tasks", { tasklist_id: "L1" })).toEqual({ tasklist: "L1" });
+    expect(await params("tasks_list_tasks", { tasklist_id: "L1", page_token: "" })).toEqual({ tasklist: "L1" });
+  });
+
+  it("page_token and max_results are sent, max_results within what Google takes", async () => {
+    expect(await params("tasks_list", { page_token: "p2", max_results: 5000 })).toEqual({ pageToken: "p2", maxResults: 1000 });
+    expect(await params("tasks_list_tasks", { tasklist_id: "L1", page_token: "p2", max_results: 500, show_hidden: true })).toEqual({
+      tasklist: "L1",
+      showHidden: true,
+      pageToken: "p2",
+      maxResults: 100,
+    });
+    expect(await params("tasks_list_tasks", { tasklist_id: "L1", max_results: -1 })).toEqual({ tasklist: "L1", maxResults: 1 });
+  });
+});
+
+describe("tasks_create refuses a blank title for one task, as it does in a batch", () => {
+  it.each(["", "  "])("title %j", async (title) => {
+    const { client, calls } = fakeClient([{ data: { id: "should-not-happen" } }]);
+    await expect(handleTasks(client, "tasks_create", { tasklist_id: "L1", title })).rejects.toThrow(/title must not be blank/);
+    expect(calls).toHaveLength(0);
+  });
+});

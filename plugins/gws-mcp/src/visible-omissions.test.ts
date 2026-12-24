@@ -111,6 +111,29 @@ describe("drive_read_file on a file it does not read (item 1)", () => {
     expect(res.isError).toBeFalsy();
     expect(JSON.parse(res.content[0].text).content).toBe("a,b\n1,2");
   });
+
+  it.each([
+    ["an object", '{"a":1}', '{"a":1}'],
+    ["a number", "42", "42"],
+    ["a boolean", "true", "true"],
+    ["blank space at both ends", "\n  a,b\n1,2\n", "\n  a,b\n1,2\n"],
+    ["nothing", "", ""],
+    // The mark says how the file is encoded and is not part of its text.
+    ["a byte order mark", "\ufeffa,b", "a,b"],
+  ])("a text file holding %s comes back as its text", async (_, stored, content) => {
+    google((url) => (url.searchParams.get("alt") === "media" ? new Response(stored) : json({ name: "t.txt", mimeType: "text/plain" })));
+    const res = await call("drive_read_file", { file_id: "txt-1" });
+    expect(JSON.parse(res.content[0].text).content).toBe(content);
+  });
+
+  it("a text file over the size limit is still refused as too large", async () => {
+    google((url) =>
+      url.searchParams.get("alt") === "media" ? new Response("x".repeat(MAX_RESPONSE_BYTES + 1)) : json({ name: "t.txt", mimeType: "text/plain" })
+    );
+    const res = await call("drive_read_file", { file_id: "txt-1" });
+    expect(res._meta?.[ERROR_META_KEY]).toEqual({ kind: "crash", reason: "response_too_large" });
+    expect(res.content[0].text).toContain("file_download_link saves the file");
+  });
 });
 
 describe("drive_search says when Drive had more (item 3)", () => {

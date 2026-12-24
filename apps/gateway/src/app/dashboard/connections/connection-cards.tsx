@@ -34,6 +34,37 @@ import {
 } from "./grant-state";
 import { accountDisplay, accountName } from "./account-display";
 
+/** Said when a disconnect was refused, or its answer never came. The second can
+ * have gone through, so it does not say the account is still connected. */
+export const DISCONNECT_ERROR =
+  "We could not confirm the disconnect. If the account is still listed, try again.";
+
+export type DisconnectMessage = { kind: "error" | "note"; text: string };
+
+/** Ask the server to disconnect one account, or a whole service. `message` is
+ * what to tell the user: the server's note when it has one (another user still
+ * holds the account), or the failure. Never throws. */
+export async function requestDisconnect(
+  target: { accountId: string } | { service: string }
+): Promise<{ ok: boolean; message: DisconnectMessage | null }> {
+  try {
+    const res = await fetch(`/api/connections?${new URLSearchParams(target)}`, { method: "DELETE" });
+    if (!res.ok) throw new Error(String(res.status));
+    const { note } = (await res.json()) as { note?: string };
+    return { ok: true, message: note ? { kind: "note", text: note } : null };
+  } catch {
+    return { ok: false, message: { kind: "error", text: DISCONNECT_ERROR } };
+  }
+}
+
+export function DisconnectNotice({ message }: { message: DisconnectMessage }) {
+  return (
+    <p role={message.kind === "error" ? "alert" : "status"} className="text-xs text-foreground">
+      {message.text}
+    </p>
+  );
+}
+
 /**
  * The connection card list: one card per offered service, its accounts, and
  * connect, add-account and disconnect (SCRUM-482 moved it here from the
@@ -59,29 +90,47 @@ export function ConnectionCards({
   } = connections;
   const loading = !loaded;
   const [disconnecting, setDisconnecting] = useState<string | null>(null);
+  /** What the last disconnect came to, on the card of its service: the row it
+   * was about may be gone. */
+  const [message, setMessage] = useState<(DisconnectMessage & { service: string }) | null>(null);
 
-  async function disconnectAccount(e: React.MouseEvent, account: ConnectedAccount) {
-    e.preventDefault();
-    e.stopPropagation();
-    setDisconnecting(account.id);
-    await fetch(`/api/connections?accountId=${account.id}`, {
-      method: "DELETE",
-    });
-    setAccounts((prev) => prev.filter((a) => a.id !== account.id));
-    setDisconnecting(null);
-    posthog.capture(EVENTS.CONNECTOR_REMOVED, {
-      connector: account.connectorType,
-    });
+  /** `key` is the row whose button waits; `remove` takes it off the screen. */
+  async function disconnect(
+    key: string,
+    service: string,
+    target: Parameters<typeof requestDisconnect>[0],
+    remove: () => void
+  ) {
+    setDisconnecting(key);
+    setMessage(null);
+    try {
+      const answer = await requestDisconnect(target);
+      if (answer.message) setMessage({ ...answer.message, service });
+      if (answer.ok) {
+        remove();
+        posthog.capture(EVENTS.CONNECTOR_REMOVED, { connector: service });
+      } else {
+        await refetch();
+      }
+    } finally {
+      setDisconnecting(null);
+    }
   }
 
-  async function disconnectLegacy(e: React.MouseEvent, service: string) {
+  function disconnectAccount(e: React.MouseEvent, account: ConnectedAccount) {
     e.preventDefault();
     e.stopPropagation();
-    setDisconnecting(service);
-    await fetch(`/api/connections?service=${service}`, { method: "DELETE" });
-    setLegacyConnections((prev) => prev.filter((c) => c.service !== service));
-    setDisconnecting(null);
-    posthog.capture(EVENTS.CONNECTOR_REMOVED, { connector: service });
+    return disconnect(account.id, account.connectorType, { accountId: account.id }, () =>
+      setAccounts((prev) => prev.filter((a) => a.id !== account.id))
+    );
+  }
+
+  function disconnectLegacy(e: React.MouseEvent, service: string) {
+    e.preventDefault();
+    e.stopPropagation();
+    return disconnect(service, service, { service }, () =>
+      setLegacyConnections((prev) => prev.filter((c) => c.service !== service))
+    );
   }
 
   return (
@@ -320,6 +369,12 @@ export function ConnectionCards({
                       source="connections_page"
                       nextPath="/dashboard/connections"
                     />
+                  </CardContent>
+                )}
+
+                {message?.service === service.id && (
+                  <CardContent>
+                    <DisconnectNotice message={message} />
                   </CardContent>
                 )}
 

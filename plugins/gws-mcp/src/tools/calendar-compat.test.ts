@@ -12,11 +12,13 @@ import { handleCalendar } from "./calendar.js";
  * the answer is pinned to exactly what the fake client returned, so no key
  * is added to or taken from a create or update answer.
  *
- * Two named exceptions, both ruled: an update that changes a timed start or
+ * Three named exceptions, all ruled: an update that changes a timed start or
  * end also sends "date": null beside each dateTime (Google's answer is
  * unchanged; it is what lets an all-day event become timed), and an update
  * that replaces the guest list reads the list first so a guest who stays
- * keeps their response and optional flag. Each is pinned here as a change. */
+ * keeps their response and optional flag, and a Meet's requestId is a random
+ * id rather than the time, which two calls could share. Each is pinned here
+ * as a change. */
 
 const STORED = {
   kind: "calendar#event",
@@ -98,8 +100,6 @@ describe("calendar_create_event called the old way (SCRUM-531 compatibility)", (
   });
 
   it("a Meet invitation with a location and two guests, send_updates left out, is today's request", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-12-16T12:00:00Z"));
     const { calls, text } = await call(
       "calendar_create_event",
       {
@@ -127,7 +127,7 @@ describe("calendar_create_event called the old way (SCRUM-531 compatibility)", (
           attendees: [{ email: "a@example.test" }, { email: "b@example.test" }],
           conferenceData: {
             createRequest: {
-              requestId: `meet-${Date.parse("2026-12-16T12:00:00Z")}`,
+              requestId: expect.stringMatching(/^meet-[0-9a-f-]{36}$/),
               conferenceSolutionKey: { type: "hangoutsMeet" },
             },
           },
@@ -135,6 +135,22 @@ describe("calendar_create_event called the old way (SCRUM-531 compatibility)", (
       },
     ]);
     expect(text).toBe(JSON.stringify(STORED, null, 2));
+  });
+});
+
+describe("a Meet's request id", () => {
+  it("differs between two events created in the same millisecond", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-16T12:00:00Z"));
+    const id = async () => {
+      const { calls } = await call(
+        "calendar_create_event",
+        { summary: "x", start: "2027-02-01T10:00:00-08:00", end: "2027-02-01T10:30:00-08:00", add_meet: true, send_updates: "none" },
+        [{ data: STORED }]
+      );
+      return (calls[0].jsonBody as { conferenceData: { createRequest: { requestId: string } } }).conferenceData.createRequest.requestId;
+    };
+    expect(await id()).not.toBe(await id());
   });
 });
 
