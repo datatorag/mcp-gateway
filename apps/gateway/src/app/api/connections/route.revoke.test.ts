@@ -65,6 +65,8 @@ function sealed(rowId: string, accessToken: string | null, refreshToken: string 
   return { id: rowId, ...sealedColumns("service_connections", { userId: "user-1", rowId }, { accessToken, refreshToken }) };
 }
 
+const ACCOUNT_ID = "3f0c1d52-7a7e-4c1b-9d7a-5b8f4f5c2a10";
+
 function request(query: string): NextRequest {
   return {
     nextUrl: new URL(`http://localhost/api/connections?${query}`),
@@ -81,7 +83,7 @@ beforeEach(() => {
 
 describe("DELETE ?accountId= (single account)", () => {
   const ACCOUNT = {
-    id: "acct-1",
+    id: ACCOUNT_ID,
     serviceConnectionId: "conn-1",
     connectorType: "google-workspace",
     isDefault: false,
@@ -100,7 +102,7 @@ describe("DELETE ?accountId= (single account)", () => {
   it("another user holds the same account: deletes ours, leaves the grant, and says so", async () => {
     primeAccount([{ id: "acct-of-user-2" }]);
 
-    const res = await DELETE(request("accountId=acct-1"));
+    const res = await DELETE(request(`accountId=${ACCOUNT_ID}`));
 
     expect(res.status).toBe(200);
     expect(revokeGoogleToken).not.toHaveBeenCalled();
@@ -114,7 +116,7 @@ describe("DELETE ?accountId= (single account)", () => {
   it("the last holder: revokes, and the answer carries no note", async () => {
     primeAccount();
 
-    const res = await DELETE(request("accountId=acct-1"));
+    const res = await DELETE(request(`accountId=${ACCOUNT_ID}`));
 
     expect(revokeGoogleToken).toHaveBeenCalledOnce();
     expect(await res.json()).toEqual({ ok: true });
@@ -123,7 +125,7 @@ describe("DELETE ?accountId= (single account)", () => {
   it("revokes the refresh token, then deletes", async () => {
     primeAccount();
 
-    const res = await DELETE(request("accountId=acct-1"));
+    const res = await DELETE(request(`accountId=${ACCOUNT_ID}`));
 
     expect(res.status).toBe(200);
     expect(revokeGoogleToken).toHaveBeenCalledExactlyOnceWith("refresh-1");
@@ -134,7 +136,7 @@ describe("DELETE ?accountId= (single account)", () => {
     primeAccount();
     revokeGoogleToken.mockResolvedValue(false);
 
-    const res = await DELETE(request("accountId=acct-1"));
+    const res = await DELETE(request(`accountId=${ACCOUNT_ID}`));
 
     expect(res.status).toBe(200);
     expect(deleteCalls.length).toBeGreaterThan(0);
@@ -145,7 +147,7 @@ describe("DELETE ?accountId= (single account)", () => {
     selectResults.push([]);
     selectResults.push([sealed("conn-1", "access-1", null)]);
 
-    await DELETE(request("accountId=acct-1"));
+    await DELETE(request(`accountId=${ACCOUNT_ID}`));
 
     expect(revokeGoogleToken).toHaveBeenCalledExactlyOnceWith("access-1");
   });
@@ -153,14 +155,14 @@ describe("DELETE ?accountId= (single account)", () => {
   it("does not revoke for non-Google connectors", async () => {
     selectResults.push([
       {
-        id: "acct-1",
+        id: ACCOUNT_ID,
         serviceConnectionId: "conn-1",
         connectorType: "atlassian",
         isDefault: false,
       },
     ]);
 
-    await DELETE(request("accountId=acct-1"));
+    await DELETE(request(`accountId=${ACCOUNT_ID}`));
 
     expect(revokeGoogleToken).not.toHaveBeenCalled();
   });
@@ -220,10 +222,10 @@ describe("a write that times out waiting for its lock", () => {
   });
 
   it("DELETE ?accountId= answers the generic failure and deletes nothing", async () => {
-    selectResults.push([{ id: "acct-1", serviceConnectionId: "conn-1", connectorType: "atlassian", accountEmail: "a@example.test", externalAccountId: null }]);
+    selectResults.push([{ id: ACCOUNT_ID, serviceConnectionId: "conn-1", connectorType: "atlassian", accountEmail: "a@example.test", externalAccountId: null }]);
     selectResults.push([]);
     selectResults.push([sealed("conn-1", "access-1", null)]);
-    const res = await DELETE(request("accountId=acct-1"));
+    const res = await DELETE(request(`accountId=${ACCOUNT_ID}`));
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: GENERIC_ERROR_MESSAGE });
     expect(deleteCalls).toHaveLength(0);
@@ -237,12 +239,39 @@ describe("a write that times out waiting for its lock", () => {
   });
 
   it("PATCH setDefault answers the generic failure", async () => {
-    selectResults.push([{ id: "acct-1", connectorType: "atlassian" }]);
+    selectResults.push([{ id: ACCOUNT_ID, connectorType: "atlassian" }]);
     const res = await PATCH({
       nextUrl: new URL("http://localhost/api/connections"),
-      json: async () => ({ accountId: "acct-1", setDefault: true }),
+      json: async () => ({ accountId: ACCOUNT_ID, setDefault: true }),
     } as unknown as NextRequest);
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: GENERIC_ERROR_MESSAGE });
+  });
+});
+
+describe("input the route cannot use", () => {
+  const patch = (json: () => Promise<unknown>) =>
+    PATCH({ nextUrl: new URL("http://localhost/api/connections"), json } as unknown as NextRequest);
+
+  it("DELETE with an account id that is not a UUID answers 400 and deletes nothing", async () => {
+    const res = await DELETE(request("accountId=not-an-id"));
+    expect(res.status).toBe(400);
+    expect(deleteCalls).toHaveLength(0);
+  });
+
+  it.each([
+    ["no body", async () => Promise.reject(new SyntaxError("Unexpected end of JSON input"))],
+    ["an id that is not a UUID", async () => ({ accountId: "not-an-id", setDefault: true })],
+    ["a label, which it no longer writes", async () => ({ accountId: ACCOUNT_ID, label: "Work" })],
+  ])("PATCH with %s answers 400", async (_, json) => {
+    selectResults.push([{ id: ACCOUNT_ID, connectorType: "atlassian" }]);
+    expect((await patch(json)).status).toBe(400);
+  });
+
+  it("PATCH setDefault on the user's own account still answers ok", async () => {
+    selectResults.push([{ id: ACCOUNT_ID, connectorType: "atlassian" }]);
+    const res = await patch(async () => ({ accountId: ACCOUNT_ID, setDefault: true }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
   });
 });

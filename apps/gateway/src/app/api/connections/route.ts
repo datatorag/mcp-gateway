@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { eq, and } from "drizzle-orm";
+import { z } from "zod";
 import { db } from "@/lib/db";
 import { personalAccountsOf } from "@/gateway/access/space";
 import { withRoute } from "@/lib/with-route";
@@ -9,8 +10,11 @@ import {
   disconnectService,
   setDefaultAccount,
 } from "@/gateway/connected-accounts";
-import { revokeUpstream } from "@/gateway/service-token";
 import { loadConnectionsView } from "@/gateway/connections-view";
+
+/** An id that is not a UUID names no account, and the database throws on it. */
+const accountIdSchema = z.string().uuid();
+const patchSchema = z.object({ accountId: accountIdSchema, setDefault: z.boolean() });
 
 // GET /api/connections: list connected accounts for the logged-in user.
 // The body is the SAME loader the Agent page runs server-side (SCRUM-206),
@@ -26,6 +30,9 @@ export const DELETE = withRoute(async (userId, request) => {
   const service = request.nextUrl.searchParams.get("service");
 
   if (accountId) {
+    if (!accountIdSchema.safeParse(accountId).success) {
+      return NextResponse.json({ error: "Invalid accountId" }, { status: 400 });
+    }
     const { note } = await disconnectAccount(db, userId, accountId, "dashboard_button");
     return NextResponse.json({ ok: true, ...(note ? { note } : {}) });
   }
@@ -44,20 +51,16 @@ export const DELETE = withRoute(async (userId, request) => {
   );
 });
 
-// PATCH /api/connections — set default or update label
+// PATCH /api/connections: make an account its service's default
 export const PATCH = withRoute(async (userId, request) => {
-  const body = (await request.json()) as {
-    accountId: string;
-    setDefault?: boolean;
-    label?: string;
-  };
-
-  if (!body.accountId) {
+  const parsed = patchSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) {
     return NextResponse.json(
-      { error: "Missing accountId" },
+      { error: "Send an accountId and setDefault" },
       { status: 400 }
     );
   }
+  const { accountId, setDefault } = parsed.data;
 
   // Verify ownership
   const [account] = await db
@@ -68,7 +71,7 @@ export const PATCH = withRoute(async (userId, request) => {
     .from(connectedAccounts)
     .where(
       and(
-        eq(connectedAccounts.id, body.accountId),
+        eq(connectedAccounts.id, accountId),
         personalAccountsOf(userId)
       )
     )
@@ -78,15 +81,8 @@ export const PATCH = withRoute(async (userId, request) => {
     return NextResponse.json({ error: "Account not found" }, { status: 404 });
   }
 
-  if (body.setDefault) {
+  if (setDefault) {
     await setDefaultAccount(db, userId, account.connectorType, account.id);
-  }
-
-  if (body.label !== undefined) {
-    await db
-      .update(connectedAccounts)
-      .set({ label: body.label || null })
-      .where(eq(connectedAccounts.id, account.id));
   }
 
   return NextResponse.json({ ok: true });
