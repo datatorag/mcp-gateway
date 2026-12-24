@@ -1000,6 +1000,42 @@ describe("time limits on the opt-in reads", () => {
       reader.usedRead.budgetMs = before;
     }
   });
+
+  const threeBig: ModelSheet = {
+    spreadsheetId: "wb-slow",
+    title: "s",
+    tabs: ["One", "Two", "Three"].map((title, i) => ({ title, sheetId: i + 1, rows: 10000, columns: 20, cells: [[title]] })),
+  };
+
+  it("a read the budget's timeout cut is a tab not read, even when the clock has not reached the deadline", async () => {
+    const before = reader.usedRead.budgetMs;
+    reader.usedRead.budgetMs = 20;
+    // A timer can fire just before the clock shows its time. Held still, the
+    // clock never shows it.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      serveWorkbook(threeBig, GOOGLE_SHEET, async (req, signal) => {
+        if (!req.url.pathname.endsWith("values:batchGet")) return undefined;
+        return new Promise<never>((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
+      });
+      const now = body(await call("sheets_get_metadata", { spreadsheet_id: "wb-slow", include_used: true }));
+      expect(now.used_not_read).toEqual(["One", "Two", "Three"]);
+      expect(now).not.toHaveProperty("used_unavailable");
+    } finally {
+      clock.mockRestore();
+      reader.usedRead.budgetMs = before;
+    }
+  });
+
+  it("a timeout with budget to spare is still a failed read", async () => {
+    serveWorkbook(threeBig, GOOGLE_SHEET, async (req) => {
+      if (!req.url.pathname.endsWith("values:batchGet")) return undefined;
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    });
+    const now = body(await call("sheets_get_metadata", { spreadsheet_id: "wb-slow", include_used: true }));
+    expect(now).not.toHaveProperty("used_not_read");
+    expect(now.used_unavailable).toContain("timed out");
+  });
 });
 
 /* ---------- HQ's fourth read of PR 301 ---------- */
