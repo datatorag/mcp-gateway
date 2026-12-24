@@ -55,7 +55,7 @@ export type Target = {
 /** Something that must be true of a call beyond who its targets name. */
 export type Condition = {
   readonly says: string;
-  /** The arguments it looks at. */
+  /** The arguments it looks at. The approval card shows each. */
   readonly reads: readonly string[];
   readonly holds: (args: Args) => boolean;
 };
@@ -99,10 +99,12 @@ const NO_ROOMS: Condition = {
 };
 
 /** `gws_run` sends whatever request it is given. A method that reads reaches
- * nobody; any other method, or one not known, may. */
+ * nobody; any other method, or one not known, may. The method decides; the
+ * service and resource are read with it because the three together say which
+ * request the call sends. */
 const GWS_RUN_READS: Condition = {
   says: "the method only reads",
-  reads: ["method"],
+  reads: ["service", "resource", "method"],
   holds: (args) => {
     const method = arg(args, "method");
     return typeof method === "string" && GWS_RUN_READ_METHODS.has(method.toLowerCase());
@@ -225,7 +227,7 @@ export const OUTWARD_RULES: Readonly<Record<string, OutwardRule>> = {
   "gws-mcp__gmail_untrash_thread": OWN_WORK,
   "gws-mcp__gmail_update_draft": OWN_WORK,
   "gws-mcp__gmail_update_label": OWN_WORK,
-  "gws-mcp__gws_run": { kind: "own-address", targets: [], when: [GWS_RUN_READS], inert: ["service", "resource", "params", "json_body", "body", "page_all", "dry_run"] },
+  "gws-mcp__gws_run": { kind: "own-address", targets: [], when: [GWS_RUN_READS], inert: ["params", "json_body", "body", "page_all", "dry_run"] },
   "gws-mcp__sheets_add_tab": OWN_WORK,
   "gws-mcp__sheets_append": OWN_WORK,
   "gws-mcp__sheets_batch_update": OWN_WORK,

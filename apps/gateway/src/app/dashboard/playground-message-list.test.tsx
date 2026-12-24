@@ -305,6 +305,31 @@ describe("who the confirm card says a send reaches", () => {
     expect(card().querySelector("dl")).toBeNull();
     expect(visibleText()).toContain('{ "title": "Q3 report" }');
   });
+
+  it("shows an argument the call's reach depends on that names no address, whole and as text", async () => {
+    const comment = `<b>Blocked on this.</b> ${"Details. ".repeat(40)}Ask ana@example.com.`;
+    const linkTurn: UIMessageChunk[] = [
+      { type: "start", messageId: "assistant-1" },
+      { type: "start-step" },
+      { type: "tool-input-start", toolCallId: "call-2", toolName: "atlassian-mcp__jira_link_issues" },
+      {
+        type: "tool-input-available",
+        toolCallId: "call-2",
+        toolName: "atlassian-mcp__jira_link_issues",
+        input: { issue_key: "OPS-12", other_issue_key: "OPS-9", link_type: "blocks", comment },
+      },
+      { type: "tool-approval-request", toolCallId: "call-2", approvalId: APPROVAL_ID },
+    ];
+    render([await assemble(linkTurn)], true, { recipientsOf: recipientLines });
+
+    const lines = Array.from(card().querySelectorAll("dl > div")).map((line) => [
+      line.querySelector("dt")!.textContent,
+      line.querySelector("dd")!.textContent,
+    ]);
+    // Labeled by the argument's name, the whole value, and no element made of it.
+    expect(lines).toEqual([["comment", comment]]);
+    expect(card().querySelector("b")).toBeNull();
+  });
 });
 
 describe("after the decision", () => {

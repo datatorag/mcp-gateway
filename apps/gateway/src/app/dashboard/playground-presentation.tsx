@@ -354,8 +354,9 @@ export interface ConfirmCardProps {
   approvalId: string;
   toolName: string;
   input: unknown;
-  /** Who the call reaches, each value whole, shown above the summary, which
-   * is cut short and can end before a recipient does. */
+  /** The arguments the call's reach depends on, each value whole, shown
+   * above the summary, which is cut short and can end before a recipient
+   * does. */
   recipients?: readonly RecipientLine[];
   /** Approve/Deny are locked while a request is in flight. */
   disabled: boolean;
