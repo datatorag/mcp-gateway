@@ -67,7 +67,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 20
+          node-version: 24
       - name: What will be run, once approved
         id: request
         run: |
@@ -125,7 +125,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 20
+          node-version: 24
       - name: The driver, and nothing else, from the lockfile
         # Before the secret reaches any step. The db package's production
         # dependencies only, with their integrity hashes, and no install

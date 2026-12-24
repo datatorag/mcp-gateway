@@ -114,7 +114,7 @@ In text:
 
 ### Prerequisites
 
-- Node.js 20 or later and pnpm 9.
+- Node.js 24 or later and pnpm 9.
 - A Postgres database, and its connection string as `DATABASE_URL`. Any Postgres works; nothing here starts one for you.
 - An OAuth client for each provider you want: Google (one client for sign-in, a second for Workspace scopes), Atlassian, Notion.
 

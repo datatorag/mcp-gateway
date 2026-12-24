@@ -21,7 +21,7 @@
 # only the digest is used. To move it: look up the new digest
 # (`docker buildx imagetools inspect node:<line>-slim`), change it here, and
 # let a pull request build it.
-FROM node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0 AS tools
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS tools
 # Runtime tools, not build tools: plugins are updated in place in the running
 # container (git, pnpm), and a plugin's own build fetches a binary (curl,
 # unzip). See the deploy skill.
