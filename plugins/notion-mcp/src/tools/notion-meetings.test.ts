@@ -426,5 +426,56 @@ describe("a part the note does not have yet", () => {
   });
 });
 
+/* An answer over the size limit of one answer (response.ts): the newest
+ * notes that fit are kept and the answer says the rest were left out. The
+ * text is a stub's. In the first case it is control characters, which JSON
+ * writes six characters long, so text inside max_body_chars is still over
+ * the limit. */
+describe("an answer over the size limit", () => {
+  const paragraph = (text: string) => ({
+    object: "block",
+    id: "cccccccc-0000-4000-8000-000000000001",
+    type: "paragraph",
+    has_children: false,
+    paragraph: { rich_text: [{ type: "text", plain_text: text }] },
+  });
+  const OVER = "This answer was over the size limit of one answer (900,000 characters)";
+
+  it("keeps the newest notes that fit, and says the oldest were left out and how they are read", async () => {
+    const heavy = children(paragraph("\u0001".repeat(100_000)));
+    fakeFetch([ok(QUERY_ANSWER), ok(heavy), ok(children()), ok(heavy), ok(children())]);
+    const res = await handleMeetingNotes(client(), MEETING_NOTES_TOOL, { max_body_chars: 200_000 });
+    expect(res.content[0].text.length).toBeLessThanOrEqual(900_000);
+    const out = JSON.parse(res.content[0].text);
+    expect(Object.keys(out)).toEqual(["results", "has_more", "next_cursor", "size_cut"]);
+    expect(out.results).toHaveLength(1);
+    expect(out.results[0]).toMatchObject({ title: "Sprint planning", summary: "\u0001".repeat(100_000) });
+    expect(out.has_more).toBe(true);
+    expect(out.next_cursor).toBeNull();
+    expect(out.size_cut).toEqual({
+      results_left_out: 1,
+      note: `${OVER}, so the last 1 of 2 results were left out. The notes left out are the oldest of those matched; a narrower date range (since and until) or a title reads them.`,
+    });
+  });
+
+  it("a newest note that is over the limit alone leaves an empty list, and names the transcript when it was asked for", async () => {
+    const one = { ...QUERY_ANSWER, results: [QUERY_ANSWER.results[0]] };
+    const giant = children(paragraph("x".repeat(1_000_000)));
+    fakeFetch([ok(one), ok(children()), ok(children()), ok(giant)]);
+    const withTranscript = await call({ include_transcript: true });
+    expect(withTranscript.results).toEqual([]);
+    expect(withTranscript.has_more).toBe(true);
+    expect(withTranscript.size_cut).toEqual({
+      results_left_out: 1,
+      note: `${OVER}, so its one result was left out. The newest note alone is over the limit. A call without include_transcript leaves its transcript out.`,
+    });
+
+    fakeFetch([ok(one), ok(giant), ok(children())]);
+    const without = await call({});
+    expect(without.results).toEqual([]);
+    expect(without.size_cut.note).toBe(`${OVER}, so its one result was left out. The newest note alone is over the limit.`);
+  });
+});
+
 // The ids are used only through the fixture's answers.
 void [SUMMARY_NEW, NOTES_NEW, SUMMARY_OLD, NOTES_OLD];

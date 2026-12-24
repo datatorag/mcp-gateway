@@ -463,6 +463,133 @@ describe("notion_list_users", () => {
   });
 });
 
+/* An answer over the size limit of one answer (response.ts) is still JSON
+ * that parses, shortened the way its tool names. The rows and the markdown
+ * here are a stub's, made large; Notion's own answers are recorded small. */
+describe("an answer over the size limit", () => {
+  const LIMIT = 900_000;
+  const base = recorded("query").body;
+  const about = (text: string) => ({
+    id: "people%3Aabout",
+    type: "rich_text",
+    rich_text: [{ type: "text", text: { content: text, link: null }, plain_text: text, href: null }],
+  });
+  /** `count` rows of the recorded row, each with 12,000 characters of About. */
+  const bigRows = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      ...base.results[0],
+      id: `2cd1becd-8f62-4f7c-8b5c-${String(i).padStart(12, "0")}`,
+      properties: { ...base.results[0].properties, About: about(`${i} `.padEnd(12_000, "x")) },
+    }));
+
+  it("notion_query_data_source keeps the rows that fit, and a call with that page size reads on from them", async () => {
+    const rows = bigRows(100);
+    const f = fakeFetch([{ status: 200, body: { ...base, results: rows, has_more: true, next_cursor: CUR2 } }]);
+    const res = await handleNotion(client(), "notion_query_data_source", { data_source_id: DS, page_size: 100 });
+    expect(res.content[0].text.length).toBeLessThanOrEqual(LIMIT);
+    const out = JSON.parse(res.content[0].text);
+
+    const kept = out.results.length;
+    expect(kept).toBeGreaterThan(0);
+    expect(kept).toBeLessThan(100);
+    expect(Object.keys(out)).toEqual(["results", "has_more", "next_cursor", "size_cut"]);
+    expect(out.results.map((r: { id: string }) => r.id)).toEqual(rows.slice(0, kept).map((r) => r.id));
+    expect(Object.keys(out.results[0])).toEqual(["id", "url", "created_time", "last_edited_time", "properties"]);
+    expect(out.has_more).toBe(true);
+    expect(out.next_cursor).toBeNull();
+    expect(out.size_cut.results_left_out).toBe(100 - kept);
+    expect(out.size_cut.note).toBe(
+      `This answer was over the size limit of one answer (900,000 characters), so the last ${100 - kept} of 100 results were left out. ` +
+        "next_cursor is null because the cursor Notion gave starts after the results left out and would skip them. " +
+        `The same call with page_size ${kept} fits in one answer, and its next_cursor continues after the results it returns. ` +
+        "The properties argument keeps fewer properties in each row."
+    );
+
+    // The call the note names: Notion answers that many rows and the cursor
+    // after them, and the answer is whole.
+    const AFTER_KEPT = "7c6b5a49-3827-4165-a4b3-c2d1e0f9a8b7";
+    const g = fakeFetch([{ status: 200, body: { ...base, results: rows.slice(0, kept), has_more: true, next_cursor: AFTER_KEPT } }]);
+    const again = await call("notion_query_data_source", { data_source_id: DS, page_size: kept });
+    expect(g.sent[0].body).toEqual({ page_size: kept });
+    expect(again).not.toHaveProperty("size_cut");
+    expect(again.results).toHaveLength(kept);
+    expect(again.next_cursor).toBe(AFTER_KEPT);
+    expect(f.sent).toHaveLength(1);
+  });
+
+  it("the other lists say the same of page_size, without the properties sentence", async () => {
+    const big = "x".repeat(12_000);
+    const comments = Array.from({ length: 100 }, (_, i) => ({ ...COMMENTS_PAGE.results[0], id: `c-${i}`, rich_text: about(big).rich_text }));
+    fakeFetch([{ status: 200, body: { ...COMMENTS_PAGE, results: comments } }]);
+    const out = await call("notion_get_comments", { block_id: PAGE, page_size: 100 });
+    const kept = out.results.length;
+    expect(kept).toBeGreaterThan(0);
+    expect(out.size_cut.results_left_out).toBe(100 - kept);
+    expect(out.has_more).toBe(true);
+    expect(out.next_cursor).toBeNull();
+    expect(out.size_cut.note).toMatch(
+      new RegExp(`The same call with page_size ${kept} fits in one answer, and its next_cursor continues after the results it returns\\.$`)
+    );
+  });
+
+  it("a row that is over the limit alone leaves an empty list that says no page size helps", async () => {
+    const giant = { ...base.results[0], properties: { ...base.results[0].properties, About: about("x".repeat(LIMIT)) } };
+    fakeFetch([{ status: 200, body: { ...base, results: [giant] } }]);
+    const out = await call("notion_query_data_source", { data_source_id: DS });
+    expect(out.results).toEqual([]);
+    expect(out.has_more).toBe(true);
+    expect(out.next_cursor).toBeNull();
+    expect(out.size_cut).toEqual({
+      results_left_out: 1,
+      note:
+        "This answer was over the size limit of one answer (900,000 characters), so its one result was left out. " +
+        "The first result alone is over the limit, so no page_size brings the answer under it. " +
+        "The properties argument keeps fewer properties in each row.",
+    });
+  });
+
+  it("notion_get_page keeps the leading markdown, sets truncated, and says nothing reads the rest", async () => {
+    const markdown = "A line of the page, with a \"quote\" and an emoji 😀.\n".repeat(30_000);
+    const md = { ...recorded("page-markdown").body, markdown, truncated: false, unknown_block_ids: ["b1"] };
+    fakeFetch([ok("page"), { status: 200, body: md }]);
+    const res = await handleNotion(client(), "notion_get_page", { page_id: PAGE });
+    expect(res.content[0].text.length).toBeLessThanOrEqual(LIMIT);
+    const out = JSON.parse(res.content[0].text);
+
+    expect(Object.keys(out)).toEqual([
+      "id",
+      "title",
+      "url",
+      "parent",
+      "created_time",
+      "last_edited_time",
+      "in_trash",
+      "properties",
+      "markdown",
+      "truncated",
+      "unknown_block_ids",
+      "size_cut",
+    ]);
+    expect(out.title).toBe("To Do List");
+    expect(out.markdown.length).toBeGreaterThan(500_000);
+    expect(markdown.startsWith(out.markdown)).toBe(true);
+    expect(out.truncated).toBe(true);
+    expect(out.unknown_block_ids).toEqual(["b1"]);
+    expect(out.size_cut.characters_left_out).toBe(markdown.length - out.markdown.length);
+    expect(out.size_cut.note).toMatch(
+      /characters of markdown were left out, and truncated is true\. notion_get_page has no argument that reads the rest of a page's markdown\.$/
+    );
+  });
+
+  it("an answer under the limit carries no size_cut and is the indented JSON of what it parses to", async () => {
+    fakeFetch([ok("query")]);
+    const res = await handleNotion(client(), "notion_query_data_source", { data_source_id: DS });
+    const out = JSON.parse(res.content[0].text);
+    expect(out).not.toHaveProperty("size_cut");
+    expect(res.content[0].text).toBe(JSON.stringify(out, null, 2));
+  });
+});
+
 /* SCRUM-456: an agent with no cursor passes a placeholder, and Notion's answer
  * to one did not say why. Every paginated tool refuses a value that is not the
  * shape of a cursor Notion returns, before anything is sent. */
