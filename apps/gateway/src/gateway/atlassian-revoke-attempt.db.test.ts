@@ -436,7 +436,7 @@ describe.skipIf(!isDockerAvailable())("the Atlassian revoke attempt on disconnec
       const writersWaiting = async (count: number) => {
         const deadline = Date.now() + 10_000;
         for (;;) {
-          const [{ n }] = [...(await db.execute(sql`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`))];
+          const [{ n }] = [...(await db.execute(sql`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`))];
           if (Number(n) === count) return;
           if (Date.now() > deadline) throw new Error(`timed out waiting for ${count} writers to wait`);
           await new Promise((r) => setTimeout(r, 20));
