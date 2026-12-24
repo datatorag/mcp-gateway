@@ -76,7 +76,7 @@ the conversation to be read.
 | Type | Read as |
 |------|---------|
 | Google Docs, Sheets, Slides | Extracted text, the same extraction the dedicated tools use. A Sheet comes back as one tab, its first visible tab unless `tab` names another (a hidden one included), with every row and column that holds data; see [Reading a Sheet or Excel file](#reading-a-sheet-or-excel-file). A Doc comes back as `docs_get` returns it in text mode, from the same reader: its top tab (or the one `tab` names) with tables as rows, link addresses, and headers, footers, and footnotes. A deck comes back as `slides_get` returns it, from the same reader: each slide's text, tables, grouped shapes, speaker notes, number, and picture count |
-| `.docx`, `.xlsx`, `.pptx`, and the older `.doc`, `.xls`, `.ppt` | Converted to the matching Google format in a temporary copy at the top of your own My Drive, read, and the copy deleted |
+| `.docx`, `.xlsx`, `.pptx`, and the older `.doc`, `.xls`, `.ppt` | Converted to the matching Google format in a temporary copy at the top of your own My Drive (beside the original when your storage is full), read, and the copy deleted |
 | `.txt`, `.csv` | Returned as-is |
 | Anything else, **PDFs included**, and an Office file Google could not convert | An `Unsupported file type` tool error that names the type and the `file_download_link` reference that downloads the file. It does not count against your plan |
 

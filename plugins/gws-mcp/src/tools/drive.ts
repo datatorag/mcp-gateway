@@ -7,7 +7,7 @@ import { CREATE, MUTATE, READ, ToolDef } from "./annotations.js";
 import { jsonResponse } from "./response.js";
 import { coveredResponse, type CoverageParts } from "./coverage.js";
 import { requireNonBlank } from "./validate.js";
-import { convertCopy, copyDriveFile, removeTempCopy, trashDriveFile } from "./drive-ops.js";
+import { convertCopy, copyDriveFile, makeTempCopy, removeTempCopy, trashDriveFile } from "./drive-ops.js";
 import { GOOGLE_DOC, GOOGLE_SHEET, GOOGLE_SLIDES, googleTypeFor } from "./office-files.js";
 import { DocumentArgumentError, readDocument, type AnswerShape } from "../readers/document.js";
 import { DeckArgumentError, checkDeckArgs, readDeck, type DeckShape } from "../readers/deck.js";
@@ -628,13 +628,11 @@ async function readFileContent(
     return { content: read.slides, coverage: read.coverage };
   }
 
-  // Office formats → copy-convert to native, read, delete copy. The copy goes
-  // to the account's own My Drive: with no parent named, Drive puts it beside
-  // the original, where everyone who shares that folder sees it.
+  // Office formats → copy-convert to native, read, delete copy
   if (googleTypeFor(mimeType)) {
     let copy: { id: string; mimeType: string } | undefined;
     try {
-      const copyResult = await convertCopy(client, fileId, { name: `${name} [MCP temp]`, parents: ["root"] }, undefined, mimeType);
+      const copyResult = await makeTempCopy(client, fileId, name, mimeType);
       copy = copyResult.data as { id: string; mimeType: string };
       const read = await readFileContent(client, copy.id, name, copy.mimeType, doc);
       if (await removeTempCopy(client, copy.id)) return read;
@@ -642,7 +640,7 @@ async function readFileContent(
     } catch (err: unknown) {
       const failure = officeReadFailure(err, fileId, name, mimeType);
       if (!copy?.id || (await removeTempCopy(client, copy.id))) throw failure;
-      throw reworded(failure, (message) => `${message} The temporary copy ${copy?.id} may still be in My Drive; its delete was not confirmed.`);
+      throw reworded(failure, (message) => `${message} The temporary copy ${copy?.id} may still be in Drive; its delete was not confirmed.`);
     }
   }
 

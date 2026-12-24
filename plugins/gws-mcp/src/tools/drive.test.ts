@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CREATE, MUTATE, READ } from "./annotations.js";
 import { driveTools, handleDrive } from "./drive.js";
 import { fakeClient, payload } from "./fake-client.test-helper.js";
 import { validateArgs } from "./validate.js";
+import { GwsClient } from "../gws-client.js";
 import { GwsApiError, TransientGwsError } from "../google-api/errors.js";
 import { errorMetaFor } from "../error-meta.js";
 
@@ -211,6 +212,54 @@ describe("drive_read_file Office conversion", () => {
       await handleDrive(xlsxRead(...read, { throws: new GwsApiError("gone", 404) }), "drive_read_file", { file_id: "office-1" })
     );
     expect(out.coverage).not.toHaveProperty("temp_copy_left");
+  });
+
+  /** The tool over the real transport: Google refuses the copy into My Drive
+   * with `reason`, in the body Drive sends, and answers everything else. */
+  async function readWithRootRefused(reason: string) {
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+    const sent: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [];
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const path = decodeURIComponent(new URL(String(input)).pathname);
+      const method = init?.method ?? "GET";
+      const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+      sent.push({ method, path, body });
+      if (path.endsWith("/copy")) {
+        if (!body?.parents) return json({ id: "tmp-2", mimeType: "application/vnd.google-apps.spreadsheet" });
+        return json({ error: { code: 403, message: "refused", errors: [{ message: "refused", domain: "usageLimits", reason }] } }, 403);
+      }
+      if (method === "DELETE") return new Response(null, { status: 204 });
+      if (path.includes("/values/")) return json({ values: [["a", "b"]] });
+      if (path.startsWith("/v4/spreadsheets/")) {
+        return json({ sheets: [{ properties: { title: "Sheet1", gridProperties: { rowCount: 1000, columnCount: 26 } } }] });
+      }
+      return json({ name: "Budget.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    });
+    try {
+      const client = new GwsClient({ accessToken: "fixture-bearer-not-a-real-token" });
+      const outcome = await handleDrive(client, "drive_read_file", { file_id: "office-1" }).then(
+        (result) => ({ out: payload(result), err: undefined }),
+        (err: unknown) => ({ out: undefined, err: err as Error })
+      );
+      return { ...outcome, sent, copies: sent.filter((r) => r.path.endsWith("/copy")) };
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it("an account with no storage left has the copy made beside the original, read, and deleted", async () => {
+    const { out, copies, sent } = await readWithRootRefused("storageQuotaExceeded");
+    expect(out?.content).toEqual([["a", "b"]]);
+    expect(out?.coverage).not.toHaveProperty("temp_copy_left");
+    const body = { name: "Budget.xlsx [MCP temp]", mimeType: "application/vnd.google-apps.spreadsheet" };
+    expect(copies.map((c) => c.body)).toEqual([{ ...body, parents: ["root"] }, body]);
+    expect(sent.filter((r) => r.method === "DELETE").map((r) => r.path)).toEqual(["/drive/v3/files/tmp-2"]);
+  });
+
+  it("any other refusal of the copy is not tried again in the shared folder", async () => {
+    const { err, copies } = await readWithRootRefused("cannotCopyFile");
+    expect(err?.message).toContain("could not convert");
+    expect(copies).toHaveLength(1);
   });
 
   it("a failed read whose copy is left too names it, and keeps its class", async () => {

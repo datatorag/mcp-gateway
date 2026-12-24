@@ -106,6 +106,21 @@ export async function convertCopy(
   return copyDriveFile(client, fileId, { ...body, mimeType: target }, fields, ocrLanguage);
 }
 
+/** `drive_read_file`'s temporary Google copy of an Office file. It goes to
+ * the account's own My Drive: with no parent named, Drive puts a copy beside
+ * the original, where everyone who shares that folder sees it. An account
+ * with no storage left cannot hold it, so only then is it made beside the
+ * original, where a shared drive's own storage holds it. */
+export async function makeTempCopy(client: GwsClient, fileId: string, name: string, sourceType: string) {
+  const body = { name: `${name} [MCP temp]` };
+  try {
+    return await convertCopy(client, fileId, { ...body, parents: ["root"] }, undefined, sourceType);
+  } catch (err) {
+    if (!(err instanceof GwsApiError && err.status === 403 && err.reason === "storageQuotaExceeded")) throw err;
+    return convertCopy(client, fileId, body, undefined, sourceType);
+  }
+}
+
 /** The trash-and-confirm shape shared by docs_delete, sheets_delete, and
  * slides_delete: the file goes to the Trash, where it can be restored, and
  * the answer is one line that says so. */

@@ -126,7 +126,7 @@ export interface CoverageParts {
    * document names its positions, a deck its slide, a workbook its row. */
   full_form_too_large?: { start_index: number; end_index: number } | { start_slide: number } | { start_row: number };
   /** The temporary Google copy an Office file was read from, when Drive did
-   * not confirm its delete: it may still be in My Drive. It says nothing
+   * not confirm its delete: it may still be there. It says nothing
    * about the read, which is as complete as it would have been. */
   temp_copy_left?: { id: string };
 }
