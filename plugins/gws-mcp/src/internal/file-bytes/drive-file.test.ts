@@ -146,6 +146,8 @@ describe("Drive file names", () => {
     expect(driveFileName("Plan", ID, ".pdf")).toBe("Plan.pdf");
     expect(driveFileName("Plan.PDF", ID, ".pdf")).toBe("Plan.pdf");
     expect(driveFileName("a/b:c", ID)).toBe("abc");
+    // Shown as "invoiceexe.pdf" with the mark in place.
+    expect(driveFileName("invoice\u202efdp.exe", ID)).toBe("invoicefdp.exe");
     expect(driveFileName("", ID, ".pdf")).toBe(`drive-file-${ID}.pdf`);
   });
 });

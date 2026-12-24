@@ -23,6 +23,10 @@ export function signInHref(next?: string | null): string {
   return next ? `${SIGN_IN_PATH}?next=${encodeURIComponent(next)}` : SIGN_IN_PATH;
 }
 
+/** The login page's `error` code for an address Google has not verified. The
+ * only code the page answers in words of its own: trying again cannot mend it. */
+export const UNVERIFIED_EMAIL_ERROR = "unverified_email";
+
 /** Whether an href starts a server-side auth flow, and so must not be
  * prefetched or client-routed. */
 export function isAuthFlowHref(href: string): boolean {

@@ -83,6 +83,15 @@ describe("the login page as the place sign-in returns to", () => {
     }
   });
 
+  it("tells a person whose address Google has not verified what to do about it", async () => {
+    const text = await render({ error: "unverified_email" });
+    expect(text).toContain(
+      "Google has not verified this account's email address yet. Verify it with Google, then sign in again."
+    );
+    expect(text).not.toContain("did not finish");
+    expect(text).not.toContain("unverified_email");
+  });
+
   it("says nothing of the kind on an ordinary visit", async () => {
     expect(await render({})).not.toContain("did not finish");
     expect(await render({ error: "" })).not.toContain("did not finish");

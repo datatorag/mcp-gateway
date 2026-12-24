@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { GwsClient } from "../gws-client.js";
 import { GwsApiError } from "../google-api/errors.js";
 import { getDriveFileMeta } from "./drive-ops.js";
@@ -167,7 +168,7 @@ function meetConference(code: string) {
 function newMeet() {
   return {
     createRequest: {
-      requestId: `meet-${Date.now()}`,
+      requestId: `meet-${randomUUID()}`,
       conferenceSolutionKey: { type: "hangoutsMeet" },
     },
   };
