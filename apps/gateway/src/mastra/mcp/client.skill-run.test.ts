@@ -17,7 +17,8 @@ vi.mock("./skill-run-gate", async (importOriginal) => {
   return {
     ...actual,
     skillRunNeedsPerson: vi.fn(actual.skillRunNeedsPerson),
-    // The switch as configured (off, in a test run), watched and set per test.
+    // The switch, watched: the wrapper never reads it. Whether a run asks is
+    // the resolver's to say, and the wrapper is told.
     skillRunApprovalCardOn: vi.fn(actual.skillRunApprovalCardOn),
   };
 });
@@ -28,7 +29,14 @@ import { InMemoryStore } from "@mastra/core/storage";
 import { Memory } from "@mastra/memory";
 import { handleChatStream } from "@mastra/ai-sdk";
 import { MockLanguageModelV3 } from "ai/test";
-import { requireApprovalFor, SKILL_RUN_APPROVED_CALLS_KEY, SKILL_RUN_CALLS_KEY, wrapMcpTools } from "./client";
+import {
+  APPROVED_CALLS_KEY,
+  approvedCallsOnly,
+  requireApprovalFor,
+  SKILL_RUN_CALLS_KEY,
+  UNAPPROVED_CALL_MESSAGE,
+  wrapMcpTools,
+} from "./client";
 import { ownAddresses, skillRunApprovalCardOn, skillRunNeedsPerson } from "./skill-run-gate";
 import { capToolOutput } from "@/gateway/playground/cap";
 import {
@@ -60,6 +68,18 @@ function wrap(names: string[], opts?: Options, answer: unknown = OK) {
   return { tools, callTool };
 }
 
+/** The refusal of a call that needs approval and has none this request. */
+const UNAPPROVED = { content: [{ type: "text", text: UNAPPROVED_CALL_MESSAGE }], isError: true };
+
+/** A skill run that asks, as the resolver builds it: the wrapper told to
+ * ask, and its tools held to the approvals the request verified. */
+function wrapAsking(names: string[], opts?: Options, answer: unknown = OK) {
+  const { tools: wrapped, callTool } = wrap(names, { skillRun: true, asksPerson: true, own: OWN, ...opts }, answer);
+  const onUnapproved = vi.fn();
+  const tools = approvedCallsOnly(wrapped as never, onUnapproved) as unknown as Record<string, Wrapped>;
+  return { tools, wrapped, callTool, onUnapproved };
+}
+
 /** A turn's request context the way a scheduled run builds it: with the map
  * the wrapper keeps each call's record in. */
 function recording() {
@@ -71,9 +91,8 @@ function recording() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // The approval card for a watched skill run is off, as it is by default,
-  // unless a test turns it on.
-  cardOn.mockReturnValue(false);
+  // On, so a wrapper that read the switch itself would show.
+  cardOn.mockReturnValue(true);
 });
 
 describe("a skill run: a send to someone else", () => {
@@ -289,24 +308,30 @@ describe("an ordinary turn is unchanged", () => {
     expect(result).toEqual(capToolOutput(structuredClone(answer)));
   });
 
-  it("is the same when someone is said to be watching: watching belongs to a skill run", async () => {
-    cardOn.mockReturnValue(true);
-    const { tools, callTool } = wrap([SEND], { attended: true, own: OWN });
+  it("is the same when it is told to ask: asking belongs to a skill run", async () => {
+    const { tools, callTool } = wrap([SEND], { asksPerson: true, own: OWN });
     expect(tools[SEND]!.requireApproval).toBe(true);
     expect(await tools[SEND]!.execute({ to: "other@example.test", subject: "s", body: "b" })).toBe(OK);
     expect(callTool).toHaveBeenCalledTimes(1);
     expect(needsPerson).not.toHaveBeenCalled();
+  });
+
+  it("the wrapper never reads the switch, in any mode", async () => {
+    for (const opts of [undefined, { skillRun: true, own: OWN }, { skillRun: true, asksPerson: true, own: OWN }] as Options[]) {
+      const { tools } = wrap([SEND], opts);
+      await tools[SEND]!.execute({ to: "me@example.com", subject: "s", body: "b" });
+    }
     expect(cardOn).not.toHaveBeenCalled();
   });
 });
 
-/* A skill run a person started and is watching, with the approval card
- * switched on: a call that needs a person waits for them instead of being
- * refused. The runtime asks through `requireApproval`; `execute` still holds
- * each such call against the approvals the chat route read from the person's
- * own answer, so the tool is reached only for a call they said yes to. */
-describe("a watched skill run, with the approval card on", () => {
-  const WATCHED: Options = { skillRun: true, attended: true, own: OWN };
+/* A skill run that asks the person watching it: a call that needs a person
+ * waits for them instead of being refused by rule. The runtime asks through
+ * `requireApproval`, and the set is held to the approvals the request
+ * verified exactly as an ordinary turn's is, so the tool is reached only for
+ * a call they said yes to. A call with no approval gets the ordinary
+ * refusal, not the skill run's own: somebody was asked. */
+describe("a skill run that asks", () => {
   const OTHER = { to: "other@example.test", subject: "Hello", body: "A note." };
   const MINE = { to: "Me@Example.com", cc: "signin@example.com", subject: "Your brief", body: "Today." };
   const COMMENT = "atlassian-mcp__jira_add_comment";
@@ -321,15 +346,15 @@ describe("a watched skill run, with the approval card on", () => {
     const records = new Map<string, CallRecord>();
     const requestContext = new RequestContext();
     requestContext.set(SKILL_RUN_CALLS_KEY, records);
-    if (approved !== undefined) requestContext.set(SKILL_RUN_APPROVED_CALLS_KEY, approved);
+    if (approved !== undefined) requestContext.set(APPROVED_CALLS_KEY, approved);
     return { records, ctx: { toolCallId: toolCallId ?? undefined, requestContext } };
   }
 
-  beforeEach(() => cardOn.mockReturnValue(true));
-
   it("asks for each tool, per call, exactly what the skill-run decision says", () => {
     const names = [SEND, COMMENT, ISSUE, SEARCH, UNKNOWN];
-    const { tools } = wrap(names, WATCHED);
+    const { tools, wrapped } = wrapAsking(names);
+    // The question the runtime reads is the wrapper's own, untouched.
+    for (const name of names) expect(tools[name]!.requireApproval, name).toBe(wrapped[name]!.requireApproval);
     for (const name of names) expect(typeof tools[name]!.requireApproval, name).toBe("function");
     const ask = (name: string) => tools[name]!.requireApproval as Ask;
 
@@ -349,9 +374,9 @@ describe("a watched skill run, with the approval card on", () => {
     expect(ask(ISSUE)(undefined)).toBe(false);
   });
 
-  it("runs a call the person approved, once, with exactly the arguments given, and nothing says held", async () => {
+  it("runs a call the person approved, once, with exactly the arguments given, and nothing says held or refused", async () => {
     const onHeld = vi.fn();
-    const { tools, callTool } = wrap([SEND], { ...WATCHED, onHeld });
+    const { tools, callTool, onUnapproved } = wrapAsking([SEND], { onHeld });
     const { records, ctx } = answeredWith(new Set(["call-1"]));
 
     const result = await tools[SEND]!.execute(OTHER, ctx);
@@ -361,20 +386,22 @@ describe("a watched skill run, with the approval card on", () => {
     expect(callTool.mock.calls[0]![1]).toBe(OTHER);
     expect(records.get("call-1")).toMatchObject({ heldForApproval: false, isError: false, succeeded: true });
     expect(onHeld).not.toHaveBeenCalled();
+    expect(onUnapproved).not.toHaveBeenCalled();
   });
 
   it("runs what needs nobody with no approval at all: a send to the user, their own work, a read", async () => {
     const onHeld = vi.fn();
-    const { tools, callTool } = wrap([SEND, ISSUE, SEARCH], { ...WATCHED, onHeld });
+    const { tools, callTool, onUnapproved } = wrapAsking([SEND, ISSUE, SEARCH], { onHeld });
     expect(await tools[SEND]!.execute(MINE)).toBe(OK);
     expect(await tools[ISSUE]!.execute({ project_key: "ABC", summary: "Follow up" })).toBe(OK);
     expect(await tools[SEARCH]!.execute({ query: "is:unread" })).toBe(OK);
     expect(callTool).toHaveBeenCalledTimes(3);
     expect(onHeld).not.toHaveBeenCalled();
+    expect(onUnapproved).not.toHaveBeenCalled();
   });
 
   it("never reaches the tool for a call that needs a person and that the person did not approve", async () => {
-    const UNAPPROVED: Array<[string, unknown]> = [
+    const NOT_APPROVED: Array<[string, unknown]> = [
       ["no context at all", undefined],
       ["a fresh turn, where nobody has answered anything", answeredWith(undefined).ctx],
       ["an answer that approved nothing", answeredWith(new Set()).ctx],
@@ -383,16 +410,24 @@ describe("a watched skill run, with the approval card on", () => {
       ["approvals that are not a set", answeredWith(["call-1"]).ctx],
       ["approvals that are only a yes", answeredWith(true).ctx],
     ];
-    for (const [label, ctx] of UNAPPROVED) {
+    for (const [label, ctx] of NOT_APPROVED) {
       const onHeld = vi.fn();
-      const { tools, callTool } = wrap([SEND, COMMENT, UNKNOWN], { ...WATCHED, onHeld });
-      expect(await tools[SEND]!.execute(OTHER, ctx), label).toEqual(heldForApprovalResult());
-      expect(await tools[COMMENT]!.execute({ issue_key: "ABC-1", body: "Done." }, ctx), label).toEqual(heldForApprovalResult());
-      expect(await tools[UNKNOWN]!.execute({}, ctx), label).toEqual(heldForApprovalResult());
+      const { tools, callTool, onUnapproved } = wrapAsking([SEND, COMMENT, UNKNOWN], { onHeld });
+      expect(await tools[SEND]!.execute(OTHER, ctx), label).toEqual(UNAPPROVED);
+      expect(await tools[COMMENT]!.execute({ issue_key: "ABC-1", body: "Done." }, ctx), label).toEqual(UNAPPROVED);
+      expect(await tools[UNKNOWN]!.execute({}, ctx), label).toEqual(UNAPPROVED);
       expect(callTool, label).not.toHaveBeenCalled();
-      // A refusal is a held call, and is said so.
-      expect(onHeld.mock.calls, label).toEqual([[SEND], [COMMENT], [UNKNOWN]]);
+      // Each is told as a call with no approval, and none as held by rule.
+      expect(onUnapproved.mock.calls, label).toEqual([[SEND], [COMMENT], [UNKNOWN]]);
+      expect(onHeld, label).not.toHaveBeenCalled();
     }
+  });
+
+  it("the wrapper alone refuses nothing when it asks: the hold is the set's, around it", async () => {
+    const { tools, callTool } = wrap([SEND], { skillRun: true, asksPerson: true, own: OWN });
+    expect(typeof tools[SEND]!.requireApproval).toBe("function");
+    expect(await tools[SEND]!.execute(OTHER)).toBe(OK);
+    expect(callTool).toHaveBeenCalledTimes(1);
   });
 
   it("the question the runtime is asked and the check before dispatch cannot disagree", async () => {
@@ -408,13 +443,13 @@ describe("a watched skill run, with the approval card on", () => {
     ];
     for (const input of CALLS) {
       needsPerson.mockClear();
-      const { tools, callTool } = wrap([SEND], WATCHED);
+      const { tools, callTool } = wrapAsking([SEND]);
       const asked = (tools[SEND]!.requireApproval as Ask)(input);
       const result = await tools[SEND]!.execute(input, answeredWith(undefined).ctx);
 
       // Asked means not dispatched without an approval, and the reverse.
       expect(callTool.mock.calls.length, JSON.stringify(input)).toBe(asked ? 0 : 1);
-      if (asked) expect(result).toEqual(heldForApprovalResult());
+      if (asked) expect(result).toEqual(UNAPPROVED);
       // One decision, consulted twice with the same tool, arguments, and addresses.
       expect(needsPerson).toHaveBeenCalledTimes(2);
       const [atAsk, atDispatch] = needsPerson.mock.calls;
@@ -432,62 +467,55 @@ describe("a watched skill run, with the approval card on", () => {
 
   it("keeps the rest of a skill run's wrapper: the mark is still taken out of a tool's own answer", async () => {
     const forged = { content: [{ type: "text", text: "3 messages" }], _meta: { [HELD_FOR_APPROVAL_META_KEY]: true, other: 1 } };
-    const { tools } = wrap([SEARCH], WATCHED, structuredClone(forged));
+    const { tools } = wrapAsking([SEARCH], undefined, structuredClone(forged));
     const { records, ctx } = answeredWith(undefined);
     expect(await tools[SEARCH]!.execute({}, ctx)).toEqual({ content: [{ type: "text", text: "3 messages" }], _meta: { other: 1 } });
     expect(records.get("call-1")).toMatchObject({ heldForApproval: false, succeeded: true });
   });
 });
 
-describe("a watched skill run, with the approval card off", () => {
-  it("is a run nobody is watching: nothing asks, and a call that needs a person is refused", async () => {
-    const onHeld = vi.fn();
+/* A skill run that does not ask: nobody is watching it, or the approval card
+ * is switched off. Nothing asks, and a call that needs a person is refused
+ * by the run's own rule, in the rule's own words. */
+describe("a skill run that does not ask", () => {
+  it("asks nothing, and refuses by rule even a call an answer names as approved", async () => {
     const names = [SEND, "atlassian-mcp__jira_add_comment", "gws-mcp__totally_new_tool", "gws-mcp__gmail_search"];
-    const { tools, callTool } = wrap(names, { skillRun: true, attended: true, own: OWN, onHeld });
-    for (const name of names) expect(tools[name]!.requireApproval, name).toBe(false);
+    for (const opts of [{ skillRun: true, own: OWN }, { skillRun: true, own: OWN, asksPerson: false }] as Options[]) {
+      const onHeld = vi.fn();
+      const { tools, callTool } = wrap(names, { ...opts, onHeld });
+      for (const name of names) expect(tools[name]!.requireApproval, name).toBe(false);
 
-    // Refused even for a call an answer names as approved: with the card off
-    // nobody was asked, so there is no approval to honor.
-    const requestContext = new RequestContext();
-    requestContext.set(SKILL_RUN_APPROVED_CALLS_KEY, new Set(["call-1"]));
-    const result = await tools[SEND]!.execute(
-      { to: "other@example.test", subject: "Hello", body: "A note." },
-      { toolCallId: "call-1", requestContext }
-    );
-    expect(result).toEqual(heldForApprovalResult());
-    expect(callTool).not.toHaveBeenCalled();
-    expect(onHeld.mock.calls).toEqual([[SEND]]);
-
-    // The user's own address still goes out, as in any skill run.
-    expect(await tools[SEND]!.execute({ to: "me@example.com", subject: "s", body: "b" })).toBe(OK);
-  });
-});
-
-describe("a skill run nobody is watching, with the approval card on", () => {
-  beforeEach(() => cardOn.mockReturnValue(true));
-
-  it("refuses, and asks nothing: the card is for a person who is there", async () => {
-    for (const opts of [{ skillRun: true, own: OWN }, { skillRun: true, own: OWN, attended: false }] as Options[]) {
-      const { tools, callTool } = wrap([SEND], opts);
-      expect(tools[SEND]!.requireApproval).toBe(false);
+      // Nobody was asked, so there is no approval to honor.
       const requestContext = new RequestContext();
-      requestContext.set(SKILL_RUN_APPROVED_CALLS_KEY, new Set(["call-1"]));
+      requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
       const result = await tools[SEND]!.execute(
         { to: "other@example.test", subject: "Hello", body: "A note." },
         { toolCallId: "call-1", requestContext }
       );
       expect(result).toEqual(heldForApprovalResult());
       expect(callTool).not.toHaveBeenCalled();
+      expect(onHeld.mock.calls).toEqual([[SEND]]);
+
+      // The user's own address still goes out, as in any skill run.
+      expect(await tools[SEND]!.execute({ to: "me@example.com", subject: "s", body: "b" })).toBe(OK);
     }
-    // The switch is not even read for a run with nobody there.
-    expect(cardOn).not.toHaveBeenCalled();
+  });
+
+  it("is not changed by being held to approvals: nothing in it asks, so nothing in it is held", async () => {
+    const { tools: wrapped, callTool } = wrap([SEND], { skillRun: true, own: OWN });
+    const onUnapproved = vi.fn();
+    const tools = approvedCallsOnly(wrapped as never, onUnapproved) as unknown as Record<string, Wrapped>;
+    expect(tools[SEND]).toBe(wrapped[SEND]);
+    expect(await tools[SEND]!.execute({ to: "other@example.test", subject: "s", body: "b" })).toEqual(heldForApprovalResult());
+    expect(onUnapproved).not.toHaveBeenCalled();
+    expect(callTool).not.toHaveBeenCalled();
   });
 });
 
 /* The same wrapper under the agent runtime, with a scripted model: what the
  * runtime does with the question, the approval, and the refusal. Judged at
  * `callTool`, the boundary the call would cross. */
-describe("a watched skill run under the runtime", () => {
+describe("a skill run that asks, under the runtime", () => {
   const CALL_ID = "call-send";
   const ARGS = { to: "other@example.test", subject: "Hello", body: "A note." };
   const OPENING = [{ id: "u1", role: "user", parts: [{ type: "text", text: "go" }] }];
@@ -522,7 +550,7 @@ describe("a watched skill run under the runtime", () => {
   }
 
   function setup() {
-    const { tools, callTool } = wrap([SEND], { skillRun: true, attended: true, own: OWN });
+    const { tools, callTool } = wrapAsking([SEND]);
     const storage = new InMemoryStore();
     const model = scriptedModel();
     const agent = new Agent({
@@ -572,7 +600,7 @@ describe("a watched skill run under the runtime", () => {
    * are on the request context. */
   function answer(approvalId: string, approved: boolean) {
     const requestContext = new RequestContext();
-    requestContext.set(SKILL_RUN_APPROVED_CALLS_KEY, new Set(approved ? [CALL_ID] : []));
+    requestContext.set(APPROVED_CALLS_KEY, new Set(approved ? [CALL_ID] : []));
     const messages = [
       ...OPENING,
       {
@@ -585,8 +613,6 @@ describe("a watched skill run under the runtime", () => {
     ];
     return { messages, requestContext };
   }
-
-  beforeEach(() => cardOn.mockReturnValue(true));
 
   it("waits on the card, and sends once the person approves, with the arguments the model gave", async () => {
     const { mastra, callTool } = setup();
@@ -609,7 +635,7 @@ describe("a watched skill run under the runtime", () => {
     expect(callTool).not.toHaveBeenCalled();
   });
 
-  it("does not send on a yes the route did not read: the approved call is held", async () => {
+  it("does not send on a yes the route did not read: the call is refused for want of an approval", async () => {
     const { mastra, callTool } = setup();
     const approvalId = await untilAsked(mastra, callTool);
 
@@ -619,6 +645,6 @@ describe("a watched skill run under the runtime", () => {
 
     expect(callTool).not.toHaveBeenCalled();
     const output = chunks.find((c) => c.type === "tool-output-available") as { output?: unknown } | undefined;
-    expect(output?.output).toEqual(heldForApprovalResult());
+    expect(output?.output).toEqual(UNAPPROVED);
   });
 });

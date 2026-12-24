@@ -8,9 +8,10 @@
 #                      scripts/gate.sh decides which)
 #   workflow_dispatch  publish one surface for one commit that is on main. This
 #                      is how a commit older than this workflow gets an image
-#   pull_request       only when the build itself changed: build every surface
-#                      and publish NOTHING, so a broken build is seen before
-#                      the merge and not after it
+#   pull_request       when anything that goes into an image changed, or the
+#                      build itself: build every surface and publish NOTHING,
+#                      so a broken build is seen before the merge and not
+#                      after it
 #
 # An image is tagged with the full commit sha and nothing else. Before a
 # build the registry is asked whether the tag exists; if it does, nothing is
@@ -47,7 +48,10 @@ on:
     paths:
       - .github/workflows/build.yml
       - scripts/build-image.sh
-      - apps/gateway/Dockerfile
+      # The gateway's source, its content, and its Dockerfile. The gate type
+      # checks and tests them, and does not run the production build.
+      - apps/gateway/**
+      - packages/**
       - docker/canary/**
       - .dockerignore
       # The plugins ship inside the gateway's image, and the lockfile and
@@ -56,6 +60,9 @@ on:
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
       - package.json
+      - turbo.json
+      - tsconfig.base.json
+      - .npmrc
   workflow_dispatch:
     inputs:
       surface:

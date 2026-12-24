@@ -105,6 +105,11 @@ const CAP_EXCEEDED = "cap_exceeded";
 export const RATE_LIMITED =
   "That was a lot of requests in a short time. Wait a moment, then send it again.";
 
+/** Shown when the posted conversation is over the route's size limit. Every
+ * later turn posts more, so trying again can never work here. */
+export const CONVERSATION_TOO_LONG =
+  "This conversation is too long to continue. Start a new chat to keep going.";
+
 /** The connectable services this gateway may offer, in the shape the connect
  * control takes. Derived from the one SERVICES list rather than restated, so a
  * new connector appears in the thread without anyone remembering to add it
@@ -462,8 +467,8 @@ export const Playground = forwardRef<PlaygroundHandle, PlaygroundProps>(
           // The route answers pre-stream failures with plain JSON, never with
           // stream frames — so they are intercepted here, before the UI-message
           // stream parser ever sees the body. Throwing puts useChat into its
-          // error state; 403/429 additionally flip local state that suppresses
-          // the generic error bubble in favour of a dedicated panel.
+          // error state; a switched-off agent and a spent allowance also flip
+          // local state, which replaces the error bubble.
           fetch: async (url, init) => {
             let res: Response;
             try {
@@ -478,9 +483,14 @@ export const Playground = forwardRef<PlaygroundHandle, PlaygroundProps>(
               throw new Error(GENERIC_ERROR);
             }
             if (res.status === 403) {
+              const data = (await res.json().catch(() => null)) as { error?: string } | null;
+              // Two refusals here too: an approval that is not this user's
+              // is an error in this conversation, not an agent that is off.
+              if (data?.error !== "playground_disabled") throw new Error(GENERIC_ERROR);
               setHidden(true);
               throw new Error("playground_disabled");
             }
+            if (res.status === 413) throw new Error(CONVERSATION_TOO_LONG);
             if (res.status === 429) {
               const data = (await res.json().catch(() => null)) as {
                 error?: string;
@@ -903,10 +913,6 @@ export const Playground = forwardRef<PlaygroundHandle, PlaygroundProps>(
       return { scopeStatusByService };
     }, [accounts]);
 
-    // 403 playground_disabled — hide the section entirely rather than show a
-    // dead chat box.
-    if (hidden) return null;
-
     // The placeholder tracks the composer's ACTUAL enablement and nothing
     // else. `disabled` below is `streaming || awaitingConfirm`; connection
     // state is not in it, so it must not be in the placeholder either — an
@@ -927,6 +933,11 @@ export const Playground = forwardRef<PlaygroundHandle, PlaygroundProps>(
       }),
       [send, streaming]
     );
+
+    // The agent is switched off here: hide the section entirely rather than
+    // show a dead chat box. After every hook, because React throws when a
+    // render calls fewer of them than the one before it.
+    if (hidden) return null;
 
     const chat = (
       <ConnectReturnContext.Provider value={connectReturn}>
@@ -1174,9 +1185,9 @@ export const Playground = forwardRef<PlaygroundHandle, PlaygroundProps>(
                 textSize={style.body}
               />
 
-              {/* 429 raises the cap panel instead, and a 403 has already
-                  returned null for the whole component — so neither ever
-                  reaches this bubble. Keyed on the sentinel rather than on
+              {/* A spent allowance raises the cap panel instead, and an agent
+                  that is off has already returned null for the whole
+                  component, so neither ever reaches this bubble. Keyed on the sentinel rather than on
                   `capState`, which is now also set by a successful turn that
                   merely spent the last run: a genuine failure after that
                   point still deserves a bubble. */}

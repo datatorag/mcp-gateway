@@ -18,7 +18,7 @@ vi.mock("../playground/threads", () => ({ setThreadTitleIfEmpty: async () => {} 
 vi.mock("../track", () => ({ trackAgentRun: () => {} }));
 
 import { readSkillFiles, runAccountsFrom, runClockLine, skillRunMessage } from "@/lib/skills";
-import { SKILL_RUN_APPROVED_CALLS_KEY, SKILL_RUN_ATTENDED_KEY, SKILL_RUN_CONTEXT_KEY } from "@/mastra/mcp/client";
+import { APPROVED_CALLS_KEY, SKILL_RUN_ATTENDED_KEY, SKILL_RUN_CONTEXT_KEY } from "@/mastra/mcp/client";
 import { mastraEngine, RUN_WAITED_FOR_APPROVAL, turnIsWaiting } from "./engine";
 
 describe("mastraEngine and the run clock (SCRUM-242)", () => {
@@ -70,7 +70,7 @@ describe("mastraEngine and a turn that waits for a person", () => {
     const context = (generate.mock.calls[0]![1] as { requestContext: { get: (k: string) => unknown } }).requestContext;
     expect(context.get(SKILL_RUN_CONTEXT_KEY)).toBe("morning-brief");
     expect(context.get(SKILL_RUN_ATTENDED_KEY)).toBeUndefined();
-    expect(context.get(SKILL_RUN_APPROVED_CALLS_KEY)).toBeUndefined();
+    expect(context.get(APPROVED_CALLS_KEY)).toBeUndefined();
   });
 
   it("throws when the turn stopped to wait for an approval, keeping the calls made before it", async () => {

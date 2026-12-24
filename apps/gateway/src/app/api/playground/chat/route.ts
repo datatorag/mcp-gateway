@@ -7,8 +7,8 @@ import { getEnv } from "@datatorag-mcp/config";
 import { getMastra, DATATORAG_AGENT_ID } from "@/mastra";
 import { RUN_ID_CONTEXT_KEY } from "@/mastra/llm-usage";
 import {
+  APPROVED_CALLS_KEY,
   buildPluginRequestContext,
-  SKILL_RUN_APPROVED_CALLS_KEY,
   SKILL_RUN_ATTENDED_KEY,
   SKILL_RUN_CONTEXT_KEY,
 } from "@/mastra/mcp/client";
@@ -20,7 +20,7 @@ import { accessFor, usableAccounts } from "@/gateway/access/access";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import { CHAT_RUN_TIMEOUT_MS, SKILL_RUN_TIMEOUT_MS } from "@/mastra/run-timeout";
 import {
-  deriveThreadId, findApprovalAnswers, findApprovalTargets, mintRunId, ownsRunId,
+  deriveThreadId, findApprovalAnswers, MAX_APPROVAL_ID_LENGTH, mintRunId, ownsRunId, type ApprovalAnswer,
 } from "@/gateway/playground/run-ownership";
 import {
   RUN_ID_HEADER,
@@ -449,23 +449,25 @@ async function skillRunTurn(messages: unknown[], slug: unknown, viewer: string):
  *
  * Read from this process's own record of the run, made when the run was
  * claimed, and never from the request: the answer carries no skill, and one
- * it did carry would be the browser's word. The ids below have already
- * passed the ownership gate, and the thread is the session user's own.
+ * it did carry would be the browser's word. The answers have already passed
+ * the ownership gate, and the thread is the session user's own.
  *
  * The runtime resumes every answer in the request with the one context the
  * route hands it, so the leg is a skill run's only when every answer being
  * given now is for the one run this thread's record names as a skill run. An
- * answer already handed to the runtime is not being given now. Anything
- * else, a record that is gone included, is the ordinary gated leg.
+ * answer already handed to the runtime is not being given now, and neither
+ * is one that names no call, which the runtime never acts on. Anything else,
+ * a record that is gone included, is the ordinary gated leg.
  *
- * `approvedCalls` is the tool calls the person approved in this request.
+ * It reads the answers and keeps nothing: which calls they approve, and that
+ * they have been handed on, is the route's own to say, once, for every leg.
  */
 async function resumedSkillRun(
   viewer: string,
   threadId: string,
-  messages: unknown[]
-): Promise<{ skill: Skill; slug: string; runId: string; approvedCalls: ReadonlySet<string> } | null> {
-  const given = findApprovalAnswers(messages).filter((answer) => !wasApprovalAnswered(answer.approvalId));
+  answers: readonly ApprovalAnswer[]
+): Promise<{ skill: Skill; slug: string; runId: string } | null> {
+  const given = answers.filter((answer) => answer.toolCallId !== null && !wasApprovalAnswered(answer.approvalId));
   const runId = given[0]?.runId;
   if (runId === undefined || given.some((answer) => answer.runId !== runId)) return null;
   const slug = skillOfRun(threadId, runId);
@@ -474,11 +476,26 @@ async function resumedSkillRun(
   // they can no longer see leaves an ordinary leg.
   const skill = await getSkillBySlug(slug, viewer);
   if (!skill) return null;
-  const approvedCalls = new Set<string>();
-  for (const answer of given) {
-    if (answer.approved && answer.toolCallId !== null) approvedCalls.add(answer.toolCallId);
+  return { skill, slug, runId };
+}
+
+/**
+ * The tool calls the user approved in this request, by call id.
+ *
+ * From the answers the request carries, which have passed the ownership
+ * gate: one that says yes (exactly `true`), on a part that names the same
+ * call its approval id names, and that has not been handed to the runtime
+ * by an earlier request. An approval counts once: the tools take a call's
+ * id out of this set as they dispatch it.
+ */
+function approvedCallsIn(answers: readonly ApprovalAnswer[]): Set<string> {
+  const approved = new Set<string>();
+  for (const answer of answers) {
+    if (answer.approved && answer.toolCallId !== null && !wasApprovalAnswered(answer.approvalId)) {
+      approved.add(answer.toolCallId);
+    }
   }
-  return { skill, slug, runId, approvedCalls };
+  return approved;
 }
 
 /** The messages with the clock line appended to the last user text part
@@ -591,8 +608,12 @@ export const POST = withRoute(async (userId, request) => {
    * All-or-nothing on purpose: one unowned target rejects the request rather
    * than being dropped from it. A partially honoured approval batch would be a
    * much harder thing to reason about later than a refusal. */
-  const approvals = findApprovalTargets(messages);
-  const foreign = approvals.filter((target) => !ownsRunId(userId, target.runId));
+  const approvals = findApprovalAnswers(messages);
+  // An id longer than any this process issues is not one of ours either, and
+  // is refused the same way, before it is hashed, compared or kept.
+  const foreign = approvals.filter(
+    (target) => target.approvalId.length > MAX_APPROVAL_ID_LENGTH || !ownsRunId(userId, target.runId)
+  );
   if (foreign.length > 0) {
     console.warn(
       `[playground] rejected ${foreign.length} approval(s) not owned by the session user`
@@ -606,13 +627,16 @@ export const POST = withRoute(async (userId, request) => {
     approvals.length > 0 &&
     trigger !== "regenerate-message" &&
     (messages[messages.length - 1] as { role?: unknown })?.role === "assistant";
+  // The answers this request hands the runtime: all of them on an approval
+  // leg, none on any other turn, whatever its history still carries.
+  const answers = isApprovalLeg ? approvals : [];
 
   /* WHAT THIS LEG IS A LEG OF. A fresh turn is a skill run when it was seeded
    * as one above. An approval answer carries no skill, and a skill it did
    * carry would be the browser's word, so the run it resumes is read from
    * this process's own record of that run. From here on `skillRun` and
    * `skillSlug` are the leg's, whichever way they were learned. */
-  const resumed = isApprovalLeg ? await resumedSkillRun(userId, threadForTurn, messages) : null;
+  const resumed = isApprovalLeg ? await resumedSkillRun(userId, threadForTurn, answers) : null;
   const skillRun = seededSkill ?? resumed?.skill ?? null;
   const skillSlug = seededSlug ?? resumed?.slug ?? null;
 
@@ -786,10 +810,13 @@ export const POST = withRoute(async (userId, request) => {
       // A person started this run from the dashboard and is watching it. Only
       // this route says so; a run nobody is watching never carries the key.
       requestContext.set(SKILL_RUN_ATTENDED_KEY, true);
-      // The calls the person approved in this very request, for the tool
-      // wrapper to hold each call that needs a person against.
-      if (resumed) requestContext.set(SKILL_RUN_APPROVED_CALLS_KEY, resumed.approvedCalls);
     }
+    // The calls the user approved in this request, for every leg that answers
+    // a card, a skill run's included. The tools run a call that asks for
+    // approval only when its id is here, so this is built from the answers
+    // that passed the ownership gate above and from nothing else in the
+    // body. A turn that answers nothing sets nothing, and approves none.
+    if (isApprovalLeg) requestContext.set(APPROVED_CALLS_KEY, approvedCallsIn(answers));
 
     // One event per RUN, not per leg. An approval leg resumes a run that was
     // already counted and already claimed, so emitting here would report two
@@ -893,11 +920,15 @@ export const POST = withRoute(async (userId, request) => {
   if (!isApprovalLeg && usageRunId) {
     runStarted(threadForTurn, { runId: usageRunId, skill: skillSlug, cap: stepCap });
   }
-  // The runtime has these answers now. A card the user declined stays on
-  // their page as answered and comes back with every later answer; it must
-  // not be read as an answer being given then.
-  if (isApprovalLeg) {
-    for (const answer of findApprovalAnswers(messages)) approvalAnswered(answer.approvalId);
+  // The runtime took this request and handed back a stream. That is all that
+  // is known here: each run is resumed as the stream is read, and a resume
+  // can still fail. An answer counts once from this point all the same. An
+  // answered card can stay on the user's page and come back with every later
+  // answer, and it must not approve anything then; if its resume failed, the
+  // user asks again and answers a new card. Only an answer that names a call
+  // is kept: no other can approve one.
+  for (const answer of answers) {
+    if (answer.toolCallId !== null) approvalAnswered(answer.approvalId);
   }
 
   // The keepalive wraps OUTSIDE the instrumented stream, so a keepalive never

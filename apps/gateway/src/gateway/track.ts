@@ -600,6 +600,23 @@ export async function trackPlaygroundConfirm(
   });
 }
 
+/** The agent's tools refused a call that asks for approval: no approval for
+ * it was verified in the request. Under the user's id so it joins their
+ * other events; the tool's listed name, and nothing of the call. Reads
+ * nothing, so it adds no query to the tool call it is sent from. Never
+ * throws. */
+export async function trackUnapprovedCall(userId: string, tool: string): Promise<void> {
+  try {
+    getPosthog()?.capture({
+      distinctId: userId,
+      event: EVENTS.PLAYGROUND_CALL_UNAPPROVED,
+      properties: { tool },
+    });
+  } catch (err) {
+    console.warn(`[track] ${EVENTS.PLAYGROUND_CALL_UNAPPROVED} failed:`, err instanceof Error ? err.message : err);
+  }
+}
+
 /**
  * Playground thumbs up/down feedback — PostHog capture for analytics plus a
  * Slack ping to #feedback so a human sees it right away. The Slack post is

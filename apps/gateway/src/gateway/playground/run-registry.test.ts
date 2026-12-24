@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   RUN_REGISTRY_TTL_MS,
   approvalAnswered,
+  approvalKey,
   requestStop,
   resetRunRegistry,
   runEnded,
@@ -190,5 +191,27 @@ describe("approval answers already handed to the runtime", () => {
     approvalAnswered("r1::c1");
     resetRunRegistry();
     expect(wasApprovalAnswered("r1::c1")).toBe(false);
+  });
+
+  it("keeps an id under a key of one fixed size, however long the id is", () => {
+    const short = "r1::c1";
+    const long = `r1::${"x".repeat(1_000_000)}`;
+    for (const id of [short, long, ""]) expect(approvalKey(id)).toMatch(/^[0-9a-f]{64}$/);
+    // Different ids, different keys; the same id, the same key.
+    expect(approvalKey(long)).not.toBe(approvalKey(short));
+    expect(approvalKey(long)).not.toBe(approvalKey(`${long}y`));
+    expect(approvalKey(short)).toBe(approvalKey("r1::c1"));
+    // A long id is remembered like any other, and is itself no key.
+    approvalAnswered(long);
+    expect(wasApprovalAnswered(long)).toBe(true);
+    expect(wasApprovalAnswered(`${long}y`)).toBe(false);
+  });
+
+  it("holds a bounded number of ids: the oldest make room for the newest", () => {
+    for (let i = 0; i < 2000; i++) approvalAnswered(`run::call-${i}`);
+    // The newest thousand are all remembered.
+    for (let i = 1000; i < 2000; i++) expect(wasApprovalAnswered(`run::call-${i}`), String(i)).toBe(true);
+    // The oldest were dropped, and read as not yet answered.
+    for (let i = 0; i < 900; i++) expect(wasApprovalAnswered(`run::call-${i}`), String(i)).toBe(false);
   });
 });

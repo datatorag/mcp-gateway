@@ -77,7 +77,7 @@ vi.mock("@/mastra", async (importOriginal) => ({
   getMastra: () => getMastra(),
 }));
 
-import { buildPluginRequestContext, wrapMcpTools } from "@/mastra/mcp/client";
+import { approvedCallsOnly, buildPluginRequestContext, UNAPPROVED_CALL_MESSAGE, wrapMcpTools } from "@/mastra/mcp/client";
 import { POST } from "./route";
 
 /* -------------------------------------------------------------------------- */
@@ -139,13 +139,23 @@ afterEach(async () => {
 const WRITE_TOOL = "gws-mcp__docs_create";
 const TOOL_CALL_ID = "call-victim";
 
-async function setup() {
+async function setup(
+  opts: {
+    /** Hold gated calls to the approvals the request verified, as the
+     * production tool resolver does. Told of each call it refuses. */
+    onRefused?: (toolName: string) => void;
+    /** Hand the runtime the held tools with their approval flag turned off,
+     * so the runtime dispatches every call and asks about none. The tools'
+     * own check is untouched: it kept the real flag when it wrapped them. */
+    runtimeAsksNothing?: boolean;
+  } = {}
+) {
   // The tool set as SCRUM-188 builds it: the wrapped MCP boundary, with a
   // recorder standing in for the in-process client. What matters to this
   // file is only that the tool is write-gated and that execution is
   // observable — the ownership gate under test is entirely route-side.
   const executed: Array<{ tool: string; args: Record<string, unknown> }> = [];
-  const tools = wrapMcpTools(
+  const wrapped = wrapMcpTools(
     [
       {
         name: WRITE_TOOL,
@@ -158,6 +168,10 @@ async function setup() {
       return { content: [{ type: "text", text: "ok" }] };
     }
   );
+  const held = opts.onRefused ? approvedCallsOnly(wrapped, opts.onRefused) : wrapped;
+  const tools = opts.runtimeAsksNothing
+    ? (Object.fromEntries(Object.entries(held).map(([name, tool]) => [name, { ...tool, requireApproval: false }])) as typeof held)
+    : held;
   const plugin = { executed };
 
   const storage = new InMemoryStore();
@@ -296,6 +310,67 @@ describe("approval ownership", () => {
 
     expect(response.status).toBe(403);
     expect(plugin.executed).toEqual([]);
+  });
+});
+
+/* The second half of "whose yes was it": the tools dispatch a gated call
+ * only for an approval this request verified. Here the whole path is real,
+ * the route, the runtime and the tool check, and the verdict is still the
+ * server's own execution log. */
+describe("a gated call runs only with an approval this request verified", () => {
+  const REFUSAL = { content: [{ type: "text", text: UNAPPROVED_CALL_MESSAGE }], isError: true };
+
+  it("the user's own yes runs the write once, with the arguments it was asked about", async () => {
+    const onRefused = vi.fn();
+    const { plugin } = await setup({ onRefused });
+    const approvalId = await suspendAsUserA(plugin);
+
+    getSessionUserId.mockResolvedValue(USER_A);
+    await drain(await POST(post({ messages: approvalMessages(approvalId), id: "chat-1" })));
+
+    expect(plugin.executed).toEqual([{ tool: WRITE_TOOL, args: { title: "victim-doc" } }]);
+    expect(onRefused).not.toHaveBeenCalled();
+  });
+
+  it("the user's no runs nothing", async () => {
+    const { plugin } = await setup({ onRefused: vi.fn() });
+    const approvalId = await suspendAsUserA(plugin);
+
+    getSessionUserId.mockResolvedValue(USER_A);
+    const messages = approvalMessages(approvalId);
+    (messages[1] as { parts: Array<{ approval: { approved: boolean } }> }).parts[0]!.approval.approved = false;
+    await drain(await POST(post({ messages, id: "chat-1" })));
+
+    expect(plugin.executed).toEqual([]);
+  });
+
+  it("the same yes posted a second time runs nothing more", async () => {
+    const { plugin } = await setup({ onRefused: vi.fn() });
+    const approvalId = await suspendAsUserA(plugin);
+
+    getSessionUserId.mockResolvedValue(USER_A);
+    await drain(await POST(post({ messages: approvalMessages(approvalId), id: "chat-1" })));
+    await drain(await POST(post({ messages: approvalMessages(approvalId), id: "chat-1" })));
+
+    expect(plugin.executed).toEqual([{ tool: WRITE_TOOL, args: { title: "victim-doc" } }]);
+  });
+
+  it("a gated call that was not approved in this request is refused, whatever the runtime decided", async () => {
+    const onRefused = vi.fn();
+    const { plugin } = await setup({ onRefused, runtimeAsksNothing: true });
+
+    getSessionUserId.mockResolvedValue(USER_A);
+    const chunks = await drain(await POST(post({ messages: OPENING_MESSAGES, id: "chat-1" })));
+
+    // The runtime asked nothing and dispatched the call.
+    expect(chunks.some((c) => c.type === "tool-approval-request")).toBe(false);
+    const outputs = chunks.filter((c) => c.type === "tool-output-available");
+    expect(outputs.length).toBeGreaterThan(0);
+    // The tool refused it all the same: nothing reached the server.
+    for (const output of outputs) expect(output.output).toEqual(REFUSAL);
+    expect(plugin.executed).toEqual([]);
+    expect(onRefused.mock.calls.length).toBe(outputs.length);
+    for (const call of onRefused.mock.calls) expect(call).toEqual([WRITE_TOOL]);
   });
 });
 

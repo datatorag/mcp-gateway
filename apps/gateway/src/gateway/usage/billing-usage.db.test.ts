@@ -61,11 +61,13 @@ describe.skipIf(!dockerAvailable)("billingUsage (SCRUM-352)", () => {
   it("uses Postgres month arithmetic: a Jan 31 start resets when the roll would", async () => {
     // Pinned to the SQL the roll uses, not to a calendar opinion: whatever
     // Postgres says Jan 31 plus a month is, the page must say the same.
+    // Next year's Jan 31, so the start is in the future whenever this runs: a
+    // fixed date lapses a month after it passes, and a lapsed period has no date.
+    const start = `${new Date().getUTCFullYear() + 1}-01-31T10:00:00Z`;
     const [{ roll }] = await db.execute<{ roll: Date }>(
-      sql`SELECT '2027-01-31T10:00:00Z'::timestamptz + interval '1 month' AS roll`
+      sql`SELECT ${start}::timestamptz + interval '1 month' AS roll`
     );
-    // A start in the future is never lapsed, so the date is reported.
-    await set("pro", 5, 1, "2027-01-31T10:00:00Z");
+    await set("pro", 5, 1, start);
     const u = await billingUsage(db, userId);
     expect(u!.resetsAt!.getTime()).toBe(new Date(roll).getTime());
     expect(u!.hardCap).toBe(false);

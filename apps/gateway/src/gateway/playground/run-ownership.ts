@@ -113,6 +113,18 @@ export function findApprovalTargets(messages: unknown): ApprovalTarget[] {
   return findApprovalAnswers(messages).map(({ runId, approved }) => ({ runId, approved }));
 }
 
+/**
+ * The longest approval id the chat route accepts.
+ *
+ * An approval id is a run id, the separator, and the tool call's id. A run
+ * id minted here is always 66 characters (see {@link mintRunId}: a 22
+ * character nonce, the separator, a 43 character tag), and a provider's
+ * tool call id is a few dozen, so a real id is around a hundred. Anything
+ * longer was not issued here. The route refuses it exactly as it refuses an
+ * approval for a run that is not the user's, before it is used for anything.
+ */
+export const MAX_APPROVAL_ID_LENGTH = 256;
+
 /** One approval decision with the whole of what it names: the approval id as
  * the browser sent it, and the tool call it answers. `toolCallId` is the id's
  * own tail when the part it sits on names that same call, and null when the

@@ -126,7 +126,7 @@ beforeEach(() => {
         return new Response(JSON.stringify({ access_token: "at", expires_in: 3600 }), { status: 200 });
       }
       if (u.startsWith("https://www.googleapis.com/oauth2/v2/userinfo")) {
-        return new Response(JSON.stringify({ email: "new@example.com", name: "New" }), { status: 200 });
+        return new Response(JSON.stringify({ email: "new@example.com", verified_email: true, name: "New" }), { status: 200 });
       }
       throw new Error(`unexpected fetch in test: ${u}`);
     })
@@ -194,7 +194,7 @@ describe("a client's sign-in starting (SCRUM-503)", () => {
 
   it("records the start, with the client, before sending the browser to Google", async () => {
     const res = await authorize(
-      `response_type=code&client_id=client-1&redirect_uri=${encodeURIComponent(REDIRECT)}&code_challenge=c`
+      `response_type=code&client_id=client-1&redirect_uri=${encodeURIComponent(REDIRECT)}&code_challenge=${"c".repeat(43)}`
     );
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toMatch(/^https:\/\/accounts\.google\.com\//);
@@ -284,12 +284,12 @@ describe("findOrCreateGoogleUser", () => {
   it("is new only for the caller whose insert created the row", async () => {
     userLookups = [[]];
     inserted = [NEW_USER];
-    expect(await findOrCreateGoogleUser(dbMock, { email: "new@example.com" })).toEqual({ user: NEW_USER, isNewUser: true });
+    expect(await findOrCreateGoogleUser(dbMock, { email: "new@example.com", verified_email: true })).toEqual({ user: NEW_USER, isNewUser: true });
     userLookups = [[OLD_USER]];
-    expect(await findOrCreateGoogleUser(dbMock, { email: "new@example.com" })).toEqual({ user: OLD_USER, isNewUser: false });
+    expect(await findOrCreateGoogleUser(dbMock, { email: "new@example.com", verified_email: true })).toEqual({ user: OLD_USER, isNewUser: false });
     userLookups = [[], [OLD_USER]];
     inserted = [];
-    expect(await findOrCreateGoogleUser(dbMock, { email: "new@example.com" })).toEqual({ user: OLD_USER, isNewUser: false });
+    expect(await findOrCreateGoogleUser(dbMock, { email: "new@example.com", verified_email: true })).toEqual({ user: OLD_USER, isNewUser: false });
   });
 });
 

@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { deriveThreadId, findApprovalAnswers, findApprovalTargets, mintRunId, ownsRunId } from "./run-ownership";
+import {
+  deriveThreadId, findApprovalAnswers, findApprovalTargets, MAX_APPROVAL_ID_LENGTH, mintRunId, ownsRunId,
+} from "./run-ownership";
 
 /** The primitives the approval gate is built out of.
  *
@@ -147,6 +149,28 @@ describe("what an approval answer names", () => {
     for (const hostile of [null, undefined, "string", 7, {}, [null], [{ parts: null }], [[]]]) {
       expect(findApprovalAnswers(hostile)).toEqual([]);
     }
+  });
+});
+
+describe("how long an approval id may be", () => {
+  it("leaves room for every id this process issues", () => {
+    // A run id is always this long: 22 of nonce, the separator, 43 of tag.
+    for (let i = 0; i < 20; i++) expect(mintRunId(`user-${i}`)).toHaveLength(66);
+    // With the join and a tool call id several times longer than a
+    // provider's, an approval id is still well inside the limit.
+    const generous = `${mintRunId("user-1")}::${"c".repeat(120)}`;
+    expect(generous.length).toBeLessThan(MAX_APPROVAL_ID_LENGTH);
+    expect(MAX_APPROVAL_ID_LENGTH).toBe(256);
+  });
+
+  it("an id over the limit is still found, so the route's gate is what refuses it", () => {
+    const id = `${mintRunId("user-1")}::${"c".repeat(MAX_APPROVAL_ID_LENGTH)}`;
+    const found = findApprovalAnswers([
+      { role: "assistant", parts: [{ state: "approval-responded", toolCallId: "c1", approval: { id, approved: true } }] },
+    ]);
+    expect(found).toHaveLength(1);
+    expect(found[0]!.approvalId).toBe(id);
+    expect(found[0]!.approvalId.length).toBeGreaterThan(MAX_APPROVAL_ID_LENGTH);
   });
 });
 
