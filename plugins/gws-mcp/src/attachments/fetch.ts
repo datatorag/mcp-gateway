@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { GwsClient } from "../gws-client.js";
 import { gmailAttachmentBytes } from "../google-api/direct-upload.js";
+import { errorMessage, reworded } from "../google-api/errors.js";
 
 /**
  * The places attachment bytes come from (SCRUM-279), behind one shape:
@@ -95,7 +96,7 @@ export class ByteBudget {
   constructor(readonly cap: number) {}
 
   /** Wrap a source so its bytes count against the budget, and so a failure
-   * names the file it happened on. `counted` receives the file's own total
+   * names the file it happened on and keeps its class. `counted` receives the file's own total
    * and the SHA-256 of what streamed, once it has been read in full: the
    * receipt for each attachment, computed on the way past, never by holding
    * the file (SCRUM-437). */
@@ -117,9 +118,8 @@ export class ByteBudget {
           yield chunk;
         }
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        if (message.startsWith("Attachments are over")) throw err;
-        throw new Error(`Could not read attachment "${name}": ${message}. Nothing was sent.`);
+        if (errorMessage(err).startsWith("Attachments are over")) throw err;
+        throw reworded(err, (message) => `Could not read attachment "${name}": ${message}. Nothing was sent.`);
       }
       counted?.(own, hash.digest("hex"));
     };

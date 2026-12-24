@@ -1,10 +1,12 @@
 import Image from "next/image";
 import { CasaBadge } from "@/components/casa-badge";
 import { resolveNextPath } from "@/gateway/post-login-destination";
-import { signInHref } from "@/lib/sign-in";
+import { signInHref, UNVERIFIED_EMAIL_ERROR } from "@/lib/sign-in";
 import { SignInConsent } from "@/components/sign-in-consent";
 
 const SIGN_IN_FAILED = "That sign-in did not finish. Nothing was changed. Try again.";
+const EMAIL_UNVERIFIED =
+  "Google has not verified this account's email address yet. Verify it with Google, then sign in again.";
 
 /** Where sign-in comes BACK to (SCRUM-408). Calls to action start Google
  * sign-in themselves, so nobody is sent here to begin. This page is what a
@@ -24,8 +26,9 @@ export default async function LoginPage({
   const { next, error } = await searchParams;
   const validNext = resolveNextPath(next);
   const googleHref = signInHref(validNext);
-  // Any error code gets the same sentence. The code is ours and says nothing
-  // a visitor can act on beyond "try again"; it is never echoed to the page.
+  // Any error code gets the same sentence but one: an address Google has not
+  // verified, which trying again cannot mend. The code itself is never echoed
+  // to the page.
   const failed = typeof error === "string" && error !== "";
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
@@ -52,7 +55,7 @@ export default async function LoginPage({
               className="mt-6 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-center text-xs text-red-700"
               role="alert"
             >
-              {SIGN_IN_FAILED}
+              {error === UNVERIFIED_EMAIL_ERROR ? EMAIL_UNVERIFIED : SIGN_IN_FAILED}
             </p>
           )}
 

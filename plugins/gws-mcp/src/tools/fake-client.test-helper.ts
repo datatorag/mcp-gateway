@@ -12,13 +12,13 @@ import type { GwsClient } from "../gws-client.js";
  * `method`, helper entries carry `command`), `plan` decides each call's
  * fate in order. */
 export function fakeClient(
-  plan: Array<{ data?: unknown; throws?: string; text?: string; bytes?: Uint8Array; status?: number }>
+  plan: Array<{ data?: unknown; throws?: string | Error; text?: string; bytes?: Uint8Array; status?: number }>
 ): { client: GwsClient; calls: Array<Record<string, unknown>> } {
   const calls: Array<Record<string, unknown>> = [];
   const step = () => {
     const s = plan.shift();
     if (!s) throw new Error("fake client: no planned response left");
-    if (s.throws) throw new Error(s.throws);
+    if (s.throws) throw s.throws instanceof Error ? s.throws : new Error(s.throws);
     return s;
   };
   const next = () => ({ success: true, data: step().data });

@@ -8,13 +8,14 @@ import { oneShotCookie, SESSION_COOKIE } from "@/lib/cookies";
 import { createWebSession, liveWebSessionUserId, WEB_SESSION_CLIENT_ID } from "../lib/web-session";
 import { inSpace, PERSONAL_SPACE } from "./access/space";
 import { liveTokenConditions } from "../lib/token-liveness";
-import { signInHref } from "../lib/sign-in";
+import { signInHref, UNVERIFIED_EMAIL_ERROR } from "../lib/sign-in";
 import { stashAttribution, takeAttribution } from "./attribution";
 import { connectedElsewhere } from "./connected-accounts";
 import { CONNECT_START, isDuplicateProvider, renderConnectDuplicate, type DuplicateProvider } from "./connect-duplicate";
 import { EVENTS } from "../lib/analytics";
 import { trackConnectDuplicate, trackConnectLinkEvent, trackLogin } from "./track";
 import { findOrCreateGoogleUser, onNewUser, readGoogleSignIn } from "./signup";
+import { trackOauthRefused } from "./oauth/funnel-events";
 import { skillSlugFromPath } from "../lib/skills";
 import {
   postLoginDestination,
@@ -80,6 +81,8 @@ export function createAuthRouter(
   config: {
     googleClientId: string;
     googleClientSecret: string;
+    /** The leads salt, for the join keys on a recorded refusal. */
+    salt?: string;
     gwsClientId: string;
     gwsClientSecret: string;
     atlassianClientId: string;
@@ -437,6 +440,12 @@ export function createAuthRouter(
       redirectUri: `${config.baseUrl}/auth/google/callback`,
     });
     if ("refused" in signIn) {
+      // The one refusal trying again cannot mend, so the page says what can.
+      if (signIn.refused === "unverified") {
+        trackOauthRefused(req, config.salt ?? "", { step: "dashboard_sign_in", reason: "google_email_unverified" });
+        res.redirect(`/auth/login?error=${UNVERIFIED_EMAIL_ERROR}`);
+        return;
+      }
       res.redirect(`/auth/login?error=${signIn.refused === "exchange" ? "exchange_failed" : "profile_failed"}`);
       return;
     }

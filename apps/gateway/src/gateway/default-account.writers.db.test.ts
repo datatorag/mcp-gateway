@@ -32,15 +32,23 @@
  * at `DEFAULT_WRITER_LOCK_TIMEOUT_MS`. For a row it waits longer than a
  * token refresh can hold one: a reconnect and a disconnect queued behind a
  * refresh whose provider takes 8 seconds to answer both succeed.
+ *
+ * A disconnect tells the provider about the connections it read, and then
+ * removes whatever is there. What it removes can differ from what it read:
+ * a connect can commit in between, and a refresh it waited behind can have
+ * written a new token pair. The provider is told about those too, once the
+ * rows are gone, unless someone holds the account by then: another user,
+ * or the same login, connected again behind the disconnect.
  */
 
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { connectedAccounts, serviceConnections, type Database } from "@datatorag-mcp/db";
 import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb } from "../test-utils/db";
 import { seedConnection } from "../test-utils/seed-connection";
 import { storedTokens } from "../test-utils/stored-tokens";
+import { openToken, sealedColumns } from "./token-crypto";
 
 vi.mock("../lib/posthog-server", () => ({ getPosthog: () => null, shutdownPosthog: vi.fn() }));
 vi.mock("./service-token", async (orig) => ({
@@ -55,12 +63,31 @@ const {
   disconnectAccount,
   disconnectService,
   ensureUsableDefault,
+  keptForOthersNote,
   lockDefaultOf,
   promoteNextDefault,
   setDefaultAccount,
   upsertServiceAccount,
 } = await import("./connected-accounts");
-const { LOCKED_TOKEN_TIMEOUT_MS, refreshRotatingToken, resolveServiceToken } = await import("./service-token");
+const { LOCKED_TOKEN_TIMEOUT_MS, refreshRotatingToken, resolveServiceToken, revokeUpstream } = await import("./service-token");
+
+/**
+ * The token pair of each revoke request made for one connection, in the
+ * order they were made, opened the way the provider call opens them.
+ */
+function revokesOf(connectionId: string): Array<{ access: string | null; refresh: string | null }> {
+  return vi
+    .mocked(revokeUpstream)
+    .mock.calls.filter(([, , row]) => row.rowId === connectionId)
+    .map(([, sealed, row]) => {
+      const open = (value: string | null | undefined, column: "access_token" | "refresh_token") =>
+        value ? openToken(value, { table: "service_connections", column, ...row }) : null;
+      return { access: open(sealed.accessTokenSealed, "access_token"), refresh: open(sealed.refreshTokenSealed, "refresh_token") };
+    });
+}
+
+/** The pair `seedConnection` stores for a connection. */
+const seededPair = (c: { connectionId: string }) => ({ access: `access-${c.connectionId}`, refresh: `refresh-${c.connectionId}` });
 
 const GWS = "google-workspace";
 /** A service whose refresh goes through `refreshRotatingToken`. */
@@ -424,12 +451,12 @@ describe.skipIf(!isDockerAvailable())("the default account flag", () => {
       expect(refreshed).toEqual({ token: "reconnect-access" });
     }, 30_000);
 
-    it("a disconnect of the whole service, and of one account, succeeds and the row is gone", async () => {
+    it("a disconnect of the whole service, and of one account, succeeds, the row is gone, and the provider is told to revoke the pair the refresh wrote", async () => {
       const whole = { userId: await insertTestUser(db) };
       const wholeConn = await seedConnection(db, { userId: whole.userId, service: BREVO, email: "whole-service@example.test", isDefault: true });
       const one = { userId: await insertTestUser(db) };
       const oneConn = await seedConnection(db, { userId: one.userId, service: BREVO, email: "one-account@example.test", isDefault: true, connectedAt: connectTime(1) });
-      await seedConnection(db, { userId: one.userId, service: BREVO, email: "kept@example.test", isDefault: false, connectedAt: connectTime(2) });
+      const keptConn = await seedConnection(db, { userId: one.userId, service: BREVO, email: "kept@example.test", isDefault: false, connectedAt: connectTime(2) });
 
       const refreshes = [slowRefresh({ ...wholeConn, userId: whole.userId }, rotated), slowRefresh({ ...oneConn, userId: one.userId }, rotated)];
       await Promise.all(refreshes.map((r) => r.held));
@@ -438,11 +465,21 @@ describe.skipIf(!isDockerAvailable())("the default account flag", () => {
         queued(() => disconnectService(db, whole.userId, BREVO, "service_wide")),
         queued(() => disconnectAccount(db, one.userId, oneConn.accountId, "dashboard_button")),
       ]);
-      await Promise.all(refreshes.map((r) => r.outcome));
+      const refreshed = await Promise.all(refreshes.map((r) => r.outcome));
 
       expect({ wholeService, oneAccount }).toEqual({
         wholeService: { outcome: "succeeded", waitedOutTheHold: true },
         oneAccount: { outcome: "succeeded", waitedOutTheHold: true },
+      });
+      // Each refresh succeeded and wrote its new pair while the disconnect
+      // waited for the row. The disconnect had read the old pair, and the
+      // row it removed held the new one: the provider is told about both.
+      expect(refreshed).toEqual([{ token: "rotated-access" }, { token: "rotated-access" }]);
+      const rotatedPair = { access: "rotated-access", refresh: "rotated-refresh" };
+      expect({ wholeService: revokesOf(wholeConn.connectionId), oneAccount: revokesOf(oneConn.connectionId), kept: revokesOf(keptConn.connectionId) }).toEqual({
+        wholeService: [seededPair(wholeConn), rotatedPair],
+        oneAccount: [seededPair(oneConn), rotatedPair],
+        kept: [],
       });
       expect(await connectionRows(wholeConn.connectionId)).toBe(0);
       expect(await connectionRows(oneConn.connectionId)).toBe(0);
@@ -453,6 +490,264 @@ describe.skipIf(!isDockerAvailable())("the default account flag", () => {
       expect(left).toEqual([{ email: "kept@example.test", isDefault: true }]);
       expect(await db.select({ id: connectedAccounts.id }).from(connectedAccounts).where(eq(connectedAccounts.userId, whole.userId))).toEqual([]);
     }, 30_000);
+  });
+
+  describe("a disconnect tells the provider about every connection it removes", () => {
+    /** Addresses no other login in this database holds. An account another
+     * login also holds is not revoked, and the tests above share theirs. */
+    let tag = "";
+    const at = (name: string) => `${name}-${tag}@example.test`;
+
+    beforeEach(() => {
+      tag = randomUUID().slice(0, 8);
+    });
+
+    afterEach(() => {
+      vi.mocked(revokeUpstream).mockReset();
+      vi.mocked(revokeUpstream).mockImplementation(async () => true);
+      vi.restoreAllMocks();
+    });
+
+    /**
+     * Holds a disconnect between its read and its removal: the provider
+     * call for each of the `count` connections it read does not answer
+     * until `release`. `reached(disconnect)` resolves once all of them are
+     * out, and rejects if the disconnect ends without making them.
+     */
+    function holdAtRevoke(count: number) {
+      let release!: () => void;
+      const released = new Promise<void>((r) => (release = r));
+      let allOut!: () => void;
+      const everyCallOut = new Promise<void>((r) => (allOut = r));
+      let out = 0;
+      for (let i = 0; i < count; i++) {
+        vi.mocked(revokeUpstream).mockImplementationOnce(async () => {
+          if (++out === count) allOut();
+          await released;
+          return true;
+        });
+      }
+      const reached = (disconnect: Promise<unknown>) => {
+        const endedEarly = disconnect.then(() => {
+          if (out < count) throw new Error(`the disconnect ended after ${out} of ${count} provider calls`);
+        });
+        endedEarly.catch(() => undefined);
+        return Promise.race([everyCallOut, endedEarly]);
+      };
+      return { reached, release };
+    }
+
+    const account = (userId: string, email: string, n: number) =>
+      seedConnection(db, { userId, service: GWS, email, isDefault: n === 1, scopes: FULL_GRANT, connectedAt: connectTime(n) });
+
+    /** The connection behind one of a login's accounts. */
+    const connectionOf = async (userId: string, email: string): Promise<string> =>
+      (
+        await db
+          .select({ id: connectedAccounts.serviceConnectionId })
+          .from(connectedAccounts)
+          .where(and(eq(connectedAccounts.userId, userId), eq(connectedAccounts.connectorType, GWS), eq(connectedAccounts.accountEmail, email)))
+      )[0].id;
+
+    const connectionsLeft = async (userId: string) =>
+      (await db.select({ id: serviceConnections.id }).from(serviceConnections).where(eq(serviceConnections.userId, userId))).length;
+
+    /**
+     * Holds the writers' lock of a login's service. A disconnect started
+     * now reads its rows, tells the provider about them, and then waits
+     * here before it removes anything. `release` lets the waiting writers
+     * go, in the order they arrived.
+     */
+    async function holdWritersLock(userId: string) {
+      let letGo!: () => void;
+      const released = new Promise<void>((r) => (letGo = r));
+      let holding!: () => void;
+      const held = new Promise<void>((r) => (holding = r));
+      const holder = db.transaction(async (tx) => {
+        await lockDefaultOf(tx, userId, GWS);
+        holding();
+        await released;
+      });
+      await held;
+      return {
+        release: async () => {
+          letGo();
+          await holder;
+        },
+      };
+    }
+
+    const writersWaiting = (count: number, what: string) => until(what, async () => (await waitingForALock()) === count);
+
+    /** What a refresh that rotates the pair writes to the row. */
+    const rotate = (userId: string, connectionId: string) =>
+      db
+        .update(serviceConnections)
+        .set(sealedColumns("service_connections", { userId, rowId: connectionId }, { accessToken: "rotated-access", refreshToken: "rotated-refresh" }))
+        .where(eq(serviceConnections.id, connectionId));
+    const rotatedPair = { access: "rotated-access", refresh: "rotated-refresh" };
+
+    /** Both disconnects, for a login with one account. */
+    const DISCONNECTS = [
+      { of: "one account", disconnect: (userId: string, accountId: string) => disconnectAccount(db, userId, accountId, "dashboard_button"), done: {} },
+      { of: "the whole service", disconnect: (userId: string, _accountId: string) => disconnectService(db, userId, GWS, "service_wide"), done: { disconnected: 1 } },
+    ];
+
+    it.each(DISCONNECTS)(
+      "a disconnect of $of does not revoke a rotated pair once the same login has connected the account again",
+      async ({ disconnect, done }) => {
+        const userId = await insertTestUser(db);
+        const a = await account(userId, at("a"), 1);
+        const lock = await holdWritersLock(userId);
+        try {
+          const disconnecting = watched(disconnect(userId, a.accountId));
+          await writersWaiting(1, "the disconnect to wait before its removal");
+          await rotate(userId, a.connectionId);
+          // The same login connects the account again. It waits its turn
+          // behind the disconnect, and finds no account when it gets it.
+          const reconnecting = watched(connect(userId, at("a")));
+          await writersWaiting(2, "the reconnect to wait behind the disconnect");
+          await lock.release();
+
+          // Completed, and with no note: no other user holds the account.
+          expect(await disconnecting.done).toEqual(done);
+          await reconnecting.done;
+          const again = await connectionOf(userId, at("a"));
+          expect(again).not.toBe(a.connectionId);
+          // Only the pair that was read. The rotated pair is not sent:
+          // revoking it could end the grant the new connection uses.
+          expect({ removed: revokesOf(a.connectionId), again: revokesOf(again) }).toEqual({ removed: [seededPair(a)], again: [] });
+          expect(await storedTokens(db, { id: again })).toMatchObject({ access: `t-${at("a")}`, refresh: "r" });
+          expect(await serviceState(userId)).toEqual({ accounts: [at("a")], defaults: [at("a")] });
+        } finally {
+          await lock.release();
+        }
+      },
+      20_000
+    );
+
+    it.each(DISCONNECTS)(
+      "a disconnect of $of revokes a rotated pair once the other user who held the account has left, and says nothing of them",
+      async ({ disconnect, done }) => {
+        const other = await insertTestUser(db);
+        const theirs = await seedConnection(db, { userId: other, service: GWS, email: at("shared"), isDefault: true, scopes: FULL_GRANT });
+        const userId = await insertTestUser(db);
+        const mine = await account(userId, at("shared"), 1);
+        const lock = await holdWritersLock(userId);
+        try {
+          const disconnecting = watched(disconnect(userId, mine.accountId));
+          await writersWaiting(1, "the disconnect to wait before its removal");
+          // Another user held the account, so the provider was not asked.
+          expect(revokesOf(mine.connectionId)).toEqual([]);
+          // That user leaves, and a refresh rotates the pair.
+          await disconnectService(db, other, GWS, "service_wide");
+          await rotate(userId, mine.connectionId);
+          await lock.release();
+
+          // Nobody holds the account now: the pair the row held is revoked,
+          // and no note says another user still holds it.
+          expect(await disconnecting.done).toEqual(done);
+          expect({ mine: revokesOf(mine.connectionId), theirs: revokesOf(theirs.connectionId) }).toEqual({ mine: [rotatedPair], theirs: [] });
+          expect(await connectionsLeft(userId)).toBe(0);
+        } finally {
+          await lock.release();
+        }
+      },
+      20_000
+    );
+
+    it("with nothing changed in between, the provider is told once for each connection", async () => {
+      const userId = await insertTestUser(db);
+      const [a, b, c] = [await account(userId, at("a"), 1), await account(userId, at("b"), 2), await account(userId, at("c"), 3)];
+      const told = () => [a, b, c].map((conn) => revokesOf(conn.connectionId));
+
+      expect(await disconnectAccount(db, userId, a.accountId, "dashboard_button")).toEqual({});
+      expect(told()).toEqual([[seededPair(a)], [], []]);
+
+      expect(await disconnectService(db, userId, GWS, "service_wide")).toEqual({ disconnected: 2 });
+      expect(told()).toEqual([[seededPair(a)], [seededPair(b)], [seededPair(c)]]);
+      expect(await connectionsLeft(userId)).toBe(0);
+    });
+
+    it("a connect that commits between the read and the removal is removed with the rest, and the provider is told about it too", async () => {
+      const userId = await insertTestUser(db);
+      const [a, b] = [await account(userId, at("a"), 1), await account(userId, at("b"), 2)];
+      const hold = holdAtRevoke(2);
+      try {
+        const disconnecting = watched(disconnectService(db, userId, GWS, "service_wide"));
+        await hold.reached(disconnecting.done);
+        // The disconnect has read a and b. This one it never read.
+        await connect(userId, at("new"));
+        const late = await connectionOf(userId, at("new"));
+        hold.release();
+
+        expect(await disconnecting.done).toEqual({ disconnected: 3 });
+        expect(await serviceState(userId)).toEqual({ accounts: [], defaults: [] });
+        expect(await connectionsLeft(userId)).toBe(0);
+        // Each exactly once, the late one with its own tokens.
+        expect({ a: revokesOf(a.connectionId), b: revokesOf(b.connectionId), late: revokesOf(late) }).toEqual({
+          a: [seededPair(a)],
+          b: [seededPair(b)],
+          late: [{ access: `t-${at("new")}`, refresh: "r" }],
+        });
+      } finally {
+        hold.release();
+      }
+    }, 20_000);
+
+    it("a late connection of an account another user also holds is removed and not revoked", async () => {
+      const other = await insertTestUser(db);
+      const theirs = await seedConnection(db, { userId: other, service: GWS, email: at("shared"), isDefault: true, scopes: FULL_GRANT });
+      const userId = await insertTestUser(db);
+      const a = await account(userId, at("a"), 1);
+      const hold = holdAtRevoke(1);
+      try {
+        const disconnecting = watched(disconnectService(db, userId, GWS, "service_wide"));
+        await hold.reached(disconnecting.done);
+        await connect(userId, at("shared"));
+        const late = await connectionOf(userId, at("shared"));
+        hold.release();
+
+        expect(await disconnecting.done).toEqual({ disconnected: 2, note: keptForOthersNote(GWS) });
+        expect(await serviceState(userId)).toEqual({ accounts: [], defaults: [] });
+        expect(await connectionsLeft(userId)).toBe(0);
+        expect({ a: revokesOf(a.connectionId), late: revokesOf(late), theirs: revokesOf(theirs.connectionId) }).toEqual({
+          a: [seededPair(a)],
+          late: [],
+          theirs: [],
+        });
+        // The other user's account is as it was.
+        expect(await accountsOf(other)).toEqual([at("shared")]);
+        expect(await storedTokens(db, { id: theirs.connectionId })).toMatchObject({ access: theirs.accessToken });
+      } finally {
+        hold.release();
+      }
+    }, 20_000);
+
+    it("a provider call that throws for a late connection does not fail the disconnect", async () => {
+      const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const userId = await insertTestUser(db);
+      const a = await account(userId, at("a"), 1);
+      const hold = holdAtRevoke(1);
+      // The next request after the held one is the late connection's.
+      vi.mocked(revokeUpstream).mockRejectedValueOnce(new Error(`provider down, token=t-${at("new")}`));
+      try {
+        const disconnecting = watched(disconnectService(db, userId, GWS, "service_wide"));
+        await hold.reached(disconnecting.done);
+        await connect(userId, at("new"));
+        const late = await connectionOf(userId, at("new"));
+        hold.release();
+
+        expect(await disconnecting.done).toEqual({ disconnected: 2 });
+        expect(await serviceState(userId)).toEqual({ accounts: [], defaults: [] });
+        expect(await connectionsLeft(userId)).toBe(0);
+        // It was asked, once, and what it threw is not what was logged.
+        expect({ a: revokesOf(a.connectionId).length, late: revokesOf(late).length }).toEqual({ a: 1, late: 1 });
+        expect(warned.mock.calls.flat().join("\n")).not.toContain(`t-${at("new")}`);
+      } finally {
+        hold.release();
+      }
+    }, 20_000);
   });
 
   it("once a writer holds the writers' lock, its transaction waits for a row up to the row bound", async () => {
