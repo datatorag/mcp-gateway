@@ -86,8 +86,11 @@ describe("the classes, tool by tool", () => {
     expect(namesOf("always")).toEqual([
       "atlassian-mcp__confluence_add_comment",
       "atlassian-mcp__jira_add_comment",
+      "atlassian-mcp__jira_delete_issue",
       "atlassian-mcp__jira_edit_comment",
       "brevo-mcp__campaign_send",
+      "brevo-mcp__campaign_update",
+      "brevo-mcp__list_members_update",
       "gws-mcp__calendar_delete_event",
       "gws-mcp__calendar_respond_to_event",
       "gws-mcp__calendar_update_event",
@@ -104,6 +107,7 @@ describe("the classes, tool by tool", () => {
     expect(namesOf("own-address")).toEqual([
       "atlassian-mcp__jira_link_issues",
       "brevo-mcp__campaign_send_test",
+      "brevo-mcp__contact_create",
       "brevo-mcp__email_send",
       "gws-mcp__calendar_create_event",
       "gws-mcp__drive_share_file",
@@ -118,6 +122,30 @@ describe("the classes, tool by tool", () => {
   it("a draft is not a send", () => {
     expect(outwardRuleFor("gws-mcp__gmail_create_draft")).toEqual({ kind: "own-work" });
     expect(outwardRuleFor("gws-mcp__gmail_update_draft")).toEqual({ kind: "own-work" });
+  });
+
+  it("a change to a campaign or to a list's members always needs a person: either may already be set to send", () => {
+    expect(outwardRuleFor("brevo-mcp__campaign_update")).toEqual({ kind: "always" });
+    expect(outwardRuleFor("brevo-mcp__list_members_update")).toEqual({ kind: "always" });
+    // A campaign not yet sent to anyone, and its status, stay the user's own work.
+    expect(outwardRuleFor("brevo-mcp__campaign_create")).toEqual({ kind: "own-work" });
+  });
+
+  it("deleting an issue always needs a person: it is gone for everyone who could see it", () => {
+    expect(outwardRuleFor("atlassian-mcp__jira_delete_issue")).toEqual({ kind: "always" });
+  });
+
+  it("a new contact is the user's own work unless it is put on a list", () => {
+    const rule = ownAddressRule("brevo-mcp__contact_create");
+    const contact = { email: OTHER, attributes: { FIRSTNAME: "Grace" }, update_enabled: true };
+    // On no list: nobody is reached. The contact's own address is not a recipient.
+    expect(addressesNamed(rule, contact)).toEqual([]);
+    expect(addressesNamed(rule, { ...contact, list_ids: [] })).toEqual([]);
+    expect(addressesNamed(rule, { ...contact, list_ids: null })).toEqual([]);
+    // On a list, or with lists it cannot read: it cannot be read as reaching nobody.
+    for (const list_ids of [[3], [3, 4], 3, "3", {}, [null]]) {
+      expect(addressesNamed(rule, { ...contact, list_ids }), JSON.stringify(list_ids)).toBeNull();
+    }
   });
 
   it("an own-address entry can always fail: it has a target it requires or a condition", () => {

@@ -116,6 +116,17 @@ const NO_COMMENT: Condition = {
   holds: (args) => blank(arg(args, "comment")),
 };
 
+/** A contact put on a list joins that list's audience, and a campaign
+ * already set to send goes to whoever is on its lists when it does. */
+const ON_NO_LIST: Condition = {
+  says: "the contact is put on no list",
+  reads: ["list_ids"],
+  holds: (args) => {
+    const lists = arg(args, "list_ids");
+    return absent(lists) || (Array.isArray(lists) && lists.length === 0);
+  },
+};
+
 const header = (field: string): Target => ({ field, shape: "address-header" });
 const guests = (field: string): Target => ({ field, shape: "plain-list" });
 const required = (target: Target): Target => ({ ...target, required: true });
@@ -155,7 +166,8 @@ export const OUTWARD_RULES: Readonly<Record<string, OutwardRule>> = {
   "atlassian-mcp__jira_add_worklog": OWN_WORK,
   "atlassian-mcp__jira_create_issue": OWN_WORK,
   "atlassian-mcp__jira_delete_comment": OWN_WORK,
-  "atlassian-mcp__jira_delete_issue": OWN_WORK,
+  // Gone for good, for everyone who could see the issue.
+  "atlassian-mcp__jira_delete_issue": ALWAYS,
   "atlassian-mcp__jira_edit_comment": ALWAYS,
   "atlassian-mcp__jira_link_issues": { kind: "own-address", targets: [], when: [NO_COMMENT], inert: ["issue_key", "other_issue_key", "link_type"] },
   "atlassian-mcp__jira_transition_issue": OWN_WORK,
@@ -164,11 +176,15 @@ export const OUTWARD_RULES: Readonly<Record<string, OutwardRule>> = {
   "brevo-mcp__campaign_send": ALWAYS,
   "brevo-mcp__campaign_send_test": { kind: "own-address", targets: [required({ field: "emails", shape: "address-array" })], inert: ["campaign_id"] },
   "brevo-mcp__campaign_set_status": OWN_WORK,
-  "brevo-mcp__campaign_update": OWN_WORK,
-  "brevo-mcp__contact_create": OWN_WORK,
+  // The campaign may already be set to send: this can change what goes out,
+  // and to whom.
+  "brevo-mcp__campaign_update": ALWAYS,
+  // The contact's own address is who the contact is, not a recipient.
+  "brevo-mcp__contact_create": { kind: "own-address", targets: [], when: [ON_NO_LIST], inert: ["email", "attributes", "update_enabled"] },
   "brevo-mcp__contact_update": OWN_WORK,
   "brevo-mcp__email_send": { kind: "own-address", targets: [required({ field: "to", shape: "email-objects" })], inert: ["template_id", "params", "scheduled_at", "tags"] },
-  "brevo-mcp__list_members_update": OWN_WORK,
+  // A list's members are the audience of every campaign set to send to it.
+  "brevo-mcp__list_members_update": ALWAYS,
   "gws-mcp__calendar_create_event": { kind: "own-address", targets: [guests("attendees"), guests("optional_attendees")], when: [ON_PRIMARY_CALENDAR, NO_ROOMS], inert: EVENT_DETAILS },
   "gws-mcp__calendar_delete_event": ALWAYS,
   "gws-mcp__calendar_respond_to_event": ALWAYS,

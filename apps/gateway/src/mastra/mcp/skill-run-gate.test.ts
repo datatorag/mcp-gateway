@@ -337,6 +337,24 @@ describe("jira_link_issues: a link is the user's own work, and a link that posts
   });
 });
 
+describe("campaigns, lists, and deleted issues: what may already be on its way to other people needs a person", () => {
+  it("a change to a campaign, to a list's members, or the deletion of an issue always does", () => {
+    expect(needsPerson("brevo-mcp__campaign_update", { campaign_id: 7, subject: "New subject" })).toBe(true);
+    expect(needsPerson("brevo-mcp__list_members_update", { list_id: 3, add: [ME] })).toBe(true);
+    expect(needsPerson("atlassian-mcp__jira_delete_issue", { issue_key: "OPS-12" })).toBe(true);
+  });
+
+  it("a new contact is automatic on no list, and needs a person when it is put on one", () => {
+    const contact = { email: OTHER, attributes: { FIRSTNAME: "Grace" } };
+    expect(needsPerson("brevo-mcp__contact_create", contact)).toBe(false);
+    expect(needsPerson("brevo-mcp__contact_create", { ...contact, list_ids: [] })).toBe(false);
+    expect(needsPerson("brevo-mcp__contact_create", { ...contact, list_ids: [3] })).toBe(true);
+    expect(needsPerson("brevo-mcp__contact_create", { ...contact, list_ids: "3" })).toBe(true);
+    // An argument the rule does not know still holds the call.
+    expect(needsPerson("brevo-mcp__contact_create", { ...contact, lists: [3] })).toBe(true);
+  });
+});
+
 describe("a call whose input is not an object of arguments needs a person", () => {
   it.each(namesOf("own-address"))("%s", (name) => {
     for (const input of NOT_ARGUMENTS) expect(needsPerson(name, input), JSON.stringify(input)).toBe(true);
