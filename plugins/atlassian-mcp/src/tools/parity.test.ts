@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AtlassianClient } from "../atlassian-client.js";
+import { AtlassianHttpError, type AtlassianClient } from "../atlassian-client.js";
 import { allTools } from "./index.js";
 import { handleJira } from "./jira.js";
 import { countOccurrences, handleConfluence, pageText } from "./confluence.js";
@@ -169,7 +169,7 @@ describe("confluence_add_comment", () => {
 
   it("replies to an inline comment through the inline endpoint", async () => {
     const { client, calls } = fake([
-      ["GET", "/footer-comments/c9", new Error("404")],
+      ["GET", "/footer-comments/c9", new AtlassianHttpError("404", 404)],
       ["GET", "/inline-comments/c9", { id: "c9" }],
       ["POST", "/inline-comments", { id: "c10", version: { number: 1 } }],
     ]);
@@ -185,7 +185,7 @@ describe("confluence_add_comment", () => {
   });
 
   it("refuses a reply to a comment that cannot be read, and posts nothing", async () => {
-    const { client, calls } = fake([["GET", "/footer-comments/", new Error("404")], ["GET", "/inline-comments/", new Error("404")]]);
+    const { client, calls } = fake([["GET", "/footer-comments/", new AtlassianHttpError("404", 404)], ["GET", "/inline-comments/", new AtlassianHttpError("404", 404)]]);
     const res = await handleConfluence(client, "confluence_add_comment", { page_id: "9", body: "x", parent_comment_id: "nope" });
     expect(failed(res)).toBe(true);
     expect(calls.some((c) => c.method === "POST")).toBe(false);
