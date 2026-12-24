@@ -218,7 +218,7 @@ describe.skipIf(!isDockerAvailable())("refreshRotatingToken: callers at once", (
     for (let i = 0; i < 100; i++) {
       const [row] = await observer<Array<{ n: number }>>`
         select count(*)::int as n from pg_stat_activity
-        where wait_event_type = 'Lock' and query ilike '%service_connections%'`;
+        where datname = current_database() and wait_event_type = 'Lock' and query ilike '%service_connections%'`;
       if (row.n > 0) return;
       await sleep(20);
     }

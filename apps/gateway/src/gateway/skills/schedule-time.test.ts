@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { isValidTimezone, localParts, nextRunAt } from "./schedule-time";
 
 /* SCRUM-225: when a schedule runs next, in the user's own zone. Pure, so the
@@ -70,5 +70,21 @@ describe("isValidTimezone", () => {
     expect(isValidTimezone("UTC")).toBe(true);
     expect(isValidTimezone("Mars/Olympus")).toBe(false);
     expect(isValidTimezone("")).toBe(false);
+  });
+});
+
+describe("the formatter cache", () => {
+  it("keeps one entry for a zone however its letters are cased", () => {
+    const set = vi.spyOn(Map.prototype, "set");
+    try {
+      for (const zone of ["Europe/Lisbon", "europe/lisbon", "EUROPE/LISBON", "eUrOpE/lIsBoN"]) {
+        expect(isValidTimezone(zone)).toBe(true);
+        expect(localParts(at("2026-09-08T12:00:00Z"), zone).hour).toBe(13);
+      }
+      const keys = set.mock.calls.map(([key]) => key).filter((k) => typeof k === "string" && /lisbon/i.test(k));
+      expect([...new Set(keys)]).toEqual(["Europe/Lisbon"]);
+    } finally {
+      set.mockRestore();
+    }
   });
 });

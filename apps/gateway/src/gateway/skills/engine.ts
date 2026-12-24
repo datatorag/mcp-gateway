@@ -4,6 +4,7 @@ import { RUN_ID_CONTEXT_KEY } from "@/mastra/llm-usage";
 import { buildPluginRequestContext, SKILL_RUN_CALLS_KEY, SKILL_RUN_CONTEXT_KEY } from "@/mastra/mcp/client";
 import { runAccountsFrom, skillRunMessage } from "@/lib/skills";
 import { SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
+import { SKILL_RUN_TIMEOUT_MS } from "@/mastra/run-timeout";
 import { listConnectedAccounts } from "../connected-accounts";
 import { accessFor, usableAccounts } from "../access/access";
 import { setThreadTitleIfEmpty } from "../playground/threads";
@@ -86,11 +87,13 @@ export function mastraEngine(db: Database): RunEngine {
       // The clock ends the message (SCRUM-242): the runner's time, the
       // schedule's zone, so "today" is the user's today and never a guess.
       const clock = { now: new Date(), zone: timezone ?? null };
+      const abortSignal = AbortSignal.timeout(SKILL_RUN_TIMEOUT_MS);
       const result = await agent.generate(skillRunMessage(skill, accounts, clock), {
         memory: { thread: threadId, resource: userId },
         requestContext,
         runId,
         maxSteps: SKILL_RUN_MAX_STEPS,
+        abortSignal,
         onStepFinish: (step: unknown) => {
           const s = step as { toolResults?: unknown[] };
           for (const raw of s.toolResults ?? []) {
@@ -99,6 +102,9 @@ export function mastraEngine(db: Database): RunEngine {
           }
         },
       } as never);
+      // The runtime resolves an aborted turn with an empty answer rather than
+      // throwing, and an empty answer would be recorded as a run that worked.
+      if (abortSignal.aborted) throw new Error("The run took too long and was stopped.");
       // A scheduled thread gets its title from the skill, not from the seeded
       // message's first line, which is the same for every run of every skill.
       void setThreadTitleIfEmpty(userId, threadId, skill.title).catch(() => undefined);
