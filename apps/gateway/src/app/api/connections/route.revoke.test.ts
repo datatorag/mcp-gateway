@@ -90,11 +90,11 @@ describe("DELETE ?accountId= (single account)", () => {
   };
 
   function primeAccount(otherHolders: unknown[] = []) {
-    // disconnectAccount's account lookup, its other-holder check, then its
-    // token lookup.
+    // disconnectAccount's account lookup, its token lookup, then its
+    // other-holder check.
     selectResults.push([ACCOUNT]);
-    selectResults.push(otherHolders);
     selectResults.push([sealed("conn-1", "access-1", "refresh-1")]);
+    selectResults.push(otherHolders);
   }
 
   it("another user holds the same account: deletes ours, leaves the grant, and says so", async () => {
@@ -142,8 +142,8 @@ describe("DELETE ?accountId= (single account)", () => {
 
   it("falls back to the access token when no refresh token exists", async () => {
     selectResults.push([ACCOUNT]);
-    selectResults.push([]);
     selectResults.push([sealed("conn-1", "access-1", null)]);
+    selectResults.push([]);
 
     await DELETE(request("accountId=acct-1"));
 
@@ -221,8 +221,8 @@ describe("a write that times out waiting for its lock", () => {
 
   it("DELETE ?accountId= answers the generic failure and deletes nothing", async () => {
     selectResults.push([{ id: "acct-1", serviceConnectionId: "conn-1", connectorType: "atlassian", accountEmail: "a@example.test", externalAccountId: null }]);
-    selectResults.push([]);
     selectResults.push([sealed("conn-1", "access-1", null)]);
+    selectResults.push([]);
     const res = await DELETE(request("accountId=acct-1"));
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: GENERIC_ERROR_MESSAGE });
