@@ -30,12 +30,12 @@ DataToRAG is an MCP server whose Google Contacts tools let an agent search, list
 
 | Tool | Description |
 |------|-------------|
-| `contacts_search` | Search contacts by name, email, or phone number |
+| `contacts_search` | Search contacts by name, email, or phone number, up to 30 matches |
 | `contacts_list` | List contacts by last name, 20 by default; raise `max_results` for more. There is no next-page argument |
 | `contacts_directory_search` | Search your organization's directory. It needs Google's directory permission, which DataToRAG does not request today, so on the DataToRAG MCP server this call is refused |
 | `contacts_get` | Get details of a specific contact |
 | `contacts_create` | Create a new contact |
-| `contacts_update` | Update an existing contact |
+| `contacts_update` | Change the fields you give and keep the rest: a new title keeps the company, and a new email or phone replaces the first one and keeps the others |
 | `contacts_delete` | Delete a contact |
 
 ## Scopes the Google Contacts tools need

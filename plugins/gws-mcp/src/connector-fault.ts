@@ -17,14 +17,16 @@ export type FailureReason = (typeof FAILURE_REASONS)[number];
  * built and the provider refused (SCRUM-519), and here it is a file the tool
  * does not read (`UnreadableFileError` in `tools/drive.ts`) and an answer
  * over the size limit (`ResponseTooLargeError` in `google-api/errors.ts`).
- * Reported as `crash` with its reason, so the gateway never meters it.
+ * Reported as `crash` with its reason, so the gateway never meters it. A
+ * limit none of the codes names has no reason (a directory search without
+ * directory access, in `tools/contacts.ts`).
  *
  * In a module of its own, with no imports, because the transport's errors
  * extend it and `error-meta.ts` imports the transport's errors. */
 export class ConnectorFaultError extends Error {
   constructor(
     message: string,
-    readonly reason: FailureReason
+    readonly reason?: FailureReason
   ) {
     super(message);
     this.name = "ConnectorFaultError";
