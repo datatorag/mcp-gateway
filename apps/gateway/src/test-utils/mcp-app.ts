@@ -91,15 +91,31 @@ export async function signIn(
 
 /** An initialized MCP client for a path, as the holder of a bearer.
  * `messages` is every JSON-RPC message the server sent after the handshake,
- * as it arrived, for a comparison the client's own parsing would blur. */
+ * as it arrived, for a comparison the client's own parsing would blur.
+ *
+ * After the handshake the client opens its stream with a GET it does not
+ * wait for. This returns once that GET is answered, so the client has no
+ * request on its way that the caller never saw: closing the client right
+ * away would otherwise leave the server still handling one, and whatever
+ * that request records would appear during a later test. */
 export async function mcpClient(
   app: McpTestApp,
   path: string,
   bearer: string,
   name = "acceptance"
 ): Promise<{ client: Client; messages: JSONRPCMessage[] }> {
+  let streamAnswered!: () => void;
+  const stream = new Promise<void>((resolve) => {
+    streamAnswered = resolve;
+  });
   const transport = new StreamableHTTPClientTransport(new URL(app.url(path)), {
     requestInit: { headers: { Authorization: `Bearer ${bearer}` } },
+    fetch: (url, init) => {
+      const answer = fetch(url, init);
+      // Answered or failed: either way it is no longer on its way.
+      if (init?.method === "GET") void answer.then(streamAnswered, streamAnswered);
+      return answer;
+    },
   });
   const client = new Client({ name, version: "1.0.0" }, { capabilities: {} });
   await client.connect(transport);
@@ -109,6 +125,7 @@ export async function mcpClient(
     messages.push(message);
     deliver?.(message);
   };
+  await stream;
   return { client, messages };
 }
 
@@ -137,9 +154,16 @@ export function rpc(method: string, id: number | null = 1, params: Record<string
   return id === null ? { jsonrpc: "2.0", method, params } : { jsonrpc: "2.0", id, method, params };
 }
 
+/** The initialize request a client of the given name sends first. The name is
+ * in the events the request leaves, so a test that sends its own name can
+ * tell those events from every other request's. */
+export function initializeAs(clientName: string) {
+  return rpc("initialize", 1, {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: clientName, version: "1.2" },
+  });
+}
+
 /** The initialize request a client sends first. */
-export const INITIALIZE = rpc("initialize", 1, {
-  protocolVersion: "2025-06-18",
-  capabilities: {},
-  clientInfo: { name: "probe", version: "1.2" },
-});
+export const INITIALIZE = initializeAs("probe");

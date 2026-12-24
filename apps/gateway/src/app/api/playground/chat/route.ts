@@ -6,15 +6,16 @@ import { withRoute } from "@/lib/with-route";
 import { getEnv } from "@datatorag-mcp/config";
 import { getMastra, DATATORAG_AGENT_ID } from "@/mastra";
 import { RUN_ID_CONTEXT_KEY } from "@/mastra/llm-usage";
-import { buildPluginRequestContext, SKILL_RUN_CONTEXT_KEY } from "@/mastra/mcp/client";
+import { APPROVED_CALLS_KEY, buildPluginRequestContext, SKILL_RUN_CONTEXT_KEY } from "@/mastra/mcp/client";
 import { getSkillBySlug, runAccountsFrom, runClockLine, skillContinueMessage, skillRunMessage, type RunClock, type Skill } from "@/lib/skills";
 import { skillRunProviderOptions } from "@/mastra/run-effort";
 import { isValidTimezone } from "@/gateway/skills/schedule-time";
 import { listConnectedAccounts } from "@/gateway/connected-accounts";
 import { accessFor, usableAccounts } from "@/gateway/access/access";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
+import { CHAT_RUN_TIMEOUT_MS, SKILL_RUN_TIMEOUT_MS } from "@/mastra/run-timeout";
 import {
-  deriveThreadId, findApprovalTargets, mintRunId, ownsRunId,
+  answersToResume, deriveThreadId, findApprovalAnswers, MAX_APPROVAL_ID_LENGTH, mintRunId, ownsRunId, type ApprovalAnswer,
 } from "@/gateway/playground/run-ownership";
 import {
   RUN_ID_HEADER,
@@ -45,7 +46,10 @@ import { withKeepalive } from "./keepalive";
 import { runReasoningTokensUsed, runUsage } from "@/mastra/run-token-budget";
 import { recordRunUsage } from "@/gateway/usage/run-usage";
 import { costUsd } from "@/gateway/usage/model-prices";
-import { runEnded, runStarted, runStep, type RunLimit } from "@/gateway/playground/run-registry";
+import {
+  approvalAnswered, runEnded, runStarted, runStep, wasApprovalAnswered, type RunLimit,
+} from "@/gateway/playground/run-registry";
+import { MAX_CHAT_MESSAGES, readChatBody } from "./read-body";
 
 /**
  * The playground chat turn.
@@ -208,6 +212,9 @@ function instrumentStream(
   // SCRUM-258: the runtime reports the user's stop as a tripwire data part
   // carrying the stop reason; the finish that follows is theirs, not a cap's.
   let userStopped = false;
+  // The run passed its time limit. The runtime says so with an `abort` chunk
+  // and then sends an ordinary `finish`, which must not read as an ending.
+  let timedOut = false;
   const stoppedPart = (limit: "steps" | "size" | "user"): UIMessageChunk =>
     ({
       type: "data-run-stopped",
@@ -247,7 +254,16 @@ function instrumentStream(
       const data = (chunk as { data?: { reason?: unknown } }).data;
       if (data?.reason === STOP_REASON) userStopped = true;
     }
-    if (chunk.type === "finish") {
+    if (chunk.type === "abort") {
+      // The run's time limit is the only signal the runtime is given, so an
+      // abort is always it. It is a failure like any other: the thread gets an
+      // error in place of a chunk the client would read as a quiet end.
+      timedOut = true;
+      end({ state: "failed" });
+      out.push({ type: "error", errorText: taps.onFailure(new Error("the run passed its time limit")) });
+      return out;
+    }
+    if (chunk.type === "finish" && !timedOut) {
       // A turn that ends right after a tool result, with no assistant text
       // after it, is the shape a step cap leaves (the runtime reports the
       // finish as tool calls). A finished turn ends in prose. A turn the
@@ -422,6 +438,25 @@ async function skillRunTurn(messages: unknown[], slug: unknown, viewer: string):
   return isRun ? skill : null;
 }
 
+/**
+ * The tool calls the user approved in this request, by call id.
+ *
+ * From the answers the request carries, which have passed the ownership
+ * gate: one that says yes (exactly `true`), on a part that names the same
+ * call its approval id names, and that has not been handed to the runtime
+ * by an earlier request. An approval counts once: the tools take a call's
+ * id out of this set as they dispatch it.
+ */
+function approvedCallsIn(answers: readonly ApprovalAnswer[]): Set<string> {
+  const approved = new Set<string>();
+  for (const answer of answers) {
+    if (answer.approved && answer.toolCallId !== null && !wasApprovalAnswered(answer.approvalId)) {
+      approved.add(answer.toolCallId);
+    }
+  }
+  return approved;
+}
+
 /** The messages with the clock line appended to the last user text part
  * (SCRUM-242). The turn was recognised as a skill run before this, so the
  * last message is known to be all text parts. Nothing is mutated. */
@@ -441,7 +476,11 @@ export const POST = withRoute(async (userId, request) => {
     return NextResponse.json({ error: "playground_disabled" }, { status: 403 });
   }
 
-  const body = (await request.json().catch(() => null)) as {
+  // Refused before anything is looked up or claimed, so it costs no run.
+  const tooLarge = () => NextResponse.json({ error: "conversation_too_large" }, { status: 413 });
+  const read = await readChatBody(request);
+  if (read.tooLarge) return tooLarge();
+  const body = read.body as {
     messages?: unknown; id?: unknown; trigger?: unknown; threadId?: unknown;
     skill?: unknown; skillTrigger?: unknown; zone?: unknown; afterConnectLanding?: unknown;
   } | null;
@@ -449,6 +488,7 @@ export const POST = withRoute(async (userId, request) => {
   if (!Array.isArray(messages) || messages.length === 0) {
     return NextResponse.json({ error: "Bad request" }, { status: 400 });
   }
+  if (messages.length > MAX_CHAT_MESSAGES) return tooLarge();
 
   /* A SKILL RUN (SCRUM-223). The client names the published skill this turn
    * executes; the slug is validated against the one catalogue here, and a
@@ -527,8 +567,12 @@ export const POST = withRoute(async (userId, request) => {
    * All-or-nothing on purpose: one unowned target rejects the request rather
    * than being dropped from it. A partially honoured approval batch would be a
    * much harder thing to reason about later than a refusal. */
-  const approvals = findApprovalTargets(messages);
-  const foreign = approvals.filter((target) => !ownsRunId(userId, target.runId));
+  const approvals = findApprovalAnswers(messages);
+  // An id longer than any this process issues is not one of ours either, and
+  // is refused the same way, before it is hashed, compared or kept.
+  const foreign = approvals.filter(
+    (target) => target.approvalId.length > MAX_APPROVAL_ID_LENGTH || !ownsRunId(userId, target.runId)
+  );
   if (foreign.length > 0) {
     console.warn(
       `[playground] rejected ${foreign.length} approval(s) not owned by the session user`
@@ -536,12 +580,15 @@ export const POST = withRoute(async (userId, request) => {
     return NextResponse.json({ error: "approval_not_found" }, { status: 403 });
   }
 
+  // The answers the runtime will act on: the ones it tries to resume a
+  // waiting call for. None on any turn that is not an answer, whatever its
+  // history still carries.
+  const answers = answersToResume(messages, trigger);
   // An approval decision continues the turn the user already paid for, so it
-  // claims nothing. Mirrors when the runtime itself takes the resume path.
-  const isApprovalLeg =
-    approvals.length > 0 &&
-    trigger !== "regenerate-message" &&
-    (messages[messages.length - 1] as { role?: unknown })?.role === "assistant";
+  // claims nothing. It is one exactly when the runtime takes its resume path
+  // (`answersToResume` is the runtime's own reading). Every other request
+  // that makes the model run is a fresh turn, and is counted as one below.
+  const isApprovalLeg = answers.length > 0;
 
   // Quota headers ride on the streaming response; an approval leg claims
   // nothing and so reports nothing, leaving the client's notion of the quota
@@ -561,8 +608,8 @@ export const POST = withRoute(async (userId, request) => {
     void trackPlaygroundConfirm(
       db,
       userId,
-      approvals.some((target) => target.approved) ? "approved" : "denied",
-      approvals.length
+      answers.some((target) => target.approved) ? "approved" : "denied",
+      answers.length
     );
   } else {
     // A PERIOD allowance, not a lifetime one. The counter this replaces was a
@@ -702,7 +749,7 @@ export const POST = withRoute(async (userId, request) => {
     // the id comes off the approval that was just verified rather than being
     // minted again — otherwise a run that paused for approval would report as
     // two runs and halve its own token total.
-    usageRunId = isApprovalLeg ? approvals[0]?.runId : mintRunId(userId);
+    usageRunId = isApprovalLeg ? answers[0]?.runId : mintRunId(userId);
     if (usageRunId) requestContext.set(RUN_ID_CONTEXT_KEY, usageRunId);
     // Told to the client so its Stop can name this run (SCRUM-258).
     if (usageRunId) quotaHeaders[RUN_ID_HEADER] = usageRunId;
@@ -710,6 +757,11 @@ export const POST = withRoute(async (userId, request) => {
     // skill-run-gate.ts); the tool resolver reads this key and swaps the
     // approval policy for this one request.
     if (skillSlug) requestContext.set(SKILL_RUN_CONTEXT_KEY, skillSlug);
+    // The calls the user approved in this request. The tools run a call that
+    // asks for approval only when its id is here, so this is built from the
+    // answers that passed the ownership gate above and from nothing else in
+    // the body. A turn that answers nothing sets nothing, and approves none.
+    if (isApprovalLeg) requestContext.set(APPROVED_CALLS_KEY, approvedCallsIn(answers));
 
     // One event per RUN, not per leg. An approval leg resumes a run that was
     // already counted and already claimed, so emitting here would report two
@@ -777,6 +829,10 @@ export const POST = withRoute(async (userId, request) => {
         // The step budget is ours (SCRUM-234): the runtime's default of five
         // ended a real skill run silently after its fifth model call.
         maxSteps: skillSlug ? SKILL_RUN_MAX_STEPS : CHAT_MAX_STEPS,
+        // Ends a run whose model call never answers. The keepalive below holds
+        // the response open, so nothing else would. The runtime reports it as
+        // an `abort` chunk, which `instrumentStream` turns into a failure.
+        abortSignal: AbortSignal.timeout(skillSlug ? SKILL_RUN_TIMEOUT_MS : CHAT_RUN_TIMEOUT_MS),
         // A skill run thinks at a bounded effort per step (SCRUM-248); an
         // ordinary turn carries no thinking setting and keeps the default.
         ...(skillRun ? { providerOptions: skillRunProviderOptions(skillRun) } : {}),
@@ -808,6 +864,16 @@ export const POST = withRoute(async (userId, request) => {
   const stepCap = skillSlug ? SKILL_RUN_MAX_STEPS : CHAT_MAX_STEPS;
   if (!isApprovalLeg && usageRunId) {
     runStarted(threadForTurn, { runId: usageRunId, skill: skillSlug, cap: stepCap });
+  }
+  // The runtime took this request and handed back a stream. That is all that
+  // is known here: each run is resumed as the stream is read, and a resume
+  // can still fail. An answer counts once from this point all the same. An
+  // answered card can stay on the user's page and come back with every later
+  // answer, and it must not approve anything then; if its resume failed, the
+  // user asks again and answers a new card. Only an answer that names a call
+  // is kept: no other can approve one.
+  for (const answer of answers) {
+    if (answer.toolCallId !== null) approvalAnswered(answer.approvalId);
   }
 
   // The keepalive wraps OUTSIDE the instrumented stream, so a keepalive never

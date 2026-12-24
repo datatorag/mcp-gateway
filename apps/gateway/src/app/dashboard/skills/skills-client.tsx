@@ -16,7 +16,7 @@ import {
 import { EVENTS } from "@/lib/analytics";
 import { servicesFor, skillDeepLink } from "@/lib/skill-links";
 import type { ScheduleView } from "@/gateway/skills/schedules";
-import { SCHEDULING_UI } from "./scheduling-flag";
+import { SCHEDULING_UI } from "@/gateway/skills/scheduling-flag";
 import { SERVICES } from "../connections/services";
 
 /** The catalogue as the page passes it down: display fields plus the service

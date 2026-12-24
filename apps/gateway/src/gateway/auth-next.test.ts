@@ -107,7 +107,7 @@ beforeEach(() => {
       }
       if (u.startsWith("https://www.googleapis.com/oauth2/v2/userinfo")) {
         return new Response(
-          JSON.stringify({ email: RETURNING_USER.email, name: "Someone" }),
+          JSON.stringify({ email: RETURNING_USER.email, verified_email: true, name: "Someone" }),
           { status: 200 }
         );
       }

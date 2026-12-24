@@ -3,7 +3,7 @@ import Link from "next/link";
 import { PromoChip } from "@/components/promo-banner";
 import { PROMO, isPromoCode } from "@/lib/promo";
 import { db } from "@/lib/db";
-import { publicToolCount } from "@/lib/public-tools";
+import { publicToolCountOrNull } from "@/lib/public-tools";
 import { Navbar } from "@/components/navbar";
 import {
   FREE_MONTHLY_CAP,
@@ -69,7 +69,7 @@ export default async function PricingPage({
 }: {
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const totalTools = await publicToolCount(db);
+  const totalTools = await publicToolCountOrNull(db);
   // SCRUM-231: the banner carries the campaign code here; only the exact
   // code is passed on, and the checkout route decides whether it applies.
   const params = (await searchParams) ?? {};
@@ -114,7 +114,7 @@ export default async function PricingPage({
             </h2>
             <div className="mt-5 flex flex-wrap justify-center gap-2">
               {[
-                `${totalTools > 0 ? `${totalTools} tools` : "Tools"} across ${PUBLIC_CONNECTORS_TEXT}`,
+                `${totalTools ? `${totalTools} tools` : "Tools"} across ${PUBLIC_CONNECTORS_TEXT}`,
                 "All connectors, no per-connector upsell",
                 "Multi-account",
                 "Approval before every write in the Agent",

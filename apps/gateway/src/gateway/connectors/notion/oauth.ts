@@ -7,6 +7,7 @@
  * secret and a JSON body; the token response carries no `expires_in`.
  */
 
+import { providerDeadline } from "../../provider-deadline";
 import { cleanWorkspaceName } from "../../untrusted-text";
 import type { ConnectorOAuth } from "../../connect/connector-oauth";
 
@@ -59,6 +60,7 @@ export const NOTION_CONNECT: ConnectorOAuth = {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ grant_type: "authorization_code", code, redirect_uri: ctx.redirectUri }),
+      signal: providerDeadline(),
     });
     return res.ok ? ((await res.json()) as Record<string, unknown>) : null;
   },

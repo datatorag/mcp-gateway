@@ -6,6 +6,8 @@ import { persistAcquisition } from "./attribution";
 import { trackSignup, type SignupSource } from "./track";
 import { sendWelcomeEmail } from "./lifecycle";
 import { notifySignup } from "./signup-alert";
+import { GOOGLE_TOKEN_URL, GOOGLE_USERINFO_URL } from "./connectors/google/oauth";
+import { providerDeadline } from "./provider-deadline";
 
 type User = typeof users.$inferSelect;
 
@@ -16,6 +18,69 @@ export type SignupEntry =
   | { entry: "dashboard"; attribution: Attribution | null; skill: string | null }
   | { entry: "mcp_client"; clientName: string | null };
 
+/** A person Google signed in, at an address Google says it verified. The
+ * address is the key a user is found by, so an unverified one is nobody's. */
+export type GoogleUser = { email: string; verified_email: true; name?: string; picture?: string };
+
+/**
+ * Who a Google sign-in's code belongs to, for both callbacks: the dashboard's
+ * and an MCP client's. Never throws: a call that fails or does not answer in
+ * time is the same refusal as one Google refused, named by its step.
+ */
+export async function readGoogleSignIn(opts: {
+  code: string;
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+}): Promise<{ user: GoogleUser } | { refused: "exchange" | "profile" | "unverified" }> {
+  let step: "exchange" | "profile" = "exchange";
+  try {
+    const tokenRes = await fetch(GOOGLE_TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code: opts.code,
+        client_id: opts.clientId,
+        client_secret: opts.clientSecret,
+        redirect_uri: opts.redirectUri,
+        grant_type: "authorization_code",
+      }),
+      signal: providerDeadline(),
+    });
+    if (!tokenRes.ok) {
+      console.error("[auth] sign-in code exchange failed:", tokenRes.status);
+      return { refused: step };
+    }
+    const { access_token } = (await tokenRes.json()) as { access_token: string };
+
+    step = "profile";
+    const profileRes = await fetch(GOOGLE_USERINFO_URL, {
+      headers: { Authorization: `Bearer ${access_token}` },
+      signal: providerDeadline(),
+    });
+    if (!profileRes.ok) {
+      console.error("[auth] sign-in profile read failed:", profileRes.status);
+      return { refused: step };
+    }
+    const { email, verified_email, name, picture } = (await profileRes.json()) as Partial<
+      Omit<GoogleUser, "verified_email">
+    > & { verified_email?: unknown };
+    if (typeof email !== "string" || email === "") {
+      console.error("[auth] sign-in profile has no email address");
+      return { refused: step };
+    }
+    if (verified_email !== true) {
+      console.error("[auth] sign-in refused: Google has not verified the address");
+      return { refused: "unverified" };
+    }
+    return { user: { email, verified_email, name, picture } };
+  } catch (err) {
+    // The name alone: "TimeoutError", or what the network failed with.
+    console.error(`[auth] sign-in ${step} call failed:`, err instanceof Error ? err.name : "unknown");
+    return { refused: step };
+  }
+}
+
 /**
  * The user for a Google sign-in, created when there is none. `isNewUser` is
  * true for exactly one caller per email: the insert is the claim, so two
@@ -24,7 +89,7 @@ export type SignupEntry =
  */
 export async function findOrCreateGoogleUser(
   db: Database,
-  googleUser: { email: string; name?: string; picture?: string }
+  googleUser: GoogleUser
 ): Promise<{ user: User; isNewUser: boolean }> {
   const [existing] = await db.select().from(users).where(eq(users.email, googleUser.email)).limit(1);
   if (existing) return { user: existing, isNewUser: false };
@@ -33,7 +98,7 @@ export async function findOrCreateGoogleUser(
     .values({
       email: googleUser.email,
       name: googleUser.name ?? null,
-      emailVerified: true,
+      emailVerified: googleUser.verified_email,
       avatarUrl: googleUser.picture ?? null,
     })
     .onConflictDoNothing({ target: users.email })
