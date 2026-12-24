@@ -134,13 +134,13 @@ describe.skipIf(!isDockerAvailable())("Google's refresh", () => {
   // provider answers. Google's holds none.
   describe("takes none of the places the locked refreshes share", () => {
     /** A locked refresh of a connection of its own, answered by `call`. */
-    async function lockedRefresh(call: () => Promise<Response>) {
+    async function lockedRefresh(call: () => Promise<Response>, label = "Example") {
       const userId = await connected(3600_000);
       const [{ id }] = await db
         .select({ id: serviceConnections.id })
         .from(serviceConnections)
         .where(eq(serviceConnections.userId, userId));
-      return refreshRotatingToken(db, { id, userId }, "refresh-1", { label: "Example", call, expiresAt: () => null });
+      return refreshRotatingToken(db, { id, userId }, "refresh-1", { label, call, expiresAt: () => null });
     }
     const newPair = () =>
       new Response(JSON.stringify({ access_token: "locked-2", refresh_token: "locked-refresh-2" }), { status: 200 });
@@ -160,19 +160,28 @@ describe.skipIf(!isDockerAvailable())("Google's refresh", () => {
     });
 
     it("so Google is asked while the others hold them all", async () => {
-      const held: Array<() => void> = [];
-      const locked = Array.from({ length: MAX_REFRESH_FLIGHTS }, () =>
-        lockedRefresh(() => new Promise((resolve) => held.push(() => resolve(newPair()))))
+      let holding = 0;
+      // Every held call waits on this, so one that arrives late ends too.
+      let release = () => {};
+      const released = new Promise<void>((resolve) => (release = resolve));
+      const hold = async () => {
+        holding += 1;
+        await released;
+        return newPair();
+      };
+      // Two providers share the places, so neither needs all of them.
+      const locked = Array.from({ length: MAX_REFRESH_FLIGHTS }, (_, i) =>
+        lockedRefresh(hold, i % 2 === 0 ? "Example" : "Another")
       );
       try {
-        await vi.waitFor(() => expect(held).toHaveLength(MAX_REFRESH_FLIGHTS), { timeout: 5_000 });
+        await vi.waitFor(() => expect(holding).toBe(MAX_REFRESH_FLIGHTS), { timeout: 5_000 });
         const userId = await connected(-1000);
         answerWith = NEW_TOKEN;
         const google = resolveServiceToken(db, userId, GOOGLE);
         await vi.waitFor(() => expect(asked).toHaveLength(1), { timeout: 5_000 });
         expect(await google).toMatchObject({ token: "access-2" });
       } finally {
-        for (const release of held) release();
+        release();
         await Promise.all(locked);
       }
     });
