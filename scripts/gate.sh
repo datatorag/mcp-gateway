@@ -78,6 +78,56 @@
 # The runner is in scripts/lib/phase.sh, which this script reads from beside
 # itself and cannot run without.
 #
+# Pre-flight: one gate at a time in a checkout, and what a killed gate
+# leaves. Two gates that run the gateway's phases in one checkout write the
+# same build output and compete for the machine, and a gate that is killed
+# with KILL stops nothing, so its gateway test run goes on. A gate that runs
+# the gateway's phases therefore writes itself down, and reads what an
+# earlier gate in this checkout wrote down:
+#   - The file is gate-gateway-tests-run in the checkout's own git directory
+#     (`git rev-parse --absolute-git-dir`). That directory is outside the
+#     working tree, and a linked worktree has one of its own, so two
+#     checkouts of one repository never read each other's file. It is one
+#     line. From the start of the gateway's phases it names the gate, by its
+#     pid and its start time. While the "gateway: tests" phase runs it also
+#     names the leader of that phase's process group, the same way:
+#       gate 4100 Thu Dec 24 04:32:41 2026
+#       gate 4100 Thu Dec 24 04:32:41 2026, run 4242 Thu Dec 24 04:35:02 2026
+#     The gate removes the file when it exits, however it exits, short of
+#     being killed with KILL.
+#   - Before the gateway's phases, a file that is there is acted on. When
+#     the gate in it is still running (a process with that pid that started
+#     at exactly that time), or may be (a process has that pid and `ps` gave
+#     no reading of it), nothing is stopped, the file is left as it is, and
+#     this gate fails with exit status 1 and one line:
+#       gate: FAILED. Another gate is running in this checkout (process 4100). Wait for it, or stop it, and run the gate again.
+#     That holds for as long as the other gate runs, its plugin phases
+#     included: every gate that runs a plugin's build and tests runs the
+#     gateway's phases first. A gate that runs only the scripts' self-tests
+#     or the canary's test writes nothing down and is never refused: those
+#     read and write nothing the gateway's or a plugin's phases build.
+#   - When the gate in the file is gone, its test run is stopped only when
+#     a process with the run's pid is running, started at exactly the time
+#     written down (so it is that process and not a later one given the same
+#     pid), leads its process group, and is working inside this checkout.
+#     Then that group and every process under its leader get TERM, five
+#     seconds to end, and KILL, and one line says so:
+#       gate: pre-flight: stopped the gateway test run an earlier gate left running in this checkout (process group 4242).
+#     In every other case nothing is signaled, the file is removed, and one
+#     line says why the record was stale. A process that is in no such file
+#     is never stopped, whatever it looks like: nothing is looked for by
+#     name, and nothing is judged by its parent.
+#   - It never holds the gate up, and fails it only for a gate that is
+#     running. All of it, every `ps` and `lsof` it asks included, gets
+#     thirty seconds. Past that it is ended where it stands, one line says
+#     so, and the gate goes on, leaving the file as it is and writing
+#     nothing down itself.
+# The pre-flight runs no docker command. The gateway's test setup owns its
+# containers: it labels the one it starts with the run that started it, and
+# the next run removes the container of a run that is gone
+# (apps/gateway/src/test-utils/postgres-setup.ts). Stopping the leftover run
+# is what lets that happen.
+#
 # What it does NOT do, so a pass is not read as more than it is:
 #   - the security review and the leak scan. Those run on the whole range,
 #     never filtered by path, and they are separate steps.
@@ -580,6 +630,598 @@ ran" "$status:$out"
   out="$(bash "$scratch/alone/gate.sh" --phase "fake: no runner" echo ran 2>&1)" || status=$?
   say "without its phase runner the gate stops with one line" "2:gate: FAILED. $alone/lib/phase.sh is missing. It is the gate's phase runner, and the gate cannot run without it." "$status:$out"
 
+  # The run a killed gate leaves in a checkout, and the pre-flight that
+  # stops it. Every process below is started by this self-test and kept,
+  # with its start time, in SELF_TEST_STARTED. The only signals sent from
+  # here go to a process on that list that is still the process listed, or
+  # to a job this shell has just started and not yet waited for. The
+  # pre-flight under test is handed files written here, which name those
+  # processes and no others, and directories made here as its checkout.
+  SELF_TEST_STARTED=""
+  remember() { # <pid>: it and every process under it
+    SELF_TEST_STARTED="$SELF_TEST_STARTED
+$(tree_born "$1")"
+  }
+  running_of() { # <pids...>: those on the list that are still running
+    local all p got=""
+    all=" $(still_running "" "$SELF_TEST_STARTED" | tr '\n' ' ')"
+    for p in "$@"; do
+      case "$all" in *" $p "*) got="$got $p" ;; esac
+    done
+    echo "${got# }"
+  }
+  end_started() { # <pids...>: ends those on the list that are still running
+    local p
+    for p in $(running_of "$@"); do
+      { kill -KILL "$p"; wait "$p"; } 2>/dev/null || true
+    done
+  }
+  stop_started() {
+    # shellcheck disable=SC2046 # the pids are separate words on purpose
+    end_started $(printf '%s\n' "$SELF_TEST_STARTED" | awk '{ print $1 }')
+    SELF_TEST_STARTED=""
+  }
+  trap stop_started EXIT
+  ended() { # <description> <pids...>: every one has ended
+    local what="$1"
+    shift
+    tries=0
+    while [ -n "$(running_of "$@")" ] && [ "$tries" -lt 10 ]; do
+      sleep 0.2
+      tries=$((tries + 1))
+    done
+    left="$(running_of "$@")"
+    if [ -n "$left" ] || [ "$#" -eq 0 ]; then
+      echo "gate self-test FAILED: $what: still running: ${left:-no process was named, so nothing was checked}"
+      failed=1
+    fi
+  }
+  kept() { # <description> <pids...>: every one is still running
+    local what="$1"
+    shift
+    say "$what" "${*:-no process was named, so nothing was checked}" "$(running_of "$@")"
+  }
+  there() { # <file>
+    if [ -e "$1" ] || [ -L "$1" ]; then echo "there"; else echo "removed"; fi
+  }
+  # A stand-in for a gateway test run: a shell that leads a process group
+  # of its own and works in <directory>, with one child in that group.
+  local fake_pid fake_tree
+  leftover() { # <directory>; sets fake_pid and fake_tree
+    set -m
+    (cd "$1"; sleep 300 & wait) < /dev/null > /dev/null 2>&1 &
+    fake_pid=$!
+    set +m
+    tries=0
+    until [ "$(tree_pids "$fake_pid" | wc -l)" -ge 2 ] || [ "$tries" -ge 25 ]; do
+      sleep 0.1
+      tries=$((tries + 1))
+    done
+    remember "$fake_pid"
+    fake_tree="$fake_pid $(tree_pids "$fake_pid" | awk -v leader="$fake_pid" '$1 != leader' | tr '\n' ' ' | sed 's/ $//')"
+  }
+  # A stand-in for a gate: one process, started here.
+  local gate_pid
+  standin_gate() { # sets gate_pid
+    sleep 300 < /dev/null > /dev/null 2>&1 &
+    gate_pid=$!
+    remember "$gate_pid"
+  }
+  # The record a gate writes, by the functions the gate writes it with: the
+  # gate, and with a <run pid> its test run too. The gate is <gate pid>.
+  # With none it is a stand-in that is started here and has ended again
+  # before this returns, which is a gate that is gone.
+  written_down() { # <run pid, or ""> <file> [<gate pid>]
+    local gone=""
+    if [ -z "${3:-}" ]; then
+      standin_gate
+      gone="$gate_pid"
+    fi
+    (
+      GATE_PID="${3:-$gone}"
+      claim_checkout "$2"
+      PHASE_RUN_FILE="$RUN_RECORD"
+      [ -z "$1" ] || note_run "$1"
+    )
+    [ -z "$gone" ] || end_started "$gone"
+  }
+  # In the background and then waited for, never inside $( ) or on the left
+  # of ||, so the pre-flight runs with "exit on error" on, as the gate runs
+  # it.
+  preflight_there() { # <run file> <checkout>; sets out, err and status
+    status=0
+    (preflight "$1" "$2") > "$scratch/out" 2> "$scratch/err" &
+    wait $! || status=$?
+    out="$(cat "$scratch/out")"
+    err="$(cat "$scratch/err")"
+  }
+  stale_line() { # <why>
+    echo "gate: pre-flight: the record an earlier gate left in this checkout was stale ($1). Nothing was stopped, and the record was removed."
+  }
+  local not_a_record="it is not a gate and its start time, with or without a test run and its start time"
+  local checkout run_file="$scratch/git-dir/gate-gateway-tests-run" recorded recorded_tree other_tree
+  mkdir -p "$scratch/checkout/apps/gateway" "$scratch/checkout-2/apps/gateway" "$scratch/git-dir"
+  checkout="$(cd "$scratch/checkout" && pwd -P)"
+
+  # Nothing written down, which is the usual case: nothing is said.
+  preflight_there "$run_file" "$checkout"
+  say "with no record the pre-flight says nothing and passes" "0::" "$status:$out:$err"
+
+  # A gate that is still running in the checkout: the next gate fails, with
+  # one line. Nothing is stopped, not the gate and not its test run, and the
+  # record is left exactly as it is. The same while that gate is in another
+  # of its phases, when the record names no test run.
+  local before
+  standin_gate
+  leftover "$checkout/apps/gateway"
+  written_down "$fake_pid" "$run_file" "$gate_pid"
+  local shape='[A-Z][a-z]{2} [A-Z][a-z]{2} [0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}'
+  say "what is written down is one line: the gate and its start time, then its test run and its start time" "1:1" \
+    "$(grep -cxE "gate $gate_pid $shape, run $fake_pid $shape" "$run_file" || true):$(wc -l < "$run_file" | tr -d ' ')"
+  say "the start times written down are the ones the two processes have, read again" \
+    "gate $gate_pid $(process_identity "$gate_pid" | cut -d ' ' -f 3-), run $fake_pid $(process_identity "$fake_pid" | cut -d ' ' -f 3-)" "$(cat "$run_file")"
+  before="$(cat "$run_file")"
+  preflight_there "$run_file" "$checkout"
+  say "a gate that is still running in the checkout fails the next gate, with one line" \
+    "1:gate: FAILED. Another gate is running in this checkout (process $gate_pid). Wait for it, or stop it, and run the gate again.:" "$status:$out:$err"
+  # shellcheck disable=SC2086 # the pids are separate words on purpose
+  kept "a gate that is still running, and its test run, are not stopped" $gate_pid $fake_tree
+  say "the record of a gate that is still running is left exactly as it is" "$before" "$(cat "$run_file" 2>/dev/null || true)"
+  # `ps` gives no reading of the gate's pid while that process is running,
+  # as a `ps` that could not be started would: the pre-flight cannot tell
+  # whether the gate is running, and a gate that may be is never taken to be
+  # gone. The stand-in is a shell function named ps, in this subshell only.
+  # It answers nothing when asked about that one pid, and hands every other
+  # call to the real ps.
+  status=0
+  (
+    ps() {
+      case " $* " in *" -p $gate_pid "*) return 1 ;; esac
+      command ps "$@"
+    }
+    preflight "$run_file" "$checkout"
+  ) > "$scratch/out" 2> "$scratch/err" &
+  wait $! || status=$?
+  say "a gate whose pid is running, of which ps gives no reading, fails the next gate all the same" \
+    "1:gate: FAILED. Another gate is running in this checkout (process $gate_pid). Wait for it, or stop it, and run the gate again.:" \
+    "$status:$(cat "$scratch/out"):$(cat "$scratch/err")"
+  # shellcheck disable=SC2086
+  kept "a gate of which ps gives no reading, and its test run, are not stopped" $gate_pid $fake_tree
+  say "the record of a gate of which ps gives no reading is left exactly as it is" "$before" "$(cat "$run_file" 2>/dev/null || true)"
+  # That gate holds the checkout: another cannot take it, and cannot remove
+  # a record that is not its own.
+  (
+    claim_checkout "$run_file"
+    echo "held:$RUN_RECORD"
+    RUN_RECORD="$run_file"
+    release_checkout
+  ) > "$scratch/out" 2>&1
+  say "a checkout a gate holds is not taken by another, and its record is not removed by another" "held::$before" "$(cat "$scratch/out"):$(cat "$run_file" 2>/dev/null || true)"
+  rm -f "$run_file"
+  written_down "" "$run_file" "$gate_pid"
+  say "outside its test phase a gate's record is the gate alone" "1" "$(grep -cxE "gate $gate_pid $shape" "$run_file" || true)"
+  before="$(cat "$run_file")"
+  preflight_there "$run_file" "$checkout"
+  say "a gate that is still running and has no test run going fails the next gate too" \
+    "1:gate: FAILED. Another gate is running in this checkout (process $gate_pid). Wait for it, or stop it, and run the gate again.:$before" \
+    "$status:$out:$err$(cat "$run_file" 2>/dev/null || true)"
+  # The gate's pid, running, with another start time: that process is not
+  # the gate, which is gone. Its test run is stopped, and the process that
+  # has the gate's pid now is not.
+  echo "gate $gate_pid Thu Jan 1 00:00:00 1970, run $fake_pid $(process_identity "$fake_pid" | cut -d ' ' -f 3-)" > "$run_file"
+  preflight_there "$run_file" "$checkout"
+  say "a gate's pid running with another start time is a gate that is gone: its run is stopped" \
+    "0:gate: pre-flight: stopped the gateway test run an earlier gate left running in this checkout (process group $fake_pid).:removed" "$status:$out:$err$(there "$run_file")"
+  # shellcheck disable=SC2086
+  ended "the run of a gate whose pid went to another process is stopped, its whole group" $fake_tree
+  kept "the process that has a gone gate's pid is not stopped" "$gate_pid"
+  stop_started
+
+  # A gate started from inside the test run of a gate that is still running
+  # (this shell stands in for that gate, and the process below for its test
+  # run): it fails like any other second gate. It stops nothing, so it never
+  # stops the run it is part of.
+  rm -f "$scratch/go" "$scratch/inner-status"
+  set -m
+  (
+    cd "$checkout/apps/gateway"
+    tries=0
+    until [ -e "$scratch/go" ] || [ "$tries" -ge 100 ]; do
+      sleep 0.1
+      tries=$((tries + 1))
+    done
+    status=0
+    (preflight "$run_file" "$checkout") > "$scratch/inner-out" 2>&1 &
+    wait $! || status=$?
+    echo "$status" > "$scratch/inner-status"
+    sleep 300 &
+    wait
+  ) < /dev/null > /dev/null 2>&1 &
+  fake_pid=$!
+  set +m
+  remember "$fake_pid"
+  written_down "$fake_pid" "$run_file" "$$"
+  before="$(cat "$run_file" 2>/dev/null || true)"
+  : > "$scratch/go"
+  tries=0
+  until [ -s "$scratch/inner-status" ] || [ "$tries" -ge 50 ]; do
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+  remember "$fake_pid"
+  say "a gate started from inside a running gate's test run fails, with the same line" \
+    "1:gate: FAILED. Another gate is running in this checkout (process $$). Wait for it, or stop it, and run the gate again." \
+    "$(cat "$scratch/inner-status" 2>/dev/null || true):$(cat "$scratch/inner-out" 2>/dev/null || true)"
+  kept "a gate started from inside a test run does not stop that run" "$fake_pid"
+  say "and leaves the record exactly as it is" "gate $$ $(process_identity "$$" | cut -d ' ' -f 3-), run $fake_pid $(process_identity "$fake_pid" | cut -d ' ' -f 3-):$before" "$before:$(cat "$run_file" 2>/dev/null || true)"
+  stop_started
+  rm -f "$run_file" "$scratch/go" "$scratch/inner-status" "$scratch/inner-out"
+
+  # The gate that wrote the record is gone, and its test run is still
+  # running, started when the file says, working in the checkout: the run is
+  # stopped, its whole group. Beside it, one of the same kind in the same
+  # directory that no file names: left alone.
+  leftover "$checkout/apps/gateway"
+  recorded="$fake_pid"
+  recorded_tree="$fake_tree"
+  written_down "$recorded" "$run_file"
+  leftover "$checkout/apps/gateway"
+  other_tree="$fake_tree"
+  preflight_there "$run_file" "$checkout"
+  say "a recorded run that is still running is stopped, and said in one line" \
+    "0:gate: pre-flight: stopped the gateway test run an earlier gate left running in this checkout (process group $recorded).:" "$status:$out:$err"
+  # shellcheck disable=SC2086 # the pids are separate words on purpose
+  ended "a recorded run that is still running is stopped, its whole group" $recorded_tree
+  say "the record of a run that was stopped is removed" "removed" "$(there "$run_file")"
+  # shellcheck disable=SC2086
+  kept "a run of the same kind in the same directory that was not recorded is never stopped" $other_tree
+
+  # The same process, written down with another start time: the pid was
+  # given to another process, as far as the file can tell. Not stopped.
+  local gone_gate
+  recorded="${other_tree%% *}"
+  written_down "$recorded" "$run_file"
+  gone_gate="$(sed 's/, run .*//' "$run_file")"
+  echo "$gone_gate, run $recorded Thu Jan 1 00:00:00 1970" > "$run_file"
+  preflight_there "$run_file" "$checkout"
+  say "a record with another start time is stale" "0:$(stale_line "process $recorded started at another time, so it is another process"):" "$status:$out:$err"
+  # shellcheck disable=SC2086
+  kept "a process with the recorded pid and another start time is not stopped" $other_tree
+  say "a record with another start time is removed" "removed" "$(there "$run_file")"
+
+  # A record in another form, each beside a process in the checkout that a
+  # careless reading of it would stop: a pid and a start time with no gate,
+  # a run with no pid or no start time, two lines. Never 1, whose group is
+  # every process, and never a pid with a sign or a leading zero.
+  local born malformed
+  born="$(process_identity "$recorded" | cut -d ' ' -f 3-)"
+  for malformed in "" "$recorded $born" "$recorded" "gate" "gate $born" "run $recorded $born" \
+    "$gone_gate, run $born" "$gone_gate, run $recorded" "$gone_gate, run 1 $born" "$gone_gate, run -$recorded $born" \
+    "$gone_gate, run 0$recorded $born" "gate 1 $born, run $recorded $born" "gate soon, run $recorded $born" \
+    "$gone_gate, run $recorded $born
+$gone_gate, run $recorded $born"; do
+    printf '%s\n' "$malformed" > "$run_file"
+    preflight_there "$run_file" "$checkout"
+    say "a malformed record ('$malformed') is stale and removed" "0:$(stale_line "$not_a_record"):removed" "$status:$out$err:$(there "$run_file")"
+  done
+  : > "$run_file"
+  preflight_there "$run_file" "$checkout"
+  say "an empty record is stale and removed" "0:$(stale_line "$not_a_record"):removed" "$status:$out$err:$(there "$run_file")"
+  written_down "$recorded" "$run_file"
+  if [ ! -s "$run_file" ]; then
+    echo "gate self-test FAILED: a record that cannot be read: none could be written for a running process, so nothing was checked"
+    failed=1
+  elif chmod 000 "$run_file" && [ ! -r "$run_file" ]; then # the superuser reads it all the same
+    preflight_there "$run_file" "$checkout"
+    say "a record that cannot be read is stale and removed" "0:$(stale_line "$not_a_record"):removed" "$status:$out$err:$(there "$run_file")"
+  fi
+  rm -f "$run_file"
+  # shellcheck disable=SC2086
+  kept "no malformed or unreadable record stops the process beside it" $other_tree
+
+  # A record whose gate is gone and whose test run has ended, and one whose
+  # gate is gone and that names no test run.
+  written_down "$recorded" "$run_file"
+  stop_started
+  preflight_there "$run_file" "$checkout"
+  say "a record whose process is not running is stale and removed" "0:$(stale_line "process $recorded is not running"):removed" "$status:$out$err:$(there "$run_file")"
+  written_down "" "$run_file"
+  preflight_there "$run_file" "$checkout"
+  say "a record of a gate that is gone, with no test run, is stale and removed" "0:$(stale_line "the gate that wrote it is gone, and it names no test run"):removed" "$status:$out$err:$(there "$run_file")"
+
+  # A recorded process that works somewhere else, in a directory whose path
+  # begins with the checkout's own.
+  leftover "$scratch/checkout-2/apps/gateway"
+  written_down "$fake_pid" "$run_file"
+  preflight_there "$run_file" "$checkout"
+  say "a record whose process works outside the checkout is stale and removed" "0:$(stale_line "process $fake_pid is working outside this checkout"):removed" "$status:$out$err:$(there "$run_file")"
+  # shellcheck disable=SC2086
+  kept "a recorded process that works outside the checkout is not stopped" $fake_tree
+  # A checkout that is not an absolute path, or is the root directory, which
+  # every directory is inside: nothing is read and nothing is stopped.
+  written_down "$fake_pid" "$run_file"
+  preflight_there "$run_file" "/"
+  say "with the root directory as the checkout the pre-flight does nothing" "0::there" "$status:$out$err:$(there "$run_file")"
+  preflight_there "$run_file" ""
+  say "with no checkout the pre-flight does nothing" "0::there" "$status:$out$err:$(there "$run_file")"
+  # shellcheck disable=SC2086
+  kept "with no usable checkout the recorded process is not stopped" $fake_tree
+  stop_started
+  rm -f "$run_file"
+
+  # A gate holds the checkout from the start of the gateway's phases until
+  # it exits. Its test run is added to the record when that phase starts and
+  # taken out when it ends, whatever its end. The gate here is this shell.
+  # Each phase waits for the run to be in the file, then prints its own pid,
+  # the file, and its own start time read the way the gate reads it.
+  local own_gate
+  own_gate="gate $$ $(process_identity "$$" | cut -d ' ' -f 3-)"
+  local sees='tries=0; until grep -q ", run " "$0" 2>/dev/null || [ "$tries" -ge 50 ]; do sleep 0.1; tries=$((tries + 1)); done
+    echo "pid $$"; echo "file $(cat "$0")"; set -- $(LC_ALL=C TZ=UTC ps -o lstart= -p $$); echo "born $*"; '
+  written_phase() { # <name> <stall seconds> <bash source>; sets out, status and before
+    status=0
+    (
+      claim_checkout "$run_file"
+      cat "$run_file" > "$scratch/before"
+      PHASE_RUN_FILE="$RUN_RECORD"
+      run_phase "$1" "$2" 60 bash -c "$3" "$run_file"
+    ) > "$scratch/out" 2> "$scratch/err" &
+    wait $! || status=$?
+    out="$(cat "$scratch/out")"
+    before="$(cat "$scratch/before" 2>/dev/null || true)"
+  }
+  wrote_itself() { # <description>: the phase found the gate, then its own pid and start time, in the file
+    pid="$(printf '%s\n' "$out" | sed -n 's/^pid //p' | tail -1)"
+    if [ -z "$pid" ] || ! printf '%s\n' "$out" | grep -qxF "file $own_gate, run $pid $(printf '%s\n' "$out" | sed -n 's/^born //p')"; then
+      echo "gate self-test FAILED: $1: the phase did not find the gate, and its own pid and start time, in the record: $out"
+      failed=1
+    fi
+  }
+  written_phase "fake: written down, passes" 60 "$sees"
+  say "a gate that takes the checkout writes itself down, before any phase" "$own_gate" "$before"
+  wrote_itself "a phase that passes is written down while it runs"
+  say "the run of a phase that passed is taken out of the record, and the gate stays in it" "0:$own_gate" "$status:$(cat "$run_file" 2>/dev/null || true)"
+  rm -f "$run_file"
+  written_phase "fake: written down, fails" 60 "${sees}exit 7"
+  wrote_itself "a phase that fails is written down while it runs"
+  say "the run of a phase that failed is taken out of the record, and the phase keeps its exit status" "7:$own_gate" "$status:$(cat "$run_file" 2>/dev/null || true)"
+  rm -f "$run_file"
+  written_phase "fake: written down, stalls" 2 "${fake}${sees}sleep 300"
+  wrote_itself "a phase that stalls is written down while it runs"
+  say "the run of a phase stopped at its limit is taken out of the record" "124:$own_gate" "$status:$(cat "$run_file" 2>/dev/null || true)"
+  none_left "a written-down phase stopped at its limit is stopped" "$out"
+  record="$(printf '%s\n' "$out" | sed -n 's/^gate: what "fake: written down, stalls" was doing when it was stopped is in //p')"
+  [ -z "$record" ] || rm -f "$record"
+  rm -f "$run_file"
+  # A phase that is not to be written down leaves no file.
+  phase 60 60 "fake: not written down" 'echo ran'
+  say "a phase nobody asked to write down leaves no record" "0:removed" "$status:$(there "$run_file")"
+  # The gate gives the checkout back when it exits, however it exits: here
+  # by a command that fails, as a failed phase ends the gate.
+  status=0
+  (
+    trap release_checkout EXIT
+    claim_checkout "$run_file"
+    cat "$run_file" > "$scratch/before"
+    false
+  ) > "$scratch/out" 2> "$scratch/err" &
+  wait $! || status=$?
+  say "a gate that exits on a failure removes its record" "1:$own_gate:removed" "$status:$(cat "$scratch/before" 2>/dev/null || true):$(there "$run_file")"
+  # The gate terminated: the trap is set again here because a subshell does
+  # not keep the gate's.
+  (
+    trap 'on_signal TERM 143' TERM
+    claim_checkout "$run_file"
+    PHASE_RUN_FILE="$RUN_RECORD"
+    run_phase "fake: written down, gate is terminated" 60 60 bash -c "${fake}${sees}sleep 300" "$run_file"
+  ) > "$scratch/out" 2> "$scratch/err" &
+  pid=$!
+  tries=0
+  until grep -q '^born ' "$scratch/out" 2>/dev/null || [ "$tries" -ge 80 ]; do
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+  say "the record is there while the phase of a gate about to be terminated runs" "there" "$(there "$run_file")"
+  kill -TERM "$pid" 2>/dev/null || true
+  status=0
+  wait "$pid" 2>/dev/null || status=$?
+  out="$(cat "$scratch/out")"
+  say "the record of a phase stopped with a terminated gate is removed" "143:removed" "$status:$(there "$run_file")"
+  none_left "a terminated gate stops its written-down phase" "$out"
+
+  # The whole of it, with the gateway tests' own shape: a shell function
+  # that changes directory and runs one command. bash 3.2 keeps a shell
+  # between the gate and that command and later versions do not, and on
+  # both the pid written down must be the leader of the phase's group. The
+  # stand-in for the gate is then killed with KILL, so it stops nothing and
+  # removes nothing, and the next pre-flight in that checkout stops the
+  # phase.
+  # The stand-in is told its own pid, which a subshell cannot ask for in
+  # bash 3.2, and writes itself down as the gate.
+  local standin
+  fake_tests() { cd "$checkout/apps/gateway" && FAKE=1 sleep 300; }
+  rm -f "$scratch/standin-pid"
+  (
+    tries=0
+    until [ -s "$scratch/standin-pid" ] || [ "$tries" -ge 50 ]; do
+      sleep 0.1
+      tries=$((tries + 1))
+    done
+    GATE_PID="$(cat "$scratch/standin-pid")"
+    claim_checkout "$run_file"
+    PHASE_RUN_FILE="$RUN_RECORD"
+    run_phase "fake: gateway tests" 60 60 fake_tests
+  ) > "$scratch/out" 2> "$scratch/err" &
+  standin=$!
+  echo "$standin" > "$scratch/standin-pid"
+  remember "$standin"
+  tries=0
+  until grep -q ", run " "$run_file" 2>/dev/null || [ "$tries" -ge 50 ]; do
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+  remember "$standin"
+  recorded="$(sed -n "s/^gate $standin .*, run \([0-9][0-9]*\) .*/\1/p" "$run_file" 2>/dev/null || true)"
+  recorded="$(running_of "${recorded:-none}")"
+  if [ -z "$recorded" ]; then
+    echo "gate self-test FAILED: a phase with the gateway tests' shape was not written down, under the stand-in gate that started it, as a process that gate started, so nothing was checked"
+    failed=1
+  else
+    recorded_tree="$recorded $(tree_pids "$recorded" | awk -v leader="$recorded" '$1 != leader' | tr '\n' ' ' | sed 's/ $//')"
+    say "the pid written down for the gateway tests' shape leads its process group" "$recorded" "$(process_identity "$recorded" | cut -d ' ' -f 1)"
+    say "and works in the checkout's apps/gateway" "$checkout/apps/gateway" "$(process_cwd "$recorded")"
+    if [ -n "$(running_of "$standin")" ]; then
+      { kill -KILL "$standin"; wait "$standin"; } 2>/dev/null || true
+    fi
+    # shellcheck disable=SC2086
+    kept "a gate killed with KILL leaves its phase running" $recorded_tree
+    say "a gate killed with KILL leaves its record" "there" "$(there "$run_file")"
+    preflight_there "$run_file" "$checkout"
+    say "the next pre-flight stops the phase a killed gate left" \
+      "0:gate: pre-flight: stopped the gateway test run an earlier gate left running in this checkout (process group $recorded).:" "$status:$out:$err"
+    # shellcheck disable=SC2086
+    ended "the phase a killed gate left is stopped, all of it" $recorded_tree
+    say "and its record is removed" "removed" "$(there "$run_file")"
+  fi
+  # What the killed stand-in could not clear up: its watcher, and the
+  # phase's scratch directory.
+  stop_started
+  rm -f "$run_file"
+  for PHASE_DIR in "$TMPDIR"/gate-phase.??????; do
+    remove_phase_dir
+  done
+
+  # A pre-flight that cannot decide does not hold the gate up and stops
+  # nothing: here reading the working directory never returns, and the
+  # pre-flight has one second. The command that hung is ended with it.
+  local hung
+  hangs() { # <file for the pid>: stands in for an `lsof` that never answers
+    sh -c 'echo "$$" > "$0"; exec sleep 300' "$1"
+  }
+  leftover "$checkout/apps/gateway"
+  written_down "$fake_pid" "$run_file"
+  began=$SECONDS
+  status=0
+  (
+    PREFLIGHT_SECONDS=1
+    process_cwd() { hangs "$scratch/hung-pid"; }
+    preflight "$run_file" "$checkout"
+  ) > "$scratch/out" 2> "$scratch/err" &
+  wait $! || status=$?
+  say "a pre-flight that cannot decide lets the gate go on, and says so in one line" \
+    "0:gate: pre-flight: not finished in 1 second, so it was ended there. The gate goes on, and the record an earlier gate left in this checkout is left as it is.:" \
+    "$status:$(cat "$scratch/out"):$(cat "$scratch/err")"
+  hung="$(cat "$scratch/hung-pid" 2>/dev/null || true)"
+  if [ -z "$hung" ]; then
+    echo "gate self-test FAILED: a pre-flight that cannot decide: the stand-in for a command that hangs never ran, so nothing was checked"
+    failed=1
+  else
+    remember "$hung"
+    ended "the command a pre-flight was waiting on is ended with it" "$hung"
+  fi
+  # shellcheck disable=SC2086
+  kept "a pre-flight that cannot decide stops nothing" $fake_tree
+  say "a pre-flight that cannot decide leaves the record" "there" "$(there "$run_file")"
+  if [ $((SECONDS - began)) -ge 10 ]; then
+    echo "gate self-test FAILED: a pre-flight that cannot decide held the gate for $((SECONDS - began)) seconds"
+    failed=1
+  fi
+  # The gate terminated while its pre-flight waits: the pre-flight and the
+  # command it was waiting on are ended with it.
+  rm -f "$scratch/hung-pid"
+  (
+    trap 'on_signal TERM 143' TERM
+    process_cwd() { hangs "$scratch/hung-pid"; }
+    preflight "$run_file" "$checkout"
+  ) > "$scratch/out" 2> "$scratch/err" &
+  pid=$!
+  tries=0
+  until [ -s "$scratch/hung-pid" ] || [ "$tries" -ge 50 ]; do
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+  hung="$(cat "$scratch/hung-pid" 2>/dev/null || true)"
+  [ -z "$hung" ] || remember "$hung"
+  kill -TERM "$pid" 2>/dev/null || true
+  status=0
+  wait "$pid" 2>/dev/null || status=$?
+  say "a gate terminated during its pre-flight exits as terminated" "143" "$status"
+  ended "a gate terminated during its pre-flight ends the command the pre-flight was waiting on" ${hung:+"$hung"}
+  # shellcheck disable=SC2086
+  kept "a gate terminated during its pre-flight stops nothing else" $fake_tree
+  stop_started
+  rm -f "$run_file" "$scratch/hung-pid"
+
+  # Two checkouts of one repository keep their records apart: a linked
+  # worktree has a git directory of its own. Made here with git itself, with
+  # nothing of the caller's git environment, hooks or signing.
+  local first second
+  (
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_PREFIX || true
+    quiet_git() {
+      git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=gate -c user.email=gate@example.invalid "$@" > /dev/null 2>&1
+    }
+    quiet_git init "$scratch/repo"
+    quiet_git -C "$scratch/repo" commit --allow-empty -m "first"
+    quiet_git -C "$scratch/repo" worktree add -b linked "$scratch/linked"
+    run_file_of "$scratch/repo"
+    run_file_of "$scratch/linked"
+    # Written the way the gate writes it, the record is not in the working
+    # tree's way.
+    : > "$(run_file_of "$scratch/repo")"
+    echo "status:$(git -C "$scratch/repo" status --porcelain)"
+    rm -f "$(run_file_of "$scratch/repo")"
+    # A directory that is no checkout has no place for a record.
+    echo "none:$(GIT_CEILING_DIRECTORIES="$scratch" run_file_of "$scratch/git-dir")"
+  ) > "$scratch/out" 2> "$scratch/err" || true
+  first="$(sed -n 1p "$scratch/out")"
+  second="$(sed -n 2p "$scratch/out")"
+  case "$first|$second" in
+    /*/repo/.git/gate-gateway-tests-run"|"/*/repo/.git/worktrees/linked/gate-gateway-tests-run) ;;
+    *)
+      echo "gate self-test FAILED: two checkouts of one repository do not each keep the record in their own git directory: '$first' and '$second' ($(cat "$scratch/err"))"
+      failed=1
+      first=""
+      ;;
+  esac
+  say "the record is not seen by git as a change in the checkout" "status:" "$(sed -n 3p "$scratch/out")"
+  say "a directory that is no checkout has no place for a record" "none:" "$(sed -n 4p "$scratch/out")"
+  if [ -n "$first" ]; then
+    leftover "$scratch/repo"
+    written_down "$fake_pid" "$first"
+    preflight_there "$second" "$(cd "$scratch/linked" && pwd -P)"
+    say "a gate in one checkout does not read the other's record" "0:::there" "$status:$out:$err:$(there "$first")"
+    # shellcheck disable=SC2086
+    kept "a gate in one checkout does not stop the other's recorded run" $fake_tree
+    preflight_there "$first" "$(cd "$scratch/repo" && pwd -P)"
+    say "the checkout the record belongs to stops its run" \
+      "0:gate: pre-flight: stopped the gateway test run an earlier gate left running in this checkout (process group $fake_pid).:" "$status:$out:$err"
+    # shellcheck disable=SC2086
+    ended "the checkout the record belongs to stops its run, all of it" $fake_tree
+  fi
+  stop_started
+  trap - EXIT
+
+  # The gateway's phases begin with the pre-flight, before Docker is asked
+  # and before anything is built. Then the gate takes the checkout, in the
+  # checkout's own git directory, and gives it back when it exits, and its
+  # test run is the phase written down.
+  case "$(declare -f run_gateway)" in
+    *"run_file=\"\$(run_file_of \"\$checkout\")\""*"preflight \"\$run_file\" \"\$checkout\""*"trap release_checkout EXIT"*"claim_checkout \"\$run_file\""*"check_docker"*"run_phase \"gateway: build"*"PHASE_RUN_FILE=\"\$RUN_RECORD\""*"run_phase \"gateway: tests\""*) ;;
+    *)
+      echo "gate self-test FAILED: run_gateway no longer begins with the pre-flight, takes the checkout until the gate exits, and writes its test run down for the next gate"
+      failed=1
+      ;;
+  esac
+  # The pre-flight and what writes the record run no docker command and
+  # look for no process by name.
+  case "$(declare -f preflight judge_record stale_run checked_pair end_preflight job_running claim_checkout release_checkout write_record note_run forget_run process_identity process_cwd run_file_of)" in
+    *docker*|*pkill*|*killall*|*pgrep*)
+      echo "gate self-test FAILED: the pre-flight runs a docker command or looks for a process by name"
+      failed=1
+      ;;
+  esac
+
   # Nothing is left where the phases above kept their files: no record, no
   # phase directory, no sample.
   say "the self-test leaves nothing behind in its own temporary directory" "" "$(ls -A "$TMPDIR")"
@@ -588,7 +1230,7 @@ ran" "$status:$out"
   if [ "$failed" = 1 ]; then
     exit 2
   fi
-  echo "gate self-test ok: the path table classifies every case, unknown paths included, the gateway run cannot pass on skipped tests, and a stalled or over-budget phase is stopped, with everything it started, and named."
+  echo "gate self-test ok: the path table classifies every case, unknown paths included, the gateway run cannot pass on skipped tests, a stalled or over-budget phase is stopped, with everything it started, and named, a second gate in a checkout where one is running is refused, and the test run a killed gate wrote down is stopped by the next gate in that checkout, and nothing else is."
 }
 
 # The gateway's test run, as the command of a phase: <vitest arguments...>.
@@ -621,7 +1263,38 @@ check_docker() {
   exit 1
 }
 
+# Where a checkout keeps the record of the gate that is running in it and of
+# that gate's test run: in its own git directory, which a linked worktree
+# does not share with the checkout it was made from, and which is outside
+# the working tree. Nothing where there is no git directory, and then
+# nothing is written down. See "Pre-flight" at the top.
+run_file_of() { # <checkout>
+  local dir
+  dir="$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null || true)"
+  [ -z "$dir" ] || echo "$dir/gate-gateway-tests-run"
+}
+
 run_gateway() {
+  # First, before anything is started: what an earlier gate wrote down in
+  # this checkout. A gate that is still running fails this one here; the
+  # test run of a gate that is gone is stopped. The checkout as a physical
+  # path, which is how a process's working directory is reported.
+  local checkout run_file
+  checkout="$(pwd -P)"
+  run_file="$(run_file_of "$checkout")"
+  preflight "$run_file" "$checkout"
+  # Then this gate takes the checkout, until it exits. A file still there
+  # is one the pre-flight could not judge, and is left alone. A file that
+  # has appeared since is a gate that started in the same moment and took
+  # the checkout first: the pre-flight judges that one, once.
+  if [ ! -e "$run_file" ]; then
+    trap release_checkout EXIT
+    claim_checkout "$run_file"
+    if [ -z "$RUN_RECORD" ]; then
+      preflight "$run_file" "$checkout"
+      claim_checkout "$run_file"
+    fi
+  fi
   check_docker
   run_phase "gateway: build the packages it imports" "$GATE_STALL_SECONDS" "$GATE_BUDGET_SECONDS" \
     pnpm exec turbo run build --filter='@datatorag-mcp/gateway^...'
@@ -646,6 +1319,9 @@ run_gateway() {
   # The report is removed whether the run passed or not, and the first
   # failure is what the gate exits with.
   local status=0
+  # This phase is written down as the gate's test run, for the next gate's
+  # pre-flight, and taken out again when the phase ends.
+  PHASE_RUN_FILE="$RUN_RECORD"
   # shellcheck disable=SC2086 # the reporter flags are separate words on purpose
   run_phase "gateway: tests" "$GATE_STALL_SECONDS" "$GATE_TESTS_BUDGET_SECONDS" \
     gateway_tests $reporters --outputFile.json="$report" || status=$?

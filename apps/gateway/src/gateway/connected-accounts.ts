@@ -94,17 +94,32 @@ export async function heldByAnotherUser(
   accountEmail: string,
   externalAccountId: string | null
 ): Promise<boolean> {
-  const [other] = await db
+  return providerAccountHeld(db, connectorType, accountEmail, externalAccountId, userId);
+}
+
+/** Whether any row holds this provider account. With `exceptPersonalOf`,
+ * that user's personal-space rows are left out, which is
+ * `heldByAnotherUser`; without it every row counts, that user's included. */
+async function providerAccountHeld(
+  db: Database | Tx,
+  connectorType: string,
+  accountEmail: string,
+  externalAccountId: string | null,
+  exceptPersonalOf?: string
+): Promise<boolean> {
+  const [holder] = await db
     .select({ id: connectedAccounts.id })
     .from(connectedAccounts)
     .where(
       and(
         sameProviderAccount(connectorType, accountEmail, externalAccountId),
-        or(ne(connectedAccounts.userId, userId), isNotNull(connectedAccounts.organizationId))
+        exceptPersonalOf === undefined
+          ? undefined
+          : or(ne(connectedAccounts.userId, exceptPersonalOf), isNotNull(connectedAccounts.organizationId))
       )
     )
     .limit(1);
-  return other !== undefined;
+  return holder !== undefined;
 }
 
 /**
@@ -619,6 +634,11 @@ export async function setDefaultAccount(
  * and its associated service_connections row.
  * If the deleted account was the default, promotes the next one.
  * Runs in a transaction.
+ *
+ * The provider is told about the connection as it was read, before the
+ * rows go, and again once they are gone if the row that was removed held a
+ * different token pair and nobody holds the account by then
+ * (`settleDisconnect`).
  */
 export async function disconnectAccount(
   db: Database,
@@ -645,28 +665,15 @@ export async function disconnectAccount(
     .limit(1);
 
   if (!account) return {};
+  const service = account.connectorType;
 
   // A download link reads with this user's connection when it is used; one
   // made before a disconnect does not outlive it (SCRUM-420).
   dropLinksForUser(userId);
 
-  // Tell Google before forgetting locally: deleting only our rows leaves the
-  // grant live upstream, where a previously leaked refresh token would keep
-  // working. Best effort — revocation failure never blocks the disconnect,
-  // because a user who clicked disconnect must never stay connected just
-  // because Google was slow. Revoking the refresh token (when present) kills
-  // the whole grant including derived access tokens. Not when another user
-  // holds the same account (SCRUM-180): only our rows go.
-  const keptForOthers = await heldByAnotherUser(
-    db,
-    userId,
-    account.connectorType,
-    account.accountEmail,
-    account.externalAccountId
-  );
   // Sealed, and handed on unopened: only revokeUpstream opens them (and,
   // for Atlassian, the revoke attempt beside it in service-token.ts).
-  const [conn] = await db
+  const [stored] = await db
     .select({
       accessTokenSealed: serviceConnections.accessTokenSealed,
       refreshTokenSealed: serviceConnections.refreshTokenSealed,
@@ -675,26 +682,24 @@ export async function disconnectAccount(
     .from(serviceConnections)
     .where(eq(serviceConnections.id, account.serviceConnectionId))
     .limit(1);
-  // The event's usage read starts now, beside the revoke, so the response
-  // waits on the slower of the two rather than both; it is sent once the rows
-  // are gone.
-  const report = startDisconnectReport(db, userId, trigger, {
-    provider: account.connectorType,
-    accountEmail: account.accountEmail,
-    scopes: conn?.scopes ?? null,
+  const conn: RemovedConnection = {
+    id: account.serviceConnectionId,
+    sealed: stored ?? null,
+    scopes: stored?.scopes ?? null,
     connectedAt: account.createdAt,
-    revokeSkippedShared: keptForOthers,
-  });
-  if (conn && !keptForOthers) {
-    await revokeUpstream(account.connectorType, conn, { userId, rowId: account.serviceConnectionId });
-  }
-  const atlassianRevokeOutcome = await atlassianRevokeAttempt(account.connectorType, keptForOthers, conn ?? null, {
-    userId,
-    rowId: account.serviceConnectionId,
-  });
+    accountEmail: account.accountEmail,
+    externalAccountId: account.externalAccountId,
+  };
+  // Tell the provider before forgetting locally: deleting only our rows
+  // leaves the grant live upstream, where a previously leaked refresh token
+  // would keep working. A provider that is slow or refuses never blocks the
+  // disconnect. Revoking the refresh token (when present) kills the whole
+  // grant including derived access tokens. Not when another user holds the
+  // same account (SCRUM-180): only our rows go.
+  const told = [await tellProvider(db, userId, service, trigger, conn)];
 
-  await db.transaction(async (tx) => {
-    await lockDefaultOf(tx, userId, account.connectorType);
+  const removed = await db.transaction(async (tx) => {
+    await lockDefaultOf(tx, userId, service);
 
     // Delete connected_accounts row
     const [gone] = await tx
@@ -702,19 +707,26 @@ export async function disconnectAccount(
       .where(eq(connectedAccounts.id, account.id))
       .returning({ isDefault: connectedAccounts.isDefault });
 
-    // Delete the orphaned service_connections row
-    await tx
+    // Delete the orphaned service_connections row. It returns the sealed
+    // pair it held as it went, which a refresh this waited behind may have
+    // replaced since the read above.
+    const connections = await tx
       .delete(serviceConnections)
-      .where(eq(serviceConnections.id, account.serviceConnectionId));
+      .where(eq(serviceConnections.id, account.serviceConnectionId))
+      .returning({
+        accessTokenSealed: serviceConnections.accessTokenSealed,
+        refreshTokenSealed: serviceConnections.refreshTokenSealed,
+      });
 
     // Promote the next default with the removal, under the one lock, so no
     // other writer sees the service between the two. The flag is read as
     // the row went: a set-default that landed after this function first
     // read the account is seen.
-    if (gone?.isDefault) await promoteLocked(tx, userId, account.connectorType);
+    if (gone?.isDefault) await promoteLocked(tx, userId, service);
+    return connections.map((sealed): RemovedConnection => ({ ...conn, sealed }));
   });
-  await report({ atlassianRevokeOutcome });
-  return keptForOthers ? { note: keptForOthersNote(account.connectorType) } : {};
+  const keptForOthers = await settleDisconnect(db, userId, service, trigger, told, removed);
+  return keptForOthers ? { note: keptForOthersNote(service) } : {};
 }
 
 /**
@@ -738,9 +750,14 @@ export async function disconnectAccount(
  * old accounts, and so written its own as not the default, could commit
  * after the old ones were removed: one account, and no default.
  *
- * The provider is told, and the events are sent, outside that transaction,
- * for the connections read at the start: the lock is never held across a
- * call to a provider.
+ * The provider is told, and the events are sent, outside that transaction:
+ * the lock is never held across a call to a provider. It is told first
+ * about the connections read at the start. The rows removed can differ from
+ * those: a connect can commit after the read, and a refresh the removal
+ * waited behind can have written a new token pair. So the removal returns
+ * what it removed, and once it has committed the provider is told about
+ * every connection the first pass did not cover, unless someone holds its
+ * account by then (`settleDisconnect`).
  */
 export async function disconnectService(
   db: Database,
@@ -771,28 +788,25 @@ export async function disconnectService(
   // Tell the provider before forgetting locally, unless another user holds
   // the same account (SCRUM-180). Never blocks the delete: a provider that is
   // down must not leave the user unable to disconnect.
-  const outcomes = await Promise.all(
-    rows.map(async (row) => {
-      const shared =
-        typeof row.accountEmail === "string" &&
-        (await heldByAnotherUser(db, userId, service, row.accountEmail, row.externalAccountId));
-      const report = startDisconnectReport(db, userId, trigger, {
-        provider: service,
-        accountEmail: row.accountEmail,
+  const told = await Promise.all(
+    rows.map((row) =>
+      tellProvider(db, userId, service, trigger, {
+        id: row.id,
+        sealed: row,
         scopes: row.scopes,
         connectedAt: row.accountCreatedAt ?? row.connectedAt,
-        revokeSkippedShared: shared,
-      });
-      if (!shared) await revokeUpstream(service, row, { userId, rowId: row.id });
-      const atlassianRevokeOutcome = await atlassianRevokeAttempt(service, shared, row, { userId, rowId: row.id });
-      return { shared, report: () => report({ atlassianRevokeOutcome }) };
-    })
+        accountEmail: row.accountEmail,
+        externalAccountId: row.externalAccountId,
+      })
+    )
   );
-  const kept = outcomes.map((o) => o.shared);
 
   const removed = await db.transaction(async (tx) => {
     await lockDefaultOf(tx, userId, service);
-    const gone = await tx
+    // Each removal returns what it removed: the account's identity with its
+    // connection id, and the connection with the sealed pair it held as it
+    // went, never a plain token.
+    const accounts = await tx
       .delete(connectedAccounts)
       .where(
         and(
@@ -800,16 +814,238 @@ export async function disconnectService(
           eq(connectedAccounts.connectorType, service)
         )
       )
-      .returning({ id: connectedAccounts.id });
-    await tx
+      .returning({
+        serviceConnectionId: connectedAccounts.serviceConnectionId,
+        accountEmail: connectedAccounts.accountEmail,
+        externalAccountId: connectedAccounts.externalAccountId,
+        createdAt: connectedAccounts.createdAt,
+      });
+    const connections = await tx
       .delete(serviceConnections)
       .where(
         and(personalConnectionsOf(userId), eq(serviceConnections.service, service))
-      );
-    return gone;
+      )
+      .returning({
+        id: serviceConnections.id,
+        accessTokenSealed: serviceConnections.accessTokenSealed,
+        refreshTokenSealed: serviceConnections.refreshTokenSealed,
+        scopes: serviceConnections.scopes,
+        connectedAt: serviceConnections.connectedAt,
+      });
+    return { accounts, connections };
   });
-  await Promise.all(outcomes.map((o) => o.report()));
-  return { disconnected: removed.length, ...(kept.some(Boolean) ? { note: keptForOthersNote(service) } : {}) };
+  const accountOf = new Map(removed.accounts.map((a) => [a.serviceConnectionId, a]));
+  const keptForOthers = await settleDisconnect(
+    db,
+    userId,
+    service,
+    trigger,
+    told,
+    removed.connections.map((c): RemovedConnection => {
+      // A legacy connection has no account row, as in the read above.
+      const account = accountOf.get(c.id);
+      return {
+        id: c.id,
+        sealed: c,
+        scopes: c.scopes,
+        connectedAt: account?.createdAt ?? c.connectedAt,
+        accountEmail: account?.accountEmail ?? null,
+        externalAccountId: account?.externalAccountId ?? null,
+      };
+    })
+  );
+  return { disconnected: removed.accounts.length, ...(keptForOthers ? { note: keptForOthersNote(service) } : {}) };
+}
+
+/** The sealed token pair of a connection, as `revokeUpstream` takes it. */
+type SealedPair = Parameters<typeof revokeUpstream>[1];
+
+/** One connection a disconnect removes, as its revoke and its event need
+ * it: read before the removal, or returned by it. */
+type RemovedConnection = {
+  /** The service_connections id. */
+  id: string;
+  /** Sealed, never opened here. Null when there was no row to read. */
+  sealed: SealedPair | null;
+  scopes: string | null;
+  /** When the account was connected, or the connection for a legacy row. */
+  connectedAt: Date | null;
+  /** Null for a legacy connection with no connected_accounts row. */
+  accountEmail: string | null;
+  externalAccountId: string | null;
+};
+
+/** What the provider was asked about one connection. */
+type ProviderTold = Pick<DisconnectedConnection, "revokeSkippedShared" | "atlassianRevokeOutcome">;
+
+/** Who holds a connection's provider account, the rows a disconnect is
+ * removing aside: a row outside the disconnecting user's personal space
+ * (`heldByAnotherUser`), that user's own personal space again (a connect
+ * that committed after the removal), or no row at all. */
+type Holder = "another_user" | "caller" | "nobody";
+
+/** One connection, who held its account when the provider was last to be
+ * asked, what the provider was asked about it, and its event, started and
+ * not yet sent. */
+type ToldConnection = {
+  conn: RemovedConnection;
+  holder: Holder;
+  revoked: ProviderTold;
+  report: (revoked: ProviderTold) => Promise<void>;
+};
+
+/**
+ * Who holds one connection's provider account, the one place a disconnect
+ * asks. A legacy connection has no account to ask about: nobody.
+ *
+ * Before the removal the disconnecting user's own personal rows are the
+ * ones about to go, so only another holder counts (`heldByAnotherUser`).
+ *
+ * After the removal every row counts, that user's included: a row of
+ * theirs is a new connection of the same account, and a revoke could end
+ * the grant it uses. The same user's connect is a writer of the default,
+ * and waits behind the removal for the writers' lock. So the question is
+ * asked under that lock, in a transaction of its own that ends before any
+ * provider is called: a connect that was waiting when the removal
+ * committed has committed by the time this reads.
+ */
+async function holderOf(
+  db: Database,
+  userId: string,
+  service: string,
+  conn: RemovedConnection,
+  when: "before_removal" | "after_removal"
+): Promise<Holder> {
+  const { accountEmail, externalAccountId } = conn;
+  if (typeof accountEmail !== "string") return "nobody";
+  if (when === "before_removal") {
+    return (await heldByAnotherUser(db, userId, service, accountEmail, externalAccountId)) ? "another_user" : "nobody";
+  }
+  return db.transaction(async (tx): Promise<Holder> => {
+    await lockDefaultOf(tx, userId, service);
+    if (await providerAccountHeld(tx, service, accountEmail, externalAccountId, userId)) return "another_user";
+    return (await providerAccountHeld(tx, service, accountEmail, externalAccountId)) ? "caller" : "nobody";
+  });
+}
+
+/**
+ * Tells the provider to drop one connection's grant: the one place a
+ * disconnect does it, for a connection read before the removal and for one
+ * the removal returned.
+ *
+ * Not when another user holds the same account (`shared`, from `holderOf`).
+ * The sealed pair is handed on unopened. Throws only if `revokeUpstream`
+ * does, which it is written never to do.
+ */
+async function revokeRemovedConnection(
+  userId: string,
+  service: string,
+  conn: RemovedConnection,
+  shared: boolean
+): Promise<ProviderTold> {
+  const row = { userId, rowId: conn.id };
+  if (conn.sealed && !shared) await revokeUpstream(service, conn.sealed, row);
+  const atlassianRevokeOutcome = await atlassianRevokeAttempt(service, shared, conn.sealed, row);
+  return { revokeSkippedShared: shared, atlassianRevokeOutcome };
+}
+
+/** The first pass of a disconnect, before the rows go: start one
+ * connection's event and tell the provider about it. The event's usage
+ * read starts beside the request, so the response waits on the slower of
+ * the two and not on both; it is sent once the rows are gone. */
+async function tellProvider(
+  db: Database,
+  userId: string,
+  service: string,
+  trigger: DisconnectTrigger,
+  conn: RemovedConnection
+): Promise<ToldConnection> {
+  const report = startDisconnectReport(db, userId, trigger, service, conn);
+  const holder = await holderOf(db, userId, service, conn, "before_removal");
+  return { conn, holder, report, revoked: await revokeRemovedConnection(userId, service, conn, holder === "another_user") };
+}
+
+/** Whether the removed row held the pair that was read. Compared as sealed
+ * text, unopened: a row nobody wrote keeps its text, and every write of a
+ * token seals it again, which changes the text. */
+function samePair(read: SealedPair | null, removed: SealedPair | null): boolean {
+  if (!read || !removed) return read === removed;
+  return (
+    (read.accessTokenSealed ?? null) === (removed.accessTokenSealed ?? null) &&
+    (read.refreshTokenSealed ?? null) === (removed.refreshTokenSealed ?? null)
+  );
+}
+
+/**
+ * The second pass of a disconnect, after its removal has committed and
+ * never while the writers' lock is held: tells the provider about every
+ * removed connection the first pass did not cover, then sends the events.
+ *
+ * Not covered: a connection the first read never saw (a connect committed
+ * after it), and one whose removed row held a different pair than the one
+ * read (a refresh rotated it, or a reconnect replaced it, while the removal
+ * waited). Either would leave a live credential at the provider with no row
+ * of ours to show for it.
+ *
+ * Not while anyone holds the account, asked again now (`holderOf`). Another
+ * user, as in the first pass. And the disconnecting user themselves, who
+ * can have connected the same account again since the removal: nothing is
+ * sent, because a revoke could end the grant their new connection uses.
+ *
+ * One event for each removed connection, as before. A connection the first
+ * read never saw gets its own, built from the rows as they were removed. A
+ * connection asked about twice keeps the one event started for it, and that
+ * event says what became of the second request, the one for the pair the
+ * row held when it was removed; a second event would count one disconnect
+ * twice. When the second request was not made because the same user holds
+ * the account again, the event keeps what the first pass found, or for a
+ * connection the first read never saw says only that no revoke was skipped
+ * for another user: that property means another user, and none does.
+ *
+ * Returns whether the last word on any removed connection was that another
+ * user holds its account, which is what the caller's note says. A skip of
+ * the first pass that the second pass overtook does not count, and neither
+ * does the same user's own new connection.
+ *
+ * Never throws for a provider or a read that fails here: the rows are
+ * gone, and the disconnect is done.
+ */
+async function settleDisconnect(
+  db: Database,
+  userId: string,
+  service: string,
+  trigger: DisconnectTrigger,
+  told: ReadonlyArray<ToldConnection>,
+  removed: ReadonlyArray<RemovedConnection>
+): Promise<boolean> {
+  const first = new Map(told.map((t) => [t.conn.id, t]));
+  const second = await Promise.all(
+    removed
+      .filter((conn) => !samePair(first.get(conn.id)?.conn.sealed ?? null, conn.sealed))
+      .map(async (conn): Promise<ToldConnection> => {
+        const before = first.get(conn.id);
+        const report = before?.report ?? startDisconnectReport(db, userId, trigger, service, conn);
+        // What stands when nothing is asked now: the first pass's answer,
+        // or for a connection it never saw, that nothing was skipped.
+        const unasked = { holder: before?.holder ?? "nobody", revoked: before?.revoked ?? { revokeSkippedShared: false } } as const;
+        try {
+          const holder = await holderOf(db, userId, service, conn, "after_removal");
+          if (holder === "caller") {
+            console.log("[disconnect] revoke after removal skipped: the account is connected again");
+            return { conn, report, holder, revoked: unasked.revoked };
+          }
+          return { conn, report, holder, revoked: await revokeRemovedConnection(userId, service, conn, holder === "another_user") };
+        } catch (err) {
+          // The name only: a message can carry a request's values.
+          console.warn(`[disconnect] revoke after removal failed: ${err instanceof Error ? err.name : "unknown error"}`);
+          return { conn, report, ...unasked };
+        }
+      })
+  );
+  const askedAgain = new Set(second.map((t) => t.conn.id));
+  const last = [...told.filter((t) => !askedAgain.has(t.conn.id)), ...second];
+  await Promise.all(last.map((t) => t.report(t.revoked)));
+  return last.some((t) => t.holder === "another_user");
 }
 
 /**
@@ -857,14 +1093,24 @@ async function atlassianRevokeAttempt(
  *
  * The usage read starts when this is called, before the revoke, and the
  * returned function sends the event once the caller has deleted the rows.
+ * For a connection the removal returned and the first read never saw, it
+ * is called after the rows are gone, which changes nothing it reads: the
+ * usage rows stay.
  * Never throws, and a failure here never undoes or blocks the disconnect.
  */
 function startDisconnectReport(
   db: Database,
   userId: string,
   trigger: DisconnectTrigger,
-  conn: Omit<DisconnectedConnection, "toolCallsMade" | "atlassianRevokeOutcome">
-): (after?: Pick<DisconnectedConnection, "atlassianRevokeOutcome">) => Promise<void> {
+  service: string,
+  removed: RemovedConnection
+): (revoked: ProviderTold) => Promise<void> {
+  const conn = {
+    provider: service,
+    accountEmail: removed.accountEmail,
+    scopes: removed.scopes,
+    connectedAt: removed.connectedAt,
+  };
   // With analytics off nothing is sent, so nothing is read either. Reading
   // the policy reads the config, which cannot stand between a user and their
   // disconnect either.
@@ -881,10 +1127,10 @@ function startDisconnectReport(
     console.warn(`[disconnect] account_disconnected not sent for user=${userId}: ${err instanceof Error ? err.message : "unknown error"}`);
     return undefined;
   });
-  // `after` is what only the revoke knows, which finishes after this starts.
-  return async (after = {}) => {
+  // `revoked` is what only the revoke knows, which finishes after this starts.
+  return async (revoked) => {
     const toolCallsMade = await used;
-    if (toolCallsMade !== undefined) await trackAccountDisconnected(db, userId, trigger, { ...conn, ...after, toolCallsMade });
+    if (toolCallsMade !== undefined) await trackAccountDisconnected(db, userId, trigger, { ...conn, ...revoked, toolCallsMade });
   };
 }
 

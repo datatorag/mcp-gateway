@@ -1,11 +1,13 @@
 import { errorMessage, TransientGwsError, type GwsClient } from "../gws-client.js";
-import { GwsUnreachableError, ResponseTooLargeError } from "../google-api/errors.js";
+import { MAX_RESPONSE_BYTES } from "../google-api/direct-transport.js";
+import { GwsUnreachableError, ResponseTooLargeError, reworded } from "../google-api/errors.js";
+import { readStreamCapped } from "../internal/file-bytes/shared.js";
 import { ConnectorFaultError } from "../error-meta.js";
 import { CREATE, MUTATE, READ, ToolDef } from "./annotations.js";
 import { jsonResponse } from "./response.js";
 import { coveredResponse, type CoverageParts } from "./coverage.js";
 import { requireNonBlank } from "./validate.js";
-import { convertCopy, copyDriveFile, deleteDriveFile, trashDriveFile } from "./drive-ops.js";
+import { convertCopy, copyDriveFile, makeTempCopy, removeTempCopy, trashDriveFile } from "./drive-ops.js";
 import { GOOGLE_DOC, GOOGLE_SHEET, GOOGLE_SLIDES, googleTypeFor } from "./office-files.js";
 import { DocumentArgumentError, readDocument, type AnswerShape } from "../readers/document.js";
 import { DeckArgumentError, checkDeckArgs, readDeck, type DeckShape } from "../readers/deck.js";
@@ -630,49 +632,53 @@ async function readFileContent(
   if (googleTypeFor(mimeType)) {
     let copy: { id: string; mimeType: string } | undefined;
     try {
-      const copyResult = await convertCopy(client, fileId, { name: `${name} [MCP temp]` }, undefined, mimeType);
+      const copyResult = await makeTempCopy(client, fileId, name, mimeType);
       copy = copyResult.data as { id: string; mimeType: string };
-      return await readFileContent(client, copy.id, name, copy.mimeType, doc);
+      const read = await readFileContent(client, copy.id, name, copy.mimeType, doc);
+      if (await removeTempCopy(client, copy.id)) return read;
+      return { ...read, coverage: { ...read.coverage, temp_copy_left: { id: copy.id } } };
     } catch (err: unknown) {
-      // A failure of the path to Google, or a response over the size limit,
-      // is not the conversion's and keeps its own kind and words.
-      // A refused argument (a tab the document does not have, a slide past
-      // the deck's end) is the caller's, not the conversion's.
-      if (
-        err instanceof TransientGwsError ||
-        err instanceof GwsUnreachableError ||
-        err instanceof ResponseTooLargeError ||
-        err instanceof DocumentArgumentError ||
-        err instanceof DeckArgumentError ||
-        err instanceof WorkbookArgumentError
-      ) {
-        throw err;
-      }
-      throw new UnreadableFileError(
-        `drive_read_file could not convert the Office file ${JSON.stringify(name)} (${mimeType}) to a ` +
-          `Google ${GOOGLE_LABEL[googleTypeFor(mimeType) as string] ?? "file"} file to read it: ${errorMessage(err)} ` +
-          downloadRoute(fileId)
-      );
-    } finally {
-      if (copy?.id) {
-        // Fire-and-forget: the caller never sees the temp copy, so its
-        // cleanup should not hold the response for another round-trip.
-        // Errors were already swallowed when this was awaited.
-        void deleteDriveFile(client, copy.id).catch(() => {});
-      }
+      const failure = officeReadFailure(err, fileId, name, mimeType);
+      if (!copy?.id || (await removeTempCopy(client, copy.id))) throw failure;
+      throw reworded(failure, (message) => `${message} The temporary copy ${copy?.id} may still be in Drive; its delete was not confirmed.`);
     }
   }
 
   // Plain text / CSV (explicit types only)
   if (mimeType === "text/plain" || mimeType === "text/csv") {
-    const result = await client.api("drive", "files", "get", {
-      params: { fileId, alt: "media", supportsAllDrives: true },
-    });
-    return { content: result.data, coverage: {} };
+    // As stored: `client.api` would parse a file that happens to be JSON, and
+    // trim any other. The decoder drops a byte order mark.
+    const { stream } = await client.download("drive", "files", "get", { fileId, supportsAllDrives: true });
+    const read = await readStreamCapped(stream as unknown as AsyncIterable<Uint8Array>, MAX_RESPONSE_BYTES);
+    if ("over" in read) throw new ResponseTooLargeError("drive files get", MAX_RESPONSE_BYTES);
+    return { content: new TextDecoder().decode(read.body), coverage: {} };
   }
 
   // Everything else is a tool error that names the route that works.
   throw new UnreadableFileError(unreadableMessage(fileId, name, mimeType));
+}
+
+/** What a failed read of an Office file is thrown as. A failure of the path to
+ * Google, or a response over the size limit, is not the conversion's and keeps
+ * its own kind and words; a refused argument (a tab the document does not
+ * have, a slide past the deck's end) is the caller's. Anything else is the
+ * conversion's. */
+function officeReadFailure(err: unknown, fileId: string, name: string, mimeType: string): unknown {
+  if (
+    err instanceof TransientGwsError ||
+    err instanceof GwsUnreachableError ||
+    err instanceof ResponseTooLargeError ||
+    err instanceof DocumentArgumentError ||
+    err instanceof DeckArgumentError ||
+    err instanceof WorkbookArgumentError
+  ) {
+    return err;
+  }
+  return new UnreadableFileError(
+    `drive_read_file could not convert the Office file ${JSON.stringify(name)} (${mimeType}) to a ` +
+      `Google ${GOOGLE_LABEL[googleTypeFor(mimeType) as string] ?? "file"} file to read it: ${errorMessage(err)} ` +
+      downloadRoute(fileId)
+  );
 }
 
 /** The most results Drive returns in one files.list page. */
