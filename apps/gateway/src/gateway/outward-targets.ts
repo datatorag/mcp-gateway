@@ -1,0 +1,372 @@
+import { parseAddressList } from "./address-list";
+import { GWS_RUN_READ_METHODS } from "./gws-run-read-methods";
+
+/**
+ * Which tool calls reach someone other than the user.
+ *
+ * One table, one entry per write tool. An entry is keyed by the name the
+ * gateway lists the tool under, `<plugin slug>__<tool>`, so two plugins that
+ * each have a tool of the same name never share an entry. Each entry is one
+ * of three kinds:
+ *
+ * - `own-work`: the call changes the user's own things and sends nothing.
+ * - `own-address`: the call reaches the people its arguments name. It
+ *   reaches nobody else only when every address in every target field is one
+ *   of the user's own, and every condition of the entry holds.
+ * - `always`: the call reaches other people whatever its arguments say, or
+ *   who it reaches is not in its arguments.
+ *
+ * A write tool with no entry is not known here, and a caller treats it as
+ * `always`. Reads have no entry: nobody asks about a read.
+ *
+ * The table is data. A new tool is one line, and so is a change of mind
+ * about an old one. `outward-targets.test.ts` holds the table equal to the
+ * write tools of the registry classification, so a new write tool fails
+ * there until someone classes it, and holds every argument an `own-address`
+ * entry names equal to what the plugin serves.
+ *
+ * This module is pure: it reads arguments and nothing else.
+ */
+
+type Args = Readonly<Record<string, unknown>>;
+
+/** How one argument names the people a call reaches. */
+export type TargetShape =
+  /** One string, a recipient header: addresses, comma separated, display names allowed. */
+  | "address-header"
+  /** One string of bare addresses, comma separated. */
+  | "plain-list"
+  /** One string holding one bare address. */
+  | "address"
+  /** One string: an address, or an id, which names nobody this table can read. */
+  | "address-or-id"
+  /** A list of strings, each one bare address. */
+  | "address-array"
+  /** A list of objects, each with one bare address under `email`. */
+  | "email-objects";
+
+export type Target = {
+  readonly field: string;
+  readonly shape: TargetShape;
+  /** The field must name at least one address. */
+  readonly required?: true;
+};
+
+/** Something that must be true of a call beyond who its targets name. */
+export type Condition = {
+  readonly says: string;
+  /** The arguments it looks at. */
+  readonly reads: readonly string[];
+  readonly holds: (args: Args) => boolean;
+};
+
+export type OwnAddressRule = {
+  readonly kind: "own-address";
+  readonly targets: readonly Target[];
+  readonly when?: readonly Condition[];
+  /** The tool's other arguments, none of which names a person. An argument
+   * that is not a target, not read by a condition, and not listed here is one
+   * this entry does not know, and the call cannot be read. */
+  readonly inert: readonly string[];
+};
+
+export type OutwardRule = { readonly kind: "own-work" } | { readonly kind: "always" } | OwnAddressRule;
+
+const OWN_WORK: OutwardRule = { kind: "own-work" };
+const ALWAYS: OutwardRule = { kind: "always" };
+
+/** The argument the gateway adds to every plugin tool: which of the user's
+ * connected accounts the call runs as. */
+const ACCOUNT_ARGUMENT = "account";
+
+const arg = (args: Args, field: string): unknown => (Object.hasOwn(args, field) ? args[field] : undefined);
+const absent = (value: unknown): boolean => value === undefined || value === null;
+const blank = (value: unknown): boolean => absent(value) || value === "";
+
+/** The event goes on the calendar every Google account has for itself. Any
+ * other calendar may be one other people own or follow. */
+const ON_PRIMARY_CALENDAR: Condition = {
+  says: "the event goes on the user's primary calendar",
+  reads: ["calendar_id"],
+  holds: (args) => absent(arg(args, "calendar_id")) || arg(args, "calendar_id") === "primary",
+};
+
+/** A room is a guest, and a room is never the user. */
+const NO_ROOMS: Condition = {
+  says: "no room is booked",
+  reads: ["rooms"],
+  holds: (args) => blank(arg(args, "rooms")),
+};
+
+/** `gws_run` sends whatever request it is given. A method that reads reaches
+ * nobody; any other method, or one not known, may. */
+const GWS_RUN_READS: Condition = {
+  says: "the method only reads",
+  reads: ["method"],
+  holds: (args) => {
+    const method = arg(args, "method");
+    return typeof method === "string" && GWS_RUN_READ_METHODS.has(method.toLowerCase());
+  },
+};
+
+/** A link made with a comment posts that comment on the issue. */
+const NO_COMMENT: Condition = {
+  says: "no comment is posted with the link",
+  reads: ["comment"],
+  holds: (args) => blank(arg(args, "comment")),
+};
+
+const header = (field: string): Target => ({ field, shape: "address-header" });
+const guests = (field: string): Target => ({ field, shape: "plain-list" });
+const required = (target: Target): Target => ({ ...target, required: true });
+
+const GMAIL_COPIES = [header("cc"), header("bcc")];
+const GMAIL_MESSAGE = ["body", "html_body", "attachments", "signature"];
+const EVENT_DETAILS = [
+  "summary",
+  "start",
+  "end",
+  "time_zone",
+  "recurrence",
+  "description",
+  "location",
+  "add_meet",
+  "meet_url",
+  "reminders",
+  "use_default_reminders",
+  "color_id",
+  "visibility",
+  "availability",
+  "guests_can_modify",
+  "guests_can_invite_others",
+  "guests_can_see_other_guests",
+  "attachments",
+  "send_updates",
+];
+
+/** Ordered by name, as the registry classification is. */
+export const OUTWARD_RULES: Readonly<Record<string, OutwardRule>> = {
+  "atlassian-mcp__confluence_add_comment": ALWAYS,
+  "atlassian-mcp__confluence_create_page": OWN_WORK,
+  "atlassian-mcp__confluence_delete_page": OWN_WORK,
+  "atlassian-mcp__confluence_edit_page": OWN_WORK,
+  "atlassian-mcp__jira_add_attachment": OWN_WORK,
+  "atlassian-mcp__jira_add_comment": ALWAYS,
+  "atlassian-mcp__jira_add_worklog": OWN_WORK,
+  "atlassian-mcp__jira_create_issue": OWN_WORK,
+  "atlassian-mcp__jira_delete_comment": OWN_WORK,
+  "atlassian-mcp__jira_delete_issue": OWN_WORK,
+  "atlassian-mcp__jira_edit_comment": ALWAYS,
+  "atlassian-mcp__jira_link_issues": { kind: "own-address", targets: [], when: [NO_COMMENT], inert: ["issue_key", "other_issue_key", "link_type"] },
+  "atlassian-mcp__jira_transition_issue": OWN_WORK,
+  "atlassian-mcp__jira_update_issue": OWN_WORK,
+  "brevo-mcp__campaign_create": OWN_WORK,
+  "brevo-mcp__campaign_send": ALWAYS,
+  "brevo-mcp__campaign_send_test": { kind: "own-address", targets: [required({ field: "emails", shape: "address-array" })], inert: ["campaign_id"] },
+  "brevo-mcp__campaign_set_status": OWN_WORK,
+  "brevo-mcp__campaign_update": OWN_WORK,
+  "brevo-mcp__contact_create": OWN_WORK,
+  "brevo-mcp__contact_update": OWN_WORK,
+  "brevo-mcp__email_send": { kind: "own-address", targets: [required({ field: "to", shape: "email-objects" })], inert: ["template_id", "params", "scheduled_at", "tags"] },
+  "brevo-mcp__list_members_update": OWN_WORK,
+  "gws-mcp__calendar_create_event": { kind: "own-address", targets: [guests("attendees"), guests("optional_attendees")], when: [ON_PRIMARY_CALENDAR, NO_ROOMS], inert: EVENT_DETAILS },
+  "gws-mcp__calendar_delete_event": ALWAYS,
+  "gws-mcp__calendar_respond_to_event": ALWAYS,
+  "gws-mcp__calendar_update_event": ALWAYS,
+  "gws-mcp__contacts_create": OWN_WORK,
+  "gws-mcp__contacts_delete": OWN_WORK,
+  "gws-mcp__contacts_update": OWN_WORK,
+  "gws-mcp__docs_batch_update": OWN_WORK,
+  "gws-mcp__docs_create": OWN_WORK,
+  "gws-mcp__docs_delete": OWN_WORK,
+  "gws-mcp__docs_write": OWN_WORK,
+  "gws-mcp__drive_copy_file": OWN_WORK,
+  "gws-mcp__drive_create_folder": OWN_WORK,
+  "gws-mcp__drive_move_file": OWN_WORK,
+  "gws-mcp__drive_rename_file": OWN_WORK,
+  "gws-mcp__drive_share_file": { kind: "own-address", targets: [required({ field: "email", shape: "address" })], inert: ["file_id", "role", "message", "notify"] },
+  "gws-mcp__drive_trash_file": OWN_WORK,
+  "gws-mcp__drive_upload_file": OWN_WORK,
+  "gws-mcp__gmail_create_draft": OWN_WORK,
+  "gws-mcp__gmail_create_label": OWN_WORK,
+  "gws-mcp__gmail_delete_draft": OWN_WORK,
+  "gws-mcp__gmail_delete_label": OWN_WORK,
+  "gws-mcp__gmail_forward": { kind: "own-address", targets: [required(header("to")), ...GMAIL_COPIES], inert: ["message_id", "include_original_attachments", ...GMAIL_MESSAGE] },
+  "gws-mcp__gmail_label_message": OWN_WORK,
+  "gws-mcp__gmail_mark_read": OWN_WORK,
+  "gws-mcp__gmail_mark_spam": OWN_WORK,
+  // The plugin sends nothing unless the reply goes to exactly the addresses
+  // `expected_to` names, so that field decides, and without it the reply is
+  // addressed from the original message, which is not in the arguments.
+  "gws-mcp__gmail_reply": { kind: "own-address", targets: [required(header("expected_to")), header("to"), ...GMAIL_COPIES], inert: ["message_id", "reply_all", ...GMAIL_MESSAGE] },
+  "gws-mcp__gmail_save_attachment_to_drive": OWN_WORK,
+  "gws-mcp__gmail_send": { kind: "own-address", targets: [required(header("to")), ...GMAIL_COPIES], inert: ["subject", "thread_id", ...GMAIL_MESSAGE] },
+  "gws-mcp__gmail_send_draft": ALWAYS,
+  "gws-mcp__gmail_trash": OWN_WORK,
+  "gws-mcp__gmail_trash_thread": OWN_WORK,
+  "gws-mcp__gmail_unmark_spam": OWN_WORK,
+  "gws-mcp__gmail_untrash": OWN_WORK,
+  "gws-mcp__gmail_untrash_thread": OWN_WORK,
+  "gws-mcp__gmail_update_draft": OWN_WORK,
+  "gws-mcp__gmail_update_label": OWN_WORK,
+  "gws-mcp__gws_run": { kind: "own-address", targets: [], when: [GWS_RUN_READS], inert: ["service", "resource", "params", "json_body", "body", "page_all", "dry_run"] },
+  "gws-mcp__sheets_add_tab": OWN_WORK,
+  "gws-mcp__sheets_append": OWN_WORK,
+  "gws-mcp__sheets_batch_update": OWN_WORK,
+  "gws-mcp__sheets_clear": OWN_WORK,
+  "gws-mcp__sheets_copy_tab_to": OWN_WORK,
+  "gws-mcp__sheets_create": OWN_WORK,
+  "gws-mcp__sheets_delete": OWN_WORK,
+  "gws-mcp__sheets_delete_tab": OWN_WORK,
+  "gws-mcp__sheets_format_range": OWN_WORK,
+  "gws-mcp__sheets_format_table": OWN_WORK,
+  "gws-mcp__sheets_rename_tab": OWN_WORK,
+  "gws-mcp__sheets_update": OWN_WORK,
+  "gws-mcp__slides_batch_update": OWN_WORK,
+  "gws-mcp__slides_create": OWN_WORK,
+  "gws-mcp__slides_delete": OWN_WORK,
+  "gws-mcp__tasks_complete": OWN_WORK,
+  "gws-mcp__tasks_create": OWN_WORK,
+  "gws-mcp__tasks_create_tasklist": OWN_WORK,
+  "gws-mcp__tasks_delete": OWN_WORK,
+  "gws-mcp__tasks_update": OWN_WORK,
+  "notion-mcp__notion_attach_file": OWN_WORK,
+  "notion-mcp__notion_create_comment": ALWAYS,
+  "notion-mcp__notion_create_database": OWN_WORK,
+  "notion-mcp__notion_create_page": OWN_WORK,
+  "notion-mcp__notion_create_view": OWN_WORK,
+  "notion-mcp__notion_delete_comment": OWN_WORK,
+  "notion-mcp__notion_duplicate_page": OWN_WORK,
+  "notion-mcp__notion_move_page": OWN_WORK,
+  "notion-mcp__notion_update_comment": ALWAYS,
+  "notion-mcp__notion_update_data_source": OWN_WORK,
+  "notion-mcp__notion_update_page": OWN_WORK,
+  "notion-mcp__notion_update_page_content": OWN_WORK,
+  "notion-mcp__notion_update_view": OWN_WORK,
+  // The plugin refuses the message unless the person it resolves to has the
+  // address `expected_user_email` names, so that field decides; `user` may be
+  // an id, which names nobody readable.
+  "slack-mcp__slack_dm_send": { kind: "own-address", targets: [{ field: "user", shape: "address-or-id" }, required({ field: "expected_user_email", shape: "address" })], inert: ["text"] },
+  "slack-mcp__slack_message_post": ALWAYS,
+  "slack-mcp__slack_message_update": ALWAYS,
+  "slack-mcp__slack_reactions_add": ALWAYS,
+};
+
+/** The entry for a tool, by the name the gateway lists it under. Undefined
+ * for a read, and for a write nobody has classed. */
+export function outwardRuleFor(namespacedName: string): OutwardRule | undefined {
+  return Object.hasOwn(OUTWARD_RULES, namespacedName) ? OUTWARD_RULES[namespacedName] : undefined;
+}
+
+/**
+ * Text the address parser reads past, or that a mail server may read another
+ * way: a comment, an escape, the punctuation of a group, a control character.
+ * Whoever delivers the message parses the same header with its own parser, so
+ * a list holding any of it cannot be read here as naming only the user.
+ */
+function holdsUnreadText(value: string): boolean {
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code < 0x20 || code === 0x7f || "()\\:;".includes(ch)) return true;
+  }
+  return false;
+}
+
+const PRINTABLE_ASCII = /^[\x21-\x7e]+$/;
+
+/**
+ * An address in the form two addresses are compared in: lowercased, and
+ * nothing else. No plus address is cut and no dot is dropped.
+ *
+ * Null for an empty string and for an address holding a character outside
+ * printable ASCII: such a letter can lowercase to an ASCII one, which would
+ * make a different mailbox compare equal to the user's.
+ */
+export function comparableAddress(written: string): string | null {
+  return PRINTABLE_ASCII.test(written) ? written.toLowerCase() : null;
+}
+
+/** `Name <address>`: the name is one quoted string, or plain words holding no
+ * address of their own. */
+const NAMED_MAILBOX = /^(?:"[^"]*"\s*|[^"<>@]*)<([^<>"\s]+)>$/;
+
+/** Every address in a comma-separated string, lowercased. Null when the
+ * string holds anything this table cannot account for. */
+function listed(value: string, displayNames: boolean): string[] | null {
+  if (holdsUnreadText(value)) return null;
+  let parsed: ReturnType<typeof parseAddressList>;
+  try {
+    parsed = parseAddressList(value);
+  } catch {
+    return null;
+  }
+  const out: string[] = [];
+  for (const { raw, address } of parsed) {
+    const written = !raw.includes("<") ? raw : displayNames ? NAMED_MAILBOX.exec(raw)?.[1] : undefined;
+    // The address as it was written, so a letter is judged before its case changes.
+    if (written === undefined || comparableAddress(written) !== address) return null;
+    out.push(address);
+  }
+  return out;
+}
+
+/** One bare address, or null. */
+function one(value: unknown): string[] | null {
+  if (typeof value !== "string") return null;
+  const addresses = listed(value, false);
+  return addresses !== null && addresses.length === 1 ? addresses : null;
+}
+
+function each(value: unknown, read: (item: unknown) => string[] | null): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const out: string[] = [];
+  for (const item of value) {
+    const addresses = read(item);
+    if (addresses === null) return null;
+    out.push(...addresses);
+  }
+  return out;
+}
+
+const isRecord = (value: unknown): value is Args => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** How each shape is read: the addresses it names, or null when it cannot be
+ * read. The caller has already set aside a field that is not given. */
+const READERS: Readonly<Record<TargetShape, (value: unknown) => string[] | null>> = {
+  "address-header": (value) => (typeof value === "string" ? listed(value, true) : null),
+  "plain-list": (value) => (typeof value === "string" ? listed(value, false) : null),
+  address: one,
+  "address-or-id": (value) => (typeof value !== "string" ? null : value.includes("@") ? one(value) : []),
+  "address-array": (value) => each(value, one),
+  "email-objects": (value) => each(value, (item) => (isRecord(item) ? one(arg(item, "email")) : null)),
+};
+
+/**
+ * Every address a call names, lowercased, for an `own-address` entry.
+ *
+ * Null when the call cannot be read as naming only those addresses: it
+ * carries an argument the entry does not know, a condition does not hold, a
+ * target is not in its shape or does not parse, or a required target names
+ * nobody. A target that is not given names nobody.
+ */
+export function addressesNamed(rule: OwnAddressRule, args: Args): readonly string[] | null {
+  const conditions = rule.when ?? [];
+  const known = new Set([
+    ACCOUNT_ARGUMENT,
+    ...rule.inert,
+    ...rule.targets.map((target) => target.field),
+    ...conditions.flatMap((condition) => condition.reads),
+  ]);
+  if (Object.keys(args).some((key) => !known.has(key))) return null;
+  if (conditions.some((condition) => !condition.holds(args))) return null;
+
+  const named: string[] = [];
+  for (const target of rule.targets) {
+    const value = arg(args, target.field);
+    const addresses = absent(value) ? [] : READERS[target.shape](value);
+    if (addresses === null) return null;
+    if (target.required && addresses.length === 0) return null;
+    named.push(...addresses);
+  }
+  return named;
+}

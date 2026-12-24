@@ -1,19 +1,96 @@
+import { BUILT_IN_TOOLS } from "@/gateway/mcp-server";
+import { addressesNamed, comparableAddress, outwardRuleFor } from "@/gateway/outward-targets";
+import { classifyWrite } from "@/gateway/playground/tools";
+
 /**
  * Approval policy for a SKILL RUN (SCRUM-223, SCRUM-225).
  *
- * Per HQ decision: a skill run is a background process. It prompts for
- * nothing mid-run, manual or scheduled, reads and writes alike. Consent is
- * the Run click or the schedule save, given once, before the run starts.
- * Safety moved from gates to ORDERING (reversible before irreversible, the
- * pattern every published skill teaches: label before mark-read) and to
- * RECOVERY (a history of what each run touched, a one-click pause, an
- * automatic pause after consecutive failures, one email on pause).
+ * A skill run works without stopping, with one exception: a call that
+ * reaches anyone other than the user waits for a person to approve it.
  *
- * This is deliberately the ONE place that says so. `wrapMcpTools` consults it
- * only when the request is a skill run; an ordinary agent turn keeps the
- * write gate exactly as it was (`requireApprovalFor`). If a gate is ever
- * reinstated, it is argued for here and nowhere else.
+ * What asks: a send, a share, an invitation, a post, or a comment that goes
+ * to someone else, and any call whose reach cannot be read from its
+ * arguments, such as sending a stored draft or changing an event that
+ * already has guests.
+ *
+ * What stays automatic: every read; work on the user's own things (a draft,
+ * a label, a document, a task); and a send whose every recipient is one of
+ * the user's own addresses, such as a digest a skill mails to its owner.
+ *
+ * It fails closed. A write tool the table does not know needs a person. So
+ * does a call whose arguments cannot be read as naming only the user: a
+ * recipient field in the wrong shape, an address that does not parse, a
+ * required recipient left out, or an argument the table has no reading for.
+ * An address is the user's own only when it equals, whatever its case, the
+ * address of one of their connected accounts or their sign-in address. A
+ * plus address or a dotted spelling of one is a different address.
+ *
+ * Which tool is which is ONE table, `gateway/outward-targets.ts`, one line
+ * per write tool. This file holds the decision and knows no tool by name.
  */
+
+/** The approval a skill run's tools are wrapped with: none. The wrapper does
+ * not consult `skillRunNeedsPerson` yet. */
 export function skillRunApproval(_toolName: string): boolean {
   return false;
+}
+
+/** Declared approvals for the gateway built-ins, read the way the ordinary
+ * write gate reads them (`requireApprovalFor` in `client.ts`). */
+const BUILTIN_APPROVAL: ReadonlyMap<string, "read" | "write"> = new Map(
+  BUILT_IN_TOOLS.map((t) => [t.definition.name, t.approval])
+);
+
+/** The object of arguments a tool call carries, and nothing dressed as one. */
+function isArguments(input: unknown): input is Readonly<Record<string, unknown>> {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return false;
+  const prototype = Object.getPrototypeOf(input);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/**
+ * Whether a call in a skill run needs a person's approval before it runs.
+ *
+ * `name` is the name the tool is listed under (`<plugin slug>__<tool>`, or a
+ * built-in's bare name), `input` the call's arguments, and `own` the user's
+ * own addresses as `ownAddresses` builds them.
+ */
+export function skillRunNeedsPerson(name: string, input: unknown, own: ReadonlySet<string>): boolean {
+  // A gateway built-in declares what it is. A skill run is never offered one
+  // that writes, so a call to one is not a call this rule expected.
+  const builtin = BUILTIN_APPROVAL.get(name);
+  if (builtin !== undefined) return builtin === "write";
+  // What the ordinary write gate lets through is a read here too.
+  if (!classifyWrite(name)) return false;
+
+  const rule = outwardRuleFor(name);
+  if (rule === undefined) return true;
+  if (rule.kind === "own-work") return false;
+  if (rule.kind === "always") return true;
+
+  if (!isArguments(input)) return true;
+  try {
+    const named = addressesNamed(rule, input);
+    return named === null || named.some((address) => !own.has(address));
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The user's own addresses, in the form the rule compares: the addresses of
+ * their connected accounts and their sign-in address, trimmed and
+ * lowercased, without the empty ones. An address that cannot be compared
+ * safely is left out, so nothing matches it.
+ */
+export function ownAddresses(
+  accountAddresses: readonly (string | null | undefined)[],
+  signInAddress: string | null | undefined
+): ReadonlySet<string> {
+  const own = new Set<string>();
+  for (const value of [...accountAddresses, signInAddress]) {
+    const address = typeof value === "string" ? comparableAddress(value.trim()) : null;
+    if (address !== null) own.add(address);
+  }
+  return own;
 }
