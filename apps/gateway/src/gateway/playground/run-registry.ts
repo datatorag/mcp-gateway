@@ -20,6 +20,7 @@
  * update, so a run whose end was never recorded cannot read as running for
  * ever.
  */
+import { createHash } from "node:crypto";
 
 export type RunState = "running" | "completed" | "stopped" | "failed";
 
@@ -104,6 +105,48 @@ export function runStatus(threadId: string): RunRecord | undefined {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Approval answers already handed to the runtime                              */
+/* -------------------------------------------------------------------------- */
+
+/** Approval ids the chat route has handed to the runtime once already. An
+ * answered card can stay on the browser's page and be posted again with
+ * every later answer, so the route has to tell an answer being given now
+ * from one it has already handed on: an approval counts once. Same bound and
+ * time to live as the run records; an id this forgets reads as not yet
+ * answered.
+ *
+ * Keyed by a hash of the id, never the id: part of an approval id is text
+ * the browser sent, and a hash makes every entry the same small size, so the
+ * count bound is also a bound on memory. */
+const answered = new Map<string, number>();
+
+/** The key an approval id is kept under: its SHA-256, in hex. Sixty-four
+ * characters whatever the id's length. */
+export function approvalKey(approvalId: string): string {
+  return createHash("sha256").update(approvalId).digest("hex");
+}
+
+export function approvalAnswered(approvalId: string): void {
+  const key = approvalKey(approvalId);
+  if (!answered.has(key) && answered.size >= MAX_TRACKED_THREADS) {
+    const oldest = answered.keys().next().value;
+    if (oldest !== undefined) answered.delete(oldest);
+  }
+  answered.set(key, Date.now());
+}
+
+export function wasApprovalAnswered(approvalId: string): boolean {
+  const key = approvalKey(approvalId);
+  const at = answered.get(key);
+  if (at === undefined) return false;
+  if (Date.now() - at > RUN_REGISTRY_TTL_MS) {
+    answered.delete(key);
+    return false;
+  }
+  return true;
+}
+
+/* -------------------------------------------------------------------------- */
 /* The user's Stop (SCRUM-258)                                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -135,4 +178,5 @@ export function stopRequested(runId: string): boolean {
 export function resetRunRegistry(): void {
   records.clear();
   stops.clear();
+  answered.clear();
 }
