@@ -1006,8 +1006,8 @@ export async function findVisibleBuiltin(
 }
 
 /** The answer to a call naming a tool this caller has no such tool by: a
- * name with no server part, or a superseded plugin's tool. Untracked and
- * unmetered wherever it is returned. */
+ * name with no server part, a superseded plugin's tool, or a tool switched
+ * off in the registry. Untracked and unmetered wherever it is returned. */
 export function unknownToolResult(name: string): CallToolResult {
   return { content: [{ type: "text" as const, text: `Unknown tool: ${JSON.stringify(echoName(name))}` }], isError: true };
 }
@@ -1517,14 +1517,17 @@ function buildMcpServer(
       const text = carried.has("download")
         ? "This call carries a download link made by this service, and a download link cannot be passed to another tool. The call was not run and the link has been cancelled."
         : "This call carries an upload link made by this service, and an upload link cannot be passed to another tool. The call was not run and the link has been cancelled.";
+      // Nothing has been looked up yet, so only a built-in's name is known to
+      // be a tool's; any other is still the caller's text.
+      const trackedName = builtinEntries.some((t) => t.definition.name === name) ? name : UNRESOLVED_TOOL_NAME;
       void track({
-        toolName: name,
+        toolName: trackedName,
         connectorType: null,
         accountEmail: undefined,
         latencyMs: 0,
         responseSizeBytes: null,
         errorMessage: "download link carried in arguments",
-        outcome: { thrown: false, isError: true, source: surface, toolName: name, builtin: true },
+        outcome: { thrown: false, isError: true, source: surface, toolName: trackedName, builtin: true },
       });
       return { content: [{ type: "text" as const, text }], isError: true };
     }
@@ -1637,7 +1640,8 @@ function buildMcpServer(
       };
     }
 
-    const args = rawArgs as Record<string, unknown>;
+    // MCP makes `arguments` optional; a call without them passes none.
+    const args = (rawArgs ?? {}) as Record<string, unknown>;
     // SCRUM-227, SCRUM-419: a gws_run call is named by its service, resource
     // and method on the event and the row, each kept only when it has the
     // shape of a name, plus the names of the params and body keys it passed.
@@ -1667,8 +1671,9 @@ function buildMcpServer(
         githubRepoUrl: mcpServers.githubRepoUrl,
       })
       .from(mcpServers)
-      // A vendor's tools hang off the connector's own registry row.
-      .where(eq(mcpServers.slug, vendor ? vendor.pluginSlug : serverSlug))
+      // A vendor's tools hang off the connector's own registry row. Only an
+      // active server answers, as only an active one is listed.
+      .where(and(eq(mcpServers.slug, vendor ? vendor.pluginSlug : serverSlug), eq(mcpServers.status, "active")))
       .limit(1);
 
     if (!mcpServer || hidden) return unknownServerResult(serverSlug);
@@ -1693,10 +1698,13 @@ function buildMcpServer(
     // refused: that is today's behaviour, kept on purpose and tracked
     // separately. Values are not checked; that stays with the plugin.
     const [toolRow] = await db
-      .select({ schema: tools.inputSchemaJson })
+      .select({ schema: tools.inputSchemaJson, enabled: tools.enabled })
       .from(tools)
-      .where(and(eq(tools.namespacedName, name), eq(tools.enabled, true)))
+      .where(eq(tools.namespacedName, name))
       .limit(1);
+    // `enabled = false` switches a tool off, not only out of the listing: a
+    // client that remembers the name is told there is no such tool.
+    if (toolRow?.enabled === false) return unknownToolResult(name);
     if (toolRow && toolRow.schema && typeof toolRow.schema === "object") {
       const validation = validateArguments(toolRow.schema, args, ["account"]);
       if (!validation.ok) {
@@ -1711,7 +1719,8 @@ function buildMcpServer(
         void track({
           toolName: usageName,
           connectorType: PLUGIN_SERVICE_MAP[mcpServer.slug],
-          accountEmail: typeof args.account === "string" ? args.account : undefined,
+          // No account is resolved yet, and `args.account` is caller text.
+          accountEmail: undefined,
           ...runFields,
           latencyMs: 0,
           responseSizeBytes: null,
@@ -1838,10 +1847,9 @@ function buildMcpServer(
       // with the argument omitted the gateway still picks the default
       // account, and discarding that identity left every argument-less call
       // unattributable — the exact field metered billing would bill on. When
-      // an argument was given, resolution only succeeds on that same account,
-      // so the two agree; the legacy path has no account and reports the
-      // request as made.
-      accountEmail = resolved?.accountEmail ?? requestedAccount;
+      // nothing resolved there is no account to stamp: the argument is the
+      // caller's text, and is not recorded.
+      accountEmail = resolved?.accountEmail ?? undefined;
       resolvedAccount = resolved?.accountEmail ?? null;
       resolvedScopes = resolved?.scopes ?? null;
       // GWS step 1: for Google, the resolved address, and when no account

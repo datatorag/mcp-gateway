@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { users } from "@datatorag-mcp/db";
-import { planLimits, FREE_MONTHLY_CAP } from "./plans";
+import { planLimits } from "./plans";
 import { callsRemaining, capExempt } from "../usage/period";
 
 export type AllowanceCheck =
@@ -44,7 +44,7 @@ export async function checkCallAllowance(
     return {
       allowed: false,
       message:
-        `Monthly free-plan limit reached (${FREE_MONTHLY_CAP} tool calls). ` +
+        `Monthly free-plan limit reached (${limits.monthlyIncluded} tool calls). ` +
         `Your allowance resets at the start of your next period, or upgrade ` +
         `to Pro from the dashboard for a higher allowance.`,
     };

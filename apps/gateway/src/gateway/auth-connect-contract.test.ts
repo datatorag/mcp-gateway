@@ -494,6 +494,14 @@ describe.each(ROWS.filter((r) => r.sharedFlow))("the $provider connect callback,
     expect(upsertServiceAccount).not.toHaveBeenCalled();
   });
 
+  it("gives every call to the provider a deadline", async () => {
+    await callback();
+    expect(outbound).toHaveBeenCalled();
+    for (const [url, init] of outbound.mock.calls) {
+      expect((init as RequestInit | undefined)?.signal, String(url)).toBeInstanceOf(AbortSignal);
+    }
+  });
+
   it("refuses an answer without an access token", async () => {
     tokenAnswer(json(r.sharedFlow!.grant({})));
     const res = await callback();

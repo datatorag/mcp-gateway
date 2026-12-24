@@ -5,6 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { PLUGIN_SERVICE_MAP, resolveServiceToken } from "./service-token";
 import { NAMESPACE_SEPARATOR } from "./plugin-manager";
+import { endClientSession } from "./mcp-client-session";
 import {
   listUpstreamTools,
   supersededPlugin,
@@ -243,11 +244,16 @@ export function buildPluginServerUrl(server: PluginServerRow): string {
   return `http://dtrmcp-server-${server.slug}:${server.containerPort}/mcp`;
 }
 
-/** One MCP tool call on a fresh client: connect, call, close. The client is
- * closed whatever happens, and a failure to close never replaces the call's
- * own result or error. `signal` bounds the connect and the call together.
- * The plugin call and the vendor call (`upstream-call.ts`) are both this,
- * with their own URL and headers. */
+/** One MCP tool call on a fresh client: connect, call, end the session,
+ * close. The client is closed whatever happens, and a failure to close never
+ * replaces the call's own result or error. `signal` bounds the connect and
+ * the call together. The plugin call and the vendor call
+ * (`upstream-call.ts`) are both this, with their own URL and headers.
+ *
+ * The server is told the session is over (`endClientSession`), because a
+ * close alone leaves it holding the session, and a plugin's session holds
+ * the user's access token. That request is not waited for: the caller has
+ * its answer, and a vendor's server is a round trip away. */
 export async function callMcpToolOnce(opts: {
   url: URL | string;
   headers: Record<string, string>;
@@ -269,6 +275,7 @@ export async function callMcpToolOnce(opts: {
     await client.connect(transport, { signal: opts.signal });
     return await client.callTool(params, undefined, { signal: opts.signal });
   } finally {
+    void endClientSession(transport, opts.url, opts.headers);
     await client.close().catch(() => undefined);
   }
 }

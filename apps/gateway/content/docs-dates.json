@@ -1,9 +1,9 @@
 {
   "atlassian": "2026-11-25",
   "calendar": "2026-12-17",
-  "confluence": "2026-11-25",
+  "confluence": "2026-12-23",
   "contacts": "2026-12-23",
-  "docs": "2026-12-16",
+  "docs": "2026-12-23",
   "drive": "2026-12-18",
   "file-references": "2026-11-25",
   "getting-started": "2026-12-02",
@@ -11,12 +11,12 @@
   "google-workspace": "2026-11-25",
   "jira": "2026-11-25",
   "multiple-accounts": "2026-11-25",
-  "notion": "2026-12-01",
+  "notion": "2026-12-23",
   "plans-and-limits": "2026-11-25",
   "security": "2026-12-01",
-  "sheets": "2026-12-18",
+  "sheets": "2026-12-23",
   "skills": "2026-11-25",
-  "slides": "2026-12-16",
+  "slides": "2026-12-23",
   "tasks": "2026-12-23",
   "usage": "2026-12-01"
 }
