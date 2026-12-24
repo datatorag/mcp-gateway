@@ -16,7 +16,8 @@ import { callRecordOf, type CallRecord } from "./call-record";
  * The scheduler's model turn (SCRUM-225): the same agent, the same message
  * the dashboard submits, the same per-request context the chat route builds
  * (identity, the run id the usage events carry, and the skill-run key that
- * swaps the approval policy to "nothing prompts"), on a thread the user
+ * puts the turn under the skill-run policy: nobody is there to ask, so a
+ * call that would reach someone else is refused), on a thread the user
  * owns. What differs from the chat route is only that nothing streams to a
  * browser, so this awaits the turn and hands back its text and tool calls.
  */

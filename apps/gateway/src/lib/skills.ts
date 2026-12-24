@@ -320,8 +320,9 @@ export function skillSlugFromPath(path: unknown): string | null {
  * VERBATIM skill file inside. One string for every surface (the dashboard
  * agent, the MCP prompt, the MCP tool), so what a model receives is
  * byte-identical whichever door it came through. The skill's own rails are
- * the limits: nothing gains write behaviour by moving surfaces, and per HQ
- * decision a skill run prompts for nothing mid-run. */
+ * the limits: nothing gains write behaviour by moving surfaces. In the
+ * dashboard a skill run stops only before a call that would reach someone
+ * other than the user (`mastra/mcp/skill-run-gate.ts`). */
 /** One connected account as a skill run sees it. `service` is the connector
  * id the skill's tools map to (`servicesFor`), so the list can be scoped to
  * what the skill needs. */

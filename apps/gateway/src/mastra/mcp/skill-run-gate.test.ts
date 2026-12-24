@@ -5,15 +5,12 @@ import { REGISTRY_CLASSIFICATION } from "@/gateway/playground/registry-snapshot"
 import { requireApprovalFor } from "./client";
 import { ownAddresses, skillRunApproval, skillRunNeedsPerson } from "./skill-run-gate";
 
-/* SCRUM-223 / SCRUM-225, per HQ decision: a skill run is a background
- * process and prompts for nothing mid-run, manual or scheduled, writes
- * included. Consent is the Run click or the schedule save. Safety lives in
- * ordering (reversible before irreversible, which the published skills
- * teach) and in recovery (history, pause), not in gates. There is no
- * exception for any tool; this test is the place one would have to be
- * argued for. */
-describe("skillRunApproval: nothing prompts inside a skill run", () => {
-  it("clears the approval requirement for every tool, writes included", () => {
+/* SCRUM-223 / SCRUM-225: by its name alone no tool asks in a skill run.
+ * Consent for work on the user's own data is the Run click or the schedule
+ * save. Which CALLS need a person is decided per call, from the arguments,
+ * by `skillRunNeedsPerson` below. */
+describe("skillRunApproval: no tool asks by name alone in a skill run", () => {
+  it("clears the by-name approval requirement for every tool, writes included", () => {
     for (const name of [
       "gmail_mark_read",
       "tasks_create",

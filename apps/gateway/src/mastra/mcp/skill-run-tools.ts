@@ -6,8 +6,9 @@ import { isRestricted, type VisibilityDecl } from "@/gateway/access/visibility";
 /**
  * What a skill run is handed (SCRUM-376).
  *
- * A skill run prompts for nothing (SCRUM-223), so the tools it can call are
- * the whole of its safety. The rule is an ALLOWLIST BY FAMILY, decided from
+ * A skill run does not stop for work on the user's own data (SCRUM-223), so
+ * the tools it can call are most of its safety; whether a call may reach
+ * someone else is `skill-run-gate.ts`. The rule is an ALLOWLIST BY FAMILY, decided from
  * what each tool declares, never a list of names to keep out:
  *
  * - connector tools: only the ones the skill names (SCRUM-238);

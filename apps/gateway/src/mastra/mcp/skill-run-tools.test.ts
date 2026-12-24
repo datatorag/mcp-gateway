@@ -1,8 +1,8 @@
 /**
  * SCRUM-376: what a skill run is handed.
  *
- * A skill run prompts for nothing, so what it can call is the whole of its
- * safety. The rule is an allowlist by family, decided from what each tool
+ * A skill run does not stop for work on the user's own data, so what it can
+ * call is most of its safety. The rule is an allowlist by family, decided from what each tool
  * DECLARES, never a list of names to keep out: connector tools the skill
  * names, built-ins that declare a read and are public, introspection
  * tools that declare no approval. A built-in added tomorrow as a write or for
