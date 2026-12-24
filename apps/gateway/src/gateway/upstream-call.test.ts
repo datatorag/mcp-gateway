@@ -5,12 +5,13 @@
  * does, and every transport outcome carries the failure marker the gateway
  * meters on, in fixed words.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { callUpstreamTool, UPSTREAM_MAX_RESPONSE_CHARS } from "./upstream-call";
 import { notConnectedServiceOf } from "./not-connected";
 import { classifyOutcome, failureReasonOf, pluginFailureOf } from "./usage/classify";
 import { startFakeVendor, type FakeVendor } from "../test-utils/fake-vendor";
+import { startPluginSessionServer } from "../test-utils/plugin-session-server";
 
 let vendor: FakeVendor;
 
@@ -101,6 +102,49 @@ describe("a call to a vendor's MCP server", () => {
     expect(result.content).toEqual([{ type: "text", text: "channel_not_found" }]);
     expect(pluginFailureOf(result)).toBeNull();
     expect(meter(result)).toBe(true);
+  });
+});
+
+describe("a vendor that keeps a session per client", () => {
+  it("is told the session is over once the call has answered, with the same bearer and nothing of a plugin's", async () => {
+    const stateful = await startPluginSessionServer();
+    try {
+      const result = await callUpstreamTool({
+        url: stateful.url,
+        serviceName: "Slack",
+        token: "fixture-user-token",
+        toolName: "echo",
+        args: {},
+        clientName: "datatorag-mcp",
+      });
+      expect(result.isError).toBeFalsy();
+      expect(result.content).toEqual([{ type: "text", text: "echoed" }]);
+      await vi.waitFor(() => expect(stateful.sessions.size).toBe(0), { timeout: 1_500, interval: 5 });
+      expect(stateful.deletes).toHaveLength(1);
+      expect(stateful.deletes[0].headers.authorization).toBe("Bearer fixture-user-token");
+      expect(stateful.deletes[0].headers["x-user-token"]).toBeUndefined();
+    } finally {
+      await stateful.close();
+    }
+  });
+
+  it("a call that ran out of time still ends its session, and still reads as a transient failure", async () => {
+    const stateful = await startPluginSessionServer();
+    try {
+      const result = await callUpstreamTool({
+        url: stateful.url,
+        serviceName: "Slack",
+        token: "fixture-user-token",
+        toolName: "waits",
+        args: {},
+        clientName: "datatorag-mcp",
+        deadlineMs: 400,
+      });
+      expect(pluginFailureOf(result)?.kind).toBe("transient");
+      await vi.waitFor(() => expect(stateful.sessions.size).toBe(0), { timeout: 1_500, interval: 5 });
+    } finally {
+      await stateful.close();
+    }
   });
 });
 
