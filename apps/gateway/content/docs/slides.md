@@ -41,7 +41,7 @@ DataToRAG is an MCP server whose Google Slides tools let an agent read presentat
 | `slides_get` | Read a presentation's content: per slide, its `objectId`, placeholder types (TITLE/BODY/SUBTITLE) and text, its tables as rows of cell text, the shapes inside its groups, its speaker notes, its number `n`, and how many pictures it has, stripped of layout and styling data. Feed the returned `objectId`s to `slides_batch_update`. `start_slide` and `end_slide` read a range of slides. A `coverage` field counts what was left out (pictures, charts, and videos) |
 | `slides_create` | Create a presentation. Returns the `presentationId` and a `placeholder_map` per slide, mapping TITLE/BODY/SUBTITLE to their `objectId`s, so the first `insertText` needs no lookup |
 | `slides_batch_update` | Insert or replace text, add slides, delete objects and other edits, in the Google Slides API `batchUpdate` format. One call, applied in order |
-| `slides_delete` | Delete a presentation. The delete is permanent, not a move to the trash; use `drive_trash_file` for one you may want back |
+| `slides_delete` | Move a presentation to the Trash, where it can be restored for 30 days before Drive deletes it for good. People the presentation is shared with can still open it until it is deleted for good. The ID is not checked to be a presentation's: any Drive file or folder it names goes to the Trash the same way, a folder with what is inside it |
 
 ## What a Slides read returns
 

@@ -5,7 +5,7 @@ import { CREATE, MUTATE, READ, ToolDef } from "./annotations.js";
 import { jsonResponse } from "./response.js";
 import { coveredResponse, type CoverageParts } from "./coverage.js";
 import { requireNonBlank } from "./validate.js";
-import { convertCopy, copyDriveFile, deleteDriveFile } from "./drive-ops.js";
+import { convertCopy, copyDriveFile, deleteDriveFile, trashDriveFile } from "./drive-ops.js";
 import { GOOGLE_DOC, GOOGLE_SHEET, GOOGLE_SLIDES, googleTypeFor } from "./office-files.js";
 import { DocumentArgumentError, readDocument, type AnswerShape } from "../readers/document.js";
 import { DeckArgumentError, checkDeckArgs, readDeck, type DeckShape } from "../readers/deck.js";
@@ -499,11 +499,7 @@ export async function handleDrive(
     }
 
     case "drive_trash_file": {
-      const result = await client.api("drive", "files", "update", {
-        params: { fileId: args.file_id as string, supportsAllDrives: true, fields: "id,name,trashed" },
-        // The one field this call is for, and no other.
-        jsonBody: { trashed: true },
-      });
+      const result = await trashDriveFile(client, args.file_id as string);
       return jsonResponse(result.data);
     }
 
