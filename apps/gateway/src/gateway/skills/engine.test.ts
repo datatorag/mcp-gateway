@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizeToolResult } from "./engine";
+import { heldForApprovalResult } from "../held-for-approval";
 import { NOT_CONNECTED_META_KEY } from "../not-connected";
 
 /* SCRUM-225: the runtime's tool results into the classifier's shape. Three
@@ -70,6 +71,16 @@ describe("normalizeToolResult", () => {
     const mark = { service: "google-workspace", reason: "not_connected" };
     expect(normalizeToolResult({ toolName: "t", result })?.notConnected).toEqual(mark);
     expect(normalizeToolResult({ payload: { toolName: "t", result } })?.notConnected).toEqual(mark);
+  });
+
+  it("says a call was held back when the wrapper's record says so, and leaves the key out otherwise", () => {
+    const held = { mark: null, isError: true, succeeded: false, uses: [], heldForApproval: true };
+    const records = new Map([["call-1", held], ["call-2", { ...held, heldForApproval: false }]]);
+    const raw = (toolCallId: string) => ({ payload: { toolName: "gws-mcp__gmail_send", toolCallId, result: "capped" } });
+    expect(normalizeToolResult(raw("call-1"), records)?.heldForApproval).toBe(true);
+    expect(normalizeToolResult(raw("call-2"), records)).not.toHaveProperty("heldForApproval");
+    // With no record kept, the mark on the result itself is read.
+    expect(normalizeToolResult({ toolName: "gws-mcp__gmail_send", result: heldForApprovalResult() })?.heldForApproval).toBe(true);
   });
 
   it("reads a missing scope's reason and the access it names", () => {
