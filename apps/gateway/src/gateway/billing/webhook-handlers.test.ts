@@ -10,6 +10,18 @@ import { handleStripeEvent } from "./webhook-handlers";
 const capture = vi.fn();
 vi.mock("../../lib/posthog-server", () => ({ getPosthog: () => ({ capture }) }));
 
+/** The subscriptions as Stripe holds them now. Building an event moves the
+ * subscription to that state, so the last one built is the current one. */
+const atStripe = new Map<string, Stripe.Subscription>();
+const retrieve = vi.fn(async (id: string) => atStripe.get(id));
+vi.mock("../../lib/stripe", () => ({ getStripe: () => ({ subscriptions: { retrieve } }) }));
+
+function moved<E extends Stripe.Event>(event: E): E {
+  const sub = event.data.object as Stripe.Subscription;
+  atStripe.set(sub.id, sub);
+  return event;
+}
+
 // REAL POSTGRES ON PURPOSE. The idempotency guard IS an ON CONFLICT insert
 // inside a transaction, and the rollback-on-failure behaviour IS transaction
 // semantics — a chainable vi.fn() stub would "pass" no matter what the SQL
@@ -32,7 +44,7 @@ function subscriptionEvent(args: {
   previous?: Record<string, unknown>;
 }): Stripe.Event {
   const periodStart = Math.floor(Date.now() / 1000) - 60;
-  return {
+  return moved({
     id: args.eventId,
     type: args.type,
     data: {
@@ -56,7 +68,7 @@ function subscriptionEvent(args: {
       },
       ...(args.previous ? { previous_attributes: args.previous } : {}),
     },
-  } as unknown as Stripe.Event;
+  } as unknown as Stripe.Event);
 }
 
 async function planOf(userId: string): Promise<string> {
@@ -290,7 +302,7 @@ describe.skipIf(!dockerAvailable)("stripe webhook handlers (real db)", () => {
         },
       },
     } as unknown as Stripe.Event;
-    await expect(handleStripeEvent(db, broken)).rejects.toThrow();
+    await expect(handleStripeEvent(db, moved(broken))).rejects.toThrow();
 
     // The claim must have rolled back with the failure — otherwise the retry
     // below would be swallowed as a duplicate and the event lost forever.
@@ -312,6 +324,83 @@ describe.skipIf(!dockerAvailable)("stripe webhook handlers (real db)", () => {
       })
     );
     expect(retried.duplicate).toBe(false);
+    expect(await planOf(userId)).toBe("pro");
+  });
+
+  it("a late, older event cannot undo a newer one: the subscription's current state is what applies", async () => {
+    const userId = await insertTestUser(db);
+    const cus = `cus_${randomUUID().slice(0, 8)}`;
+    const sub = `sub_${randomUUID().slice(0, 8)}`;
+    await linkCustomer(userId, cus);
+    const make = (type: Parameters<typeof subscriptionEvent>[0]["type"], status: Stripe.Subscription.Status) =>
+      subscriptionEvent({ eventId: `evt_${randomUUID()}`, type, subscriptionId: sub, customerId: cus, status });
+    const rowStatus = async () =>
+      (await db.select({ s: subscriptions.status }).from(subscriptions).where(eq(subscriptions.stripeSubscriptionId, sub)))[0].s;
+
+    // Paid, and the event that says "incomplete" arrives last.
+    const incomplete = make("customer.subscription.created", "incomplete");
+    const active = make("customer.subscription.updated", "active");
+    await handleStripeEvent(db, active);
+    await handleStripeEvent(db, incomplete);
+    expect(await planOf(userId)).toBe("pro");
+    expect(await rowStatus()).toBe("active");
+
+    // Cancelled, and an "active" update is retried after the deletion.
+    const renewed = make("customer.subscription.updated", "active");
+    const deleted = make("customer.subscription.deleted", "canceled");
+    await handleStripeEvent(db, deleted);
+    await handleStripeEvent(db, renewed);
+    expect(await planOf(userId)).toBe("free");
+    expect(await rowStatus()).toBe("canceled");
+  });
+
+  it("two deliveries at once: the state read first is not written last", async () => {
+    const userId = await insertTestUser(db);
+    const cus = `cus_${randomUUID().slice(0, 8)}`;
+    const sub = `sub_${randomUUID().slice(0, 8)}`;
+    await linkCustomer(userId, cus);
+    const common = { subscriptionId: sub, customerId: cus };
+    const updated = subscriptionEvent({
+      ...common, eventId: `evt_${randomUUID()}`, type: "customer.subscription.updated", status: "active",
+    });
+    // Stripe answers the first read "active", and the answer is slow to arrive.
+    let answer!: () => void;
+    const slow = new Promise<void>((resolve) => { answer = resolve; });
+    retrieve.mockImplementationOnce(async (id) => {
+      const read = atStripe.get(id);
+      await slow;
+      return read;
+    });
+    retrieve.mockClear();
+    const first = handleStripeEvent(db, updated);
+    await vi.waitFor(() => expect(retrieve).toHaveBeenCalledTimes(1));
+
+    const deleted = subscriptionEvent({
+      ...common, eventId: `evt_${randomUUID()}`, type: "customer.subscription.deleted", status: "canceled",
+    });
+    const second = handleStripeEvent(db, deleted);
+    // Long enough for the second to finish, if nothing holds it back.
+    await Promise.race([second, new Promise((resolve) => setTimeout(resolve, 500))]);
+    answer();
+    await Promise.all([first, second]);
+    expect(await planOf(userId)).toBe("free");
+  });
+
+  it("Stripe not answering fails the delivery and rolls back its claim, so the retry applies", async () => {
+    const userId = await insertTestUser(db);
+    const cus = `cus_${randomUUID().slice(0, 8)}`;
+    await linkCustomer(userId, cus);
+    const event = subscriptionEvent({
+      eventId: `evt_${randomUUID()}`,
+      type: "customer.subscription.created",
+      subscriptionId: `sub_${randomUUID().slice(0, 8)}`,
+      customerId: cus,
+      status: "active",
+    });
+    retrieve.mockRejectedValueOnce(new Error("timeout"));
+    await expect(handleStripeEvent(db, event)).rejects.toThrow("timeout");
+    expect(await planOf(userId)).toBe("free");
+    expect((await handleStripeEvent(db, event)).duplicate).toBe(false);
     expect(await planOf(userId)).toBe("pro");
   });
 
@@ -467,7 +556,7 @@ describe.skipIf(!dockerAvailable)("subscription events (real db)", () => {
         object: { id: c.sub, object: "subscription", customer: c.cus, status: "active", cancel_at_period_end: false, metadata: {}, items: { data: [] } },
       },
     } as unknown as Stripe.Event;
-    await expect(handleStripeEvent(db, broken)).rejects.toThrow();
+    await expect(handleStripeEvent(db, moved(broken))).rejects.toThrow();
     expect(sent()).toEqual([]);
     await handleStripeEvent(
       db,

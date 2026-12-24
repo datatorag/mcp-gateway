@@ -601,8 +601,10 @@ describe.skipIf(!dockerAvailable)("the organization keys migration", () => {
       folderThrough = folderWith(at + 1);
 
       // A second database in the test container, built the way the test
-      // database is (see test-utils/db.ts for the leads table).
-      const name = "before_organization_keys";
+      // database is (see test-utils/postgres-setup.ts for the leads table),
+      // and named after it: one container serves every file, and in watch
+      // mode it serves this one more than once.
+      const name = `${new URL(testDbUrl()).pathname.slice(1)}_before`;
       const admin = postgres(testDbUrl(), { max: 1, onnotice: () => {} });
       await admin.unsafe(`CREATE DATABASE ${name}`);
       await admin.end();

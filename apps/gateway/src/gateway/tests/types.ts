@@ -132,6 +132,11 @@ export type ToolResult = {
 /** What `trashOwnMessage` found to do. A failure throws instead. */
 export type TrashOutcome = "trashed" | "already_gone" | "already_in_trash";
 
+/**
+ * What a case is handed. It stops working at the case's deadline: `call`,
+ * `rpc`, `http`, `trashOwnMessage` and `until` then throw, so a body that is
+ * still going does nothing more. Its undos are not affected.
+ */
 export interface CaseContext {
   runId: string;
   /** Unique per run and case. Everything a case creates carries it, so the
@@ -178,7 +183,7 @@ export interface CaseContext {
   from(caseId: string): Record<string, unknown>;
   share(values: Record<string, unknown>): void;
   /** Register an undo BEFORE or immediately after the step that creates
-   * something. Undos run in reverse order in a `finally`, whether the body
+   * something. Undos run in reverse order once the body is done, whether it
    * passed, threw or timed out. */
   defer(label: string, undo: () => Promise<void>): void;
   evidence(line: string): void;

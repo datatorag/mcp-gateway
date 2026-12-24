@@ -84,6 +84,19 @@ describe("it is actually wired into the server", () => {
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/^\s*\/\/.*$/gm, "");
 
+  /** Where the first registration other than ours is: a call of one of the
+   * app's own verbs, or a call that hands the app to a function, which
+   * registers on it out of this file's sight. */
+  const firstOtherRegistration = (text: string, ours: number): number =>
+    [
+      ...text.matchAll(
+        /app\.(use|get|post|put|patch|delete|options|head|all|route)\(|\b[A-Za-z_$][\w$]*\(\s*app\s*[,)]/g
+      ),
+    ]
+      .map((m) => m.index!)
+      .filter((i) => i !== ours)
+      .sort((a, b) => a - b)[0];
+
   it("mounts the middleware UNCONDITIONALLY", () => {
     // If this fails, the module below is dead code and every test above is
     // testing a function nothing calls.
@@ -108,17 +121,27 @@ describe("it is actually wired into the server", () => {
     // future first responder registered as `app.put(...)` would otherwise be
     // invisible here and the check would pass while that route answered
     // without the headers.
-    const first = [...code.matchAll(
-      /app\.(use|get|post|put|patch|delete|options|head|all|route)\(/g
-    )]
-      .map((m) => m.index!)
-      .filter((i) => i !== mount)
-      .sort((a, b) => a - b)[0];
+    const first = firstOtherRegistration(code, mount);
     expect(first, "no other handlers found — this check would be vacuous").toBeGreaterThan(-1);
     expect(
       mount,
       "securityHeaders must be mounted first; a route registered earlier can respond without the headers"
     ).toBeLessThan(first);
+  });
+
+  it("counts a function that is handed the app as a registration", () => {
+    // The MCP endpoint is registered by a module that is given the app, so
+    // its routes are not an `app.use` in this file. A call like that placed
+    // above the headers would answer without them; it has to be seen.
+    expect(code, "server.ts no longer hands the app to the MCP endpoint").toMatch(/mountMcpEndpoint\(app,/);
+    const mount = code.indexOf("app.use(securityHeaders)");
+    expect(mount).toBeLessThan(code.indexOf("mountMcpEndpoint(app,"));
+    const planted = code.replace(
+      "app.use(securityHeaders);",
+      "mountSomething(app, {});\n  app.use(securityHeaders);"
+    );
+    const plantedMount = planted.indexOf("app.use(securityHeaders)");
+    expect(firstOtherRegistration(planted, plantedMount)).toBeLessThan(plantedMount);
   });
 });
 

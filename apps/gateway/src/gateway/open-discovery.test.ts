@@ -1,7 +1,7 @@
 /**
  * Discovery before sign-in on /mcp (SCRUM-481), over real HTTP.
  *
- * The app below is the /mcp wiring from server.ts with the same parts: the
+ * The app below is the /mcp wiring from mcp-endpoint.ts with the same parts: the
  * real bearer gate, `openDiscoveryRequest`, the open-discovery handler and
  * `sendMcpUnauthorized`. Only the authenticated branch is a stub, because what
  * is pinned here is everything a caller WITHOUT a bearer can reach.

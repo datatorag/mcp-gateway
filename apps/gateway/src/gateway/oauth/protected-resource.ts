@@ -5,7 +5,7 @@ import { Router } from "express";
  *
  * The MCP endpoint (`/mcp`) is the protected resource. MCP clients that hit it
  * without a valid bearer get a 401 whose `WWW-Authenticate` header points here
- * (see the `/mcp` handler in server.ts); this document tells them which
+ * (see the handler in mcp-endpoint.ts); this document tells them which
  * authorization server to run the OAuth flow against. This is a separate
  * document from the authorization-server metadata (RFC 8414,
  * `/.well-known/oauth-authorization-server`) — the AS *is* this same gateway,
@@ -13,7 +13,7 @@ import { Router } from "express";
  */
 /**
  * The discovery path advertised in `WWW-Authenticate: Bearer
- * resource_metadata="…"` on /mcp 401s (server.ts) — exported so the 401
+ * resource_metadata="…"` on /mcp 401s (mcp-endpoint.ts), exported so the 401
  * handler and this router can never point at different paths.
  */
 export const PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource";
