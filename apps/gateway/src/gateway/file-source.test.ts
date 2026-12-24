@@ -35,6 +35,7 @@ vi.mock("./access/access", async (orig) => {
 
 const { sourceResolversFor } = await import("./file-source");
 const { notConnectedMarkOf } = await import("./not-connected");
+const { KNOWN_READ_TOOLS } = await import("./playground/tools");
 const { crossFile, FILE_REFERENCE_TYPES, sourceReadTool } = await import("./file-crossing");
 const { createDownloadLink, redeemDownloadLink, resetDownloadLinks, DOWNLOAD_PATH } = await import("./file-download");
 
@@ -127,6 +128,20 @@ describe("the source's read tool", () => {
     for (const [type, t] of Object.entries(FILE_REFERENCE_TYPES)) {
       expect(sourceReadTool(type)).toBe(`${t.plugin}__${t.scopeTool}`);
     }
+  });
+
+  it("is a real tool that reads the same content, so its switch stops the file too", () => {
+    const readTools = Object.fromEntries(
+      Object.keys(FILE_REFERENCE_TYPES).map((type) => [type, sourceReadTool(type)])
+    );
+    expect(readTools).toEqual({
+      gmail_message: "gws-mcp__gmail_read",
+      gmail_attachment: "gws-mcp__gmail_read",
+      drive_file: "gws-mcp__drive_read_file",
+      drive_export: "gws-mcp__drive_read_file",
+    });
+    // A name no tool has cannot be switched off: it has no registry row.
+    for (const [type, tool] of Object.entries(readTools)) expect(KNOWN_READ_TOOLS.has(tool), type).toBe(true);
   });
 });
 
