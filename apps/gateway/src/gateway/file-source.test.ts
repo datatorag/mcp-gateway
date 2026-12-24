@@ -55,7 +55,9 @@ function database() {
       reads.select += 1;
       return {
         from: () => ({
-          where: () => ({ limit: async () => [{ slug: "gws-mcp", containerPort: 40001, githubRepoUrl: "local" }] }),
+          leftJoin: () => ({
+            where: () => ({ limit: async () => [{ slug: "gws-mcp", containerPort: 40001, githubRepoUrl: "local" }] }),
+          }),
         }),
       };
     },

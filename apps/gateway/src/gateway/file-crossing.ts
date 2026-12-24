@@ -216,8 +216,9 @@ export type CrossFileOptions = {
    * than one account, a failed refresh), or `SOURCE_ACCESS_OFF` when the
    * caller's access view switches the read tool off. */
   resolveToken: (service: string, account: string | undefined, readTool: string) => Promise<SourceToken>;
-  /** The MCP URL of an installed plugin by slug, or null. */
-  resolvePluginUrl: (pluginSlug: string) => Promise<string | null>;
+  /** The MCP URL of the plugin that holds the file, by slug, or null when the
+   * plugin is not active or the source's read tool is switched off. */
+  resolvePluginUrl: (pluginSlug: string, readTool: string) => Promise<string | null>;
   surface: Surface;
   /** Absolute connections page URL, for the refusals that name a fix. */
   connectionsUrl: string;
@@ -453,7 +454,7 @@ async function resolveSource(
     };
   }
 
-  const sourceMcpUrl = await opts.resolvePluginUrl(refType.plugin);
+  const sourceMcpUrl = await opts.resolvePluginUrl(refType.plugin, sourceReadTool(ref.type));
   if (!sourceMcpUrl) {
     return {
       ok: false,

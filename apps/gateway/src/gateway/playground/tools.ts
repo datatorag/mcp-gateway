@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
-import { mcpServers } from "@datatorag-mcp/db";
+import { mcpServers, tools } from "@datatorag-mcp/db";
 import { NAMESPACE_SEPARATOR } from "../plugin-manager";
 import { PLUGIN_SERVICE_MAP, getServiceToken } from "../service-token";
 import { buildPluginServerUrl, callPluginToolOnce } from "../user-tools";
@@ -309,7 +309,8 @@ export function flattenToolResult(result: {
  * key from args: it always reads the user's default account for the service.
  *
  * Throws a ToolCallError for pre-flight failures (bad name, a tool the access
- * view switches off for this account, unknown server, no service mapping, service not connected).
+ * view or the registry switches off, a server that is unknown or not active,
+ * no service mapping, service not connected).
  * Plugin connection or execution failures propagate as plain Errors. The
  * suggestions catch both and show fewer suggestions.
  */
@@ -333,16 +334,20 @@ export async function executeUserTool(
       id: mcpServers.id,
       containerPort: mcpServers.containerPort,
       githubRepoUrl: mcpServers.githubRepoUrl,
+      // Null for a tool with no row (a vendor's), which is not switched off.
+      toolEnabled: tools.enabled,
     })
     .from(mcpServers)
+    .leftJoin(tools, eq(tools.namespacedName, namespacedName))
     // SCRUM-511: a vendor's tools hang off the connector's own registry
     // row, and the plugin it replaced answers to nothing.
-    .where(eq(mcpServers.slug, vendor ? vendor.pluginSlug : serverSlug))
+    .where(and(eq(mcpServers.slug, vendor ? vendor.pluginSlug : serverSlug), eq(mcpServers.status, "active")))
     .limit(1);
 
   if (off || !mcpServer || supersededPlugin(serverSlug)) {
     throw new ToolCallError(`Unknown server: ${serverSlug}`, 400);
   }
+  if (mcpServer.toolEnabled === false) throw new ToolCallError(`Unknown tool: ${namespacedName}`, 400);
 
   const requiredService = vendor ? vendor.id : PLUGIN_SERVICE_MAP[serverSlug];
   if (!requiredService) {

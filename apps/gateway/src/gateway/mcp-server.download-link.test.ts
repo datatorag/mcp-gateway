@@ -51,14 +51,11 @@ import { inspectLink, resetDownloadLinks, DOWNLOAD_PATH } from "./file-download"
 
 const FILE = Buffer.from("From: a@example.com\r\nSubject: fixture\r\n\r\nbody\r\n");
 
+const where = () => ({
+  limit: async () => [{ id: "srv-1", slug: "gws-mcp", containerPort: 40000, githubRepoUrl: null }],
+});
 const dbMock = {
-  select: () => ({
-    from: () => ({
-      where: () => ({
-        limit: async () => [{ id: "srv-1", slug: "gws-mcp", containerPort: 40000, githubRepoUrl: null }],
-      }),
-    }),
-  }),
+  select: () => ({ from: () => ({ where, leftJoin: () => ({ where }) }) }),
 } as unknown as Database;
 const poolMock = { acquire: vi.fn(), release: vi.fn() } as unknown as ConnectionPool;
 
