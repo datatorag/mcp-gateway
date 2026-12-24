@@ -1,6 +1,6 @@
 ---
 title: "Finding rows by column letter reads the column you named"
-date: "2026-12-23"
+date: "2026-12-24"
 tags: ["sheets", "tools"]
 connector: "google-workspace"
 ---

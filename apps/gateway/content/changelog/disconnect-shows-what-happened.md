@@ -1,6 +1,6 @@
 ---
 title: "Disconnect shows what happened"
-date: "2026-12-23"
+date: "2026-12-24"
 tags: ["dashboard"]
 ---
 
