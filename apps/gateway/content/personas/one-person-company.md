@@ -37,9 +37,10 @@ faqs:
     a: >-
       Not in a conversation with the dashboard Agent, where every write is
       shown to you and waits for a yes. A skill you start with Run does not
-      stop to ask before it changes your own data, because clicking Run is the
-      approval, and it waits for your approval before anything that would reach
-      someone other than you. In your own client,
+      stop to ask before it works on things like your drafts, labels,
+      documents, and tasks, because clicking Run is the approval, and it waits
+      for your approval before an email to an address that is not yours, a
+      calendar invitation, a file share, a post, or a comment. In your own client,
       the client decides whether to ask before each call. These skills are
       narrow on purpose. Inbox triage labels the noise, marks it read,
       and sends exactly one message, addressed to you, and nothing else: it never

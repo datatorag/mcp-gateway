@@ -13,13 +13,15 @@ faqs:
       dashboard, load one into your own client, or save a version of your own.
   - q: Does a skill run ask before it changes something?
     a: >-
-      For changes to your own data, no. When you run a skill from the Skills
-      page of the DataToRAG dashboard, clicking Run is the approval, and the run
-      does not pause for them. It does wait for your approval before anything
-      that would reach someone other than you: an email to an address that is
-      not one of your connected accounts, a calendar invitation, a file share,
-      a post, or a comment. An email the skill sends to you goes out without
-      asking. Of the Google Workspace, Atlassian, and Notion tools, the run can call
+      Before it sends to someone else, yes. When you run a skill from the
+      Skills page of the DataToRAG dashboard, clicking Run is the approval for
+      its work on things like your drafts, labels, documents, and tasks, and
+      the run does not pause for it. It does wait for your approval before an
+      email to an address that is not yours, a calendar invitation, a file
+      share, a post, or a comment. An address is yours when it is the address
+      of one of your connected accounts, or the one you sign in with. A new
+      email the skill sends to your own address goes out without asking. Of
+      the Google Workspace, Atlassian, and Notion tools, the run can call
       only the ones its skill names.
       In your own client, the client's approval settings apply.
   - q: What does a skill run count as against my plan?
@@ -57,7 +59,7 @@ You do not need an account to read the catalog. To use a skill, you need DataToR
 
 A run from this page differs from an ordinary dashboard Agent conversation in three ways:
 
-- **It pauses only before it reaches someone else.** In an ordinary conversation the dashboard Agent stops before anything that changes your data and waits for you. A skill run does not stop for changes to your own data, so read what the skill does before you click Run. It does wait for you before anything that would reach someone other than you.
+- **It pauses before it sends to someone else.** In an ordinary conversation the dashboard Agent stops before anything that changes your data and waits for you. A skill run works on things like your drafts, labels, documents, and tasks without stopping, so read what the skill does before you click Run. It does wait for you before an email to an address that is not yours, a calendar invitation, a file share, a post, or a comment.
 - **It gets a short list of tools.** The run can call the Google Workspace, Atlassian, and Notion tools its skill names and the read-only built-in tools. It cannot create download or upload links, and it cannot create, change, or delete skills.
 - **It has its own step limit.** A skill run can take up to {{run.steps.skill}} steps. [Plans and limits](/docs/plans-and-limits) explains the limits on a single run.
 
