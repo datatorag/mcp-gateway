@@ -49,7 +49,7 @@ beforeAll(async () => {
     authed: express.json(),
     unauthed: express.json(),
   }));
-  // The two answers server.ts gives a request with no token, as it gives them.
+  // The two answers mcp-endpoint.ts gives a request with no token, as it gives them.
   app.all("/mcp", async (req, res) => {
     const state = res.locals.mcpAuth as McpAuthState;
     const method = openDiscoveryRequest(req);

@@ -3,6 +3,7 @@
  * for, and its connect for the shared flow. The refresh and the revoke
  * request a disconnect sends are in `tokens.ts`.
  */
+import { providerDeadline } from "../../provider-deadline";
 import type { ConnectorOAuth } from "../../connect/connector-oauth";
 
 export const ATLASSIAN_AUTHORIZE_URL = "https://auth.atlassian.com/authorize";
@@ -91,6 +92,7 @@ export const ATLASSIAN_CONNECT: ConnectorOAuth = {
         code,
         redirect_uri: ctx.redirectUri,
       }),
+      signal: providerDeadline(),
     });
     return res.ok ? ((await res.json()) as Record<string, unknown>) : null;
   },
@@ -98,7 +100,10 @@ export const ATLASSIAN_CONNECT: ConnectorOAuth = {
   // The connected account's email, from Atlassian's /me. A link with no
   // session trusts only a verified address.
   async identify(tokens) {
-    const res = await fetch(ATLASSIAN_ME_URL, { headers: { Authorization: `Bearer ${tokens.accessToken}` } });
+    const res = await fetch(ATLASSIAN_ME_URL, {
+      headers: { Authorization: `Bearer ${tokens.accessToken}` },
+      signal: providerDeadline(),
+    });
     if (!res.ok) return null;
     const me = (await res.json()) as { email?: unknown; email_verified?: unknown };
     if (typeof me.email !== "string" || me.email === "") return null;

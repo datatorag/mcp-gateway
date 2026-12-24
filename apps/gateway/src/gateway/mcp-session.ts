@@ -10,6 +10,27 @@
  * init branch and 400) makes clients surface "session expired" and demand a
  * manual re-auth for what should be a silent reconnect.
  */
+import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import type { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+
+/**
+ * One live session. `userId` binds it to the bearer that initialized it: a
+ * session id presented with a different user's (valid) bearer is treated as
+ * unknown (404), so a leaked session UUID can't route into another user's
+ * McpServer. `organizationId` is the space the session was started in; null
+ * is the personal space, which is the only one an address serves, so it is
+ * null on every entry.
+ */
+type McpSession = {
+  server: Server;
+  transport: StreamableHTTPServerTransport;
+  userId: string;
+  organizationId: string | null;
+};
+
+/** The session map, keyed by `mcp-session-id`. One per process. */
+export type McpSessions = Map<string, McpSession>;
+
 export type McpSessionAction =
   | "route" // known session — hand to its live transport
   | "unknown_session" // stale/unknown id — 404 so the client re-initializes

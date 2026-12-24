@@ -71,7 +71,12 @@ const httpServer = createServer(async (req, res) => {
     : undefined;
   const server = createMcpServer(client);
 
+  // Runs once. Closing the server closes the transport, which calls this
+  // handler again; without the flag that repeats until the stack is full.
+  let closed = false;
   transport.onclose = () => {
+    if (closed) return;
+    closed = true;
     if (transport.sessionId) {
       transports.delete(transport.sessionId);
     }

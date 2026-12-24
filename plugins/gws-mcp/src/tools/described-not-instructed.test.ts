@@ -62,6 +62,10 @@ const DESCRIBED = [
   "gmail_get_draft",
   "gmail_create_label",
   "gmail_update_label",
+  // The three delete tools, which move a file to the Trash.
+  "docs_delete",
+  "sheets_delete",
+  "slides_delete",
 ];
 
 /** Words that address the reader's behaviour instead of the tool's. */

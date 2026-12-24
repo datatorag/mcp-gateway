@@ -344,7 +344,15 @@ async function upsertLocked(
         .set({ label: identity.label })
         .where(eq(connectedAccounts.id, existing.id));
     }
-    const plain = { accessToken: tokens.access_token, refreshToken: tokens.refresh_token ?? null };
+    // An answer with no refresh token leaves the stored one (undefined is
+    // not written), unless the provider has refused it: a dead token kept
+    // here would be the one a disconnect asks the provider to revoke.
+    const [held] = await tx
+      .select({ refusals: serviceConnections.refreshPermanentFailures })
+      .from(serviceConnections)
+      .where(eq(serviceConnections.id, existing.serviceConnectionId));
+    const kept = held?.refusals ? null : undefined;
+    const plain = { accessToken: tokens.access_token, refreshToken: tokens.refresh_token ?? kept };
     await tx
       .update(serviceConnections)
       .set({
