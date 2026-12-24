@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { errorMetaFor } from "../error-meta.js";
+import { directDownload } from "./direct-transport.js";
 import { RESUMABLE_CHUNK, RESUMABLE_THRESHOLD, directUpload, gmailAttachmentBytes } from "./direct-upload.js";
 
 const TOKEN = "ya29.SECRET-bearer-upload";
@@ -139,6 +141,58 @@ describe("directUpload", () => {
         source: chunks(RESUMABLE_CHUNK + 5, 1 << 20),
       })
     ).rejects.toThrow(/API error: .*storageQuotaExceeded/);
+  });
+});
+
+/* None of these is an answer to anything the caller sent, so none is
+ * reported as the caller's refused request. */
+describe("a broken upload or download is the connector's failure", () => {
+  const kindOf = (run: Promise<unknown>) =>
+    run.then(
+      () => "no error",
+      (err: unknown) => ({ meta: errorMetaFor(err), message: (err as Error).message })
+    );
+  const upload = (put: () => Response, location: string | null = "https://www.googleapis.com/upload/x?upload_id=1") => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) =>
+      init?.method === "POST" ? new Response("", { status: 200, headers: location ? { Location: location } : {} }) : put()
+    );
+    return kindOf(
+      directUpload(TOKEN, "drive", "files", "create", {
+        contentType: "application/octet-stream",
+        source: chunks(RESUMABLE_CHUNK + 5, 1 << 20),
+      })
+    );
+  };
+
+  it.each<[string, () => Promise<unknown>, RegExp]>([
+    ["no session was opened", () => upload(() => new Response(), null), /opened no upload session/],
+    ["the session points off Google", () => upload(() => new Response(), "https://evil.example/x"), /non-Google URL/],
+    ["the session redirects", () => upload(() => new Response(null, { status: 302, headers: { Location: "https://e.example" } })), /redirect \(302\)/],
+    [
+      "the session holds fewer bytes than were sent",
+      () => upload(() => new Response(null, { status: 308, headers: { Range: "bytes=0-1023" } })),
+      /received 1024 of the/,
+    ],
+    [
+      "a download has no body",
+      () => {
+        vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
+        return kindOf(directDownload(TOKEN, "drive", "files", "get", { fileId: "f" }));
+      },
+      /returned no content/,
+    ],
+    [
+      "an attachment answer has no data",
+      () =>
+        kindOf(
+          (async () => {
+            for await (const _ of gmailAttachmentBytes(new Response('{"size":0}').body as unknown as AsyncIterable<Uint8Array>));
+          })()
+        ),
+      /No attachment data/,
+    ],
+  ])("%s", async (_, run, message) => {
+    expect(await run()).toEqual({ meta: { kind: "crash" }, message: expect.stringMatching(message) });
   });
 });
 

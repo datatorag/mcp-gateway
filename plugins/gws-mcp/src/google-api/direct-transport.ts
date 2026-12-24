@@ -1,5 +1,6 @@
 import { buildRequest, requestUrl, type BuiltRequest, supportsMediaDownload } from "./request.js";
 import { GwsApiError, GwsUnreachableError, ResponseTooLargeError, TransientGwsError, isTransient, type ApiRequestRef } from "./errors.js";
+import { ConnectorFaultError } from "../connector-fault.js";
 import { MAX_ATTEMPTS, isRateLimited, retryClock, retryWaitMs } from "./rate-limit-retry.js";
 
 /** One default per call; media moves more bytes and gets longer (SCRUM-289). */
@@ -157,7 +158,7 @@ export function assertGoogleApiUrl(url: string): URL {
   const parsed = new URL(url);
   const googleHost = parsed.hostname === "googleapis.com" || parsed.hostname.endsWith(".googleapis.com");
   if (parsed.protocol !== "https:" || !googleHost || parsed.port !== "" || parsed.username !== "" || parsed.password !== "") {
-    throw new Error("Refusing to send credentials to a non-Google URL.");
+    throw new ConnectorFaultError("Refusing to send credentials to a non-Google URL.");
   }
   return parsed;
 }
@@ -176,7 +177,7 @@ export function assertVisualizationUrl(url: string): URL {
     parsed.username !== "" ||
     parsed.password !== ""
   ) {
-    throw new Error("fetchText only reaches Google origins.");
+    throw new ConnectorFaultError("fetchText only reaches Google origins.");
   }
   return parsed;
 }
@@ -241,7 +242,7 @@ export async function sendAuthorized(
   // followed, since following it would carry the token somewhere else.
   if (resumeOnly && res.status >= 300 && res.status < 400 && (res.status !== 308 || res.headers.get("location"))) {
     await res.body?.cancel().catch(() => {});
-    throw new Error(`${label}: the upload session answered with a redirect (${res.status}), which is refused.`);
+    throw new ConnectorFaultError(`${label}: the upload session answered with a redirect (${res.status}), which is refused.`);
   }
   return res;
 }
@@ -386,7 +387,7 @@ export async function directDownload(
   const request = buildRequest(service, resource, method, { params: media ? { ...params, alt: "media" } : params });
   const label = `${service} ${resource} ${method}`;
   const res = await sendOk(token, request, label, { timeout: MEDIA_TIMEOUT_MS });
-  if (!res.body) throw new Error(`${label} returned no content`);
+  if (!res.body) throw new ConnectorFaultError(`${label} returned no content`);
   const length = Number(res.headers.get("content-length"));
   return {
     stream: res.body,
