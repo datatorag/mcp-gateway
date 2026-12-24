@@ -82,7 +82,7 @@ export const slidesTools: ToolDef[] = [
   {
     name: "slides_delete",
     description:
-      "Moves a Google Slides presentation to the Trash in Google Drive. Takes the presentation ID. The presentation stays in the Trash, where its owner can restore it for 30 days before Drive deletes it for good. " +
+      "Moves a Google Slides presentation to the Trash in Google Drive. Takes the presentation ID. The presentation stays in the Trash, where it can be restored for 30 days before Drive deletes it for good. " +
       "People the presentation is shared with can still open it until it is deleted for good. " +
       "The ID is not checked to be a presentation's: any Drive file or folder it names is moved to the Trash the same way, a folder with what is inside it. Returns a line confirming the move.",
     inputSchema: {

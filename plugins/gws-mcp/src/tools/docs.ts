@@ -126,7 +126,7 @@ export const docsTools: ToolDef[] = [
   {
     name: "docs_delete",
     description:
-      "Moves a Google Doc to the Trash in Google Drive. Takes the document ID. The document stays in the Trash, where its owner can restore it for 30 days before Drive deletes it for good. " +
+      "Moves a Google Doc to the Trash in Google Drive. Takes the document ID. The document stays in the Trash, where it can be restored for 30 days before Drive deletes it for good. " +
       "People the document is shared with can still open it until it is deleted for good. " +
       "The ID is not checked to be a document's: any Drive file or folder it names is moved to the Trash the same way, a folder with what is inside it. Returns a line confirming the move.",
     inputSchema: {

@@ -62,7 +62,7 @@ DataToRAG is an MCP server whose Google Sheets tools let an agent read data from
 | `sheets_create` | Create a new spreadsheet |
 | `sheets_update` | Update specific cells in a sheet |
 | `sheets_append` | Append rows after the last row of a tab. Name the tab in `range`, such as `Log!A1`. Without `range` the call targets a tab named `Sheet1`, and fails on a spreadsheet that has no tab of that name |
-| `sheets_delete` | Move a spreadsheet to the Trash, where its owner can restore it for 30 days before Drive deletes it for good. People the spreadsheet is shared with can still open it until it is deleted for good. The ID is not checked to be a spreadsheet's: any Drive file or folder it names goes to the Trash the same way, a folder with what is inside it |
+| `sheets_delete` | Move a spreadsheet to the Trash, where it can be restored for 30 days before Drive deletes it for good. People the spreadsheet is shared with can still open it until it is deleted for good. The ID is not checked to be a spreadsheet's: any Drive file or folder it names goes to the Trash the same way, a folder with what is inside it |
 | `sheets_add_tab` | Add a new tab to an existing spreadsheet, with an optional header row |
 | `sheets_rename_tab` | Rename a tab by its current title; data is untouched, but saved ranges that name the old title stop resolving |
 | `sheets_clear` | Clear values in a range while keeping the tab and its formatting; a bare tab name clears the whole tab |
