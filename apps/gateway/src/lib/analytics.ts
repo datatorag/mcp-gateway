@@ -163,7 +163,8 @@ export const EVENTS = {
    * - CLIENT_REGISTRATION_REFUSED: `/oauth/register` turned a client away
    *   (`reason`, a fixed code; `client_name`, cleaned and cut, or null).
    * - OAUTH_REFUSED: a 400 or 500 at `step` `authorize`, `callback` or
-   *   `consent`, with a fixed `reason`, and the client when it is known.
+   *   `consent`, with a fixed `reason`, and the client when it is known. At
+   *   `dashboard_sign_in` it is our own site's sign-in, and names no client.
    * - CONSENT_DENIED: the user pressed Deny on the consent page; theirs.
    * - CLIENT_CONNECTED: a code exchanged for tokens; the user's, with
    *   `client_name` and `first_outside_client`. */

@@ -50,6 +50,9 @@ vi.mock("./signup-alert", () => ({
   notifySignup: vi.fn(async () => undefined),
 }));
 
+const capture = vi.fn();
+vi.mock("../lib/posthog-server", () => ({ getPosthog: () => ({ capture }) }));
+
 import { createAuthRouter } from "./auth";
 
 const selectLimit = vi.fn();
@@ -316,11 +319,11 @@ describe("a sign-in that does not finish comes back to the login page", () => {
   });
 
   it.each([
-    ["says is not verified", { email: "acct@example.com", verified_email: false }],
-    ["does not say is verified", { email: "acct@example.com" }],
-    ["claims in words", { email: "acct@example.com", verified_email: "true" }],
-    ["leaves out", { verified_email: true }],
-  ])("an address Google %s signs nobody in", async (_what, profile) => {
+    ["says is not verified", { email: "acct@example.com", verified_email: false }, "unverified_email"],
+    ["does not say is verified", { email: "acct@example.com" }, "unverified_email"],
+    ["claims in words", { email: "acct@example.com", verified_email: "true" }, "unverified_email"],
+    ["leaves out", { verified_email: true }, "profile_failed"],
+  ])("an address Google %s signs nobody in", async (_what, profile, error) => {
     outbound.mockImplementation(async (url: string | URL) =>
       String(url) === TOKEN_URL
         ? new Response(JSON.stringify({ access_token: "at" }), { status: 200 })
@@ -328,11 +331,19 @@ describe("a sign-in that does not finish comes back to the login page", () => {
     );
     vi.spyOn(console, "error").mockImplementation(() => {});
     const res = await signIn();
-    expect(res.headers.get("location")).toBe("/auth/login?error=profile_failed");
+    expect(res.headers.get("location")).toBe(`/auth/login?error=${error}`);
     expect(res.headers.get("set-cookie") ?? "").not.toContain("dtrmcp_session=");
     // No user was looked up, so none could be signed in or made.
     expect(selectLimit).not.toHaveBeenCalled();
     expect(insertReturning).not.toHaveBeenCalled();
+    // Recorded for the unverified address alone, and without the address.
+    const refusals = capture.mock.calls.map(([e]) => e).filter((e) => e.event === "mcp_oauth_refused");
+    expect(refusals.map((e) => e.properties)).toMatchObject(
+      error === "unverified_email"
+        ? [{ step: "dashboard_sign_in", reason: "google_email_unverified", client_id: null, client_name: null }]
+        : []
+    );
+    expect(JSON.stringify(refusals)).not.toContain("acct@example.com");
   });
 
   it("a missing code with a BAD state is still the state rejection, not a cancel", async () => {
