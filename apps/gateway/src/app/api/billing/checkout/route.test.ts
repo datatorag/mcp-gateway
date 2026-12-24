@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 
 const sessionUserId = vi.fn<() => Promise<string | null>>();
 vi.mock("@/lib/session", () => ({ getSessionUserId: () => sessionUserId() }));
@@ -109,6 +111,18 @@ describe("POST /api/billing/checkout", () => {
     expect(sessionsCreate).toHaveBeenCalledWith(
       expect.objectContaining({ line_items: [{ price: "price_yearly", quantity: 1 }] })
     );
+  });
+
+  it("uses the customer the row holds when another checkout linked one first", async () => {
+    selectWhere
+      .mockResolvedValueOnce([{ email: "u@example.com", stripeCustomerId: null, plan: "free" }])
+      .mockResolvedValueOnce([{ stripeCustomerId: "cus_first" }]);
+    const res = await POST(checkoutRequest({ interval: "monthly" }));
+    expect(res.status).toBe(200);
+    // The write itself leaves a linked row alone.
+    const { sql } = new PgDialect().sqlToQuery(updateWhere.mock.calls[0]![0] as SQL);
+    expect(sql).toContain('"stripe_customer_id" is null');
+    expect(sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({ customer: "cus_first" }));
   });
 
   it("does not re-write the customer link when one already exists", async () => {
