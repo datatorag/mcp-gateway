@@ -1,14 +1,27 @@
 import type { GwsClient } from "../gws-client.js";
-import { deleteResponse } from "./response.js";
+import { textResponse } from "./response.js";
 import { googleTypeFor } from "./office-files.js";
 
-/** Sheets, Docs, and Slides are Drive files — deleting them is a Drive
- * operation. Lives here rather than in response.ts so the response module
- * stays pure formatting and anyone auditing what can delete files finds
- * every path in one place. */
+/** Drive's permanent delete: it skips the Trash and, on a folder, deletes
+ * what is in it. Its one caller is `drive_read_file`, removing the temporary
+ * copy it made itself; no dedicated tool sends it for an id a caller
+ * supplied. The exception is `gws_run`, the raw call, which can send it and
+ * can empty the Trash. Lives here rather than in response.ts so the response
+ * module stays pure formatting and anyone auditing what can delete files
+ * finds every path in one place. */
 export function deleteDriveFile(client: GwsClient, fileId: unknown) {
   return client.api("drive", "files", "delete", {
     params: { fileId, supportsAllDrives: true },
+  });
+}
+
+/** The one move to the Trash: `files.update` writing `trashed` and no other
+ * field, so nothing else about the file changes. `drive_trash_file` and the
+ * Docs, Sheets, and Slides delete tools all send this request. */
+export function trashDriveFile(client: GwsClient, fileId: unknown) {
+  return client.api("drive", "files", "update", {
+    params: { fileId, supportsAllDrives: true, fields: "id,name,trashed" },
+    jsonBody: { trashed: true },
   });
 }
 
@@ -75,13 +88,14 @@ export async function convertCopy(
   return copyDriveFile(client, fileId, { ...body, mimeType: target }, fields, ocrLanguage);
 }
 
-/** The delete-and-confirm shape shared by docs_delete, sheets_delete, and
- * slides_delete. */
-export async function deleteDriveFileResponse(
+/** The trash-and-confirm shape shared by docs_delete, sheets_delete, and
+ * slides_delete: the file goes to the Trash, where it can be restored, and
+ * the answer is one line that says so. */
+export async function trashDriveFileResponse(
   client: GwsClient,
   fileId: unknown,
   entityName: string
 ) {
-  await deleteDriveFile(client, fileId);
-  return deleteResponse(entityName);
+  await trashDriveFile(client, fileId);
+  return textResponse(`${entityName} moved to the Trash.`);
 }

@@ -88,6 +88,7 @@ afterAll(async () => {
 });
 
 let tokenOk = true;
+let unreachable: string | null = null;
 let userinfo: Record<string, unknown> = { email: "owner@example.com", email_verified: true };
 const exchanged: Array<Record<string, string>> = [];
 
@@ -95,6 +96,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   useCreds = true;
   tokenOk = true;
+  unreachable = null;
   userinfo = { email: "owner@example.com", email_verified: true };
   exchanged.length = 0;
   serviceOfferedTo.mockResolvedValue(true);
@@ -105,6 +107,7 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (url: string | URL, init?: RequestInit) => {
       const u = String(url);
+      if (u === unreachable) throw new TypeError("fetch failed");
       if (u === BREVO_TOKEN_URL) {
         exchanged.push(Object.fromEntries(new URLSearchParams(String(init?.body))));
         return tokenOk
@@ -196,6 +199,48 @@ describe("the Brevo connect callback", () => {
     serviceOfferedTo.mockResolvedValue(false);
     const res = await request(CALLBACK, "dtrmcp_session=s; brevo_connect_nonce=n1");
     expect(res.headers.get("location")).toContain("service_not_available");
+    expect(upsertServiceAccount).not.toHaveBeenCalled();
+  });
+
+  it("connects with no company name when only that lookup fails", async () => {
+    unreachable = BREVO_ACCOUNT_URL;
+    const res = await request(CALLBACK, "dtrmcp_session=s; brevo_connect_nonce=n1");
+    expect(res.headers.get("location")).toContain("connected=brevo");
+    expect(upsertServiceAccount.mock.calls[0][7]).toEqual({ label: null });
+  });
+
+  it("connects with no company name when that lookup never answers", async () => {
+    // One bound for both calls, cut short. A person's answer not yet read
+    // when it runs out can no longer be read, as with a real body.
+    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeouts = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => realTimeout(50));
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      const signal = init!.signal!;
+      if (String(url) === BREVO_ACCOUNT_URL) {
+        return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+      }
+      const res = await answer(url, init);
+      const read = res.json.bind(res);
+      res.json = async () => {
+        signal.throwIfAborted();
+        return read();
+      };
+      return res;
+    });
+    try {
+      const res = await request(CALLBACK, "dtrmcp_session=s; brevo_connect_nonce=n1");
+      expect(res.headers.get("location")).toContain("connected=brevo");
+      expect(upsertServiceAccount.mock.calls[0][7]).toMatchObject({ label: null });
+    } finally {
+      timeouts.mockRestore();
+    }
+  });
+
+  it("stores nothing when the person cannot be read", async () => {
+    unreachable = BREVO_USERINFO_URL;
+    const res = await request(CALLBACK, "dtrmcp_session=s; brevo_connect_nonce=n1");
+    expect(res.headers.get("location")).toContain("could_not_resolve_account_email");
     expect(upsertServiceAccount).not.toHaveBeenCalled();
   });
 

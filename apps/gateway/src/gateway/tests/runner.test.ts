@@ -17,7 +17,7 @@ import {
   type Clock,
   type ContextParts,
 } from "./runner";
-import type { TestCase } from "./types";
+import type { CaseContext, TestCase } from "./types";
 
 const parts = (): ContextParts => ({
   call: vi.fn().mockResolvedValue({ content: [] }),
@@ -48,8 +48,8 @@ const testCase = (over: Partial<TestCase> & { id: string }): TestCase => ({
   ...over,
 });
 
-const run = (c: TestCase, clock?: Clock) =>
-  runOneCase(c, { runId: "run-0123456789", makeParts: parts, clock });
+const run = (c: TestCase, over: Partial<ContextParts> = {}, graceMs = 30) =>
+  runOneCase(c, { runId: "run-0123456789", makeParts: () => ({ ...parts(), ...over }), graceMs });
 
 describe("a case that passes", () => {
   it("is a pass with nothing to clean", async () => {
@@ -158,17 +158,154 @@ describe("timeouts", () => {
   });
 });
 
+/** A case past its deadline. Its body cannot be killed, so what is pinned is
+ * that it can do nothing more, that what it was doing is still cleaned up,
+ * and that the result says so when it might not have been. */
+describe("a body that outlives its deadline", () => {
+  const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const OK = { content: [{ type: "text", text: "ok" }] };
+  const runWith = (c: TestCase, over: Partial<ContextParts>, graceMs = 200) => run(c, over, graceMs);
+
+  it("makes no further call, of any kind", async () => {
+    const reached: string[] = [];
+    const refused: string[] = [];
+    const reach = (name: string, answer: unknown) => async () => { reached.push(name); return answer as never; };
+    const out = await runWith(
+      testCase({
+        id: "T1",
+        timeoutMs: 20,
+        run: async (ctx) => {
+          await wait(60);
+          const attempts: Record<string, () => Promise<unknown>> = {
+            call: () => ctx.call("gws-mcp__gmail_send", {}),
+            rpc: () => ctx.rpc("tools/list"),
+            http: () => ctx.http("/health"),
+            trash: () => ctx.trashOwnMessage("m1"),
+            until: () => ctx.until("anything", async () => { reached.push("until"); return 1; }),
+          };
+          for (const [name, attempt] of Object.entries(attempts)) await attempt().catch(() => refused.push(name));
+        },
+      }),
+      {
+        call: reach("call", OK),
+        rpc: reach("rpc", {}),
+        http: reach("http", new Response("")),
+        trashOwnMessage: reach("trash", "trashed"),
+      }
+    );
+    expect(refused).toEqual(["call", "rpc", "http", "trash", "until"]);
+    expect(reached).toEqual([]);
+    expect(out.status).toBe("fail");
+    expect(out.evidence.join(" ")).toContain("exceeded 20 ms");
+  });
+
+  it("is not run again, whatever its limit reads like", async () => {
+    let attempts = 0;
+    const out = await runWith(testCase({ id: "T2", timeoutMs: 503, run: async () => { attempts += 1; await wait(600); } }), {});
+    expect(attempts).toBe(1);
+    expect(out.status).toBe("fail");
+  });
+
+  it("still lets its undos call, through the same context", async () => {
+    const calls: string[] = [];
+    const out = await runWith(
+      testCase({
+        id: "T3",
+        timeoutMs: 20,
+        run: async (ctx) => {
+          ctx.defer("doc", async () => { await ctx.call("gws-mcp__docs_delete", {}); });
+          await wait(60);
+          await ctx.call("gws-mcp__docs_create", {});
+        },
+      }),
+      { call: async (tool) => { calls.push(tool); return OK; } }
+    );
+    expect(calls).toEqual(["gws-mcp__docs_delete"]);
+    expect(out.cleanup).toBe("clean");
+  });
+
+  it("undoes what a call in flight at the deadline made, once that call answers", async () => {
+    const calls: string[] = [];
+    const out = await runWith(
+      testCase({
+        id: "T4",
+        timeoutMs: 20,
+        run: async (ctx) => {
+          await ctx.call("gws-mcp__docs_create", {});
+          ctx.defer("doc", async () => { await ctx.call("gws-mcp__docs_delete", {}); });
+          await ctx.call("gws-mcp__docs_write", {});
+        },
+      }),
+      { call: async (tool) => { calls.push(tool); if (tool.endsWith("create")) await wait(60); return OK; } }
+    );
+    expect(calls).toEqual(["gws-mcp__docs_create", "gws-mcp__docs_delete"]);
+    expect(out).toMatchObject({ status: "fail", cleanup: "clean" });
+  });
+
+  it("says leaked when it had to be abandoned, and still runs the undos it had", async () => {
+    const undone: string[] = [];
+    let late: unknown;
+    let finished!: () => void;
+    const done = new Promise<void>((resolve) => { finished = resolve; });
+    const out = await runWith(
+      testCase({
+        id: "T5",
+        timeoutMs: 20,
+        run: async (ctx) => {
+          ctx.defer("first", async () => { undone.push("first"); });
+          await wait(150);
+          // The undos have run by now, so this one never would.
+          try { ctx.defer("late", async () => { undone.push("late"); }); } catch (err) { late = err; }
+          ctx.evidence("written after the result");
+          finished();
+        },
+      }),
+      {},
+      30
+    );
+    expect(out).toMatchObject({ status: "fail", cleanup: "leaked" });
+    expect(undone).toEqual(["first"]);
+    expect(out.evidence.join(" ")).toContain("still running");
+    await done;
+    expect(late).toBeInstanceOf(Error);
+    expect(undone).toEqual(["first"]);
+    expect(out.evidence).not.toContain("written after the result");
+  });
+
+  it("stops waiting inside until, rather than at its next poll", async () => {
+    let probes = 0;
+    const started = Date.now();
+    const out = await runWith(
+      testCase({
+        id: "T6",
+        timeoutMs: 20,
+        run: async (ctx) => { await ctx.until("mail", async () => { probes += 1; return undefined; }, { everyMs: 3_000 }); },
+      }),
+      {},
+      1_000
+    );
+    expect(probes).toBe(1);
+    expect(Date.now() - started).toBeLessThan(900);
+    expect(out.cleanup).toBe("none_needed");
+  });
+});
+
 describe("the one retry", () => {
   it("retries a transport failure once and passes if the second attempt works", async () => {
     let attempts = 0;
     const out = await run(
       testCase({
         id: "C2",
-        run: async () => {
+        run: async (ctx) => {
           attempts += 1;
-          if (attempts === 1) throw new Error("fetch failed: ECONNRESET");
+          await ctx.call("gws-mcp__gmail_search", {});
         },
-      })
+      }),
+      {
+        call: vi.fn()
+          .mockRejectedValueOnce(new Error("fetch failed: ECONNRESET"))
+          .mockResolvedValue({ content: [{ type: "text", text: "ok" }] }),
+      }
     );
     expect(attempts).toBe(2);
     expect(out.status).toBe("pass");
@@ -240,21 +377,86 @@ describe("the one retry", () => {
     ["no marker", undefined, false],
   ])("reads a read's last answer marked %s", (_label, failure, transient) => {
     const result = { content: [], isError: true, ...(failure ? { _meta: { "datatorag.com/error": failure } } : {}) };
-    const last = { tool: "atlassian-mcp__jira_get_issue", result };
-    expect(isTransient(new Error(`the read failed: ${GENERIC}`), last)).toBe(transient);
+    expect(isTransient(new Error(`the read failed: ${GENERIC}`), { wrote: false, lastResult: result })).toBe(transient);
   });
 
-  it("ignores the marker on a write, and on a tool nobody classified", () => {
-    const result = { content: [], isError: true, _meta: { "datatorag.com/error": { kind: "unreachable" } } };
-    for (const tool of ["atlassian-mcp__jira_create_issue", "some-mcp__never_classified"]) {
-      expect(isTransient(new Error(`the call failed: ${GENERIC}`), { tool, result }), tool).toBe(false);
-    }
+  it("counts a tool nobody classified as a write", async () => {
+    const counter = { attempts: 0 };
+    await runOneCase(failingCase("C2-unclassified", counter, "some-mcp__never_classified"), {
+      runId: "run-0123456789",
+      makeParts: answering({
+        content: [{ type: "text", text: GENERIC }],
+        isError: true,
+        _meta: { "datatorag.com/error": { kind: "unreachable" } },
+      }),
+    });
+    expect(counter.attempts).toBe(1);
   });
 
   it("still never retries an assertion, whatever the last answer carried", () => {
     const result = { content: [], isError: true, _meta: { "datatorag.com/error": { kind: "unreachable" } } };
-    expect(isTransient(new Error("expected 3, got 2"), { tool: "atlassian-mcp__jira_get_issue", result })).toBe(false);
+    expect(isTransient(new Error("expected 3, got 2"), { wrote: false, lastResult: result })).toBe(false);
   });
+
+  it.each([
+    ["the write's own transport failed", ["gws-mcp__gmail_send"], new Error("fetch failed: ECONNRESET")],
+    ["a read after a write failed", ["gws-mcp__gmail_send", "gws-mcp__gmail_search"], new Error("socket hang up")],
+  ])("never reruns a case that wrote: %s", async (_label, tools, failure) => {
+    const calls: string[] = [];
+    const out = await run(
+      testCase({ id: "C2-wrote", run: async (ctx) => { for (const tool of tools) await ctx.call(tool, {}); } }),
+      {
+        call: vi.fn(async (tool: string) => {
+          calls.push(tool);
+          if (calls.length === tools.length) throw failure;
+          return { content: [{ type: "text", text: "ok" }] };
+        }),
+      }
+    );
+    expect(calls).toEqual(tools);
+    expect(out.status).toBe("fail");
+  });
+
+  it("never reruns a case that posted over http or trashed a message", async () => {
+    for (const write of [
+      (ctx: CaseContext) => ctx.http("/files/u/x", { method: "PUT" }),
+      (ctx: CaseContext) => ctx.trashOwnMessage("m1"),
+    ]) {
+      let attempts = 0;
+      await run(
+        testCase({
+          id: "C2-other-writes",
+          run: async (ctx) => { attempts += 1; await write(ctx); await ctx.call("gws-mcp__gmail_search", {}); },
+        }),
+        {
+          http: vi.fn().mockResolvedValue(new Response("")),
+          trashOwnMessage: vi.fn().mockResolvedValue("trashed"),
+          call: vi.fn().mockRejectedValue(new Error("fetch failed")),
+        }
+      );
+      expect(attempts).toBe(1);
+    }
+  });
+
+  it.each(["upstream returned 503", "rate limit exceeded", "temporarily unavailable", "row 512 is missing"])(
+    "does not take a tool's words, or a case's, for a transport failure: %s",
+    async (words) => {
+      let attempts = 0;
+      const out = await run(
+        testCase({
+          id: "C2-words",
+          run: async (ctx) => {
+            attempts += 1;
+            const result = await ctx.call("gws-mcp__gmail_search", {});
+            throw new Error(`the search answered with an error: ${result.content[0]!.text}`);
+          },
+        }),
+        { call: vi.fn().mockResolvedValue({ content: [{ type: "text", text: words }], isError: true }) }
+      );
+      expect(attempts).toBe(1);
+      expect(out.status).toBe("fail");
+    }
+  );
 
   it("NEVER retries an assertion failure", async () => {
     // Retrying an assertion until it passes is how a suite stops meaning
@@ -279,8 +481,11 @@ describe("the one retry", () => {
     ["a reset socket", "socket hang up", true],
     ["a 503", "upstream returned 503", true],
     ["a rate limit", "rate limit exceeded", true],
-  ])("classifies %s", (_label, message, transient) => {
-    expect(isTransient(new Error(message))).toBe(transient);
+  ])("classifies %s thrown by a call, and never one after a write or in a case's own words", (_label, message, transient) => {
+    const err = new Error(message);
+    expect(isTransient(err, { wrote: false, transportError: err })).toBe(transient);
+    expect(isTransient(err, { wrote: true, transportError: err })).toBe(false);
+    expect(isTransient(err, { wrote: false })).toBe(false);
   });
 });
 

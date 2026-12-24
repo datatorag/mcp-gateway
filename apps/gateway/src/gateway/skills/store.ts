@@ -65,6 +65,9 @@ export type RunRow = {
   error: string | null;
 };
 
+/** What a run's row says when its process stopped before the run finished. */
+export const INTERRUPTED_RUN_ERROR = "The server restarted before this run finished.";
+
 export interface ScheduleStore {
   /** Every schedule due at `now`, each advanced to its next occurrence in
    * the same statement that claims it. Two claimers, one winner per row. */
@@ -73,6 +76,10 @@ export interface ScheduleStore {
   startRun(input: { scheduleId: string; userId: string; skillSlug: string; runId: string }): Promise<string>;
   finishRun(rowId: string, patch: RunPatch): Promise<void>;
   patchSchedule(id: string, patch: SchedulePatch): Promise<void>;
+  /** Fails every run still `running`; returns how many. Only for a moment
+   * when this process has no run open. Assumes one process serves the app, as
+   * the test runner's boot sweep does. */
+  failInterruptedRuns(now: Date): Promise<number>;
 }
 
 export function drizzleScheduleStore(db: Database): ScheduleStore {
@@ -133,6 +140,14 @@ export function drizzleScheduleStore(db: Database): ScheduleStore {
         .set({ ...patch, updatedAt: new Date() })
         .where(eq(skillSchedules.id, id));
     },
+    async failInterruptedRuns(now) {
+      const rows = await db
+        .update(skillRuns)
+        .set({ status: "failed", error: INTERRUPTED_RUN_ERROR, finishedAt: now })
+        .where(eq(skillRuns.status, "running"))
+        .returning({ id: skillRuns.id });
+      return rows.length;
+    },
   };
 }
 
@@ -182,6 +197,11 @@ export function memoryScheduleStore(
     async patchSchedule(id, patch) {
       const s = schedules.find((r) => r.id === id);
       if (s) Object.assign(s, patch);
+    },
+    async failInterruptedRuns(now) {
+      const open = runs.filter((r) => r.status === "running");
+      for (const r of open) Object.assign(r, { status: "failed", error: INTERRUPTED_RUN_ERROR, finishedAt: now });
+      return open.length;
     },
   };
 }

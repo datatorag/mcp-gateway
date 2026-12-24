@@ -2,13 +2,18 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { withRoute } from "@/lib/with-route";
 import { EVENTS } from "@/lib/analytics";
+import { SCHEDULING_UI } from "@/gateway/skills/scheduling-flag";
 import { createSchedule, listSchedulesForUser, validateScheduleInput } from "@/gateway/skills/schedules";
 import { trackSkillEvent } from "@/gateway/track";
 
 export const dynamic = "force-dynamic";
 
+/** While scheduling is off, these routes answer as if they did not exist. */
+const schedulingOff = () => NextResponse.json({ error: "Not found" }, { status: 404 });
+
 /** GET /api/skills/schedules: the session user's schedules with history (SCRUM-225). */
 export const GET = withRoute(async (userId) => {
+  if (!SCHEDULING_UI) return schedulingOff();
   const schedules = await listSchedulesForUser(db, userId);
   return NextResponse.json({ schedules });
 });
@@ -17,6 +22,7 @@ export const GET = withRoute(async (userId) => {
  * module for a skill the user cannot run, and each refusal is its own status
  * so the client says the true thing. */
 export const POST = withRoute(async (userId, request) => {
+  if (!SCHEDULING_UI) return schedulingOff();
   const body = await request.json().catch(() => null);
   const parsed = validateScheduleInput(body);
   if (!parsed.ok) {
