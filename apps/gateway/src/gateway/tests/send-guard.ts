@@ -1,4 +1,4 @@
-import { AddressParseError, parseAddressList } from "./address-list";
+import { AddressParseError, parseAddressList } from "../address-list";
 import { parseExecCommand } from "../connectors/posthog/exec-command";
 import { vendorServed } from "../upstream-tools";
 

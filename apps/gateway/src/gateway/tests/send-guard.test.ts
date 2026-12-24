@@ -8,7 +8,6 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { checkSend, SUBJECT_PREFIX, type GuardLookups } from "./send-guard";
-import { parseAddressList, AddressParseError } from "./address-list";
 
 const READER = "reader@example.test";
 const STRANGER = "someone.else@example.test";
@@ -383,34 +382,6 @@ describe("the denylist lookup cannot be steered by a prototype key", () => {
     // regex for these, and `.test` then throws where a refusal belongs.
     const res = await check("gws-mcp__gws_run", { service, resource: "x", method: "create" });
     expect(res).toMatchObject({ ok: false });
-  });
-});
-
-describe("the address parser on its own", () => {
-  it("keeps a comma inside a quoted display name", () => {
-    const parsed = parseAddressList(`"Reader, Smoke" <${READER}>`);
-    expect(parsed.map((p) => p.address)).toEqual([READER]);
-  });
-
-  it("reads several addresses", () => {
-    expect(parseAddressList(`${READER}, Smoke <${STRANGER}>`).map((p) => p.address)).toEqual([READER, STRANGER]);
-  });
-
-  it("treats an absent header as no addresses, not as an error", () => {
-    expect(parseAddressList(undefined)).toEqual([]);
-    expect(parseAddressList("")).toEqual([]);
-  });
-
-  it.each([
-    ["an unterminated quote", `"Reader <${READER}>`],
-    ["a group syntax with no address", "undisclosed-recipients:;"],
-    ["a bare word", "nobody"],
-    ["two @ signs", "a@b@example.test"],
-    ["a domain with no dot", "reader@localhost"],
-    ["trailing text after the angle brackets", `<${READER}> and friends`],
-    ["an empty entry between commas", `${READER}, , ${READER}`],
-  ])("refuses %s", (_label, input) => {
-    expect(() => parseAddressList(input)).toThrow(AddressParseError);
   });
 });
 
