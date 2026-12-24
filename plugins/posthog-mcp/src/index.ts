@@ -41,7 +41,12 @@ const httpServer = createServer(async (req, res) => {
   // from the gateway's headers and checked before any call (SCRUM-471).
   const server = createMcpServer(sessionContext(req.headers));
 
+  // Runs once. Closing the server closes the transport, which calls this
+  // handler again; without the flag that repeats until the stack is full.
+  let closed = false;
   transport.onclose = () => {
+    if (closed) return;
+    closed = true;
     if (transport.sessionId) {
       transports.delete(transport.sessionId);
     }

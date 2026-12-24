@@ -11,7 +11,7 @@ import { cleanupOk } from "../cleanup";
  * the tab: same as D4. `slides_create` takes no parent and the row's remedy
  * is a `gws_run` write, which the send guard forbids for every service. The
  * deck is created where the tool puts it and deleted by this case, proven by
- * a read that must fail.
+ * Drive reporting it trashed.
  */
 /* THE TITLE SAID "given a text box" and no text box is created: the one
  * request this case sends is an `insertText` against the title placeholder
@@ -71,13 +71,13 @@ export const d6SlidesRoundTrip: TestCase = {
       throw new Error("the inserted text is not in the deck it was inserted into");
     }
 
-    /* VERIFIED BY DRIVE, NOT BY A SLIDES READ: see `drive-state.ts`. In
-     * run 1 `slides_get` still served the deck straight after a permanent
-     * Drive delete. A refused delete no longer disarms the cleanup. */
+    /* VERIFIED BY DRIVE, NOT BY A SLIDES READ: see `drive-state.ts`.
+     * `slides_delete` moves the deck to the Trash, so Drive must report it
+     * trashed. A refused delete no longer disarms the cleanup. */
     const removed = await ctx.call("gws-mcp__slides_delete", { presentation_id: presentationId }, { as: "sender" });
     if (removed.isError) throw new Error(`slides_delete refused: ${resultText(removed).slice(0, 200)}`);
     const state = await ctx.until(
-      "Drive to stop holding the deleted deck",
+      "Drive to show the deleted deck as trashed",
       async () => {
         const s = driveFileState(
           await ctx.call(
@@ -98,11 +98,10 @@ export const d6SlidesRoundTrip: TestCase = {
     // Only now: a delete Drive never honoured must still be retried by the
     // cleanup, which this flag would otherwise disarm.
     deleted = true;
-    if (state === "trashed") {
-      ctx.evidence("RESIDUE: the deck is in the trash, which empties itself after 30 days");
-      throw new Error("slides_delete moved the deck to the trash, where its description says it permanently removes it");
+    if (state === "gone") {
+      throw new Error("slides_delete deleted the deck for good, where its description says it moves it to the Trash");
     }
-    ctx.evidence("Drive no longer holds the deck");
+    ctx.evidence("Drive holds the deck in the Trash, which empties itself after 30 days");
 
     const after = await ctx.call(
       "gws-mcp__slides_get",

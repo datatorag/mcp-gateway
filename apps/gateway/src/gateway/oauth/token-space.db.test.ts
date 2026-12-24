@@ -501,6 +501,48 @@ describe.skipIf(!isDockerAvailable())("sign-in rows stay in their space (real db
   });
 
   describe("a revoke at the revoke endpoint", () => {
+    it("of an access token ends that token and nothing else", async () => {
+      const userId = await insertTestUser(db);
+      const clientId = await client();
+      const mine = await grant(userId, clientId, PERSONAL);
+      const second = await grant(userId, clientId, PERSONAL);
+
+      expect((await revoke(mine.access, clientId)).status).toBe(200);
+
+      expect((await accessRow(mine.access)).revokedAt).not.toBeNull();
+      expect((await resolveBearer(db, mine.access)).ok).toBe(false);
+      expect((await refreshRow(mine.refresh)).revokedAt).toBeNull();
+      expect((await accessRow(second.access)).revokedAt).toBeNull();
+      // Nor are the user's live sessions closed.
+      expect(revokedFor).not.toHaveBeenCalled();
+      // Sent again, it is a token already ended: nothing more happens.
+      const { revokedAt } = await accessRow(mine.access);
+      expect((await revoke(mine.access, clientId)).status).toBe(200);
+      expect((await accessRow(mine.access)).revokedAt).toEqual(revokedAt);
+    });
+
+    it("of an access token answers another client's, another space's, an expired one, and a dashboard session as one nobody issued", async () => {
+      const userId = await insertTestUser(db);
+      const clientId = await client();
+      const mine = await grant(userId, clientId, PERSONAL);
+      const theirs = await grant(userId, clientId, householdA);
+      const web = await grant(userId, WEB_SESSION_CLIENT_ID, PERSONAL);
+      const expired = await grant(userId, clientId, PERSONAL, { expiresAt: new Date(Date.now() - HOUR) });
+      const before = await signInRows(userId);
+
+      const unknown = await revoke(neverIssued(), clientId);
+      for (const [token, as] of [
+        [mine.access, await client("Cursor")],
+        [theirs.access, clientId],
+        [web.access, WEB_SESSION_CLIENT_ID],
+        [expired.access, clientId],
+      ]) {
+        expect((await revoke(token, as)).wire).toEqual(unknown.wire);
+      }
+      expect(await signInRows(userId)).toEqual(before);
+      expect(revokedFor).not.toHaveBeenCalled();
+    });
+
     it("of a personal refresh token leaves the same client's organization tokens live", async () => {
       const userId = await insertTestUser(db);
       const clientId = await client();

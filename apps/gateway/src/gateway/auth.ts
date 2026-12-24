@@ -1,18 +1,20 @@
 import { randomBytes } from "node:crypto";
 import { Router } from "express";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { oauthAccessTokens, users } from "@datatorag-mcp/db";
 import { nonceMatches, OAUTH_STATE_TTL_MS, sameOriginRequest } from "./oauth/csrf";
 import { oneShotCookie, SESSION_COOKIE } from "@/lib/cookies";
-import { createWebSession, liveWebSessionUserId } from "../lib/web-session";
+import { createWebSession, liveWebSessionUserId, WEB_SESSION_CLIENT_ID } from "../lib/web-session";
+import { inSpace, PERSONAL_SPACE } from "./access/space";
+import { liveTokenConditions } from "../lib/token-liveness";
 import { signInHref } from "../lib/sign-in";
 import { stashAttribution, takeAttribution } from "./attribution";
 import { connectedElsewhere } from "./connected-accounts";
 import { CONNECT_START, isDuplicateProvider, renderConnectDuplicate, type DuplicateProvider } from "./connect-duplicate";
 import { EVENTS } from "../lib/analytics";
 import { trackConnectDuplicate, trackConnectLinkEvent, trackLogin } from "./track";
-import { findOrCreateGoogleUser, onNewUser } from "./signup";
+import { findOrCreateGoogleUser, onNewUser, readGoogleSignIn } from "./signup";
 import { skillSlugFromPath } from "../lib/skills";
 import {
   postLoginDestination,
@@ -299,27 +301,40 @@ export function createAuthRouter(
     res.redirect(303, start.pathname + start.search);
   });
 
+  /** End the dashboard session a cookie names, and answer whose it was. Only
+   * what the cookie can sign in (`liveWebSessionUserId`): an MCP client's
+   * token, a row of another space, or a session already ended is left alone. */
+  async function endWebSession(sessionToken: unknown): Promise<string | null> {
+    if (typeof sessionToken !== "string" || sessionToken === "") return null;
+    const [ended] = await db
+      .update(oauthAccessTokens)
+      .set({ revokedAt: new Date() })
+      .where(
+        and(
+          eq(oauthAccessTokens.tokenHash, hashToken(sessionToken)),
+          eq(oauthAccessTokens.clientId, WEB_SESSION_CLIENT_ID),
+          inSpace(oauthAccessTokens, PERSONAL_SPACE),
+          ...liveTokenConditions()
+        )
+      )
+      .returning({ userId: oauthAccessTokens.userId });
+    if (!ended?.userId) return null;
+    // Signing out takes the user's open download links with it (SCRUM-420),
+    // and its connect links (SCRUM-466).
+    dropLinksForUser(ended.userId);
+    await dropConnectLinksQuietly(db, ended.userId);
+    return ended.userId;
+  }
+
   router.post("/auth/connect/switch-account", async (req, res) => {
     if (!sameOrigin(req)) {
       res.status(403).end();
       return;
     }
-    const sessionToken = req.cookies?.[SESSION_COOKIE];
-    if (sessionToken) {
-      const revoked = await db
-        .update(oauthAccessTokens)
-        .set({ revokedAt: new Date() })
-        .where(eq(oauthAccessTokens.tokenHash, hashToken(sessionToken)))
-        .returning({ userId: oauthAccessTokens.userId });
-      for (const row of revoked) {
-        if (!row.userId) continue;
-        dropLinksForUser(row.userId);
-        await dropConnectLinksQuietly(db, row.userId);
-        const provider = req.query.provider;
-        if (isDuplicateProvider(provider)) {
-          await trackConnectDuplicate(db, row.userId, provider, "signed_in_other");
-        }
-      }
+    const userId = await endWebSession(req.cookies?.[SESSION_COOKIE]);
+    const provider = req.query.provider;
+    if (userId && isDuplicateProvider(provider)) {
+      await trackConnectDuplicate(db, userId, provider, "signed_in_other");
     }
     res.clearCookie(SESSION_COOKIE, { path: "/" });
     res.clearCookie(GWS_CONNECT_HINT_COOKIE, { path: "/" });
@@ -415,49 +430,18 @@ export function createAuthRouter(
       return;
     }
 
-    const tokenResponse = await fetch(
-      "https://oauth2.googleapis.com/token",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          code: googleCode,
-          client_id: config.googleClientId,
-          client_secret: config.googleClientSecret,
-          redirect_uri: `${config.baseUrl}/auth/google/callback`,
-          grant_type: "authorization_code",
-        }),
-      }
-    );
-
-    if (!tokenResponse.ok) {
-      console.error("[auth] sign-in code exchange failed:", tokenResponse.status);
-      res.redirect("/auth/login?error=exchange_failed");
+    const signIn = await readGoogleSignIn({
+      code: googleCode,
+      clientId: config.googleClientId,
+      clientSecret: config.googleClientSecret,
+      redirectUri: `${config.baseUrl}/auth/google/callback`,
+    });
+    if ("refused" in signIn) {
+      res.redirect(`/auth/login?error=${signIn.refused === "exchange" ? "exchange_failed" : "profile_failed"}`);
       return;
     }
 
-    const googleTokens = (await tokenResponse.json()) as {
-      access_token: string;
-    };
-
-    const userInfoResponse = await fetch(
-      "https://www.googleapis.com/oauth2/v2/userinfo",
-      { headers: { Authorization: `Bearer ${googleTokens.access_token}` } }
-    );
-
-    if (!userInfoResponse.ok) {
-      console.error("[auth] sign-in profile read failed:", userInfoResponse.status);
-      res.redirect("/auth/login?error=profile_failed");
-      return;
-    }
-
-    const googleUser = (await userInfoResponse.json()) as {
-      email: string;
-      name?: string;
-      picture?: string;
-    };
-
-    const { user, isNewUser } = await findOrCreateGoogleUser(db, googleUser);
+    const { user, isNewUser } = await findOrCreateGoogleUser(db, signIn.user);
 
     if (isNewUser) {
       await onNewUser(db, user, {
@@ -511,21 +495,7 @@ export function createAuthRouter(
   // --- Logout ---
 
   router.post("/auth/logout", async (req, res) => {
-    const sessionToken = req.cookies?.[SESSION_COOKIE];
-    if (sessionToken) {
-      const revoked = await db
-        .update(oauthAccessTokens)
-        .set({ revokedAt: new Date() })
-        .where(eq(oauthAccessTokens.tokenHash, hashToken(sessionToken)))
-        .returning({ userId: oauthAccessTokens.userId });
-      // Signing out takes the user's open download links with it (SCRUM-420).
-      // And its connect links (SCRUM-466).
-      for (const row of revoked) {
-        if (!row.userId) continue;
-        dropLinksForUser(row.userId);
-        await dropConnectLinksQuietly(db, row.userId);
-      }
-    }
+    await endWebSession(req.cookies?.[SESSION_COOKIE]);
     res.clearCookie(SESSION_COOKIE, { path: "/" });
     // The account a refused connect was tried with belongs to the person
     // who is signing out; the next person at this browser must not find it

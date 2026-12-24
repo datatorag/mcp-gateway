@@ -13,6 +13,12 @@
  * the driver's default). */
 export const MAX_REFRESH_FLIGHTS = 4;
 
+/** How many of those places one provider may hold at once. One fewer than
+ * all of them, so one place always stays available to the other providers:
+ * a provider whose token endpoint hangs keeps its own refreshes waiting,
+ * and not theirs. */
+export const MAX_REFRESH_FLIGHTS_PER_PROVIDER = MAX_REFRESH_FLIGHTS - 1;
+
 /** How long a refresh waits, in memory and holding no database connection,
  * for one of those places before it gives up without asking the provider. */
 export const REFRESH_SLOT_WAIT_MS = 15_000;
