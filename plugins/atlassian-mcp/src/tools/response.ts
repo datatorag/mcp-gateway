@@ -1,4 +1,4 @@
-const MAX_RESPONSE_SIZE = 900_000;
+export const MAX_RESPONSE_SIZE = 900_000;
 
 export function jsonResponse(data: unknown) {
   let text = JSON.stringify(data, null, 2);

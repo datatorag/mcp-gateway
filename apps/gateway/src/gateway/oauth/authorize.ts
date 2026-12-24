@@ -6,7 +6,7 @@ import { oauthClients } from "@datatorag-mcp/db";
 import { safeStringEqual } from "@datatorag-mcp/auth";
 import { nonceMatches } from "./csrf";
 import { oneShotCookie } from "@/lib/cookies";
-import { findOrCreateGoogleUser, onNewUser } from "../signup";
+import { findOrCreateGoogleUser, onNewUser, readGoogleSignIn } from "../signup";
 import { cleanClientName, cleanRegisteredClientName } from "../untrusted-text";
 import { hasConsent, issueAuthorizationCode, startConsent } from "./consent";
 import { trackAuthorizeStarted, trackOauthAuthorized } from "../discovery-join";
@@ -22,6 +22,9 @@ function redirectUriRegistered(
     registeredUris?.some((uri) => safeStringEqual(uri, redirectUri)) ?? false
   );
 }
+
+/** An S256 code challenge: a SHA-256 digest as unpadded base64url. */
+const S256_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 
 /**
  * OAuth2 Authorization Endpoint (MCP clients only)
@@ -103,6 +106,22 @@ export function createAuthorizeRouter(
       return;
     }
 
+    // The token endpoint checks every code against an S256 challenge, so any
+    // other could only fail there, after the person has signed in and
+    // approved. No method is taken as S256.
+    const method = code_challenge_method || "S256";
+    if (method !== "S256" || typeof code_challenge !== "string" || !S256_CHALLENGE.test(code_challenge)) {
+      refused("missing_parameters", { clientId: client_id, clientName: client.clientName ?? null });
+      res.status(400).json({
+        error: "invalid_request",
+        error_description:
+          method !== "S256"
+            ? "code_challenge_method must be S256"
+            : "code_challenge must be a SHA-256 digest as 43 base64url characters",
+      });
+      return;
+    }
+
     // CSRF: bind the Google round-trip to the browser that began it. The nonce
     // lives in an httpOnly cookie and is echoed inside `state`; the callback
     // requires the two to match, so an attacker can't hand a victim a crafted
@@ -116,7 +135,7 @@ export function createAuthorizeRouter(
         client_id,
         redirect_uri,
         code_challenge,
-        code_challenge_method: code_challenge_method || "S256",
+        code_challenge_method: method,
         state,
         scope,
         nonce,
@@ -223,56 +242,27 @@ export function createAuthorizeRouter(
       return;
     }
 
-    // Exchange Google auth code for tokens
-    const tokenResponse = await fetch(
-      "https://oauth2.googleapis.com/token",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          code: googleCode,
-          client_id: config.googleClientId,
-          client_secret: config.googleClientSecret,
-          redirect_uri: `${config.baseUrl}/oauth/callback`,
-          grant_type: "authorization_code",
-        }),
+    const signIn = await readGoogleSignIn({
+      code: googleCode,
+      clientId: config.googleClientId,
+      clientSecret: config.googleClientSecret,
+      redirectUri: `${config.baseUrl}/oauth/callback`,
+    });
+    if ("refused" in signIn) {
+      const exchange = signIn.refused === "exchange";
+      refused(exchange ? "google_token_exchange_failed" : "google_userinfo_failed");
+      if (signIn.refused === "unverified") {
+        res.status(403).send("Google has not verified this account's email address, so it cannot be used to sign in");
+        return;
       }
-    );
-
-    if (!tokenResponse.ok) {
-      refused("google_token_exchange_failed");
-      res.status(500).send("Failed to exchange Google auth code");
+      res.status(500).send(exchange ? "Failed to exchange Google auth code" : "Failed to fetch Google user info");
       return;
     }
-
-    const googleTokens = (await tokenResponse.json()) as {
-      id_token?: string;
-      access_token: string;
-    };
-
-    const userInfoResponse = await fetch(
-      "https://www.googleapis.com/oauth2/v2/userinfo",
-      {
-        headers: { Authorization: `Bearer ${googleTokens.access_token}` },
-      }
-    );
-
-    if (!userInfoResponse.ok) {
-      refused("google_userinfo_failed");
-      res.status(500).send("Failed to fetch Google user info");
-      return;
-    }
-
-    const googleUser = (await userInfoResponse.json()) as {
-      email: string;
-      name?: string;
-      picture?: string;
-    };
 
     // A signup that starts in an MCP client gets what a dashboard signup
     // gets (SCRUM-89). There is no landing page to attribute, so the client's
     // registered name stands in, cleaned: it is the client's own claim.
-    const { user, isNewUser } = await findOrCreateGoogleUser(db, googleUser);
+    const { user, isNewUser } = await findOrCreateGoogleUser(db, signIn.user);
     if (isNewUser) {
       await onNewUser(db, user, {
         entry: "mcp_client",
