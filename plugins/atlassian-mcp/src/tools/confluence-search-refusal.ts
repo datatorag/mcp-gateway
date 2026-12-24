@@ -1,4 +1,4 @@
-import { AtlassianHttpError, type AtlassianClient } from "../atlassian-client.js";
+import { AtlassianHttpError, atlassianWords, relayed, type AtlassianClient } from "../atlassian-client.js";
 
 /**
  * SCRUM-536. confluence_search's refusals, told apart by Atlassian's own
@@ -18,7 +18,7 @@ import { AtlassianHttpError, type AtlassianClient } from "../atlassian-client.js
  * - Anything else stays as it was.
  *
  * What is relayed is Atlassian's own `message` from the body, or the body
- * text when it has none, capped at `RELAY_MAX` characters: never our request
+ * text when it has none, capped as every error is (`relayed`): never our request
  * line, whose CQL would use up the cap before Atlassian's cause. The error
  * stays an AtlassianHttpError with Atlassian's status, so `_meta` says what
  * it said before.
@@ -30,30 +30,10 @@ import { AtlassianHttpError, type AtlassianClient } from "../atlassian-client.js
 const CQL_REJECTED =
   /BadRequestException: (?:Could not parse cql\b|Missing closing parenthesis\b|No field exists with the name\b)/;
 
-/** The most of Atlassian's text an answer relays. */
-const RELAY_MAX = 500;
-
-/** Atlassian's own words for the refusal: the body's `message` when it has
- * one, else the body, else (no body kept) the error's text. */
-function atlassianText(err: AtlassianHttpError): string {
-  if (err.body === undefined) return err.message;
-  try {
-    const parsed = JSON.parse(err.body) as { message?: unknown } | null;
-    if (parsed && typeof parsed.message === "string") return parsed.message;
-  } catch {
-    // Not JSON: the body itself is the text.
-  }
-  return err.body;
-}
-
-function relay(text: string): string {
-  return `(Atlassian: ${text.length > RELAY_MAX ? `${text.slice(0, RELAY_MAX)}\u2026` : text})`;
-}
-
 export async function confluenceSearchRefusal(client: AtlassianClient, err: unknown): Promise<unknown> {
   if (!(err instanceof AtlassianHttpError)) return err;
-  const text = atlassianText(err);
-  const atlassian = relay(text);
+  const text = err.body === undefined ? err.message : atlassianWords(err.body);
+  const atlassian = `(Atlassian: ${relayed(text)})`;
   if (err.status === 400) {
     const words = CQL_REJECTED.test(text)
       ? "Confluence rejected the CQL query, so nothing was searched."

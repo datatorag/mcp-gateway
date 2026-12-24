@@ -212,3 +212,32 @@ describe("POST /oauth/register refusals are recorded (SCRUM-518)", () => {
     expect(refusals()).toHaveLength(0);
   });
 });
+
+/* What a client asks for beyond what this server does is left out, and
+ * nothing it sent under these two names is stored or sent back. */
+describe("POST /oauth/register grant and response types", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    insertValues.mockResolvedValue(undefined);
+  });
+
+  const BOTH = ["authorization_code", "refresh_token"];
+
+  it.each([
+    ["nothing", {}, BOTH],
+    ["both grants", { grant_types: BOTH, response_types: ["code"] }, BOTH],
+    ["one grant", { grant_types: ["authorization_code"] }, ["authorization_code"]],
+    ["a grant we do not have", { grant_types: ["authorization_code", "client_credentials"] }, ["authorization_code"]],
+    ["only grants we do not have", { grant_types: ["password"], response_types: ["token"] }, BOTH],
+    ["markup", { grant_types: ["<script>"], response_types: ["<script>"] }, BOTH],
+    ["a string", { grant_types: "authorization_code", response_types: "code" }, BOTH],
+    ["objects", { grant_types: [{ a: 1 }], response_types: { b: 2 } }, BOTH],
+    ["null", { grant_types: null, response_types: null }, BOTH],
+  ])("asked for %s, registers and answers what it supports", async (_what, asked, grants) => {
+    const res = mockRes();
+    await handler()({ body: { redirect_uris: ["https://client.example/cb"], ...asked } } as Request, res);
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect(res.json.mock.calls[0][0]).toMatchObject({ grant_types: grants, response_types: ["code"] });
+    expect(insertValues.mock.calls[0][0]).toMatchObject({ grantTypes: grants, responseTypes: ["code"] });
+  });
+});

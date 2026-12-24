@@ -82,7 +82,7 @@ export const dr7OfficeConvert: TestCase = {
     );
     const copyId = copy.id;
     if (typeof copyId !== "string") throw new Error("drive_copy_file with convert answered no file id");
-    // Deleted, not trashed: a trash per run would leave one Sheet in Trash each time.
+    // Each run leaves this one Sheet in the Trash, which Drive empties after 30 days.
     ctx.defer("delete the converted copy", async () => {
       cleanupOk(ctx, "gws-mcp__sheets_delete", await ctx.call("gws-mcp__sheets_delete", { spreadsheet_id: copyId }, { as: "sender" }));
     });

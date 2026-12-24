@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { notFound } from "next/navigation";
 import { eq } from "drizzle-orm";
 import { marked } from "marked";
@@ -10,6 +11,10 @@ import { Navbar } from "@/components/navbar";
 import { SERVER_LOGOS } from "@/components/server-logos";
 import Link from "next/link";
 
+/** Per request, like the other pages that read the registry, so a change to a
+ * tool shows without a deploy. */
+export const dynamic = "force-dynamic";
+
 interface Props {
   params: Promise<{ slug: string }>;
 }
@@ -19,7 +24,8 @@ async function getReadmeHtml(slug: string): Promise<string | null> {
   return content === null ? null : (marked.parse(content) as string);
 }
 
-async function getServer(slug: string) {
+/** Cached for the request: the metadata and the page read the same server. */
+const getServer = cache(async (slug: string) => {
   const [server] = await db
     .select()
     .from(mcpServers)
@@ -34,7 +40,7 @@ async function getServer(slug: string) {
   ]);
 
   return { server, tools: serverTools, readmeHtml };
-}
+});
 
 export async function generateMetadata({ params }: Props) {
   const { slug } = await params;

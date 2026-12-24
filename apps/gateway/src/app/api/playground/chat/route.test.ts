@@ -134,16 +134,19 @@ vi.mock("@mastra/ai-sdk", () => ({
   handleChatStream: (...args: unknown[]) => handleChatStream(...args),
 }));
 
-import { mintRunId } from "@/gateway/playground/run-ownership";
-import { USER_ID_CONTEXT_KEY } from "@/mastra/mcp/client";
+import { MAX_APPROVAL_ID_LENGTH, mintRunId } from "@/gateway/playground/run-ownership";
+import { APPROVED_CALLS_KEY, USER_ID_CONTEXT_KEY } from "@/mastra/mcp/client";
 import { readSkillFiles, runAccountsFrom, skillContinueMessage, skillRunMessage } from "@/lib/skills";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import { RUN_ID_HEADER, THREAD_ID_HEADER } from "@/gateway/playground/quota-headers";
-import { resetRunRegistry, runStatus } from "@/gateway/playground/run-registry";
+import { resetRunRegistry, runStatus, wasApprovalAnswered } from "@/gateway/playground/run-registry";
 import { ownsRunId } from "@/gateway/playground/run-ownership";
+import { RUN_ID_CONTEXT_KEY } from "@/mastra/llm-usage";
 import { STOP_REASON } from "@/mastra/user-stop";
 import { KEEPALIVE_INTERVAL_MS } from "./keepalive";
 import { RUN_SOFT_CEILING, SKILL_RUN_EFFORT } from "@/gateway/billing/plans";
+import { CHAT_RUN_TIMEOUT_MS, SKILL_RUN_TIMEOUT_MS } from "@/mastra/run-timeout";
+import { MAX_CHAT_BODY_BYTES, MAX_CHAT_MESSAGES } from "./read-body";
 import { POST } from "./route";
 
 const USER = "user-1";
@@ -1572,5 +1575,384 @@ describe("the refund gate and reasoning (SCRUM-262)", () => {
     expect(chunks.some((c) => c.type === "reasoning-delta")).toBe(true);
     expect(chunks.some((c) => c.type === "error")).toBe(true);
     expect(refundAgentRun).toHaveBeenCalledWith(expect.anything(), USER);
+  });
+});
+
+describe("a posted conversation that is too large", () => {
+  const turn = (text: string) => ({ id: "u", role: "user", parts: [{ type: "text", text }] });
+
+  async function expectRefused(request: NextRequest) {
+    const res = await POST(request);
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ error: "conversation_too_large" });
+    expect(claimAgentRun).not.toHaveBeenCalled();
+    expect(handleChatStream).not.toHaveBeenCalled();
+  }
+
+  it("refuses a body over the limit before a run is claimed", async () => {
+    await expectRefused(post({ messages: [turn("x".repeat(MAX_CHAT_BODY_BYTES))] }));
+  });
+
+  it("counts bytes, not characters", async () => {
+    await expectRefused(post({ messages: [turn("\u00e9".repeat(MAX_CHAT_BODY_BYTES / 2))] }));
+  });
+
+  it("stops reading at the limit when no length is declared", async () => {
+    let sent = 0;
+    const chunk = new Uint8Array(64 * 1024).fill(120);
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += chunk.byteLength;
+        controller.enqueue(chunk);
+        if (sent >= 4 * MAX_CHAT_BODY_BYTES) controller.close();
+      },
+    });
+    const init = { method: "POST", body, duplex: "half" };
+    await expectRefused(new NextRequest("http://localhost/api/playground/chat", init as never));
+    expect(sent).toBeLessThan(MAX_CHAT_BODY_BYTES + 4 * chunk.byteLength);
+  });
+
+  it("refuses a history over the message limit, and takes one at it", async () => {
+    await expectRefused(post({ messages: Array.from({ length: MAX_CHAT_MESSAGES + 1 }, () => turn("hi")) }));
+    expect((await POST(post({ messages: Array.from({ length: MAX_CHAT_MESSAGES }, () => turn("hi")) }))).status).toBe(200);
+  });
+
+  it("takes a long conversation just under the byte limit", async () => {
+    expect((await POST(post({ messages: [turn("x".repeat(MAX_CHAT_BODY_BYTES - 1_000))] }))).status).toBe(200);
+  });
+
+  it("still answers 400 to a body that is not JSON", async () => {
+    const request = new NextRequest("http://localhost/api/playground/chat", { method: "POST", body: "{not json" });
+    expect((await POST(request)).status).toBe(400);
+  });
+});
+
+describe("a run that passes its time limit", () => {
+  /** What the runtime sends when its signal fires (`run-timeout.test.ts`). */
+  const timedOut = (before: UIMessageChunk[]) =>
+    chunkStream([{ type: "start" }, { type: "start-step" }, ...before, { type: "abort" }, { type: "finish" }] as UIMessageChunk[]);
+  const TOOL_RESULT = { type: "tool-output-available", toolCallId: "c1", output: {} } as UIMessageChunk;
+
+  it("hands the runtime a signal set to the limit of its kind of run", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    await POST(post({ messages: USER_TURN }));
+    expect(timeout).toHaveBeenLastCalledWith(CHAT_RUN_TIMEOUT_MS);
+    expect(lastParams().abortSignal).toBe(timeout.mock.results.at(-1)!.value);
+
+    const skill = readSkillFiles()[0]!;
+    const parts = [{ type: "text", text: skillRunMessage(skill, runAccountsFrom([])) }];
+    await POST(post({ messages: [{ id: "u1", role: "user", parts }], skill: skill.slug }));
+    expect(timeout).toHaveBeenLastCalledWith(SKILL_RUN_TIMEOUT_MS);
+
+    await POST(post({ messages: approvalTurn(USER) }));
+    expect(lastParams().abortSignal).toBeInstanceOf(AbortSignal);
+    timeout.mockRestore();
+  });
+
+  it("ends as failed with an error in the thread, not as completed", async () => {
+    handleChatStream.mockResolvedValue(timedOut([{ type: "text-delta", id: "t", delta: "half" } as UIMessageChunk]));
+    const res = await POST(post({ messages: USER_TURN }));
+    const chunks = await drain(res);
+    expect(chunks.filter((c) => c.type === "error")).toHaveLength(1);
+    expect(chunks.some((c) => c.type === "abort")).toBe(false);
+    expect(runStatus(res.headers.get(THREAD_ID_HEADER)!)?.state).toBe("failed");
+    expect(trackPlaygroundRunEnded).toHaveBeenCalledTimes(1);
+    expect(trackPlaygroundRunEnded.mock.calls[0]![2]).toMatchObject({ reason: "failed" });
+    // Half an answer was delivered, so the run stays spent.
+    expect(refundAgentRun).not.toHaveBeenCalled();
+  });
+
+  it("does not claim the step limit stopped it when the last thing was a tool result", async () => {
+    handleChatStream.mockResolvedValue(timedOut([TOOL_RESULT]));
+    const chunks = await drain(await POST(post({ messages: USER_TURN })));
+    expect(chunks.some((c) => c.type === "data-run-stopped")).toBe(false);
+    expect(chunks.some((c) => c.type === "error")).toBe(true);
+  });
+
+  it("gives the run back when nothing was delivered", async () => {
+    handleChatStream.mockResolvedValue(timedOut([]));
+    await drain(await POST(post({ messages: USER_TURN })));
+    expect(refundAgentRun).toHaveBeenCalledTimes(1);
+  });
+});
+
+/* The tools dispatch a gated call only for an approval this request
+ * verified. The route is what verifies: it reads the answers in the posted
+ * conversation, after the ownership gate, and puts the approved calls on the
+ * request context. Nothing else in the body can add to them. */
+describe("the approvals a request hands the tools", () => {
+  const OWNER = "user-approving";
+  const WRITE = "gws-mcp__docs_create";
+
+  beforeEach(() => {
+    resetRunRegistry();
+    // A user of this block's own: the dashboard limiter counts requests per
+    // user, and the rest of the file has spent most of the first user's.
+    getSessionUserId.mockResolvedValue(OWNER);
+    // Every request reads its own stream: a test here posts more than once.
+    handleChatStream.mockImplementation(async () => chunkStream([{ type: "start" }, { type: "finish" }]));
+  });
+
+  /** One answered approval card, as the browser keeps it on the message. */
+  function answered(runId: string, callId: string, approved: unknown = true) {
+    return {
+      type: `tool-${WRITE}`,
+      toolCallId: callId,
+      state: "approval-responded",
+      input: { title: "draft" },
+      approval: { id: `${runId}::${callId}`, approved },
+    };
+  }
+  /** The conversation the browser posts once every card has an answer. */
+  const answerTurn = (...parts: unknown[]) => [...USER_TURN, { id: "a1", role: "assistant", parts }];
+  const approvedCalls = () =>
+    (lastParams().requestContext as { get: (k: string) => unknown }).get(APPROVED_CALLS_KEY);
+  const send = async (body: Record<string, unknown>) => drain(await POST(post(body)));
+
+  it("a fresh turn hands none", async () => {
+    await send({ messages: USER_TURN });
+    expect(approvedCalls()).toBeUndefined();
+  });
+
+  it("an answer hands the call the user approved, by the id its approval names", async () => {
+    await send({ messages: answerTurn(answered(mintRunId(OWNER), "call-1")) });
+    expect(approvedCalls()).toEqual(new Set(["call-1"]));
+  });
+
+  it("a denied answer approves nothing, and only an explicit yes approves", async () => {
+    for (const approved of [false, "yes", "true", 1, null, [true]]) {
+      await send({ messages: answerTurn(answered(mintRunId(OWNER), "call-1", approved)) });
+      expect(approvedCalls(), String(approved)).toEqual(new Set());
+    }
+    // An answer that says neither yes nor no.
+    const part = answered(mintRunId(OWNER), "call-1");
+    await send({ messages: answerTurn({ ...part, approval: { id: part.approval.id } }) });
+    expect(approvedCalls()).toEqual(new Set());
+  });
+
+  it("an answer on a part that names another call approves neither call: beside a real answer, and alone", async () => {
+    const runId = mintRunId(OWNER);
+    const misplaced = { ...answered(runId, "call-1"), toolCallId: "call-2" };
+    await send({ messages: answerTurn(misplaced, answered(runId, "call-3")) });
+    expect(approvedCalls()).toEqual(new Set(["call-3"]));
+
+    // Alone it is no answer at all, so the request is a fresh turn.
+    await send({ messages: answerTurn(misplaced) });
+    expect(approvedCalls()).toBeUndefined();
+  });
+
+  it("two cards answered in one request: the approved call, and not the denied one", async () => {
+    const runId = mintRunId(OWNER);
+    await send({ messages: answerTurn(answered(runId, "call-1"), answered(runId, "call-2", false), answered(runId, "call-3")) });
+    expect(approvedCalls()).toEqual(new Set(["call-1", "call-3"]));
+  });
+
+  it("nothing else in the body adds an approval", async () => {
+    await send({
+      messages: answerTurn(answered(mintRunId(OWNER), "call-1", false)),
+      [APPROVED_CALLS_KEY]: ["call-1"],
+      requestContext: { [APPROVED_CALLS_KEY]: ["call-1"] },
+      approved: true,
+    });
+    expect(approvedCalls()).toEqual(new Set());
+  });
+
+  it("an answer for a run that is not the user's refuses the whole request, so it approves nothing", async () => {
+    handleChatStream.mockClear();
+    const response = await POST(
+      post({ messages: answerTurn(answered(mintRunId(OWNER), "call-1"), answered(mintRunId("someone-else"), "call-2")) })
+    );
+    expect(response.status).toBe(403);
+    expect(handleChatStream).not.toHaveBeenCalled();
+  });
+
+  it("an answer already handed to the runtime does not approve again", async () => {
+    const first = answered(mintRunId(OWNER), "call-1");
+    await send({ messages: answerTurn(first) });
+    expect(approvedCalls()).toEqual(new Set(["call-1"]));
+
+    // The same answer posted again approves nothing.
+    await send({ messages: answerTurn(first) });
+    expect(approvedCalls()).toEqual(new Set());
+
+    // Posted again beside a new answer, only the new one counts.
+    await send({ messages: answerTurn(first, answered(mintRunId(OWNER), "call-2")) });
+    expect(approvedCalls()).toEqual(new Set(["call-2"]));
+  });
+
+  it("an answer the runtime was never handed still counts the next time", async () => {
+    const part = answered(mintRunId(OWNER), "call-1");
+    handleChatStream.mockRejectedValueOnce(new Error("the runtime did not start"));
+    expect((await POST(post({ messages: answerTurn(part) }))).status).toBe(500);
+
+    await send({ messages: answerTurn(part) });
+    expect(approvedCalls()).toEqual(new Set(["call-1"]));
+  });
+
+  it("an answer that names no call is not kept: the same approval on the right part still counts", async () => {
+    const runId = mintRunId(OWNER);
+    const misplaced = { ...answered(runId, "call-1"), toolCallId: "call-2" };
+    await send({ messages: answerTurn(misplaced, answered(mintRunId(OWNER), "call-3")) });
+    expect(approvedCalls()).toEqual(new Set(["call-3"]));
+    expect(wasApprovalAnswered(`${runId}::call-1`)).toBe(false);
+
+    await send({ messages: answerTurn(answered(runId, "call-1")) });
+    expect(approvedCalls()).toEqual(new Set(["call-1"]));
+    expect(wasApprovalAnswered(`${runId}::call-1`)).toBe(true);
+  });
+
+  it("an approval id longer than any this process issues refuses the whole request, as one that is not the user's does", async () => {
+    const runId = mintRunId(OWNER);
+    const callId = "c".repeat(MAX_APPROVAL_ID_LENGTH);
+    const oversized = answered(runId, callId);
+    expect(oversized.approval.id.length).toBeGreaterThan(MAX_APPROVAL_ID_LENGTH);
+    handleChatStream.mockClear();
+
+    const refused = await POST(post({ messages: answerTurn(answered(runId, "call-1"), oversized) }));
+    const foreign = await POST(post({ messages: answerTurn(answered(mintRunId("someone-else"), "call-1")) }));
+
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).toBe(await foreign.text());
+    expect(handleChatStream).not.toHaveBeenCalled();
+    // Nothing of the request was kept: not the long id, not the good one beside it.
+    expect(wasApprovalAnswered(oversized.approval.id)).toBe(false);
+    expect(wasApprovalAnswered(`${runId}::call-1`)).toBe(false);
+
+    // An id at the limit is taken.
+    const fits = answered(runId, "c".repeat(MAX_APPROVAL_ID_LENGTH - runId.length - 2));
+    expect(fits.approval.id).toHaveLength(MAX_APPROVAL_ID_LENGTH);
+    await send({ messages: answerTurn(fits) });
+    expect(approvedCalls()).toEqual(new Set([fits.toolCallId]));
+  });
+
+  it("an answered card left in the history of a new turn approves nothing", async () => {
+    const history = [...answerTurn(answered(mintRunId(OWNER), "call-1")), { id: "u2", role: "user", parts: [{ type: "text", text: "and now?" }] }];
+    await send({ messages: history });
+    expect(approvedCalls()).toBeUndefined();
+    // It was not handed to the runtime either, so it is not spent.
+    await send({ messages: history.slice(0, 2) });
+    expect(approvedCalls()).toEqual(new Set(["call-1"]));
+  });
+
+  it("a regenerate approves nothing", async () => {
+    await send({ messages: answerTurn(answered(mintRunId(OWNER), "call-1")), trigger: "regenerate-message" });
+    expect(approvedCalls()).toBeUndefined();
+  });
+});
+
+/* A request claims no run only when it is the answer to a waiting call. One
+ * that ends on an assistant message and carries only answers the runtime
+ * does not act on starts a run, so the route treats it as the fresh turn it
+ * is: it is counted, held to the allowance, given a run of its own, and
+ * given back if it dies. */
+describe("a request that starts a run is counted as one", () => {
+  const OWNER = "user-counted";
+  const WRITE = "gws-mcp__docs_create";
+
+  beforeEach(() => {
+    resetRunRegistry();
+    // A user of this block's own, for the dashboard limiter's sake.
+    getSessionUserId.mockResolvedValue(OWNER);
+    handleChatStream.mockImplementation(async () => chunkStream([{ type: "start" }, { type: "finish" }]));
+  });
+
+  /** An answered card for a call of one of the user's own runs. */
+  const answered = (runId: string, over: Record<string, unknown> = {}) => ({
+    type: `tool-${WRITE}`,
+    toolCallId: "call-1",
+    state: "approval-responded",
+    input: { title: "draft" },
+    approval: { id: `${runId}::call-1`, approved: true },
+    ...over,
+  });
+  const endingOn = (...parts: unknown[]) => [...USER_TURN, { id: "a1", role: "assistant", parts }];
+  const context = () => lastParams().requestContext as { get: (k: string) => unknown };
+
+  /* Answers the runtime does not act on. */
+  const NOT_ACTED_ON: Array<[string, (runId: string) => Record<string, unknown>]> = [
+    ["on a part that is not a tool call", (r) => answered(r, { type: "text", text: "sure" })],
+    ["on a data part", (r) => answered(r, { type: "data-note" })],
+    ["on a part that names another call", (r) => answered(r, { toolCallId: "call-2" })],
+    ["on a part that names no call", (r) => answered(r, { toolCallId: undefined })],
+    ["whose id names no call", (r) => answered(r, { toolCallId: "", approval: { id: `${r}::`, approved: true } })],
+  ];
+
+  it.each(NOT_ACTED_ON)("an answer %s: the request is counted, and runs as a run of its own", async (_label, part) => {
+    const borrowed = mintRunId(OWNER);
+    const response = await POST(post({ messages: endingOn(part(borrowed)) }));
+    await drain(response);
+
+    expect(response.status).toBe(200);
+    // Counted, and reported, as any fresh turn is.
+    expect(claimAgentRun).toHaveBeenCalledTimes(1);
+    expect(claimAgentRun).toHaveBeenCalledWith(expect.anything(), OWNER, RUN_CAP);
+    expect(trackPlaygroundMessage).toHaveBeenCalledTimes(1);
+    expect(trackAgentRun).toHaveBeenCalledTimes(1);
+    expect(response.headers.get("x-playground-runs-remaining")).toBe("24");
+    // Nobody answered anything.
+    expect(trackPlaygroundConfirm).not.toHaveBeenCalled();
+    expect(context().get(APPROVED_CALLS_KEY)).toBeUndefined();
+    // A run of its own: a new id, handed to the runtime, and on record. The
+    // run the answer names lends it nothing, its token count included.
+    const runId = lastParams().runId as string;
+    expect(typeof runId).toBe("string");
+    expect(runId).not.toBe(borrowed);
+    expect(ownsRunId(OWNER, runId)).toBe(true);
+    expect(context().get(RUN_ID_CONTEXT_KEY)).toBe(runId);
+    expect(response.headers.get(RUN_ID_HEADER)).toBe(runId);
+    expect(runStatus(response.headers.get(THREAD_ID_HEADER)!)).toMatchObject({ runId });
+    // The answer was handed to nobody, so it is not spent.
+    expect(wasApprovalAnswered(`${borrowed}::call-1`)).toBe(false);
+  });
+
+  it("is refused when the allowance is used up, and reaches no model", async () => {
+    claimAgentRun.mockResolvedValue({ ok: false, used: RUN_CAP });
+    for (const [, part] of NOT_ACTED_ON) {
+      const response = await POST(post({ messages: endingOn(part(mintRunId(OWNER))) }));
+      expect(response.status).toBe(429);
+      expect(await response.json()).toEqual({ error: "cap_exceeded", cap: RUN_CAP });
+    }
+    expect(handleChatStream).not.toHaveBeenCalled();
+    expect(trackPlaygroundCapHit).toHaveBeenCalledTimes(NOT_ACTED_ON.length);
+  });
+
+  it("is given back when the turn dies before it produced anything", async () => {
+    handleChatStream.mockRejectedValue(new Error("the runtime could not read the request"));
+    const response = await POST(post({ messages: endingOn(answered(mintRunId(OWNER), { type: 7 })) }));
+    expect(response.status).toBe(500);
+    expect(claimAgentRun).toHaveBeenCalledTimes(1);
+    expect(refundAgentRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("is still refused whole when one of its answers is for a run that is not the user's", async () => {
+    const response = await POST(
+      post({ messages: endingOn(answered(mintRunId(OWNER), { type: "text" }), answered(mintRunId("someone-else"), { toolCallId: "call-2" })) })
+    );
+    expect(response.status).toBe(403);
+    expect(claimAgentRun).not.toHaveBeenCalled();
+    expect(handleChatStream).not.toHaveBeenCalled();
+  });
+
+  it("the answer to a waiting call beside ones that are not acted on is still an answer: nothing is claimed", async () => {
+    const runId = mintRunId(OWNER);
+    const parts = [answered(runId, { type: "text" }), answered(runId, { toolCallId: "call-2", approval: { id: `${runId}::call-2`, approved: true } })];
+    const response = await POST(post({ messages: endingOn(...parts) }));
+    await drain(response);
+
+    expect(claimAgentRun).not.toHaveBeenCalled();
+    expect(trackAgentRun).not.toHaveBeenCalled();
+    expect(lastParams().runId).toBeUndefined();
+    expect(context().get(RUN_ID_CONTEXT_KEY)).toBe(runId);
+    expect(context().get(APPROVED_CALLS_KEY)).toEqual(new Set(["call-2"]));
+    // The confirm event counts the answers that were given, not the others.
+    expect(trackPlaygroundConfirm).toHaveBeenCalledWith(expect.anything(), OWNER, "approved", 1);
+  });
+
+  it("the run an answer leg belongs to is the answered call's, not the first part's", async () => {
+    const other = mintRunId(OWNER);
+    const resumed = mintRunId(OWNER);
+    const parts = [answered(other, { type: "text" }), answered(resumed)];
+    await drain(await POST(post({ messages: endingOn(...parts) })));
+    expect(context().get(RUN_ID_CONTEXT_KEY)).toBe(resumed);
   });
 });

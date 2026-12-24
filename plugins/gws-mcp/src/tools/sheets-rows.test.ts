@@ -358,3 +358,79 @@ describe("sheets_find_rows against a tab that does not exist (SCRUM-177)", () =>
     ).rejects.toThrow("Unable to parse range: Data!A0:A");
   });
 });
+
+/* A letter names the SHEET's column, as it does in sheets_query and in the
+ * ranges this tool hands back. On a range starting at A the two readings
+ * coincide, so only a range that starts further right can tell them apart. */
+describe("a column letter on a range that does not start at A", () => {
+  const fromC = () => ({
+    data: {
+      range: "Tab!C1:F4",
+      values: [
+        ["Name", "Email", "Plan", "Status"],
+        ["Ana", "ana@example.com", "pro", "open"],
+        ["Bo", "bo@example.com", "free", "ana@example.com"],
+        ["Cy", "cy@example.com", "pro", "open"],
+      ],
+    },
+  });
+  const find = (column: string, values: string[], step: ReturnType<typeof fromC> = fromC()) => {
+    const { client } = fakeClient([step]);
+    return handleSheetsRows(client, "sheets_find_rows", { spreadsheet_id: "sheet-1", range: "Tab!C1:F4", column, values });
+  };
+
+  it("reads D as sheet column D, the range's second column", async () => {
+    const body = payload(await find("D", ["ana@example.com"]));
+    expect(body.matches).toEqual([
+      {
+        value: "ana@example.com",
+        rows: [{ row: 2, range: "'Tab'!C2:F2", values: ["Ana", "ana@example.com", "pro", "open"] }],
+      },
+    ]);
+  });
+
+  it("reads the first and the last column of the range by their letters", async () => {
+    expect(payload(await find("C", ["Cy"])).matches[0].rows[0].row).toBe(4);
+    expect(payload(await find("f", ["open"])).matches[0].rows.map((r: { row: number }) => r.row)).toEqual([2, 4]);
+  });
+
+  it.each(["A", "B", "G", "AA"])("refuses %s, which is outside the range, and names the range", async (letter) => {
+    await expect(find(letter, ["open"])).rejects.toThrow(
+      `Column "${letter}" is outside the range Tab!C1:F4, which covers columns C to F. Headers: "Name", "Email", "Plan", "Status".`
+    );
+  });
+
+  it("still prefers a header that reads as a letter", async () => {
+    const step = fromC();
+    step.data.values[0] = ["Name", "Email", "A", "Status"];
+    expect(payload(await find("A", ["free"], step)).matches[0].rows[0].row).toBe(3);
+  });
+});
+
+describe("max_results below 1", () => {
+  it.each([0, -1, 0.5])("refuses %s before any request, rather than reporting a match as absent", async (max_results) => {
+    const { client, calls } = fakeClient([table]);
+    await expect(
+      handleSheetsRows(client, "sheets_find_rows", {
+        spreadsheet_id: "sheet-1",
+        range: "Sheet1!A1:D5",
+        column: "Email",
+        values: ["cy@example.com"],
+        max_results,
+      })
+    ).rejects.toThrow(/max_results must be 1 or more/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("1 is allowed, and says when it cut", async () => {
+    const { client } = fakeClient([table]);
+    const result = await handleSheetsRows(client, "sheets_find_rows", {
+      spreadsheet_id: "sheet-1",
+      range: "Sheet1!A1:D5",
+      column: "Email",
+      values: ["ana@example.com"],
+      max_results: 1,
+    });
+    expect(payload(result).matches[0]).toMatchObject({ truncated: true, rows: [{ row: 2 }] });
+  });
+});

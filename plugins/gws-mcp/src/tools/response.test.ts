@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { stripHtml } from "./response.js";
+import { stripHtml, stripHtmlKeepingLinks } from "./response.js";
 
 /* SCRUM-283. stripHtml flattens HTML with a tag pattern whose cost is driven
  * by the NUMBER of match attempts, so markup with many unclosed tags makes it
@@ -125,5 +125,21 @@ describe("the block scan is linear too (SCRUM-283)", () => {
     const started = Date.now();
     stripHtml("<style>".repeat(Math.ceil((256 * 1024) / 7)));
     expect(Date.now() - started).toBeLessThan(1000);
+  });
+});
+
+/* A sender writes these. String.fromCodePoint throws past 0x10FFFF, so one
+ * such entity made the whole message unreadable. */
+describe("a numeric entity past the last code point", () => {
+  it.each(["&#1114112;", "&#99999999;", "&#x110000;", "&#xFFFFFFFF;", `&#${"9".repeat(400)};`])(
+    "is left as written: %s",
+    (entity) => {
+      expect(stripHtml(`<p>before ${entity} after &#65;</p>`)).toBe(`before ${entity} after A`);
+      expect(stripHtmlKeepingLinks(`<p>before ${entity} after</p>`)).toBe(`before ${entity} after`);
+    }
+  );
+
+  it("control: the last code point itself is decoded, in both forms", () => {
+    expect(stripHtml("&#1114111;|&#x10FFFF;")).toBe("\u{10FFFF}|\u{10FFFF}");
   });
 });

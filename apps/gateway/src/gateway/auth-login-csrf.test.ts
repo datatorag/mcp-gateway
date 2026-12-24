@@ -115,7 +115,7 @@ beforeEach(() => {
       }
       if (u.startsWith("https://www.googleapis.com/oauth2/v2/userinfo")) {
         return new Response(
-          JSON.stringify({ email: "acct@example.com", name: "Acct" }),
+          JSON.stringify({ email: "acct@example.com", verified_email: true, name: "Acct" }),
           { status: 200 }
         );
       }
@@ -288,6 +288,51 @@ describe("a sign-in that does not finish comes back to the login page", () => {
     );
     expect(res.headers.get("location")).toBe("/auth/login?error=profile_failed");
     expect(res.headers.get("set-cookie") ?? "").not.toContain("dtrmcp_session=");
+  });
+
+  const TOKEN_URL = "https://oauth2.googleapis.com/token";
+  const signIn = () => rawGet("/auth/google/callback?code=real-code&state=n1", "login_state_nonce=n1");
+
+  it.each([
+    ["the code exchange", TOKEN_URL, "exchange_failed"],
+    ["the profile read", "https://www.googleapis.com/oauth2/v2/userinfo", "profile_failed"],
+  ])("%s that never answers returns to the login page with no session", async (_leg, failing, error) => {
+    const answer = outbound.getMockImplementation()!;
+    outbound.mockImplementation(async (url: string | URL) => {
+      if (String(url) === failing) throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      return answer(url);
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await signIn();
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe(`/auth/login?error=${error}`);
+    expect(res.headers.get("set-cookie") ?? "").not.toContain("dtrmcp_session=");
+  });
+
+  it("gives each call to Google a deadline", async () => {
+    await signIn();
+    expect(outbound).toHaveBeenCalledTimes(2);
+    for (const [, init] of outbound.mock.calls) expect((init as RequestInit).signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it.each([
+    ["says is not verified", { email: "acct@example.com", verified_email: false }],
+    ["does not say is verified", { email: "acct@example.com" }],
+    ["claims in words", { email: "acct@example.com", verified_email: "true" }],
+    ["leaves out", { verified_email: true }],
+  ])("an address Google %s signs nobody in", async (_what, profile) => {
+    outbound.mockImplementation(async (url: string | URL) =>
+      String(url) === TOKEN_URL
+        ? new Response(JSON.stringify({ access_token: "at" }), { status: 200 })
+        : new Response(JSON.stringify(profile), { status: 200 })
+    );
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await signIn();
+    expect(res.headers.get("location")).toBe("/auth/login?error=profile_failed");
+    expect(res.headers.get("set-cookie") ?? "").not.toContain("dtrmcp_session=");
+    // No user was looked up, so none could be signed in or made.
+    expect(selectLimit).not.toHaveBeenCalled();
+    expect(insertReturning).not.toHaveBeenCalled();
   });
 
   it("a missing code with a BAD state is still the state rejection, not a cancel", async () => {

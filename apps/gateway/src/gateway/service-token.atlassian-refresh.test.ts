@@ -49,6 +49,7 @@ import { upsertServiceAccount } from "./connected-accounts";
 import { LOCKED_TOKEN_TIMEOUT_MS, resolveServiceToken } from "./service-token";
 import { refreshAtlassianToken } from "./connectors/atlassian/tokens";
 import { connectionDead } from "./refresh-failure";
+import { MAX_REFRESH_FLIGHTS_PER_PROVIDER } from "./refresh-limits";
 import { sealedColumns } from "./token-crypto";
 import { storedTokens } from "../test-utils/stored-tokens";
 
@@ -350,7 +351,7 @@ describe.skipIf(!isDockerAvailable())("refreshAtlassianToken", () => {
       // Answer once the reconnect has written, or is queued on the row lock.
       for (let i = 0; i < 100 && !reconnectDone; i++) {
         const waiting = await db.execute(
-          sql`select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and query ilike 'update "service_connections"%'`
+          sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query ilike 'update "service_connections"%'`
         );
         if ((waiting as unknown as Array<{ n: number }>)[0]?.n > 0) return;
         await sleep(20);
@@ -632,18 +633,19 @@ describe.skipIf(!isDockerAvailable())("refreshAtlassianToken", () => {
     });
 
     it("no place free within the bound: the transient outcome, no strike, nothing recorded", async () => {
-      // Four other accounts fill every place, each waiting on Atlassian.
+      // Other accounts fill every place one provider may hold, each waiting
+      // on Atlassian.
       atlassian.neverAnswers = true;
-      const others = await Promise.all(Array.from({ length: 4 }, () => connected()));
+      const others = await Promise.all(Array.from({ length: MAX_REFRESH_FLIGHTS_PER_PROVIDER }, () => connected()));
       const inProgress = others.map((o) => resolve(o.userId));
-      await vi.waitFor(() => expect(atlassian.requests).toHaveLength(4));
+      await vi.waitFor(() => expect(atlassian.requests).toHaveLength(others.length));
 
       limits.slotWaitMs = 300;
       const { userId, connId } = await connected();
       const started = Date.now();
       const result = await resolve(userId);
       expect(Date.now() - started).toBeGreaterThanOrEqual(250);
-      expect(atlassian.requests).toHaveLength(4);
+      expect(atlassian.requests).toHaveLength(others.length);
       await expectNothingRecorded(userId, connId, result);
 
       atlassian.hangUp();

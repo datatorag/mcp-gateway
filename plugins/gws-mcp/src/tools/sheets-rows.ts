@@ -83,12 +83,18 @@ export const sheetsRowTools: ToolDef[] = [
 
 /** Resolve the caller's `column` to a 0-based offset within the range.
  *
+ * A letter is the SHEET's column, as in sheets_query and in the ranges handed
+ * back, so it is counted from the range's first column and refused when the
+ * range does not cover it: read past the range it would match nothing and
+ * report every value as not found.
+ *
  * A header name is matched case-insensitively after trimming, because a header
  * cell carrying a trailing space is invisible in the UI and would otherwise
  * produce a "no such column" error the caller cannot see the cause of. */
 function resolveColumn(
   column: string,
-  headers: string[] | undefined
+  headers: string[] | undefined,
+  range: string
 ): number {
   const wanted = column.trim();
 
@@ -99,15 +105,22 @@ function resolveColumn(
     if (index >= 0) return index;
   }
 
+  const known = headers?.length ? ` Headers: ${headers.map((h) => `"${h}"`).join(", ")}.` : "";
+
   // Only fall back to reading it as a column letter when it actually is one.
   // Treating "Adress" as base-26 letters would silently resolve a typo'd
   // header to some far-off column and return confident nonsense.
-  if (/^[A-Za-z]{1,3}$/.test(wanted)) return columnLetterToIndex(wanted);
+  if (/^[A-Za-z]{1,3}$/.test(wanted)) {
+    const { first, last } = columnsOf(range);
+    const index = columnLetterToIndex(wanted);
+    if (index >= first && (last === undefined || index <= last)) return index - first;
+    const covers = `${columnIndexToLetter(first)}${last === undefined ? " onward" : ` to ${columnIndexToLetter(last)}`}`;
+    throw new Error(`Column "${column}" is outside the range ${range}, which covers columns ${covers}.${known}`);
+  }
 
-  const known = headers?.length
-    ? ` Headers: ${headers.map((h) => `"${h}"`).join(", ")}.`
-    : " This range has no header row to name columns by, so use a column letter.";
-  throw new Error(`No column "${column}" in this range.${known}`);
+  throw new Error(
+    `No column "${column}" in this range.${known || " This range has no header row to name columns by, so use a column letter."}`
+  );
 }
 
 function matches(cell: string, needle: string, mode: MatchMode): boolean {
@@ -129,14 +142,20 @@ function firstRowOf(range: string): number {
   return m ? Number(m[1]) : 1;
 }
 
-/** The 0-based column a range starts at. A row's values are relative to this
- * column, so the A1 range handed back for a match has to start here too:
- * "C10:F12" row 12 is C12:F12, and returning A12:D12 would send a follow-up
- * update into the wrong four columns without any error. */
-function firstColumnOf(range: string): number {
-  const { cells } = splitRange(range);
-  const m = /^([A-Za-z]{1,3})/.exec(cells.trim());
-  return m ? columnLetterToIndex(m[1]) : 0;
+/** The 0-based columns a range starts and ends at; no `last` when the range
+ * does not say. A row's values are relative to the first one, so the A1 range
+ * handed back for a match has to start there too: "C10:F12" row 12 is
+ * C12:F12, and returning A12:D12 would send a follow-up update into the wrong
+ * four columns without any error. */
+function columnsOf(range: string): { first: number; last?: number } {
+  const [start, end] = splitRange(range).cells.trim().split(":");
+  const letters = (cell: string | undefined) => /^[A-Za-z]{1,3}/.exec(cell ?? "")?.[0];
+  const first = letters(start);
+  const last = letters(end === undefined ? start : end);
+  return {
+    first: first ? columnLetterToIndex(first) : 0,
+    ...(last ? { last: columnLetterToIndex(last) } : {}),
+  };
 }
 
 function tabPrefixOf(range: string, fallback: string): string {
@@ -176,6 +195,8 @@ async function findRows(client: GwsClient, args: Record<string, unknown>) {
   const mode = ((args.match as MatchMode) ?? "exact") satisfies MatchMode;
   const hasHeader = args.has_header_row !== false;
   const maxResults = (args.max_results as number) ?? DEFAULT_MAX_RESULTS;
+  // With no room for a hit, a value that matched would be listed as not found.
+  if (maxResults < 1) throw new Error(`sheets_find_rows: max_results must be 1 or more, not ${maxResults}.`);
 
   // ONE call, one range. The transport cannot carry array-valued query
   // parameters, so values.batchGet with several `ranges` is not available to
@@ -192,7 +213,7 @@ async function findRows(client: GwsClient, args: Record<string, unknown>) {
   // real bounds, and it is what the row numbers below must be counted from.
   const echoed = data.range ?? requested;
   const firstRow = firstRowOf(echoed);
-  const firstColumn = firstColumnOf(echoed);
+  const { first: firstColumn } = columnsOf(echoed);
   const tab = tabPrefixOf(echoed, "Sheet1");
 
   const headers = hasHeader ? rows[0]?.map((h) => String(h ?? "")) : undefined;
@@ -206,7 +227,7 @@ async function findRows(client: GwsClient, args: Record<string, unknown>) {
     return jsonResponse({ matches: [], notFound: needles, searchedRows: 0 });
   }
 
-  const column = resolveColumn(args.column as string, headers);
+  const column = resolveColumn(args.column as string, headers, echoed);
   const width = body.reduce((max, row) => Math.max(max, row.length), 0);
   const firstLetter = columnIndexToLetter(firstColumn);
   const lastLetter = columnIndexToLetter(firstColumn + Math.max(width, column + 1) - 1);
