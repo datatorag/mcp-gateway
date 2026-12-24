@@ -33,7 +33,7 @@ faqs:
       It edits them. The DataToRAG Notion tools create pages and database
       rows, update properties and content in markdown, move, duplicate,
       trash and restore pages, write comments, and put files on pages.
-      In the dashboard Agent,
+      In a dashboard Agent conversation,
       each of these asks for approval before it runs.
 ---
 
@@ -103,7 +103,7 @@ A note that is still being transcribed or summarized comes back with its status 
 | `notion_duplicate_page` | Copy a page's content and the properties that match the destination. Comments, page history and some block types are not copied |
 | `notion_attach_file` | Put a file on a page, at the end: an image as an image, a PDF as a PDF, anything else as a file. The file comes from a Gmail message or attachment, a Drive file, a file the agent already holds, or a file you send through an upload link, and its bytes never pass through the conversation |
 
-In a dashboard Agent conversation, every write asks for approval before it runs, as it does for the Google Workspace and Atlassian tools. A skill you start runs its writes without stopping to ask.
+In a dashboard Agent conversation, every write asks for approval before it runs, as it does for the Google Workspace and Atlassian tools. A skill you start runs its writes without stopping to ask, except a comment, which waits for your approval because other people read it.
 
 ## How Notion rate limits are handled
 

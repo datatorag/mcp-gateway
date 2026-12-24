@@ -49,8 +49,9 @@ faqs:
       Yes. The dashboard Agent, on the Agent page of the DataToRAG dashboard, is
       a chat that runs the same
       tools against your connected accounts in the browser, with no client
-      setup. Anything that would change your data, such as sending an email or
-      updating an issue, pauses for your explicit approval before it runs. The
+      setup. In a conversation with it, anything that would change your data,
+      such as sending an email or updating an issue, pauses for your explicit
+      approval before it runs. The
       dashboard Agent is for trying things out; connect your own client for day
       to day use.
   - q: Where can I see what my agent actually did?
@@ -128,7 +129,7 @@ The first time a client connects, DataToRAG then shows a page that asks "Allow (
 
 You don't need to connect a client to see what DataToRAG can do. The dashboard Agent, on the [Agent page](https://datatorag.com/dashboard/agent) of your dashboard, is a chat that runs the same tools against your connected accounts, right in the browser. Ask it to search your email or list your open Jira issues and watch the tool calls it makes.
 
-Anything that would change your data (sending an email, updating an issue) pauses for your explicit approval before it runs, so you can explore safely.
+In a conversation with the dashboard Agent, anything that would change your data (sending an email, updating an issue) pauses for your explicit approval before it runs, so you can explore safely.
 
 The dashboard Agent is for trying things out. For day-to-day use, connect your own client with the steps above so your agent carries your tools everywhere you work.
 

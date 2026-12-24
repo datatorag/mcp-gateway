@@ -29,8 +29,9 @@ faqs:
       single request can reach whichever site the work belongs to.
   - q: What happens if it files the wrong issue?
     a: >-
-      You see each write before it runs, so a wrong issue is something to decline
-      rather than undo. If one is filed anyway, move it to Done or Won't Do
+      In a conversation with the dashboard Agent, you see each write before it
+      runs, so a wrong issue is something to decline rather than undo. If one
+      is filed anyway, move it to Done or Won't Do
       instead of deleting it: deleting an issue cannot be undone through the Jira
       API, deleted issues do not go to a trash or an archive, and Jira does not
       reuse the key.

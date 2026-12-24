@@ -42,7 +42,7 @@ export const TIERS: Tier[] = [
     features: [
       "Every connector and every tool",
       "Multi-account: work and personal side by side",
-      "Approval before every write in the Agent",
+      "Approval before every write in an Agent conversation",
       freeAllowanceBullet(),
     ],
     price: { amount: "$0" },

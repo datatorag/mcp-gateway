@@ -13,10 +13,13 @@ faqs:
       dashboard, load one into your own client, or save a version of your own.
   - q: Does a skill run ask before it changes something?
     a: >-
-      Not when you run it from the Skills page of the DataToRAG dashboard. An
-      ordinary conversation with the dashboard Agent pauses before a change and
-      waits for your approval. A skill run does not pause, so clicking Run is
-      the approval. Of the Google Workspace, Atlassian, and Notion tools, the run can call
+      For changes to your own data, no. When you run a skill from the Skills
+      page of the DataToRAG dashboard, clicking Run is the approval, and the run
+      does not pause for them. It does wait for your approval before anything
+      that would reach someone other than you: an email to an address that is
+      not one of your connected accounts, a calendar invitation, a file share,
+      a post, or a comment. An email the skill sends to you goes out without
+      asking. Of the Google Workspace, Atlassian, and Notion tools, the run can call
       only the ones its skill names.
       In your own client, the client's approval settings apply.
   - q: What does a skill run count as against my plan?
@@ -54,7 +57,7 @@ You do not need an account to read the catalog. To use a skill, you need DataToR
 
 A run from this page differs from an ordinary dashboard Agent conversation in three ways:
 
-- **It does not pause for approval.** In an ordinary conversation the dashboard Agent stops before anything that changes your data and waits for you. A skill run does not, so read what the skill does before you click Run.
+- **It pauses only before it reaches someone else.** In an ordinary conversation the dashboard Agent stops before anything that changes your data and waits for you. A skill run does not stop for changes to your own data, so read what the skill does before you click Run. It does wait for you before anything that would reach someone other than you.
 - **It gets a short list of tools.** The run can call the Google Workspace, Atlassian, and Notion tools its skill names and the read-only built-in tools. It cannot create download or upload links, and it cannot create, change, or delete skills.
 - **It has its own step limit.** A skill run can take up to {{run.steps.skill}} steps. [Plans and limits](/docs/plans-and-limits) explains the limits on a single run.
 
