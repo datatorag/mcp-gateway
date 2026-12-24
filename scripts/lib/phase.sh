@@ -9,6 +9,10 @@
 # the header of scripts/gate.sh ("Limits"). The tests of everything here are
 # in that script's self-test (scripts/gate.sh --self-test).
 #
+# Also here: what writes down the gate and its test run for a later gate in
+# the same checkout, and the pre-flight that acts on it (claim_checkout,
+# note_run, preflight; "Pre-flight" in the same header).
+#
 # Written for bash 3.2 (macOS) and later: no `wait -n`, no associative
 # arrays, and no `timeout` command, which a Mac may not have.
 
@@ -114,6 +118,322 @@ stop_tree() { # <pid> [<group>]
     done
   done
   still_running "$group" "$listed"
+}
+
+# One gate at a time in a checkout, and the run a killed gate leaves behind.
+# A gate that runs the gateway's phases writes itself down in a file in the
+# checkout (claim_checkout), adds its test run while that phase runs
+# (note_run, forget_run), and removes the file when it exits
+# (release_checkout). The file is one line, in one of two forms:
+#
+#   gate <pid> <when it started>
+#   gate <pid> <when it started>, run <pid> <when it started>
+#
+# The gate is the gate's own shell. The run is the leader of the test
+# phase's process group. A file that is there when a gate starts is either
+# a gate that is still running, and then this one must not start, or what a
+# killed gate left. judge_record tells the two apart and acts.
+
+# This gate as the file names it: its pid, and its line once it holds the
+# checkout.
+GATE_PID="$$"
+GATE_LINE=""
+
+# The file this gate holds the checkout with, or empty when it holds none.
+RUN_RECORD=""
+
+# The file the next phase is added to as the gate's test run, or empty for
+# a phase that is not written down. The caller sets it for one phase, and
+# run_phase empties it.
+PHASE_RUN_FILE=""
+
+# "<process group> <state> <when it started>" of one process, or nothing
+# when no process has that pid. The start time is `ps -o lstart=` asked in
+# the C locale and in UTC, its words joined by single spaces, so that two
+# readings of one process are the same text whatever the locale and the
+# time zone of the shell that asks: "Thu Dec 24 04:23:53 2026".
+process_identity() { # <pid>
+  LC_ALL=C TZ=UTC ps -o pgid=,stat=,lstart= -p "$1" 2>/dev/null | awk '
+    NR == 1 {
+      line = $1 " " $2
+      for (i = 3; i <= NF; i++) line = line " " $i
+      print line
+    }' || true
+}
+
+# The working directory of a process, or nothing where it cannot be read.
+process_cwd() { # <pid>
+  if [ -d /proc/self ]; then
+    readlink "/proc/$1/cwd" 2>/dev/null || true
+  elif command -v lsof > /dev/null 2>&1; then
+    # lsof fails for a process that has just gone: that is "cannot be read".
+    lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' || true
+  fi
+}
+
+# Writes <line> into <file>, whole or not at all: through a file beside it
+# and a rename. Nothing here may fail the gate.
+write_record() { # <file> <line>
+  { printf '%s\n' "$2" > "$1.$$" && mv -f "$1.$$" "$1"; } 2>/dev/null \
+    || rm -f "$1.$$" 2>/dev/null || true
+}
+
+# Takes the checkout for this gate: writes its line into <run file>, unless
+# a file is already there. The file is made whole and under another name,
+# and given its name by a link, which fails when the name is taken: of two
+# gates that start in the same moment only one gets it, and a record nobody
+# could judge is never written over. Sets RUN_RECORD when this gate holds
+# the checkout, and leaves it empty when it does not; with no record the
+# gate runs the same, and the next gate has nothing to act on.
+claim_checkout() { # <run file>
+  local identity
+  case "$1" in /?*) ;; *) return 0 ;; esac
+  identity="$(process_identity "$GATE_PID")"
+  [ -n "$identity" ] || return 0
+  GATE_LINE="gate $GATE_PID ${identity#* * }"
+  if { printf '%s\n' "$GATE_LINE" > "$1.$$" && ln "$1.$$" "$1"; } 2>/dev/null; then
+    RUN_RECORD="$1"
+  fi
+  rm -f "$1.$$" 2>/dev/null || true
+}
+
+# Gives the checkout back: removes the file, if it is still this gate's.
+# Run when the gate exits, however it exits.
+release_checkout() {
+  local file="$RUN_RECORD" line=""
+  RUN_RECORD=""
+  PHASE_RUN_FILE=""
+  [ -n "$file" ] || return 0
+  { IFS= read -r line; } 2>/dev/null < "$file" || true
+  case "$line" in
+    "$GATE_LINE"|"$GATE_LINE, run "*) rm -f "$file" 2>/dev/null || true ;;
+  esac
+  rm -f "$file.$$" 2>/dev/null || true
+}
+
+# Adds the phase whose leader is <pid> to PHASE_RUN_FILE as this gate's
+# test run. Only a process that leads its own group is written down,
+# because the group is what gets stopped later.
+note_run() { # <leader pid>
+  [ -n "$PHASE_RUN_FILE" ] || return 0
+  local identity
+  identity="$(process_identity "$1")"
+  [ -n "$identity" ] && [ "${identity%% *}" = "$1" ] || return 0
+  write_record "$PHASE_RUN_FILE" "$GATE_LINE, run $1 ${identity#* * }"
+}
+
+# Takes the test run out of the file again: the phase has ended, and the
+# gate still holds the checkout.
+forget_run() {
+  local file="$PHASE_RUN_FILE"
+  PHASE_RUN_FILE=""
+  [ -z "$file" ] || write_record "$file" "$GATE_LINE"
+}
+
+# Says in one line that <run file> names nothing to stop, and removes it.
+stale_run() { # <run file> <why>
+  local end="and the record was removed"
+  rm -f "$1" 2>/dev/null || true
+  [ ! -e "$1" ] && [ ! -L "$1" ] || end="and the record could not be removed"
+  echo "gate: pre-flight: the record an earlier gate left in this checkout was stale ($2). Nothing was stopped, $end."
+}
+
+# "<pid> <when it started>" as given, when it is a pid that may be acted on
+# followed by a start time, and nothing otherwise. The pid is digits only,
+# with no leading zero, seven at most, and never 1: the group of process 1
+# is every process there is.
+checked_pair() { # <text>
+  case "$1" in *" "?*) ;; *) return 0 ;; esac
+  case "${1%% *}" in ""|0*|1|*[!0-9]*|????????*) return 0 ;; esac
+  echo "$1"
+}
+
+# What judge_record exits with when a gate is running in the checkout.
+GATE_IS_RUNNING=3
+
+# Acts on what <run file> says.
+#
+# The gate in it is still running (a process with that pid, started at
+# exactly that time), or may be (a process with that pid that `ps` gave no
+# reading of): nothing is signaled, the file is left as it is, one line
+# says so, and the status is GATE_IS_RUNNING, on which the caller fails the
+# gate.
+#
+# The gate in it is gone: no process has that pid, or the one that has it
+# started at another time. Its test run is stopped only when all of this
+# holds: a process with the run's pid is running; it started at exactly the
+# time written down, so it is that process and not a later one given the
+# same pid; it leads its process group; and its working directory is inside
+# <checkout root>. Then the group and every process under the leader get
+# TERM, five seconds to end, and KILL (stop_tree, which is also what stops
+# a phase at its limit).
+#
+# In every other case, a file in another form included, nothing is
+# signaled and the file is removed. No process is looked for by name or by
+# parent: one that is not in the file is never stopped, whatever it looks
+# like.
+judge_record() { # <run file> <checkout root, as a physical path>
+  local file="$1" root="$2" line="" more="" gate="" run="" running="" pid born identity state cwd left
+  [ -e "$file" ] || [ -L "$file" ] || return 0
+  { IFS= read -r line; read -r more; } 2>/dev/null < "$file" || true
+  case "$line" in
+    "gate "*", run "*)
+      gate="${line%%, run *}"
+      gate="$(checked_pair "${gate#gate }")"
+      run="$(checked_pair "${line#*, run }")"
+      [ -n "$run" ] || gate=""
+      ;;
+    "gate "*) gate="$(checked_pair "${line#gate }")" ;;
+  esac
+  if [ -z "$gate" ] || [ -n "$more" ]; then
+    stale_run "$file" "it is not a gate and its start time, with or without a test run and its start time"
+    return 0
+  fi
+  pid="${gate%% *}"
+  identity="$(process_identity "$pid")"
+  state="${identity#* }"
+  if [ -z "$identity" ]; then
+    # `ps` gave nothing. That is its answer for a process that is gone, and
+    # it is also all there is when `ps` itself could not run. So the shell
+    # is asked too, which takes no new process: when it finds one with that
+    # pid, nothing here can tell whether the gate is running, and a gate
+    # that may be running is never taken to be gone.
+    ! kill -0 "$pid" 2>/dev/null || running=1
+  else
+    # One that has exited and not been collected yet is not running, and one
+    # that started at another time is another process.
+    case "${state%% *}" in
+      Z*) ;;
+      *) [ "${identity#* * }" != "${gate#* }" ] || running=1 ;;
+    esac
+  fi
+  if [ -n "$running" ]; then
+    echo "gate: FAILED. Another gate is running in this checkout (process $pid). Wait for it, or stop it, and run the gate again."
+    return "$GATE_IS_RUNNING"
+  fi
+  if [ -z "$run" ]; then
+    stale_run "$file" "the gate that wrote it is gone, and it names no test run"
+    return 0
+  fi
+  pid="${run%% *}"
+  born="${run#* }"
+  identity="$(process_identity "$pid")"
+  state="${identity#* }"
+  case "${state%% *}" in
+    ""|Z*)
+      stale_run "$file" "process $pid is not running"
+      return 0
+      ;;
+  esac
+  if [ "${identity#* * }" != "$born" ]; then
+    stale_run "$file" "process $pid started at another time, so it is another process"
+    return 0
+  fi
+  if [ "${identity%% *}" != "$pid" ]; then
+    stale_run "$file" "process $pid does not lead a process group"
+    return 0
+  fi
+  cwd="$(process_cwd "$pid")"
+  case "$cwd" in
+    "")
+      stale_run "$file" "the working directory of process $pid could not be read"
+      return 0
+      ;;
+    "$root"|"$root"/*) ;;
+    *)
+      stale_run "$file" "process $pid is working outside this checkout"
+      return 0
+      ;;
+  esac
+  left="$(stop_tree "$pid" "$pid" | tr '\n' ' ' | sed 's/ $//')" || true
+  rm -f "$file" 2>/dev/null || true
+  if [ -n "$left" ]; then
+    echo "gate: pre-flight: could not stop these processes of the gateway test run an earlier gate left running in this checkout: $left"
+  else
+    echo "gate: pre-flight: stopped the gateway test run an earlier gate left running in this checkout (process group $pid)."
+  fi
+}
+
+# How long the pre-flight gets, all of it: reading the file, asking `ps`
+# and `lsof`, and the stop. It runs in a process group of its own, so past
+# this the gate ends every command it started with one signal and goes on.
+PREFLIGHT_SECONDS=30
+
+# The pre-flight that is running, and the file it writes its one line into,
+# for the signal handler below.
+PREFLIGHT_PID=""
+PREFLIGHT_SAID=""
+
+# Whether <pid> is a background job of this shell that has not ended. Asked
+# of the shell's own list of jobs and never of the process table: the pid
+# of a job that has ended may name somebody else's process by now.
+job_running() { # <pid>
+  local running
+  running="$(jobs -pr)"
+  case "
+$running
+" in
+    *"
+$1
+"*) return 0 ;;
+  esac
+  return 1
+}
+
+# Ends the pre-flight, with every command it started if it is still
+# running, and prints what it had said.
+end_preflight() {
+  local pid="$PREFLIGHT_PID" said="$PREFLIGHT_SAID"
+  PREFLIGHT_PID=""
+  PREFLIGHT_SAID=""
+  [ -n "$pid" ] || return 0
+  ! job_running "$pid" || kill -KILL -- "-$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  [ -n "$said" ] || return 0
+  cat "$said" 2>/dev/null || true
+  rm -f "$said"
+}
+
+# Before the gateway's phases: acts on the file an earlier gate left in
+# this checkout (judge_record). With no file, which is the usual case, it
+# starts nothing. A gate that is still running in the checkout fails this
+# one: the fixed line, and exit 1. Nothing else here fails the gate, and
+# nothing holds it up: past PREFLIGHT_SECONDS the pre-flight is ended where
+# it stands and the gate goes on, with the file left as it is.
+#
+# It runs with job control on, like a phase, so that one signal to its
+# process group ends whatever command it is waiting on. A process group
+# that is not the terminal's own may be stopped for writing to the
+# terminal, so it writes its line into a file, and the gate prints that.
+preflight() { # <run file> <checkout root, as a physical path>
+  local file="$1" root="$2" tries=0 status=0
+  # Both absolute, and the checkout never the root directory: every
+  # directory is inside that one.
+  case "$file" in /?*) ;; *) return 0 ;; esac
+  case "$root" in /?*) ;; *) return 0 ;; esac
+  [ -e "$file" ] || [ -L "$file" ] || return 0
+  PREFLIGHT_SAID="$(mktemp "${TMPDIR:-/tmp}/gate-preflight.XXXXXX")" || {
+    PREFLIGHT_SAID=""
+    return 0
+  }
+  set -m
+  judge_record "$file" "$root" < /dev/null > "$PREFLIGHT_SAID" 2>&1 &
+  PREFLIGHT_PID=$!
+  set +m
+  while job_running "$PREFLIGHT_PID" && [ "$tries" -lt $((PREFLIGHT_SECONDS * 5)) ]; do
+    sleep 0.2
+    tries=$((tries + 1))
+  done
+  if job_running "$PREFLIGHT_PID"; then
+    end_preflight
+    echo "gate: pre-flight: not finished in $(say_duration "$PREFLIGHT_SECONDS"), so it was ended there. The gate goes on, and the record an earlier gate left in this checkout is left as it is."
+    return 0
+  fi
+  wait "$PREFLIGHT_PID" 2>/dev/null || status=$?
+  end_preflight
+  [ "$status" -ne "$GATE_IS_RUNNING" ] || exit 1
+  [ "$status" -eq 0 ] \
+    || echo "gate: pre-flight: ended with status $status before it had decided. The gate goes on, and the record an earlier gate left in this checkout is left as it is."
 }
 
 # The phase that is running, for the signal handler below.
@@ -276,14 +596,17 @@ run_phase() { # <name> <stall seconds> <budget seconds> <command...>
   set +m
   PHASE_PID="$leader"
   PHASE_NAME="$name"
+  note_run "$leader"
   watch_phase "$leader" "$PHASE_DIR" "$stall" "$budget" > /dev/null 2>&1 &
   PHASE_WATCHER=$!
   wait "$leader" 2>/dev/null || status=$?
   # The phase has ended, by itself or stopped, and its leader has been
   # collected: that pid is free from here on. The watcher is told before
-  # anything else, and nothing below signals by that pid.
+  # anything else, and nothing below signals by that pid. The file a later
+  # gate reads names that pid too, as this gate's test run, and it goes.
   : > "$PHASE_DIR/ended"
   PHASE_PID=""
+  forget_run
   if [ -s "$PHASE_DIR/verdict" ]; then
     # Past its decision: finishing the stop, or writing the record, after
     # which it sees the mark above and stops nothing. It ends by itself.
@@ -342,6 +665,7 @@ run_phase() { # <name> <stall seconds> <budget seconds> <command...>
 on_signal() { # <signal name> <exit status>
   trap - INT TERM HUP
   local pid record
+  end_preflight
   if [ -n "$PHASE_WATCHER" ]; then
     # With whatever it started to write the record, listed and signaled at
     # once.
@@ -353,6 +677,9 @@ on_signal() { # <signal name> <exit status>
     stop_tree "$PHASE_PID" "$PHASE_PID" > /dev/null || true
     echo "gate: stopped by SIG$1 in \"$PHASE_NAME\", and stopped that phase with it."
   fi
+  # The phase is stopped and the gate is ending, so there is nothing for a
+  # later gate to find.
+  release_checkout
   if [ -n "$PHASE_DIR" ]; then
     # A record the watcher was in the middle of writing is nobody's to read.
     record="$(cat "$PHASE_DIR/capture" 2>/dev/null || true)"
