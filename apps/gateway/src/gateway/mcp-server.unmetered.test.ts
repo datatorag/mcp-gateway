@@ -192,7 +192,10 @@ describe("createMcpServer cannot build an unmetered server", () => {
   it("is what the HTTP server, the agent and the test runner call, and only the tool tester calls createToolTesterServer", () => {
     const GATEWAY = path.resolve(__dirname, "../..");
     const read = (rel: string) => readFileSync(path.join(GATEWAY, rel), "utf8");
-    for (const rel of ["server.ts", "src/mastra/mcp/client.ts", "src/gateway/tests/execute.ts"]) {
+    // The HTTP server builds its sessions in the endpoint module it mounts.
+    expect(read("server.ts")).toContain("mountMcpEndpoint(");
+    expect(read("server.ts")).not.toContain("createToolTesterServer");
+    for (const rel of ["src/gateway/mcp-endpoint.ts", "src/mastra/mcp/client.ts", "src/gateway/tests/execute.ts"]) {
       expect(read(rel)).toContain("createMcpServer(");
       expect(read(rel)).not.toContain("createToolTesterServer");
     }

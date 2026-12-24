@@ -5,6 +5,12 @@ import type { NextRequest } from "next/server";
  * pinned here is the contract: session-gated, validated before it reaches
  * the module, each refusal its own status, and the events with the slug. */
 
+const flag = vi.hoisted(() => ({ on: true }));
+vi.mock("@/gateway/skills/scheduling-flag", () => ({
+  get SCHEDULING_UI() {
+    return flag.on;
+  },
+}));
 vi.mock("@/lib/session", () => ({ getSessionUserId: vi.fn().mockResolvedValue("user-1") }));
 vi.mock("@/lib/db", () => ({ db: {} }));
 const createSchedule = vi.fn();
@@ -45,6 +51,7 @@ const SCHEDULE = {
 };
 
 beforeEach(() => {
+  flag.on = true;
   vi.clearAllMocks();
   listSchedulesForUser.mockResolvedValue([SCHEDULE]);
   createSchedule.mockResolvedValue({ ok: true, schedule: SCHEDULE });
@@ -92,6 +99,20 @@ describe("POST /api/skills/schedules", () => {
     expect(await nc.json()).toEqual({ error: "not_connected", missing: ["atlassian"] });
     createSchedule.mockResolvedValueOnce({ ok: false, reason: "exists" });
     expect((await POST(post({ slug: "morning-brief", cadence: "daily", hour: 7, timezone: "UTC" }))).status).toBe(409);
+    expect(trackSkillEvent).not.toHaveBeenCalled();
+  });
+});
+
+describe("while scheduling is off", () => {
+  it("answers 404 to a list and to a valid create, and reaches nothing", async () => {
+    flag.on = false;
+    const valid = { slug: "morning-brief", cadence: "daily", hour: 7, timezone: "America/Los_Angeles" };
+    for (const res of [await GET(get()), await POST(post(valid))]) {
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: "Not found" });
+    }
+    expect(listSchedulesForUser).not.toHaveBeenCalled();
+    expect(createSchedule).not.toHaveBeenCalled();
     expect(trackSkillEvent).not.toHaveBeenCalled();
   });
 });

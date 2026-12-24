@@ -2,6 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { CONNECTOR_REGISTRY, type ConnectorRecord, type UpstreamServer } from "./connectors/registry";
 import { execMayChangeData, execUsageDetail } from "./connectors/posthog/exec-command";
+import { endClientSession } from "./mcp-client-session";
 
 /**
  * The tools a vendor's own MCP server lists (SCRUM-511): read from the
@@ -91,9 +92,8 @@ export function clearUpstreamListings(): void {
  * a header. */
 async function readListing(url: string, token: string, deadlineMs: number): Promise<UpstreamTool[]> {
   const signal = AbortSignal.timeout(deadlineMs);
-  const transport = new StreamableHTTPClientTransport(new URL(url), {
-    requestInit: { headers: { Authorization: `Bearer ${token}` } },
-  });
+  const headers = { Authorization: `Bearer ${token}` };
+  const transport = new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers } });
   const client = new Client({ name: "datatorag-mcp", version: "0.1.0" }, { capabilities: {} });
   try {
     await client.connect(transport, { signal });
@@ -110,6 +110,9 @@ async function readListing(url: string, token: string, deadlineMs: number): Prom
     } while (cursor);
     return listed;
   } finally {
+    // A vendor that keeps a session per client is told this one is over;
+    // not waited for, like the end of a one-shot call.
+    void endClientSession(transport, url, headers);
     await client.close().catch(() => undefined);
   }
 }
