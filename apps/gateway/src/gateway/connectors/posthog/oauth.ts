@@ -16,6 +16,7 @@
  * remembers a user's region under the client id, and a metadata-document
  * client has one id for everyone.
  */
+import { providerDeadline, readProviderJson } from "../../provider-deadline";
 import { envValue } from "@datatorag-mcp/config";
 import { POSTHOG_MCP_SCOPE_LIST } from "./mcp-scopes";
 import { cleanWorkspaceName } from "../../untrusted-text";
@@ -151,6 +152,7 @@ export const POSTHOG_CONNECT: ConnectorOAuth = {
         code_verifier: codeVerifier!,
         redirect_uri: ctx.redirectUri,
       }),
+      signal: providerDeadline(),
     });
     return res.ok ? ((await res.json()) as Record<string, unknown>) : null;
   },
@@ -174,20 +176,19 @@ export const POSTHOG_CONNECT: ConnectorOAuth = {
     // the project's name for the label.
     const endpoints = posthogEndpoints(host);
     const auth = { Authorization: `Bearer ${tokens.accessToken}` };
-    const [userInfoRes, projectRes] = await Promise.all([
-      fetch(posthogOAuthEndpoints().userinfo, { headers: auth }),
-      fetch(endpoints.project(projectId), { headers: { ...auth, Accept: "application/json" } }),
+    const [userInfo, project] = await Promise.allSettled([
+      readProviderJson(posthogOAuthEndpoints().userinfo, auth),
+      readProviderJson(endpoints.project(projectId), { ...auth, Accept: "application/json" }),
     ]);
-    if (!userInfoRes.ok) return null;
-    const info = (await userInfoRes.json()) as { email?: unknown; email_verified?: unknown };
-    if (typeof info.email !== "string" || info.email === "") return null;
-    // The label is a nicety: an unreadable project answer leaves it empty.
-    let label: string | null = null;
-    try {
-      if (projectRes.ok) label = cleanWorkspaceName(((await projectRes.json()) as { name?: unknown }).name);
-    } catch {
-      label = null;
-    }
+    const info = (userInfo.status === "fulfilled" ? userInfo.value : null) as {
+      email?: unknown;
+      email_verified?: unknown;
+    } | null;
+    if (typeof info?.email !== "string" || info.email === "") return null;
+    // The label is a nicety: a project call that fails or cannot be read
+    // leaves it empty and the connect goes on.
+    const named = (project.status === "fulfilled" ? project.value : null) as { name?: unknown } | null;
+    const label = cleanWorkspaceName(named?.name);
     return {
       email: info.email,
       // Verified only when PostHog says so: a missing claim is not a verified

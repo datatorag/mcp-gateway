@@ -41,7 +41,7 @@ DataToRAG is an MCP server whose Google Docs tools let an agent read and write d
 | `docs_create` | Create a new, empty Google Doc with a title. Add content with `docs_write` or `docs_batch_update` |
 | `docs_write` | Insert text at the beginning of a document. It does not replace what is there; to replace or to insert elsewhere, use `docs_batch_update` |
 | `docs_batch_update` | Apply multiple updates in a single request (insert text, add formatting, replace content) |
-| `docs_delete` | Delete a Google Doc. The delete is permanent, not a move to the trash |
+| `docs_delete` | Move a Google Doc to the Trash, where it can be restored for 30 days before Drive deletes it for good. People the document is shared with can still open it until it is deleted for good. The ID is not checked to be a document's: any Drive file or folder it names goes to the Trash the same way, a folder with what is inside it |
 
 ## Reading a Google Doc in text mode
 
