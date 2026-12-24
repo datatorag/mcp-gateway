@@ -101,6 +101,15 @@ export const RANGE_QUERY_PER_CALL = 6_000;
  * named. An object, so a test can shorten it. */
 export const usedRead = { budgetMs: 40_000 };
 
+/** The longest one of those batches may take, however much budget is left. */
+const BATCH_TIMEOUT_MS = 30_000;
+
+/** Whether a call ended because its own time was up: the transport's words
+ * for a request that got no answer in time, or the bare timeout when it came
+ * while the answer was being read. */
+const isTimeout = (err: unknown): boolean =>
+  err instanceof Error && (err.name === "TimeoutError" || err.message.includes("timed out (ETIMEDOUT)"));
+
 export interface SheetTabProperties {
   title?: string;
   hidden?: boolean;
@@ -191,7 +200,7 @@ export async function readTabValues(
         // Within the budget: each batch has what is left as its timeout and
         // is not retried on a rate refusal, so the batches together never
         // pass it.
-        ...(Number.isFinite(left) ? { timeoutMs: Math.min(left, 30_000), noRateRetry: true } : {}),
+        ...(Number.isFinite(left) ? { timeoutMs: Math.min(left, BATCH_TIMEOUT_MS), noRateRetry: true } : {}),
       });
       // The API answers in the order the ranges were asked for.
       const valueRanges = ((result.data as { valueRanges?: Array<{ range?: string; values?: string[][] }> } | undefined)?.valueRanges ?? []);
@@ -200,8 +209,10 @@ export async function readTabValues(
         out[i] = vr ? { echo: typeof vr.range === "string" ? vr.range : ranges[j], values: vr.values ?? [] } : { failed: new Error("no value range answered") };
       });
     } catch (err) {
-      // A call cut short by the budget is a tab not read, not a failure.
-      const cut = Date.now() >= deadline;
+      // A call cut short by the budget is a tab not read, not a failure. The
+      // timeout itself says so when what was left of the budget set it: its
+      // timer can fire just before the clock reaches the deadline.
+      const cut = Date.now() >= deadline || (left <= BATCH_TIMEOUT_MS && isTimeout(err));
       for (const i of group) out[i] = cut ? { notRead: true } : { failed: err };
     }
   }
