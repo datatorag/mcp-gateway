@@ -502,3 +502,46 @@ describe("wrap strategy maps to the Sheets API enum", () => {
     }
   });
 });
+
+describe("sheets_format_table checks header_rows before writing", () => {
+  const run = async (args: Record<string, unknown>) => {
+    const { client, calls } = fakeClient([tabs, { data: { replies: [] } }]);
+    const err = await handleSheetsFormat(client, "sheets_format_table", {
+      spreadsheet_id: "sheet-1",
+      range: "Sheet1!A1:D3",
+      ...args,
+    }).then(
+      () => undefined,
+      (e: Error) => e
+    );
+    return { message: err?.message, writes: calls.filter((c) => c.method === "batchUpdate").length };
+  };
+
+  it.each([-1, 1.5])("refuses %s", async (header_rows) => {
+    expect(await run({ header_rows })).toEqual({
+      message: expect.stringMatching(/header_rows must be a whole number, 0 or more/),
+      writes: 0,
+    });
+  });
+
+  it("refuses more header rows than the range has, and names the range", async () => {
+    expect(await run({ header_rows: 4 })).toEqual({
+      message: expect.stringContaining('header_rows is 4, but "Sheet1!A1:D3" has 3 rows'),
+      writes: 0,
+    });
+  });
+
+  it("counts the rows from where the range starts", async () => {
+    expect((await run({ range: "Sheet1!A10:D12", header_rows: 4 })).message).toContain("has 3 rows");
+    expect(await run({ range: "Sheet1!A10:D12", header_rows: 2 })).toEqual({ message: undefined, writes: 1 });
+  });
+
+  it("an open-ended range is counted to the grid's last row, never below zero", async () => {
+    expect((await run({ range: "Sheet1!A999:D", header_rows: 3 })).message).toContain("has 2 rows");
+    expect((await run({ range: "Sheet1!A2000:D" })).message).toContain("has 0 rows");
+  });
+
+  it("control: every row being a header is allowed", async () => {
+    expect(await run({ header_rows: 3 })).toEqual({ message: undefined, writes: 1 });
+  });
+});
