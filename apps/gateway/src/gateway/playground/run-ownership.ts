@@ -127,9 +127,17 @@ export const MAX_APPROVAL_ID_LENGTH = 256;
 
 /** One approval decision with the whole of what it names: the approval id as
  * the browser sent it, and the tool call it answers. `toolCallId` is the id's
- * own tail when the part it sits on names that same call, and null when the
- * part names another, which the runtime never acts on. */
+ * own tail when the runtime would act on the answer: it sits on a tool
+ * call's own part, and that part names the same call. It is null for any
+ * other, which the runtime never acts on. */
 export type ApprovalAnswer = ApprovalTarget & { approvalId: string; toolCallId: string | null };
+
+/** Whether a message part is a tool call's own part, as the runtime tells
+ * one: by its type. */
+function isToolCallPart(part: unknown): boolean {
+  const type = (part as { type?: unknown } | null)?.type;
+  return typeof type === "string" && (type.startsWith("tool-") || type === "dynamic-tool");
+}
 
 /** The same decisions {@link findApprovalTargets} finds, from the same walk,
  * with the id and the call each one names. */
@@ -154,11 +162,36 @@ export function findApprovalAnswers(messages: unknown): ApprovalAnswer[] {
         runId: approval.id.slice(0, at),
         approved: approval.approved === true,
         approvalId: approval.id,
-        toolCallId: named !== "" && (part as { toolCallId?: unknown }).toolCallId === named ? named : null,
+        toolCallId:
+          isToolCallPart(part) && named !== "" && (part as { toolCallId?: unknown }).toolCallId === named ? named : null,
       });
     }
   }
   return targets;
+}
+
+/**
+ * The answers in a request that the runtime will act on: the ones it tries
+ * to resume a waiting call for. Empty for every other request.
+ *
+ * This is the chat route's one definition of an answer leg, and it is the
+ * runtime's own: the runtime resumes, where it would otherwise start a run,
+ * only for a request that ends on an assistant message, is not a
+ * regenerate, and carries at least one answer it acts on. A request that is
+ * an answer leg claims no run, because the run it resumes was counted when
+ * it started, and every other request that makes the model run is counted
+ * as a fresh turn. So the two readings must be one: what this calls an
+ * answer leg is what the runtime resumes, and nothing else.
+ * `run-ownership.test.ts` holds this equal to the runtime, run on the same
+ * requests.
+ *
+ * The ownership gate does not use this. It reads every answer in the
+ * request, acted on or not, with {@link findApprovalAnswers}.
+ */
+export function answersToResume(messages: unknown, trigger: string): ApprovalAnswer[] {
+  if (!Array.isArray(messages) || trigger === "regenerate-message") return [];
+  if ((messages[messages.length - 1] as { role?: unknown } | null | undefined)?.role !== "assistant") return [];
+  return findApprovalAnswers(messages).filter((answer) => answer.toolCallId !== null);
 }
 
 /** The conversation thread a client-supplied chat id maps to, for this user.

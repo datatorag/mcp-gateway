@@ -15,7 +15,7 @@ import { accessFor, usableAccounts } from "@/gateway/access/access";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import { CHAT_RUN_TIMEOUT_MS, SKILL_RUN_TIMEOUT_MS } from "@/mastra/run-timeout";
 import {
-  deriveThreadId, findApprovalAnswers, MAX_APPROVAL_ID_LENGTH, mintRunId, ownsRunId, type ApprovalAnswer,
+  answersToResume, deriveThreadId, findApprovalAnswers, MAX_APPROVAL_ID_LENGTH, mintRunId, ownsRunId, type ApprovalAnswer,
 } from "@/gateway/playground/run-ownership";
 import {
   RUN_ID_HEADER,
@@ -580,15 +580,15 @@ export const POST = withRoute(async (userId, request) => {
     return NextResponse.json({ error: "approval_not_found" }, { status: 403 });
   }
 
+  // The answers the runtime will act on: the ones it tries to resume a
+  // waiting call for. None on any turn that is not an answer, whatever its
+  // history still carries.
+  const answers = answersToResume(messages, trigger);
   // An approval decision continues the turn the user already paid for, so it
-  // claims nothing. Mirrors when the runtime itself takes the resume path.
-  const isApprovalLeg =
-    approvals.length > 0 &&
-    trigger !== "regenerate-message" &&
-    (messages[messages.length - 1] as { role?: unknown })?.role === "assistant";
-  // The answers this request hands the runtime: all of them on an approval
-  // leg, none on any other turn, whatever its history still carries.
-  const answers = isApprovalLeg ? approvals : [];
+  // claims nothing. It is one exactly when the runtime takes its resume path
+  // (`answersToResume` is the runtime's own reading). Every other request
+  // that makes the model run is a fresh turn, and is counted as one below.
+  const isApprovalLeg = answers.length > 0;
 
   // Quota headers ride on the streaming response; an approval leg claims
   // nothing and so reports nothing, leaving the client's notion of the quota
@@ -608,8 +608,8 @@ export const POST = withRoute(async (userId, request) => {
     void trackPlaygroundConfirm(
       db,
       userId,
-      approvals.some((target) => target.approved) ? "approved" : "denied",
-      approvals.length
+      answers.some((target) => target.approved) ? "approved" : "denied",
+      answers.length
     );
   } else {
     // A PERIOD allowance, not a lifetime one. The counter this replaces was a
@@ -749,7 +749,7 @@ export const POST = withRoute(async (userId, request) => {
     // the id comes off the approval that was just verified rather than being
     // minted again — otherwise a run that paused for approval would report as
     // two runs and halve its own token total.
-    usageRunId = isApprovalLeg ? approvals[0]?.runId : mintRunId(userId);
+    usageRunId = isApprovalLeg ? answers[0]?.runId : mintRunId(userId);
     if (usageRunId) requestContext.set(RUN_ID_CONTEXT_KEY, usageRunId);
     // Told to the client so its Stop can name this run (SCRUM-258).
     if (usageRunId) quotaHeaders[RUN_ID_HEADER] = usageRunId;
