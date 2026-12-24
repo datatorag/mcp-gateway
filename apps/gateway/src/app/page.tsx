@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { db } from "@/lib/db";
-import { publicToolCount } from "@/lib/public-tools";
+import { publicRead, publicToolCountOrNull } from "@/lib/public-tools";
 import { Navbar } from "@/components/navbar";
 import { ShaderBackground } from "@/components/shader-background";
 import { IntegrationCatalog } from "@/components/integration-catalog";
@@ -106,8 +106,9 @@ export const metadata: Metadata = {
 
 export default async function HomePage() {
   const [totalTools, userId] = await Promise.all([
-    publicToolCount(db),
-    getSessionUserId(),
+    publicToolCountOrNull(db),
+    // Unreadable is treated as signed out: the page only picks its links by it.
+    publicRead(getSessionUserId, null, "home session"),
   ]);
   const signedIn = userId !== null;
   const playgroundHref = signedIn ? "/dashboard" : signInHref();
@@ -178,7 +179,7 @@ export default async function HomePage() {
                 {/* No number at all when the count query failed: a fallback
                     figure is one nobody re-reads, and it went stale. Matches
                     the pricing page and the integrations section below. */}
-                {totalTools > 0 ? `${totalTools} tools` : "Tools"} across{" "}
+                {totalTools ? `${totalTools} tools` : "Tools"} across{" "}
                 {PUBLIC_CONNECTORS_TEXT} behind one URL, in Claude, Claude
                 Code, Cursor, or your own app.
               </p>
@@ -396,7 +397,7 @@ export default async function HomePage() {
               Pre-built MCP connectors
             </h2>
             <p className="mt-3 max-w-lg text-sm text-muted-foreground">
-              {totalTools > 0
+              {totalTools
                 ? `${totalTools} tools, ready to use through the Model Context Protocol. `
                 : "Ready-to-use integrations through the Model Context Protocol. "}
               Every integration works from one endpoint. Connect once, use

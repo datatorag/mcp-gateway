@@ -4,16 +4,15 @@ import { resultText } from "./result-json";
 /**
  * Whether Drive still holds a file, asked of DRIVE (SCRUM-303).
  *
- * `docs_delete`, `slides_delete` and `sheets_delete` are all Drive
- * `files.delete` underneath, which is a permanent delete, not a trash. D4
- * and D6 verified that by reading the file back through the Docs and
- * Slides APIs, and in run 1 both reads still answered after a delete that
- * had succeeded. Drive is the service that performed the delete, so it is
- * the one asked; what the editor APIs serve in the moments afterwards is
- * recorded, not asserted.
+ * `docs_delete`, `slides_delete` and `sheets_delete` are all a Drive
+ * `files.update` with `trashed: true` underneath: a move to the Trash, not a
+ * permanent delete. The Docs and Slides APIs may still read a trashed file,
+ * so a read through them says nothing about the move. Drive is the service that
+ * performed it, so it is the one asked; what the editor APIs serve
+ * afterwards is recorded, not asserted.
  *
- * Three answers, because two of them are different failures: `trashed`
- * means the tool did something other than what its description says, and
+ * Three answers, because two of them are different failures: `gone` means
+ * the tool deleted for good what its description says can be restored, and
  * `present` means it did nothing at all. An error that is not a not-found
  * is neither and throws, so an unreadable answer is never taken as gone.
  *

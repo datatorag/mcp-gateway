@@ -15,8 +15,10 @@ export interface UsageRange {
 
 export function parseUsageRange(req: Request): UsageRange {
   const url = new URL(req.url);
-  const range = (url.searchParams.get("range") ?? "7d") as RangeKey;
-  const days = RANGES[range] ?? 7;
+  const asked = url.searchParams.get("range") ?? "";
+  // An own-property check: "constructor" is a key of every object.
+  const range: RangeKey = Object.hasOwn(RANGES, asked) ? (asked as RangeKey) : "7d";
+  const days = RANGES[range];
   const start = new Date(Date.now() - days * 24 * 3600_000);
   const bucket: "hour" | "day" = days <= 1 ? "hour" : "day";
   const truncExpr =

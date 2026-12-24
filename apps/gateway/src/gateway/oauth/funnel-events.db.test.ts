@@ -38,7 +38,13 @@ const SALT = "test-salt";
 const PEER = { "cf-connecting-ip": "203.0.113.44", "user-agent": "claude-code/2.1" };
 
 let userEmail = "";
-let google: { token: number; userinfo: number } = { token: 200, userinfo: 200 };
+type Google = { token: number; userinfo: number; verified: unknown; hangs: "token" | "userinfo" | null };
+const GOOGLE_OK: Google = { token: 200, userinfo: 200, verified: true, hangs: null };
+let google: Google = GOOGLE_OK;
+/** What a code verifier's SHA-256 looks like: 43 base64url characters. */
+const CHALLENGE = createHash("sha256").update("verifier").digest("base64url");
+const timedOut = () => new DOMException("The operation was aborted due to timeout", "TimeoutError");
+const googleCalls: Array<RequestInit | undefined> = [];
 
 function events(name: string) {
   return capture.mock.calls.map((c) => c[0]).filter((c) => c.event === name);
@@ -67,16 +73,22 @@ describe.skipIf(!dockerAvailable)("the OAuth funnel events (real db)", () => {
 
   beforeEach(() => {
     capture.mockClear();
-    google = { token: 200, userinfo: 200 };
+    google = { ...GOOGLE_OK };
+    googleCalls.length = 0;
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (url: string | URL) => {
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
         const u = String(url);
+        googleCalls.push(init);
         if (u.startsWith("https://oauth2.googleapis.com/token")) {
+          if (google.hangs === "token") throw timedOut();
           return new Response(JSON.stringify({ access_token: "at" }), { status: google.token });
         }
         if (u.startsWith("https://www.googleapis.com/oauth2/v2/userinfo")) {
-          return new Response(JSON.stringify({ email: userEmail, name: "Test" }), { status: google.userinfo });
+          if (google.hangs === "userinfo") throw timedOut();
+          return new Response(JSON.stringify({ email: userEmail, verified_email: google.verified, name: "Test" }), {
+            status: google.userinfo,
+          });
         }
         throw new Error(`unexpected fetch in test: ${u}`);
       })
@@ -137,7 +149,7 @@ describe.skipIf(!dockerAvailable)("the OAuth funnel events (real db)", () => {
   describe("mcp_oauth_refused at authorize", () => {
     it("a response type other than code", async () => {
       const { clientId } = await setup();
-      const res = await get(authorizeUrl({ response_type: "token", client_id: clientId, redirect_uri: REDIRECT, code_challenge: "c" }));
+      const res = await get(authorizeUrl({ response_type: "token", client_id: clientId, redirect_uri: REDIRECT, code_challenge: CHALLENGE }));
       expect(res.status).toBe(400);
       expect(refusal()).toMatchObject({ step: "authorize", reason: "unsupported_response_type" });
     });
@@ -150,7 +162,7 @@ describe.skipIf(!dockerAvailable)("the OAuth funnel events (real db)", () => {
 
     it("an unknown client, which is never named", async () => {
       const res = await get(
-        authorizeUrl({ response_type: "code", client_id: "made-up-client", redirect_uri: REDIRECT, code_challenge: "c" })
+        authorizeUrl({ response_type: "code", client_id: "made-up-client", redirect_uri: REDIRECT, code_challenge: CHALLENGE })
       );
       expect(res.status).toBe(400);
       const p = refusal();
@@ -161,7 +173,7 @@ describe.skipIf(!dockerAvailable)("the OAuth funnel events (real db)", () => {
     it("a redirect URI the client did not register, naming the client", async () => {
       const { clientId } = await setup("Claude");
       const res = await get(
-        authorizeUrl({ response_type: "code", client_id: clientId, redirect_uri: "https://elsewhere.example/cb", code_challenge: "c" })
+        authorizeUrl({ response_type: "code", client_id: clientId, redirect_uri: "https://elsewhere.example/cb", code_challenge: CHALLENGE })
       );
       expect(res.status).toBe(400);
       expect(refusal()).toMatchObject({
@@ -172,9 +184,33 @@ describe.skipIf(!dockerAvailable)("the OAuth funnel events (real db)", () => {
       });
     });
 
+    it.each([
+      ["the plain method", { code_challenge_method: "plain" }],
+      ["a method we do not know", { code_challenge_method: "s256" }],
+      ["a challenge that is too short", { code_challenge: CHALLENGE.slice(1) }],
+      ["a challenge that is too long", { code_challenge: `${CHALLENGE}A` }],
+      ["a challenge that is not base64url", { code_challenge: `${CHALLENGE.slice(1)}+` }],
+    ])("%s is refused before the browser is sent to Google", async (_what, bad) => {
+      const { clientId } = await setup("Claude");
+      const res = await get(
+        authorizeUrl({
+          response_type: "code",
+          client_id: clientId,
+          redirect_uri: REDIRECT,
+          code_challenge: CHALLENGE,
+          code_challenge_method: "S256",
+          ...bad,
+        })
+      );
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe("invalid_request");
+      expect(res.headers.getSetCookie()).toEqual([]);
+      expect(refusal()).toMatchObject({ step: "authorize", client_id: clientId });
+    });
+
     it("a valid request records no refusal", async () => {
       const { clientId } = await setup();
-      const res = await get(authorizeUrl({ response_type: "code", client_id: clientId, redirect_uri: REDIRECT, code_challenge: "c" }));
+      const res = await get(authorizeUrl({ response_type: "code", client_id: clientId, redirect_uri: REDIRECT, code_challenge: CHALLENGE }));
       expect(res.status).toBe(302);
       expect(events("mcp_oauth_refused")).toHaveLength(0);
     });
@@ -233,6 +269,38 @@ describe.skipIf(!dockerAvailable)("the OAuth funnel events (real db)", () => {
       const res = await callback(clientId);
       expect(res.status).toBe(500);
       expect(refusal()).toMatchObject({ step: "callback", reason: "google_userinfo_failed", client_id: clientId });
+    });
+  });
+
+  describe("Google at the callback", () => {
+    it.each([
+      ["token", "google_token_exchange_failed"],
+      ["userinfo", "google_userinfo_failed"],
+    ] as const)("a %s call that never answers is the refusal of that step", async (hangs, reason) => {
+      const { clientId } = await setup("Claude");
+      google.hangs = hangs;
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const res = await callback(clientId);
+      expect(res.status).toBe(500);
+      expect(refusal()).toMatchObject({ step: "callback", reason, client_id: clientId });
+    });
+
+    it("gets a deadline on each call", async () => {
+      const { clientId } = await setup();
+      await callback(clientId);
+      expect(googleCalls).toHaveLength(2);
+      for (const init of googleCalls) expect(init?.signal).toBeInstanceOf(AbortSignal);
+    });
+
+    it.each([[false], [undefined], ["true"]])("an address with verified_email %s reaches no user", async (verified) => {
+      const { clientId } = await setup("Claude");
+      google.verified = verified;
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const res = await callback(clientId);
+      expect(res.status).toBe(403);
+      expect(await res.text()).toContain("not verified");
+      expect(refusal()).toMatchObject({ step: "callback", reason: "google_userinfo_failed", client_id: clientId });
+      expect(await db.select().from(oauthAuthorizationCodes).where(eq(oauthAuthorizationCodes.clientId, clientId))).toEqual([]);
     });
   });
 

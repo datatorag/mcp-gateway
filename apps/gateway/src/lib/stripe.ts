@@ -13,7 +13,8 @@ export function getStripe(): Stripe {
   return _stripe;
 }
 
-/** Lazily create or return the Stripe Customer ID for a user. */
+/** Lazily create or return the Stripe Customer ID for a user. The key makes two
+ * checkouts started at once get the same customer back from Stripe. */
 export async function ensureStripeCustomer(args: {
   userId: string;
   email: string;
@@ -21,9 +22,9 @@ export async function ensureStripeCustomer(args: {
 }): Promise<string> {
   if (args.existingId) return args.existingId;
   const stripe = getStripe();
-  const customer = await stripe.customers.create({
-    email: args.email,
-    metadata: { user_id: args.userId },
-  });
+  const customer = await stripe.customers.create(
+    { email: args.email, metadata: { user_id: args.userId } },
+    { idempotencyKey: `customer-${args.userId}` }
+  );
   return customer.id;
 }
