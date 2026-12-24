@@ -56,7 +56,7 @@ export function ConnectOutcomeNotice() {
         // route, and Link prefetches it (same rule as GrantPanel).
         <a
           href={google.connectUrl}
-          className="shrink-0 rounded-[var(--radius)] border border-warning/40 bg-warning/10 px-3 py-1.5 text-xs font-medium text-warning transition-colors hover:bg-warning/20"
+          className="shrink-0 rounded-[var(--radius)] border border-warning/40 bg-warning/10 px-3 py-1.5 text-xs font-medium text-warning-foreground transition-colors hover:bg-warning/20"
         >
           {CONNECT_RETRY_LABEL}
         </a>

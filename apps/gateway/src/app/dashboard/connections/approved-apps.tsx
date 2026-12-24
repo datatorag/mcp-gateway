@@ -170,7 +170,7 @@ function ApprovedAppRow({
           <Button variant="ghost" size="xs" onClick={() => setConfirming(false)} disabled={busy}>
             <span>{REMOVE_CANCEL_LABEL}</span>
           </Button>
-          {error && <span className="text-warning">{error}</span>}
+          {error && <span role="alert" className="text-warning-foreground">{error}</span>}
         </div>
       )}
     </div>
