@@ -1,5 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { endClientSession } from "./mcp-client-session";
 
 /** No pooled client came free in time: a transient failure, worth a retry. */
 export class PoolTimeoutError extends Error {
@@ -116,7 +117,7 @@ export class ConnectionPool {
 
     for (const entry of pool) {
       try {
-        await entry.client.close();
+        await this.closeEntry(entry);
       } catch {
         // Ignore close errors
       }
@@ -164,6 +165,14 @@ export class ConnectionPool {
     };
   }
 
+  /** Closes a client the pool is done with, and tells the server its session
+   * is over: a close alone leaves the server holding it. The server's answer
+   * is not waited for. */
+  private closeEntry(entry: PoolEntry): Promise<void> {
+    void endClientSession(entry.transport, entry.serverUrl);
+    return entry.client.close();
+  }
+
   private evictIdle(): void {
     const now = Date.now();
     for (const [serverId, pool] of this.pools) {
@@ -174,7 +183,7 @@ export class ConnectionPool {
           now - entry.lastUsed > this.config.idleTimeoutMs &&
           pool.length > 1
         ) {
-          entry.client.close().catch(() => {});
+          this.closeEntry(entry).catch(() => {});
         } else {
           kept.push(entry);
         }

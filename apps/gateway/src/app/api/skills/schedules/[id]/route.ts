@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { db } from "@/lib/db";
 import { withRoute } from "@/lib/with-route";
 import { EVENTS } from "@/lib/analytics";
+import { SCHEDULING_UI } from "@/gateway/skills/scheduling-flag";
 import { deleteSchedule, setSchedulePaused } from "@/gateway/skills/schedules";
 import { trackSkillEvent } from "@/gateway/track";
 
@@ -14,7 +15,8 @@ type Ctx = { params: Promise<{ id: string }> };
  * time, which the shared wrapper's optional one does not satisfy directly. */
 
 /** NOT FOUND for a foreign id and an unknown one alike; the module returns
- * one null for both, and this keeps that property at the wire. */
+ * one null for both, and this keeps that property at the wire. Also the
+ * answer to every request while scheduling is off. */
 const notFound = () => NextResponse.json({ error: "Not found" }, { status: 404 });
 
 /** A schedule id is a uuid; anything else is not found before the database
@@ -23,6 +25,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** PATCH { paused: boolean }: one-click pause, explicit resume (SCRUM-225). */
 const patchHandler = withRoute<Ctx>(async (userId, request, ctx) => {
+  if (!SCHEDULING_UI) return notFound();
   const { id } = await ctx.params;
   if (!UUID.test(id)) return notFound();
   const body = (await request.json().catch(() => null)) as { paused?: unknown } | null;
@@ -45,6 +48,7 @@ const patchHandler = withRoute<Ctx>(async (userId, request, ctx) => {
 });
 
 const deleteHandler = withRoute<Ctx>(async (userId, _request, ctx) => {
+  if (!SCHEDULING_UI) return notFound();
   const { id } = await ctx.params;
   if (!UUID.test(id)) return notFound();
   const deleted = await deleteSchedule(db, userId, id);

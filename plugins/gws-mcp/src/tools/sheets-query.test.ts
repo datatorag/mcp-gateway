@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { fakeClient, payload } from "./fake-client.test-helper.js";
 import { buildQueryUrl, handleSheetsQuery, parseGvizBody, rewriteColumnNames, sheetsQueryTools } from "./sheets-query.js";
 import { READ } from "./annotations.js";
+import { errorMetaFor } from "../error-meta.js";
 import { allTools, toolHandlers } from "./index.js";
 
 /* SCRUM-261: a filtered read is one call. The Visualization query endpoint
@@ -266,5 +267,33 @@ describe("sheets_query refuses a spreadsheet id that is not an id", () => {
     const { client, calls } = fakeClient([{ text: wrap(TABLE) }]);
     await handleSheetsQuery(client, "sheets_query", { spreadsheet_id: "Ab3_x-Yz9", query: "select A" });
     expect(String(calls[0].url)).toContain("/spreadsheets/d/Ab3_x-Yz9/gviz/tq");
+  });
+});
+
+/* A failure on Google's side is not the caller's bad argument. The gateway
+ * meters on the class, never on the words, so the class is what is pinned. */
+describe("a failure on Google's side keeps its class", () => {
+  const failure = async (status: number, text = "<html>Sorry</html>") => {
+    const { client } = fakeClient([{ status, text }]);
+    return handleSheetsQuery(client, "sheets_query", { spreadsheet_id: "s", query: "select A" }).then(
+      () => undefined,
+      (e: unknown) => e
+    );
+  };
+
+  it.each([429, 500, 502, 503])("%s is transient, with its status", async (status) => {
+    const err = await failure(status);
+    expect(errorMetaFor(err)).toEqual({ kind: "transient", status });
+    expect((err as Error).message).toContain(`the query endpoint answered ${status}`);
+  });
+
+  it.each([302, 307])("%s, a redirect to a login page, reads as no access", async (status) => {
+    const err = await failure(status, "<HTML>Moved Temporarily</HTML>");
+    expect((err as Error).message).toMatch(new RegExp(`refused the request \\(${status}\\).*needs read access`));
+  });
+
+  it("control: a rejected query is still the caller's", async () => {
+    const err = await failure(200, wrap({ status: "error", errors: [{ reason: "invalid_query", message: "bad" }] }));
+    expect(errorMetaFor(err)).toEqual({ kind: "refused" });
   });
 });

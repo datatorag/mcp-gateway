@@ -62,13 +62,13 @@ DataToRAG is an MCP server whose Google Sheets tools let an agent read data from
 | `sheets_create` | Create a new spreadsheet |
 | `sheets_update` | Update specific cells in a sheet |
 | `sheets_append` | Append rows after the last row of a tab. Name the tab in `range`, such as `Log!A1`. Without `range` the call targets a tab named `Sheet1`, and fails on a spreadsheet that has no tab of that name |
-| `sheets_delete` | Delete a spreadsheet. The delete is permanent, not a move to the trash; use `drive_trash_file` for one you may want back |
+| `sheets_delete` | Move a spreadsheet to the Trash, where it can be restored for 30 days before Drive deletes it for good. People the spreadsheet is shared with can still open it until it is deleted for good. The ID is not checked to be a spreadsheet's: any Drive file or folder it names goes to the Trash the same way, a folder with what is inside it |
 | `sheets_add_tab` | Add a new tab to an existing spreadsheet, with an optional header row |
 | `sheets_rename_tab` | Rename a tab by its current title; data is untouched, but saved ranges that name the old title stop resolving |
 | `sheets_clear` | Clear values in a range while keeping the tab and its formatting; a bare tab name clears the whole tab |
 | `sheets_copy_tab_to` | Copy one tab, by its title, into another spreadsheet. The copy arrives as a new tab with its values, formulas and formatting; nothing already in the destination changes |
 | `sheets_delete_tab` | Delete a tab and every row in it; this cannot be undone via the API, so use `sheets_clear` when you only want to empty a tab |
-| `sheets_find_rows` | Find the rows whose value in one column matches, and get back their row numbers plus a ready-made A1 range for each, so a lookup can be followed straight by an update. Searches many values in one call |
+| `sheets_find_rows` | Find the rows whose value in one column matches, and get back their row numbers plus a ready-made A1 range for each, so a lookup can be followed straight by an update. Searches many values in one call. A column is named by its header or by its sheet letter, which has to be inside the range |
 | `sheets_query` | Run a query in the QUERY() language over a range and get back only the matching rows: select, where, group by, order by, limit and the aggregates, in one call. Columns by sheet letter. A tab that does not exist is refused with the list of tabs. Read-only |
 | `sheets_format_table` | Apply the whole readable-table pass to a range in one atomic call: header styling, frozen header row, column widths, wrapping, optional banding, and an optional trim of the empty grid outside the range |
 | `sheets_format_range` | Set fonts, colors, wrapping, alignment, padding, number formats and merges on the A1 ranges you give. Takes a list of instructions and applies all of them in one atomic call |
