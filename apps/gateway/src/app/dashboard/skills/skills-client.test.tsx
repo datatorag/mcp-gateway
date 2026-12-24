@@ -8,7 +8,7 @@ const capture = vi.fn();
 vi.mock("posthog-js", () => ({ default: { capture: (...a: unknown[]) => capture(...a) } }));
 
 const { SkillsClient } = await import("./skills-client");
-const { SCHEDULING_UI } = await import("./scheduling-flag");
+const { SCHEDULING_UI } = await import("@/gateway/skills/scheduling-flag");
 
 let container: HTMLDivElement;
 let root: Root;

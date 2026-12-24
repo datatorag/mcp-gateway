@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { getEnv } from "@datatorag-mcp/config";
 import { users } from "@datatorag-mcp/db";
 import { db } from "@/lib/db";
@@ -61,7 +61,7 @@ export const POST = withRoute(async (userId, req: NextRequest) => {
     return NextResponse.json({ error: "Already on Pro" }, { status: 409 });
   }
 
-  const customerId = await ensureStripeCustomer({
+  let customerId = await ensureStripeCustomer({
     userId,
     email: user.email,
     existingId: user.stripeCustomerId,
@@ -70,11 +70,18 @@ export const POST = withRoute(async (userId, req: NextRequest) => {
     // Persist BEFORE redirecting to Stripe: the webhook resolves the user by
     // customer id, and the subscription events can arrive before (or without)
     // checkout.session.completed. Writing the linkage first makes webhook
-    // ordering irrelevant.
+    // ordering irrelevant. Only an empty link is written, and the checkout uses
+    // whichever customer the row then holds.
     await db
       .update(users)
       .set({ stripeCustomerId: customerId, updatedAt: new Date() })
-      .where(eq(users.id, userId));
+      .where(and(eq(users.id, userId), isNull(users.stripeCustomerId)));
+    const [linked] = await db
+      .select({ stripeCustomerId: users.stripeCustomerId })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    customerId = linked?.stripeCustomerId ?? customerId;
   }
 
   // SCRUM-231: the campaign code is APPLIED, not only shown. Stripe refuses

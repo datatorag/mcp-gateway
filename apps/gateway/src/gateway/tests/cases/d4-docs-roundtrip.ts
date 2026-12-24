@@ -14,12 +14,13 @@ import { cleanupOk } from "../cleanup";
  * purpose: the guarantee is an allowlist of read verbs, not a list of
  * forbidden ones, and widening it so a test can tidy up would trade a
  * security property for neatness. So the doc is created where the tool puts
- * it and DELETED by this case, verified by DRIVE. Nothing persists, which
- * is what the containment rule is actually for.
+ * it and DELETED by this case, verified by DRIVE. What is left is in the
+ * Trash, which Drive empties after 30 days.
  *
- * VERIFIED BY DRIVE, NOT BY A DOCS READ. The delete is Drive `files.delete`,
- * permanent, and in run 1 `docs_get` still served the doc straight after
- * it succeeded. See `drive-state.ts`. A delete the tool REFUSED also used
+ * VERIFIED BY DRIVE, NOT BY A DOCS READ. `docs_delete` moves the doc to the
+ * Trash, so Drive must report it trashed: still present means the tool did
+ * nothing, and gone means it deleted for good what its description says
+ * can be restored. See `drive-state.ts`. A delete the tool REFUSED also used
  * to mark the doc deleted, which disarmed the cleanup and left the doc.
  */
 export const d4DocsRoundTrip: TestCase = {
@@ -63,7 +64,7 @@ export const d4DocsRoundTrip: TestCase = {
     const removed = await ctx.call("gws-mcp__docs_delete", { document_id: documentId }, { as: "sender" });
     if (removed.isError) throw new Error(`docs_delete refused: ${resultText(removed).slice(0, 200)}`);
     const state = await ctx.until(
-      "Drive to stop holding the deleted doc",
+      "Drive to show the deleted doc as trashed",
       async () => {
         const s = driveFileState(
           await ctx.call(
@@ -84,11 +85,10 @@ export const d4DocsRoundTrip: TestCase = {
     // Only now: a delete Drive never honoured must still be retried by the
     // cleanup, which this flag would otherwise disarm.
     deleted = true;
-    if (state === "trashed") {
-      ctx.evidence("RESIDUE: the doc is in the trash, which empties itself after 30 days");
-      throw new Error("docs_delete moved the doc to the trash, where its description says it permanently removes it");
+    if (state === "gone") {
+      throw new Error("docs_delete deleted the doc for good, where its description says it moves it to the Trash");
     }
-    ctx.evidence("Drive no longer holds the doc");
+    ctx.evidence("Drive holds the doc in the Trash, which empties itself after 30 days");
 
     // CLEANUP IS VERIFIED, NEVER ASSUMED. A delete that reported success and
     // left the file is the failure this step exists for.
@@ -97,8 +97,8 @@ export const d4DocsRoundTrip: TestCase = {
       { document_id: documentId, mode: "text" },
       { as: "sender" }
     );
-    // Recorded, not asserted: what the Docs API serves just after a Drive
-    // delete is its own caching, and the delete itself is settled above.
+    // Recorded, not asserted: a doc in the Trash may still be read, and the
+    // move itself is settled above.
     ctx.evidence(`docs_get just after the delete ${after.isError ? "refused" : "still answered"}`);
   },
 };

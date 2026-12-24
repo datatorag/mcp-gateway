@@ -5,7 +5,7 @@ import { getAllSkills, servicesFor } from "@/lib/skills";
 import { loadConnectionsView } from "@/gateway/connections-view";
 import { accessFor, displayableServices } from "@/gateway/access/access";
 import { listSchedulesForUser } from "@/gateway/skills/schedules";
-import { SCHEDULING_UI } from "./scheduling-flag";
+import { SCHEDULING_UI } from "@/gateway/skills/scheduling-flag";
 import { SkillsClient } from "./skills-client";
 
 export const dynamic = "force-dynamic";

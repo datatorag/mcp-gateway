@@ -3,7 +3,7 @@
  * stand-in vendor: the SDK's own server over real HTTP, which records what
  * reached it.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
   LISTING_FRESH_MS,
@@ -19,6 +19,7 @@ import {
   vendorServed,
 } from "./upstream-tools";
 import { startFakeVendor, type FakeVendor } from "../test-utils/fake-vendor";
+import { startPluginSessionServer } from "../test-utils/plugin-session-server";
 
 let vendor: FakeVendor;
 let served = ["exec"];
@@ -119,6 +120,21 @@ describe("reading a vendor's tool list", () => {
     await list({ key: upstreamListingKey("user-2", "posthog", "42") });
     expect(requests()).toBeGreaterThan(before);
     expect(upstreamListingKey("u", "posthog", null)).not.toBe(upstreamListingKey("u", "posthog", "a"));
+  });
+});
+
+describe("a listing read from a server that keeps a session per client", () => {
+  it("ends its session once it has the list, with the same bearer", async () => {
+    const stateful = await startPluginSessionServer();
+    try {
+      const tools = await listUpstreamTools({ key: KEY, url: stateful.url, token: "fixture-user-token" });
+      expect(tools?.map((t) => t.name)).toEqual(["echo", "refuses", "waits"]);
+      await vi.waitFor(() => expect(stateful.sessions.size).toBe(0), { timeout: 1_500, interval: 5 });
+      expect(stateful.deletes).toHaveLength(1);
+      expect(stateful.deletes[0].headers.authorization).toBe("Bearer fixture-user-token");
+    } finally {
+      await stateful.close();
+    }
   });
 });
 

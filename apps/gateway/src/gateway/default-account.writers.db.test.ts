@@ -183,9 +183,9 @@ describe.skipIf(!isDockerAvailable())("the default account flag", () => {
     ];
   }
 
-  /** How many sessions are waiting for an advisory lock right now. */
+  /** How many sessions of this database are waiting for an advisory lock right now. */
   const waitingForALock = async (): Promise<number> =>
-    Number([...(await db.execute(sql`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`))][0].n);
+    Number([...(await db.execute(sql`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`))][0].n);
 
   async function until(what: string, reached: () => Promise<boolean>): Promise<void> {
     const deadline = Date.now() + 10_000;
