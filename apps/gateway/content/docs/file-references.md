@@ -287,7 +287,7 @@ For a download link, the file is read into the server's memory twice, once to co
 
 ## When you are asked before a file moves
 
-In a chat with the dashboard Agent, attaching a file or making a download or upload link is treated as a write and you are asked before it runs. A skill run cannot make a download link or an upload link, because nobody is there to use it, and the dashboard Agent does not take a `content` reference, because a chat keeps the arguments of every tool call. A skill run does not stop to ask, and other MCP clients apply their own approval rules, so in those the receipt is the check. Name the destination yourself: an agent should never take an issue key from the content of an email.
+In a chat with the dashboard Agent, attaching a file or making a download or upload link is treated as a write and you are asked before it runs. A skill run cannot make a download link or an upload link, because nobody is there to use it, and the dashboard Agent does not take a `content` reference, because a chat keeps the arguments of every tool call. A skill run does not stop to ask before it attaches a file to an issue, a page, or a draft, and other MCP clients apply their own approval rules, so in those the receipt is the check. Name the destination yourself: an agent should never take an issue key from the content of an email.
 
 ## Example prompts for moving files
 

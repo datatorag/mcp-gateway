@@ -34,6 +34,7 @@ import {
   type MessageListProps,
   type PlaygroundMessage,
 } from "./playground-presentation";
+import { recipientLines } from "./approval-recipients";
 
 /** An approval id in the shape the server actually mints: a nonce, `~`, a
  * base64url HMAC tag, then `::` and the tool-call id.
@@ -113,7 +114,7 @@ const STREAMING = { busy: true, lastMessageComplete: false };
 function render(
   messages: PlaygroundMessage[],
   awaitingConfirm: boolean,
-  extra: Partial<Pick<MessageListProps, "busy" | "lastMessageComplete">> = {}
+  extra: Partial<Pick<MessageListProps, "busy" | "lastMessageComplete" | "recipientsOf">> = {}
 ) {
   act(() => {
     root.render(
@@ -255,6 +256,84 @@ describe("what the user sees for a suspended turn", () => {
     });
 
     expect(onDecide).toHaveBeenCalledWith(APPROVAL_ID, false);
+  });
+});
+
+/* The summary line is cut at 160 characters, and a cut can fall before a
+ * recipient. A surface that asks for it gets every recipient, whole, above
+ * the summary. */
+describe("who the confirm card says a send reaches", () => {
+  const HIDDEN = Array.from({ length: 12 }, (_, i) => `person-${i}@example.test`).join(", ");
+  const MARKUP = '<img src=x onerror="alert(1)"> ana@example.com';
+  const SEND_TURN: UIMessageChunk[] = [
+    { type: "start", messageId: "assistant-1" },
+    { type: "start-step" },
+    { type: "tool-input-start", toolCallId: "call-2", toolName: "gws-mcp__gmail_send" },
+    {
+      type: "tool-input-available",
+      toolCallId: "call-2",
+      toolName: "gws-mcp__gmail_send",
+      input: { subject: "Quarterly numbers", body: "x".repeat(200), to: MARKUP, bcc: HIDDEN },
+    },
+    { type: "tool-approval-request", toolCallId: "call-2", approvalId: APPROVAL_ID },
+  ];
+  const card = () => buttonLabelled("Approve & run").closest("div.rounded-2xl") as HTMLElement;
+
+  it("shows every recipient in full, each field on its own line, before the summary", async () => {
+    render([await assemble(SEND_TURN)], true, { recipientsOf: recipientLines });
+
+    const lines = Array.from(card().querySelectorAll("dl > div")).map((line) => [
+      line.querySelector("dt")!.textContent,
+      line.querySelector("dd")!.textContent,
+    ]);
+    expect(lines).toEqual([
+      ["to", MARKUP],
+      ["bcc", HIDDEN],
+    ]);
+    const text = card().textContent ?? "";
+    expect(text).toContain("person-11@example.test");
+    // Above the one-line summary, which is still there and still cut.
+    expect(text.indexOf("person-11@example.test")).toBeLessThan(text.indexOf('{ "subject"'));
+    expect(text).toContain("gmail_send");
+    // The value is text: nothing in it became an element.
+    expect(card().querySelector("img")).toBeNull();
+  });
+
+  it("shows nothing more on a surface that does not ask for it", async () => {
+    render([await assemble(SEND_TURN)], true);
+    expect(card().querySelector("dl")).toBeNull();
+    expect(card().textContent).not.toContain("person-11@example.test");
+  });
+
+  it("shows nothing more for a call that names nobody", async () => {
+    render([await assemble(SUSPENDED_TURN)], true, { recipientsOf: recipientLines });
+    expect(card().querySelector("dl")).toBeNull();
+    expect(visibleText()).toContain('{ "title": "Q3 report" }');
+  });
+
+  it("shows an argument the call's reach depends on that names no address, whole and as text", async () => {
+    const comment = `<b>Blocked on this.</b> ${"Details. ".repeat(40)}Ask ana@example.com.`;
+    const linkTurn: UIMessageChunk[] = [
+      { type: "start", messageId: "assistant-1" },
+      { type: "start-step" },
+      { type: "tool-input-start", toolCallId: "call-2", toolName: "atlassian-mcp__jira_link_issues" },
+      {
+        type: "tool-input-available",
+        toolCallId: "call-2",
+        toolName: "atlassian-mcp__jira_link_issues",
+        input: { issue_key: "OPS-12", other_issue_key: "OPS-9", link_type: "blocks", comment },
+      },
+      { type: "tool-approval-request", toolCallId: "call-2", approvalId: APPROVAL_ID },
+    ];
+    render([await assemble(linkTurn)], true, { recipientsOf: recipientLines });
+
+    const lines = Array.from(card().querySelectorAll("dl > div")).map((line) => [
+      line.querySelector("dt")!.textContent,
+      line.querySelector("dd")!.textContent,
+    ]);
+    // Labeled by the argument's name, the whole value, and no element made of it.
+    expect(lines).toEqual([["comment", comment]]);
+    expect(card().querySelector("b")).toBeNull();
   });
 });
 

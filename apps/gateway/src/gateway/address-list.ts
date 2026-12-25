@@ -1,5 +1,7 @@
 /**
- * Address-list parsing for the send guard (SCRUM-303).
+ * Address-list parsing for a guard that must know every recipient by name:
+ * the test runner's send guard, and any other caller that decides from a
+ * recipient field who a message reaches.
  *
  * Splitting a recipient header on commas is the obvious thing and it is
  * wrong: a quoted display name may contain one, so `"Doe, Jane" <j@x>` is

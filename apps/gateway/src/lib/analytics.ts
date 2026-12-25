@@ -125,6 +125,11 @@ export const EVENTS = {
   SKILL_SCHEDULE_RESUMED: "skill_schedule_resumed",
   SKILL_SCHEDULE_DELETED: "skill_schedule_deleted",
   SKILL_RUN_FINISHED: "skill_run_finished",
+  /** A skill run's call was refused before dispatch because it would reach
+   * someone other than the user. Server-side, distinct id the user id.
+   * Props: `tool` (the name the tool is listed under) and `skill` (the slug),
+   * and nothing else: no argument, no address. */
+  SKILL_CALL_HELD: "skill_call_held",
   /** User-owned skills (SCRUM-226). */
   SKILL_CREATED: "skill_created",
   SKILL_UPDATED: "skill_updated",

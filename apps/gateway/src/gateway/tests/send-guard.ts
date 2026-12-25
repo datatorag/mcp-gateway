@@ -1,4 +1,5 @@
-import { AddressParseError, parseAddressList } from "./address-list";
+import { AddressParseError, parseAddressList } from "../address-list";
+import { GWS_RUN_READ_METHODS } from "../gws-run-read-methods";
 import { parseExecCommand } from "../connectors/posthog/exec-command";
 import { vendorServed } from "../upstream-tools";
 
@@ -201,16 +202,7 @@ const WRITE_VERBS = new Set([
   "disable",
 ]);
 
-const READ_METHODS = new Set([
-  "get",
-  "list",
-  "search",
-  "query",
-  "export",
-  "batchget",
-  "aboutget",
-  "getprofile",
-]);
+const READ_METHODS = GWS_RUN_READ_METHODS;
 
 /** Tools that move a message in or out of Trash, or in or out of spam. Not
  * sends, and guarded anyway: they change a real mailbox, and the raw call

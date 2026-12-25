@@ -35,10 +35,12 @@ const trackToolCall = vi.fn().mockResolvedValue(undefined);
 // every entry. The non-admin case is asserted on its own, further down.
 vi.mock("@/gateway/admin", () => ({ isAdmin: vi.fn().mockResolvedValue(true) }));
 
+const trackSkillCallHeld = vi.fn().mockResolvedValue(undefined);
 const trackUnapprovedCall = vi.fn().mockResolvedValue(undefined);
 vi.mock("@/gateway/track", () => ({
   trackToolCall: (...args: unknown[]) => trackToolCall(...args),
   trackConnectCardShown: vi.fn(),
+  trackSkillCallHeld: (...args: unknown[]) => trackSkillCallHeld(...args),
   trackUnapprovedCall: (...args: unknown[]) => trackUnapprovedCall(...args),
 }));
 vi.mock("@/gateway/mcp-analytics", () => ({
@@ -64,11 +66,29 @@ vi.mock("@/gateway/service-token", () => ({
     scopes: null,
   }),
 }));
+const listConnectedAccounts = vi.fn();
 vi.mock("@/gateway/connected-accounts", () => ({
-  listConnectedAccounts: vi.fn().mockResolvedValue([]),
+  listConnectedAccounts: (...args: unknown[]) => listConnectedAccounts(...args),
   accountsGrantingScope: vi.fn().mockResolvedValue([]),
   disconnectService: vi.fn(),
 }));
+// The sign-in address a skill run counts among the user's own.
+const resolveUserEmail = vi.fn();
+vi.mock("@/gateway/user-email", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/gateway/user-email")>()),
+  resolveUserEmail: (...args: unknown[]) => resolveUserEmail(...args),
+}));
+// The real decision, watched: which calls it was asked about, and with whose
+// addresses.
+vi.mock("./skill-run-gate", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./skill-run-gate")>();
+  return {
+    ...actual,
+    skillRunNeedsPerson: vi.fn(actual.skillRunNeedsPerson),
+    // The switch for a watched skill run's approval card, set per test.
+    skillRunApprovalCardOn: vi.fn(actual.skillRunApprovalCardOn),
+  };
+});
 
 // SCRUM-366: which services request_connection may offer.
 const launchedServiceIds = vi.fn();
@@ -88,6 +108,7 @@ const {
   resolveUserPluginTools,
   APPROVED_CALLS_KEY,
   UNAPPROVED_CALL_MESSAGE,
+  SKILL_RUN_ATTENDED_KEY,
   SKILL_RUN_CONTEXT_KEY,
   SKILL_TOOL_COUNT_KEY,
   SKILL_BUILTIN_COUNT_KEY,
@@ -97,6 +118,9 @@ const {
   WEB_OAUTH_CLIENT_ID,
 } = await import("./client");
 const { BUILT_IN_TOOLS } = await import("@/gateway/mcp-server");
+const needsPerson = vi.mocked((await import("./skill-run-gate")).skillRunNeedsPerson);
+const cardOn = vi.mocked((await import("./skill-run-gate")).skillRunApprovalCardOn);
+const { heldForApprovalResult } = await import("@/gateway/held-for-approval");
 const callPluginToolOnce = vi.mocked((await import("@/gateway/user-tools")).callPluginToolOnce);
 const disconnectService = vi.mocked((await import("@/gateway/connected-accounts")).disconnectService);
 
@@ -110,6 +134,15 @@ beforeEach(() => {
   launchedServiceIds.mockReset();
   launchedServiceIds.mockResolvedValue(new Set(["google-workspace", "atlassian"]));
   trackToolCall.mockClear();
+  trackSkillCallHeld.mockClear();
+  needsPerson.mockClear();
+  // Off, as it is by default, unless a test turns it on.
+  cardOn.mockReset();
+  cardOn.mockReturnValue(false);
+  listConnectedAccounts.mockReset();
+  listConnectedAccounts.mockResolvedValue([]);
+  resolveUserEmail.mockReset();
+  resolveUserEmail.mockResolvedValue(null);
   trackUnapprovedCall.mockClear();
   callPluginToolOnce.mockClear();
   disconnectService.mockReset();
@@ -374,6 +407,215 @@ describe("request_connection and the launch gate (SCRUM-366)", () => {
   });
 });
 
+/* A skill run does not reach other people on its own. The resolver reads the
+ * user's own addresses once for the request, and the wrapper refuses a call
+ * that names anyone else before it reaches the MCP layer. Whether a call
+ * crossed is read from the MCP layer's one event per call. */
+describe("a skill run and the user's own addresses", () => {
+  const SEND = "gws-mcp__gmail_send";
+
+  async function resolveSkillRun() {
+    const requestContext = buildPluginRequestContext({ userId: "user-1" });
+    requestContext.set(SKILL_RUN_CONTEXT_KEY, "morning-brief");
+    return (await resolveUserPluginTools({ requestContext })) as Record<string, ResolvedTool>;
+  }
+
+  function signedInWithTwoAccounts() {
+    listConnectedAccounts.mockResolvedValue([
+      { accountEmail: "Me@Example.com" },
+      { accountEmail: "work@example.test" },
+    ]);
+    resolveUserEmail.mockResolvedValue("SignIn@example.com");
+  }
+
+  it("builds the set once per request, from the connected accounts and the sign-in address", async () => {
+    signedInWithTwoAccounts();
+    const tools = await resolveSkillRun();
+    expect(listConnectedAccounts.mock.calls).toEqual([[dbMock, "user-1"]]);
+    expect(resolveUserEmail.mock.calls).toEqual([[dbMock, "user-1"]]);
+
+    await tools[SEND]!.execute!({ to: "other@example.test", subject: "s", body: "b" });
+    await tools[SEND]!.execute!({ to: "another@example.test", subject: "s", body: "b" });
+
+    // Two calls later it is still the one read, and the same set.
+    expect(listConnectedAccounts).toHaveBeenCalledTimes(1);
+    expect(resolveUserEmail).toHaveBeenCalledTimes(1);
+    expect(needsPerson).toHaveBeenCalledTimes(2);
+    for (const call of needsPerson.mock.calls) {
+      expect(call[2]).toEqual(new Set(["me@example.com", "work@example.test", "signin@example.com"]));
+    }
+  });
+
+  it("a send to someone else never reaches the MCP layer, and one event names the tool and the skill and nothing else", async () => {
+    signedInWithTwoAccounts();
+    const tools = await resolveSkillRun();
+
+    const result = await tools[SEND]!.execute!({ to: "other@example.test", subject: "Hello", body: "A note." });
+
+    expect(result).toEqual(heldForApprovalResult());
+    expect(trackToolCall).not.toHaveBeenCalled();
+    expect(trackSkillCallHeld.mock.calls).toEqual([["user-1", { tool: SEND, skill: "morning-brief" }]]);
+  });
+
+  it("a send to one of the user's own addresses reaches the MCP layer, and no event says held", async () => {
+    signedInWithTwoAccounts();
+    const tools = await resolveSkillRun();
+
+    await tools[SEND]!.execute!({ to: "WORK@example.test, signin@example.com", subject: "Your brief", body: "Today." });
+
+    expect(trackToolCall).toHaveBeenCalledTimes(1);
+    const [, props] = trackToolCall.mock.calls[0] as [unknown, Record<string, unknown>];
+    expect(props.toolName).toBe(SEND);
+    expect(trackSkillCallHeld).not.toHaveBeenCalled();
+  });
+
+  it("an account read that throws gives the empty set: the run keeps its tools, and every send is refused", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    listConnectedAccounts.mockRejectedValue(new Error("database unavailable"));
+    resolveUserEmail.mockResolvedValue("signin@example.com");
+
+    const tools = await resolveSkillRun();
+    expect(Object.keys(tools)).toContain(SEND);
+    const result = await tools[SEND]!.execute!({ to: "signin@example.com", subject: "s", body: "b" });
+
+    expect(result).toEqual(heldForApprovalResult());
+    expect(needsPerson.mock.calls[0]![2]).toEqual(new Set());
+    expect(trackToolCall).not.toHaveBeenCalled();
+    // A read still runs.
+    await tools["gws-mcp__gmail_search"]!.execute!({});
+    expect(trackToolCall).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it("a sign-in address that cannot be read leaves the accounts' addresses, and nothing more", async () => {
+    listConnectedAccounts.mockResolvedValue([{ accountEmail: "me@example.com" }]);
+    resolveUserEmail.mockResolvedValue(null);
+    const tools = await resolveSkillRun();
+    await tools[SEND]!.execute!({ to: "me@example.com", subject: "s", body: "b" });
+    expect(needsPerson.mock.calls[0]![2]).toEqual(new Set(["me@example.com"]));
+    expect(trackToolCall).toHaveBeenCalledTimes(1);
+  });
+
+  it("an ordinary turn reads neither, and never consults the decision", async () => {
+    signedInWithTwoAccounts();
+    const requestContext = buildPluginRequestContext({ userId: "user-1" });
+    requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+    const tools = (await resolveUserPluginTools({ requestContext })) as unknown as Record<
+      string,
+      { requireApproval?: unknown; execute: (input: unknown, ctx?: unknown) => Promise<unknown> }
+    >;
+    expect(listConnectedAccounts).not.toHaveBeenCalled();
+    expect(resolveUserEmail).not.toHaveBeenCalled();
+    expect(tools[SEND]!.requireApproval).toBe(true);
+
+    // Approved by the user in this request, the send crosses to the MCP layer
+    // as it always has.
+    await tools[SEND]!.execute({ to: "other@example.test", subject: "Hello", body: "A note." }, { toolCallId: "call-1", requestContext });
+    expect(trackToolCall).toHaveBeenCalledTimes(1);
+    expect(needsPerson).not.toHaveBeenCalled();
+    expect(trackSkillCallHeld).not.toHaveBeenCalled();
+  });
+});
+
+/* Whether a skill run asks a person or refuses is two things together: the
+ * key only the chat route sets on the request context, and the one switch.
+ * A scheduled run sets no key, so it refuses whatever the switch says. */
+describe("a skill run and who is watching it", () => {
+  const SEND = "gws-mcp__gmail_send";
+  const SEARCH = "gws-mcp__gmail_search";
+  const OTHER = { to: "other@example.test", subject: "Hello", body: "A note." };
+  type Asking = {
+    requireApproval?: unknown;
+    execute: (input: unknown, ctx?: unknown) => Promise<unknown>;
+  };
+
+  async function resolveSkillRun(attended?: unknown) {
+    listConnectedAccounts.mockResolvedValue([{ accountEmail: "me@example.com" }]);
+    const requestContext = buildPluginRequestContext({ userId: "user-1" });
+    requestContext.set(SKILL_RUN_CONTEXT_KEY, "morning-brief");
+    if (attended !== undefined) requestContext.set(SKILL_RUN_ATTENDED_KEY, attended);
+    const tools = (await resolveUserPluginTools({ requestContext })) as unknown as Record<string, Asking>;
+    return { tools, requestContext };
+  }
+
+  async function expectRefuses(tools: Record<string, Asking>) {
+    expect(tools[SEND]!.requireApproval).toBe(false);
+    expect(tools[SEARCH]!.requireApproval).toBe(false);
+    expect(await tools[SEND]!.execute(OTHER)).toEqual(heldForApprovalResult());
+    expect(trackToolCall).not.toHaveBeenCalled();
+    expect(trackSkillCallHeld.mock.calls).toEqual([["user-1", { tool: SEND, skill: "morning-brief" }]]);
+    // Nobody was asked, so this is the run's own rule, not a missing approval.
+    expect(trackUnapprovedCall).not.toHaveBeenCalled();
+  }
+
+  it("watched, with the switch on: each tool asks per call, and a call the person approved crosses with no event at all", async () => {
+    cardOn.mockReturnValue(true);
+    const { tools, requestContext } = await resolveSkillRun(true);
+
+    const ask = tools[SEND]!.requireApproval as (input: unknown) => boolean;
+    expect(typeof ask).toBe("function");
+    expect(ask(OTHER)).toBe(true);
+    expect(ask({ to: "me@example.com", subject: "s", body: "b" })).toBe(false);
+    expect((tools[SEARCH]!.requireApproval as (input: unknown) => boolean)({ query: "is:unread" })).toBe(false);
+
+    // The answer leg: the route names the call the person approved.
+    requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+    await tools[SEND]!.execute(OTHER, { toolCallId: "call-1", requestContext });
+    expect(trackToolCall).toHaveBeenCalledTimes(1);
+    expect((trackToolCall.mock.calls[0] as [unknown, { toolName: string }])[1].toolName).toBe(SEND);
+    expect(trackSkillCallHeld).not.toHaveBeenCalled();
+    expect(trackUnapprovedCall).not.toHaveBeenCalled();
+
+    // A call nobody approved is refused as it is on an ordinary turn: the
+    // run asked, so this is a call with no approval, not one held by rule.
+    expect(await tools[SEND]!.execute(OTHER, { toolCallId: "call-2", requestContext })).toEqual({
+      content: [{ type: "text", text: UNAPPROVED_CALL_MESSAGE }],
+      isError: true,
+    });
+    expect(trackToolCall).toHaveBeenCalledTimes(1);
+    expect(trackUnapprovedCall.mock.calls).toEqual([["user-1", SEND]]);
+    expect(trackSkillCallHeld).not.toHaveBeenCalled();
+
+    // What needs nobody runs with no approval: a send to the user, a read.
+    await tools[SEND]!.execute({ to: "me@example.com", subject: "s", body: "b" }, { toolCallId: "call-3", requestContext });
+    await tools[SEARCH]!.execute({ query: "is:unread" }, { toolCallId: "call-4", requestContext });
+    expect(trackToolCall).toHaveBeenCalledTimes(3);
+    expect(trackUnapprovedCall).toHaveBeenCalledTimes(1);
+  });
+
+  it("watched, with the switch off: the run refuses", async () => {
+    const { tools } = await resolveSkillRun(true);
+    await expectRefuses(tools);
+  });
+
+  it("with no key, the path a scheduled run takes: the run refuses whatever the switch says", async () => {
+    cardOn.mockReturnValue(true);
+    const { tools } = await resolveSkillRun();
+    await expectRefuses(tools);
+    // Nobody is there, so the switch is not even read.
+    expect(cardOn).not.toHaveBeenCalled();
+  });
+
+  it("only the value the chat route sets counts as someone watching", async () => {
+    cardOn.mockReturnValue(true);
+    for (const value of ["true", 1, {}, false]) {
+      const { tools } = await resolveSkillRun(value);
+      expect(tools[SEND]!.requireApproval, String(value)).toBe(false);
+    }
+  });
+
+  it("the key on an ordinary turn changes nothing", async () => {
+    cardOn.mockReturnValue(true);
+    const requestContext = buildPluginRequestContext({ userId: "user-1" });
+    requestContext.set(SKILL_RUN_ATTENDED_KEY, true);
+    const tools = (await resolveUserPluginTools({ requestContext })) as Record<string, ResolvedTool>;
+    expect(tools[SEND]!.requireApproval).toBe(true);
+    expect(tools[SEARCH]!.requireApproval).toBe(false);
+    expect(Object.keys(tools)).toContain("gws-mcp__totally_new_tool");
+    expect(needsPerson).not.toHaveBeenCalled();
+  });
+});
+
 /* A tool that asks for approval is dispatched only for a call the user
  * approved in this request. The check sits on the set of tools the model is
  * handed, plugin tools, built-ins and the account tools alike, so a gated
@@ -454,11 +696,19 @@ describe("a gated call runs only with an approval this request verified", () => 
     expect(disconnectService.mock.calls[0]!.slice(1)).toEqual(["user-1", "atlassian", "agent_tool"]);
   });
 
-  it("a skill run is left as it was: it asks for nothing, and its calls cross", async () => {
+  it("a skill run nobody is watching is not held to approvals: it asks for nothing, and refuses by its own rule", async () => {
+    listConnectedAccounts.mockResolvedValue([{ accountEmail: "me@example.com" }]);
     const { tools } = await request(undefined, "morning-brief");
     expect(tools[SEND]!.requireApproval).toBe(false);
-    await tools[SEND]!.execute({ to: "ana@example.com", subject: "s", body: "b" });
+
+    // A send to the user crosses with no approval.
+    await tools[SEND]!.execute({ to: "me@example.com", subject: "s", body: "b" });
     expect(callPluginToolOnce).toHaveBeenCalledTimes(1);
+
+    // A send to someone else is held by the run's rule, in the rule's words.
+    expect(await tools[SEND]!.execute({ to: "ana@example.com", subject: "s", body: "b" })).toEqual(heldForApprovalResult());
+    expect(callPluginToolOnce).toHaveBeenCalledTimes(1);
+    expect(trackSkillCallHeld).toHaveBeenCalledTimes(1);
     expect(trackUnapprovedCall).not.toHaveBeenCalled();
   });
 
@@ -608,5 +858,132 @@ describe("a gated call runs only with an approval this request verified", () => 
       expect(output?.output).toEqual(REFUSAL);
       expect(trackUnapprovedCall.mock.calls).toEqual([["user-1", SEND]]);
     });
+  });
+});
+
+/* A resumed run takes its policy from the request that resumes it, and from
+ * no other. One request can answer the cards of two of the user's runs. When
+ * one is a watched skill run and the other an ordinary conversation, the
+ * request is an ordinary one, and what the ordinary run does next is held to
+ * the ordinary write gate. On the production resolver and the real runtime,
+ * with a scripted model; whether a call crossed is read at the plugin call. */
+describe("a resumed run takes its policy from this request alone", () => {
+  const SEND = "gws-mcp__gmail_send";
+  const OTHER = { to: "other@example.test", subject: "Hello", body: "A note." };
+  const MINE = { to: "me@example.com", subject: "Your brief", body: "Today." };
+  const opening = (text: string) => [{ id: "u1", role: "user", parts: [{ type: "text", text }] }];
+
+  /** One model for the whole test. It sends to someone else in each of the
+   * two runs' first turns; when the first run resumes it only talks; when
+   * the second resumes it sends to the user's own address, then talks. */
+  function twoRuns() {
+    let call = 0;
+    const script: Array<{ id: string; args: Record<string, unknown> } | null> = [
+      { id: "call-s", args: OTHER },
+      { id: "call-o", args: OTHER },
+      null,
+      { id: "call-next", args: MINE },
+    ];
+    const model = new MockLanguageModelV3({
+      doStream: async () => {
+        const step = script[call] ?? null;
+        call += 1;
+        const parts: unknown[] = [{ type: "stream-start", warnings: [] }];
+        if (step) {
+          parts.push({ type: "tool-call", toolCallId: step.id, toolName: SEND, input: JSON.stringify(step.args) });
+        } else {
+          parts.push({ type: "text-start", id: "t0" }, { type: "text-delta", id: "t0", delta: "done" }, { type: "text-end", id: "t0" });
+        }
+        parts.push({
+          type: "finish",
+          finishReason: step ? "tool-calls" : "stop",
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        });
+        return {
+          stream: new ReadableStream({
+            start(controller) {
+              for (const part of parts) controller.enqueue(part);
+              controller.close();
+            },
+          }),
+        } as never;
+      },
+    });
+    const storage = new InMemoryStore();
+    const agent = new Agent({
+      id: "two",
+      name: "two",
+      instructions: "test",
+      model: () => model as never,
+      tools: ({ requestContext }: { requestContext: RequestContext }) => resolveUserPluginTools({ requestContext }),
+      memory: new Memory({ storage, options: { lastMessages: 5 } }),
+    } as never);
+    return new Mastra({ storage, agents: { two: agent }, logger: false });
+  }
+
+  async function leg(mastra: Mastra, messages: unknown[], requestContext: RequestContext, run?: { id: string; thread: string }) {
+    const stream = await handleChatStream({
+      mastra,
+      agentId: "two",
+      version: "v6",
+      params: {
+        messages,
+        memory: { thread: run?.thread ?? "thread-s", resource: "user-1" },
+        requestContext,
+        ...(run ? { runId: run.id } : {}),
+      } as never,
+    });
+    const reader = (stream as unknown as ReadableStream<Record<string, unknown>>).getReader();
+    const chunks: Array<Record<string, unknown>> = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+    }
+    return chunks;
+  }
+
+  const answeredCard = (approvalId: unknown, callId: string) => ({
+    type: `tool-${SEND}`,
+    toolCallId: callId,
+    state: "approval-responded",
+    input: OTHER,
+    approval: { id: approvalId, approved: true },
+  });
+
+  beforeEach(() => {
+    cardOn.mockReturnValue(true);
+    listConnectedAccounts.mockResolvedValue([{ accountEmail: "me@example.com" }]);
+  });
+
+  it("an ordinary run resumed beside a watched skill run stays on the ordinary write gate", async () => {
+    const mastra = twoRuns();
+
+    // A watched skill run, as the chat route builds its request, waits on a card.
+    const watched = buildPluginRequestContext({ userId: "user-1" });
+    watched.set(SKILL_RUN_CONTEXT_KEY, "morning-brief");
+    watched.set(SKILL_RUN_ATTENDED_KEY, true);
+    const s = (await leg(mastra, opening("run the skill"), watched, { id: "run-s", thread: "thread-s" })).find((c) => c.type === "tool-approval-request");
+    // An ordinary conversation waits on a card of its own.
+    const o = (await leg(mastra, opening("send it"), buildPluginRequestContext({ userId: "user-1" }), { id: "run-o", thread: "thread-o" })).find(
+      (c) => c.type === "tool-approval-request"
+    );
+    expect(s).toMatchObject({ toolCallId: "call-s" });
+    expect(o).toMatchObject({ toolCallId: "call-o" });
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
+
+    // One request answers both: an ordinary one, as the route builds it.
+    const answering = buildPluginRequestContext({ userId: "user-1" });
+    answering.set(APPROVED_CALLS_KEY, new Set(["call-s", "call-o"]));
+    const messages = [...opening("run the skill"), { id: "a1", role: "assistant", parts: [answeredCard(s!.approvalId, "call-s"), answeredCard(o!.approvalId, "call-o")] }];
+    const chunks = await leg(mastra, messages, answering);
+
+    // Both approved sends went out, once each.
+    expect(callPluginToolOnce.mock.calls.map((c) => (c[0] as { args: unknown }).args)).toEqual([OTHER, OTHER]);
+    // The ordinary run's next send waits on its card, as any ordinary write does.
+    expect(chunks.filter((c) => c.type === "tool-approval-request")).toEqual([expect.objectContaining({ toolCallId: "call-next" })]);
+    // And the request's context still says what the request said.
+    expect(answering.get(SKILL_RUN_CONTEXT_KEY)).toBeNull();
+    expect(answering.get(SKILL_RUN_ATTENDED_KEY)).toBe(false);
   });
 });

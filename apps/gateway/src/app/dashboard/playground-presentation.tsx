@@ -20,6 +20,7 @@
 import { memo, useEffect, useState } from "react";
 import type { DynamicToolUIPart, ToolUIPart, UIMessage } from "ai";
 import { renderAgentPart, type AgentDataParts } from "./agent-parts";
+import type { RecipientLine } from "./approval-recipients";
 import { internalToolIcon, toolDisplayName } from "./agent-tool-copy";
 import { RefreshCcwIcon, ThumbsDownIcon, ThumbsUpIcon, ChevronRightIcon } from "lucide-react";
 import { AnimatedClock } from "@/components/animated-clock";
@@ -390,12 +391,22 @@ export function ToolCard({
   );
 }
 
+/** Who a tool call reaches, as lines for the confirm card: the tool's name as
+ * the gateway lists it and the call's arguments in, the lines out. The
+ * dashboard passes `recipientLines` (`approval-recipients.ts`); a surface
+ * that passes nothing shows no such lines. */
+export type RecipientsOf = (toolName: string, input: unknown) => readonly RecipientLine[];
+
 export interface ConfirmCardProps {
   /** Server-minted, opaque, and passed back UNCHANGED — see
    * {@link pendingApprovalId}. */
   approvalId: string;
   toolName: string;
   input: unknown;
+  /** The arguments the call's reach depends on, each value whole, shown
+   * above the summary, which is cut short and can end before a recipient
+   * does. */
+  recipients?: readonly RecipientLine[];
   /** Approve/Deny are locked while a request is in flight. */
   disabled: boolean;
   onDecide: (approvalId: string, approved: boolean) => void;
@@ -405,6 +416,7 @@ export function ConfirmCard({
   approvalId,
   toolName,
   input,
+  recipients = [],
   disabled,
   onDecide,
 }: ConfirmCardProps) {
@@ -413,6 +425,17 @@ export function ConfirmCard({
       <p className="font-medium text-amber-900">
         Approve this action before it runs?
       </p>
+      {recipients.length > 0 && (
+        // Text only: each value is rendered as a string, never as markup.
+        <dl className="mt-2 space-y-0.5 text-amber-900">
+          {recipients.map((line) => (
+            <div className="flex gap-2" key={line.field}>
+              <dt className="shrink-0 font-mono font-medium">{line.field}</dt>
+              <dd className="[overflow-wrap:anywhere]">{line.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
       <p className="mt-2 text-amber-800">
         <span className="font-mono font-medium">{shortToolName(toolName)}</span>
         {/* overflow-wrap:anywhere (not break-words): identical line breaking,
@@ -533,6 +556,9 @@ interface MessageRowProps {
   expandTools?: boolean | readonly string[];
   /** Closed tool cards say what they were called with (SCRUM-409). */
   summarizeTools?: boolean;
+  /** The confirm card names everyone a call reaches. A function that stays
+   * the same between renders, so `memo` still bails. */
+  recipientsOf?: RecipientsOf;
   onDecide: ConfirmCardProps["onDecide"];
   onRegenerate: () => void;
   feedback: Record<string, FeedbackState>;
@@ -558,6 +584,7 @@ export const MessageRow = memo(function MessageRow({
   textSize = "xs",
   expandTools = false,
   summarizeTools = false,
+  recipientsOf,
   onDecide,
   onRegenerate,
   feedback,
@@ -649,6 +676,7 @@ export const MessageRow = memo(function MessageRow({
                       disabled={busy}
                       input={part.input}
                       onDecide={onDecide}
+                      recipients={recipientsOf?.(toolPartName(part), part.input)}
                       toolName={toolPartName(part)}
                     />
                   </div>
@@ -906,6 +934,8 @@ export interface MessageListProps {
   expandTools?: boolean | readonly string[];
   /** Closed tool cards say what they were called with (SCRUM-409). */
   summarizeTools?: boolean;
+  /** The confirm card names everyone a call reaches. */
+  recipientsOf?: RecipientsOf;
   onDecide: ConfirmCardProps["onDecide"];
   onRegenerate: () => void;
   feedback: Record<string, FeedbackState>;
@@ -924,6 +954,7 @@ export function MessageList({
   textSize = "xs",
   expandTools = false,
   summarizeTools = false,
+  recipientsOf,
   onDecide,
   onRegenerate,
   feedback,
@@ -955,6 +986,7 @@ export function MessageList({
             comments={comments}
             expandTools={expandTools}
             summarizeTools={summarizeTools}
+            recipientsOf={recipientsOf}
             settled={complete}
             feedback={feedback}
             isLast={isLast}

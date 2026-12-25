@@ -86,8 +86,12 @@ describe("pricing page copy", () => {
     // Kept, in the form that is true: the approval gate is the dashboard
     // Agent's. A call from the reader's own client goes straight to the tool
     // and that client decides whether to ask, so the claim names the Agent.
-    expect(page).toContain("Approval before every write in the Agent");
-    expect(page).toContain("approval before every write in the dashboard Agent");
+    // Both sentences also name a CONVERSATION with the Agent, because that is
+    // where every write waits. A skill run a person starts asks only before
+    // a step that would reach someone other than them, so "every write in
+    // the Agent" with no scope would claim more than is true.
+    expect(page).toContain("Approval before every write in an Agent conversation");
+    expect(page).toContain("approval before every write in a dashboard Agent conversation");
   });
 
   /* SCRUM-290. "Runs included" with no number read as unmetered, and the

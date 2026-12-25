@@ -73,12 +73,13 @@ const HOME_TITLE = "DataToRAG: Google Workspace MCP for several accounts";
    inside the budget, and check what falls off the end rather than what reads
    well in the file.
 
-   The last sentence names the dashboard Agent on purpose. Its approval gate is
-   real, but a call from the reader's own client (Claude, ChatGPT, Cursor) goes
-   straight to the tool, and that client decides whether to ask. "Every write
-   asks you first" with no subject claimed the gate for both paths. */
+   The last sentence names a dashboard Agent chat on purpose. Its approval gate
+   is real, but a call from the reader's own client (Claude, ChatGPT, Cursor)
+   goes straight to the tool, and that client decides whether to ask, and a
+   skill run asks before it sends to someone else. "Every write asks you
+   first" with no subject claimed the gate for all three. */
 const HOME_DESCRIPTION =
-  "Your agent works across Gmail, Docs, Sheets, Jira and Notion, on every account you connect, from any MCP client. The dashboard Agent asks before every write.";
+  "Your agent works across Gmail, Docs, Sheets, Jira, and Notion on every account you connect, from any MCP client. A dashboard Agent chat asks before every write.";
 
 /* Canonical is self-referencing and absolute, on the non-www origin: Search
    Console was reporting the four origin variants (http/https x www/non-www)

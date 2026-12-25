@@ -50,9 +50,11 @@ vi.mock("../connect-links", async (orig) => ({
 import { createMcpServer } from "../mcp-server";
 import { connectInProcess } from "../in-process-client";
 import { SKILL_RUN_CALLS_KEY, wrapMcpTools } from "@/mastra/mcp/client";
+import { ownAddresses } from "@/mastra/mcp/skill-run-gate";
 import { RequestContext } from "@mastra/core/request-context";
 import type { CallRecord } from "./call-record";
 import { NOT_CONNECTED_META_KEY } from "../not-connected";
+import { HELD_FOR_APPROVAL_MESSAGE } from "../held-for-approval";
 import { TOOL_OUTPUT_CAP } from "../playground/cap";
 import type { ConnectionPool } from "../pool";
 import { normalizeToolResult } from "./engine";
@@ -70,6 +72,11 @@ const poolMock = { acquire: vi.fn(), release: vi.fn() } as unknown as Connection
 const GWS = { id: "srv-1", slug: "gws-mcp", containerPort: 40000, githubRepoUrl: null };
 const NOTION = { id: "srv-2", slug: "notion-mcp", containerPort: 40001, githubRepoUrl: null };
 const ATLASSIAN = { id: "srv-3", slug: "atlassian-mcp", containerPort: 40002, githubRepoUrl: null };
+
+/** The user's own addresses in this suite: the sign-in address the skill
+ * mails its summary to. */
+const MEMBER = "member@example.com";
+const OWN = ownAddresses([], MEMBER);
 
 /** A model that makes the given tool calls, one per step, then says it is
  * done, through either of the runtime's two model calls. */
@@ -139,7 +146,9 @@ async function scheduledTurnOf(calls: Array<{ toolName: string; input: Record<st
   const tools = wrapMcpTools(
     names.map((name) => ({ name, description: "t", inputSchema: { type: "object", properties: {} } })),
     (name, a) => client.callTool({ name, arguments: a }),
-    { skillRun: true }
+    // The run's own addresses, as the resolver hands them over: a send that
+    // names only these is the skill mailing its user, and reaches the plugin.
+    { skillRun: true, own: OWN }
   );
   const storage = new InMemoryStore();
   const agent = new Agent({
@@ -404,13 +413,13 @@ describe("a missing scope pauses the schedule, with its own reason and the acces
       "refusal, then a self-delivering send on another account",
       [
         { toolName: "gws-mcp__gmail_list", input: {} },
-        { toolName: "gws-mcp__gmail_send", input: { account: "b@example.com" } },
+        { toolName: "gws-mcp__gmail_send", input: { to: MEMBER, account: "b@example.com" } },
       ],
     ],
     [
       "a self-delivering send on another account, then the refusal",
       [
-        { toolName: "gws-mcp__gmail_send", input: { account: "b@example.com" } },
+        { toolName: "gws-mcp__gmail_send", input: { to: MEMBER, account: "b@example.com" } },
         { toolName: "gws-mcp__gmail_list", input: {} },
       ],
     ],
@@ -434,7 +443,7 @@ describe("a missing scope pauses the schedule, with its own reason and the acces
   it("self-delivered with no missing access: silent, as before", async () => {
     resolveServiceToken.mockResolvedValue({ token: "tok-b", accountEmail: "b@example.com", scopes: GMAIL_GRANT });
     callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: "Sent." }] });
-    const { fromResult } = await scheduledTurnOf([{ toolName: "gws-mcp__gmail_send", input: {} }]);
+    const { fromResult } = await scheduledTurnOf([{ toolName: "gws-mcp__gmail_send", input: { to: MEMBER } }]);
     const { report, store, sendEmail } = await runWith(fromResult);
     expect(report.status).toBe("succeeded");
     expect(store.runs[0]).toMatchObject({ delivered: "skill_email" });
@@ -583,7 +592,7 @@ describe("a structured Google 403 after the call names the access truthfully, an
     callPluginToolOnce.mockResolvedValueOnce(DRIVE_403).mockResolvedValueOnce({ content: [{ type: "text", text: "Doc text" }] });
     const { fromResult } = await scheduledTurnOf([
       { toolName: "gws-mcp__docs_delete", input: {} },
-      { toolName: "gws-mcp__docs_read", input: {} },
+      { toolName: "gws-mcp__docs_get", input: {} },
     ]);
     expect(classifyRun(fromResult)).toMatchObject({ status: "missing_scope", access: "Drive", account: "a@example.com" });
   });
@@ -699,5 +708,46 @@ describe("words a plugin hands back never pause a schedule", () => {
     });
     const c = await decision("gws-mcp__drive_search", {});
     expect(c.status).toBe("succeeded");
+  });
+});
+
+describe("a call a skill run may not make on its own never leaves the gateway, and never pauses a schedule", () => {
+  beforeEach(() => {
+    resolveServiceToken.mockResolvedValue({ token: "tok", accountEmail: "a@example.com", scopes: null });
+    callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: "Sent." }] });
+  });
+
+  it("a send to someone else: an errored call with the fixed sentence, nothing dispatched, the run finishes and sends its one summary", async () => {
+    const { fromResult, perStep } = await scheduledTurnOf([
+      { toolName: "gws-mcp__gmail_send", input: { to: "other@example.test" } },
+    ]);
+    // It never reached the MCP layer, so no plugin was called and no call
+    // was metered.
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
+    expect(trackToolCall).not.toHaveBeenCalled();
+    for (const read of [fromResult, perStep]) {
+      expect(read.toolCalls).toHaveLength(1);
+      expect(read.toolCalls[0]).toMatchObject({
+        toolName: "gws-mcp__gmail_send",
+        resultText: HELD_FOR_APPROVAL_MESSAGE,
+        isError: true,
+        succeeded: false,
+        notConnected: null,
+      });
+    }
+    expect(classifyRun(fromResult)).toMatchObject({ status: "succeeded", selfDelivered: false, service: null });
+
+    const { report, store, sendEmail } = await runWith(fromResult);
+    expect(report.status).toBe("succeeded");
+    // The held send delivered nothing, so the run's own summary goes out.
+    expect(store.runs[0]).toMatchObject({ status: "succeeded", delivered: "notification_email", toolCallCount: 1 });
+    expect(store.schedules[0]).toMatchObject({ paused: false, pausedReason: null, consecutiveFailures: 0 });
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it("the same send to the user's own address is dispatched once", async () => {
+    const { fromResult } = await scheduledTurnOf([{ toolName: "gws-mcp__gmail_send", input: { to: MEMBER } }]);
+    expect(callPluginToolOnce).toHaveBeenCalledTimes(1);
+    expect(fromResult.toolCalls[0]).toMatchObject({ isError: false, succeeded: true });
   });
 });

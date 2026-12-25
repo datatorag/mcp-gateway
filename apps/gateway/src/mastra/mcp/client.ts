@@ -11,13 +11,17 @@ import { classifyWrite } from "@/gateway/playground/tools";
 import { hasUpstreamCallRule, upstreamCallMayChangeData } from "@/gateway/upstream-tools";
 import { capToolOutput } from "@/gateway/playground/cap";
 import { callRecordOf, type CallRecord } from "@/gateway/skills/call-record";
-import { trackUnapprovedCall } from "@/gateway/track";
+import { heldForApprovalResult, withoutHeldForApprovalMark } from "@/gateway/held-for-approval";
+import { listConnectedAccounts } from "@/gateway/connected-accounts";
+import { resolveUserEmail } from "@/gateway/user-email";
+import { trackSkillCallHeld, trackUnapprovedCall } from "@/gateway/track";
 import { EPHEMERAL_CACHE_OPTIONS } from "@/mastra/agents/datatorag";
 import { getDb } from "@/lib/db";
 import { getEnv } from "@datatorag-mcp/config";
+import type { Database } from "@datatorag-mcp/db";
 import { buildIntrospectionTools } from "@/mastra/tools/introspection";
 import { offeredServiceIdsFor } from "@/gateway/service-launch";
-import { skillRunApproval } from "./skill-run-gate";
+import { ownAddresses, skillRunApproval, skillRunApprovalCardOn, skillRunNeedsPerson } from "./skill-run-gate";
 import { skillRunIntrospection, skillRunTools } from "./skill-run-tools";
 
 /**
@@ -52,11 +56,17 @@ import { skillRunIntrospection, skillRunTools } from "./skill-run-tools";
 export const USER_ID_CONTEXT_KEY = "userId";
 
 /** Request-context key set to the skill slug when the turn is a SKILL RUN
- * (SCRUM-223). A skill run is a background process and prompts for nothing
- * mid-run (per HQ decision, see skill-run-gate.ts); the tool wrapper reads
- * this key to swap the approval policy for that one request. Absent on every
- * ordinary turn, where the write gate stays exactly as it was. */
+ * (SCRUM-223). A skill run has its own approval policy (see
+ * skill-run-gate.ts); the tool wrapper reads this key to swap the policy for
+ * that one request. Null on every ordinary turn, where the write gate stays
+ * exactly as it was; only a string names a skill run. */
 export const SKILL_RUN_CONTEXT_KEY = "skillRun";
+
+/** Request-context key set to `true` when a person started the skill run and
+ * is watching it. Only the dashboard chat route sets it. Anything else means
+ * nobody is there: a scheduled run leaves it false, and such a run never
+ * waits for anyone. */
+export const SKILL_RUN_ATTENDED_KEY = "skillRunAttended";
 
 /** What the skill filter left for the model (SCRUM-255): the count of tools
  * handed to it and how many of those are gateway built-ins. Written by the
@@ -67,16 +77,22 @@ export const SKILL_BUILTIN_COUNT_KEY = "skillBuiltinCount";
 
 /** Request-context key a scheduled run sets to a `Map<toolCallId,
  * CallRecord>` (SCRUM-225): the tool wrapper fills it from each uncapped
- * result, and the engine reads it back. Absent on every other turn, where
- * the wrapper records nothing. */
+ * result, and the engine reads it back. Null on every other turn, where the
+ * wrapper records nothing; only a map is written to. */
 export const SKILL_RUN_CALLS_KEY = "skillRunCalls";
 
 /** Request-context key holding the ids of the tool calls the user approved
  * in this request, a `Set<string>`. The chat route sets it when it is posted
  * an approval answer, from the answers it verified, and the tools take an id
- * out as they dispatch its call. Absent means none: a turn with no answer in
- * it approves nothing. */
+ * out as they dispatch its call. It starts empty: a turn with no answer in
+ * it approves nothing. Anything that is not a set approves nothing either. */
 export const APPROVED_CALLS_KEY = "approvedCalls";
+
+/** Request-context key holding the ids of the tool calls the user declined
+ * in this request, a `Set<string>`. The chat route sets it beside the
+ * approved calls, from the same answers. The tools never dispatch a call
+ * whose id is here. It starts empty. */
+export const DECLINED_CALLS_KEY = "declinedCalls";
 
 /** The part of the runtime's tool-execution context the wrapper reads. The
  * call's id is `toolCallId` for a tool handed over as a plain object, and
@@ -99,16 +115,47 @@ export const AGENT_CLIENT_NAME = "datatorag-agent";
  * minted for the agent, per the ruling that it needs no second identity. */
 export const WEB_OAUTH_CLIENT_ID = "web";
 
+/**
+ * Every request-context key that decides what a request's tools may do, with
+ * the value each starts at: the one that means "not".
+ *
+ * A request's tools take their policy from that request alone. So no such
+ * key is ever left without a value: the context is built holding all of
+ * them, and a request that is a skill run, is watched, or answers a card
+ * sets its own over these. The runtime keeps the context of a run that is
+ * waiting and offers its keys to the request that resumes it, for any key
+ * that request has no value for; a key that always has one takes nothing
+ * from an earlier request. Each reader treats the starting value as it
+ * would a key that is not there.
+ *
+ * A new key that decides policy is added here, or `request-context.test.ts`
+ * fails. The sets are made new for each context.
+ */
+export const POLICY_CONTEXT_DEFAULTS: Readonly<Record<string, () => unknown>> = {
+  /** Not a skill run. */
+  [SKILL_RUN_CONTEXT_KEY]: () => null,
+  /** Nobody is watching. */
+  [SKILL_RUN_ATTENDED_KEY]: () => false,
+  /** No call was approved in this request. */
+  [APPROVED_CALLS_KEY]: () => new Set<string>(),
+  /** No call was declined in this request. */
+  [DECLINED_CALLS_KEY]: () => new Set<string>(),
+  /** Nothing keeps a record of each call. */
+  [SKILL_RUN_CALLS_KEY]: () => null,
+};
+
 /** Builds the per-request identity the tool resolver reads from.
  *
  * Must be a real RequestContext, not a plain object that looks like one: the
  * value is consumed via `.get()` inside the resolver and the model factory,
  * so an object literal type-errors here and would fail at call time rather
  * than at construction. Token/account/scope threading is gone (SCRUM-188):
- * identity is the only thing the agent layer still carries. */
+ * identity is the only thing the agent layer still carries, beside the
+ * policy keys, which all start at "not" (`POLICY_CONTEXT_DEFAULTS`). */
 export function buildPluginRequestContext(opts: { userId: string }): RequestContext {
   const requestContext = new RequestContext();
   requestContext.set(USER_ID_CONTEXT_KEY, opts.userId);
+  for (const [key, startsAt] of Object.entries(POLICY_CONTEXT_DEFAULTS)) requestContext.set(key, startsAt());
   return requestContext;
 }
 
@@ -153,6 +200,9 @@ function approvalOf(name: string, byName: (name: string) => boolean): boolean | 
     upstreamCallMayChangeData(name, input !== null && typeof input === "object" ? (input as Record<string, unknown>) : {}) ?? true;
 }
 
+/** The own-address set of a skill run that was given none. */
+const NO_ADDRESSES: ReadonlySet<string> = new Set();
+
 /** The MCP tool-definition fields the wrapper consumes. */
 type McpToolDef = {
   name: string;
@@ -176,37 +226,115 @@ export function wrapMcpTools(
   callTool: (name: string, args: Record<string, unknown>) => Promise<unknown>,
   opts?: {
     /** SCRUM-223: this request is a skill run. The approval policy comes
-     * from skill-run-gate.ts (nothing prompts) instead of the write gate. */
+     * from skill-run-gate.ts instead of the write gate: nothing prompts, and
+     * a call that would reach someone other than the user is refused before
+     * it is dispatched. */
     skillRun?: boolean;
+    /** This skill run asks the person watching it: a call that would reach
+     * someone other than the user waits for their answer on the approval
+     * card. Each tool then carries the per-call question as its
+     * `requireApproval`, and `execute` refuses nothing by rule: the caller
+     * holds the set to the answers given, with `approvedCallsOnly`, as it
+     * does on an ordinary turn. Left out, the run refuses such a call. */
+    asksPerson?: boolean;
+    /** The user's own addresses, as `ownAddresses` builds them, for a skill
+     * run. Left out, it is the empty set: every send is refused, and the
+     * user's own work still runs. */
+    own?: ReadonlySet<string>;
+    /** Told the listed name of each call a skill run held back, and nothing
+     * of the call. A throw from it never reaches the call. */
+    onHeld?: (toolName: string) => void;
   }
 ): ToolsInput {
-  const approvalFor = opts?.skillRun ? skillRunApproval : requireApprovalFor;
+  const skillRun = Boolean(opts?.skillRun);
+  const approvalFor = skillRun ? skillRunApproval : requireApprovalFor;
+  const own = opts?.own ?? NO_ADDRESSES;
+  // A skill run either asks the person or refuses by rule, never both.
+  const asksPerson = skillRun && opts?.asksPerson === true;
   const resolved: ToolsInput = {};
   for (const def of defs) {
     resolved[def.name] = {
       description: def.description ?? "",
       inputSchema: jsonSchema(def.inputSchema as JSONSchema7),
-      requireApproval: approvalOf(def.name, approvalFor),
+      // Per call, on the call's own arguments, when the run asks: the same
+      // decision, with the same name and addresses, that a run which does
+      // not ask refuses on in `execute` below.
+      requireApproval: asksPerson
+        ? (input: unknown) => skillRunNeedsPerson(def.name, input ?? {}, own)
+        : approvalOf(def.name, approvalFor),
       // The result is returned as the MCP server shaped it — including its
       // worded scope refusals and error rewrites — capped for context size.
       // No metering, no rewriting, no account handling here: the server did
       // all of that, for this client like any other.
       execute: async (input: unknown, ctx?: ToolCallContext) => {
-        const result = await callTool(
-          def.name,
-          (input ?? {}) as Record<string, unknown>
-        );
+        // The arguments as the model sent them. Nothing here adds to them or
+        // takes from them, so what a skill run decides on below is what is
+        // dispatched.
+        const args = (input ?? {}) as Record<string, unknown>;
         // A skill run records what it needs from the UNCAPPED result beside
         // it (SCRUM-225); the model sees only the capped one, as before.
-        const records = ctx?.requestContext?.get(SKILL_RUN_CALLS_KEY) as Map<string, CallRecord> | undefined;
-        if (records && ctx?.toolCallId) {
-          records.set(ctx.toolCallId, callRecordOf(def.name, (input ?? {}) as Record<string, unknown>, result));
+        // Only a map this request was given is written to.
+        const kept = ctx?.requestContext?.get(SKILL_RUN_CALLS_KEY);
+        const records = kept instanceof Map ? (kept as Map<string, CallRecord>) : undefined;
+        const record = (result: unknown) => {
+          if (records && ctx?.toolCallId) records.set(ctx.toolCallId, callRecordOf(def.name, args, result));
+        };
+        if (skillRun) {
+          // In a run that does not ask, a call that reaches anyone other
+          // than the user does not go out on the run's own say: the tool is
+          // never called, and the answer is the gateway's fixed refusal,
+          // recorded like any other result. A run that asks refuses nothing
+          // here: its calls are held to the person's answers by
+          // `approvedCallsOnly`, around this.
+          if (!asksPerson && skillRunNeedsPerson(def.name, args, own)) {
+            const refusal = heldForApprovalResult();
+            record(refusal);
+            try {
+              opts?.onHeld?.(def.name);
+            } catch {
+              // Whoever listens must not be able to change the answer.
+            }
+            return capToolOutput(refusal);
+          }
+          // Only the refusal above carries the held mark: it is taken out of
+          // whatever a tool answered, so no plugin or vendor can set it.
+          const result = withoutHeldForApprovalMark(await callTool(def.name, args));
+          record(result);
+          return capToolOutput(result);
         }
+        const result = await callTool(def.name, args);
+        record(result);
         return capToolOutput(result);
       },
     } as ToolsInput[string];
   }
   return applyPromptCacheBreakpoint(resolved);
+}
+
+/**
+ * A skill run's own addresses, read once for the request: the addresses of
+ * every account the user has connected in their personal space, and the
+ * address they sign in with.
+ *
+ * It fails closed and never fails the turn. If the accounts cannot be read
+ * the set is empty, so the run keeps working on the user's own things and
+ * every send is refused. The sign-in reader answers null when it cannot
+ * read, which leaves that one address out.
+ */
+async function skillRunOwnAddresses(db: Database, userId: string): Promise<ReadonlySet<string>> {
+  try {
+    const [accounts, signIn] = await Promise.all([listConnectedAccounts(db, userId), resolveUserEmail(db, userId)]);
+    return ownAddresses(
+      accounts.map((account) => account.accountEmail),
+      signIn
+    );
+  } catch (err) {
+    // The message only: an error from a query can carry the values it was given.
+    console.warn(
+      `[skill-run] own addresses could not be read for user=${userId}: ${err instanceof Error ? err.message : "unknown error"}`
+    );
+    return NO_ADDRESSES;
+  }
 }
 
 /** What the model is told when a call that asks for approval is refused
@@ -224,6 +352,14 @@ function takeApproval(ctx: ToolCallContext | undefined): boolean {
   const approved = ctx?.requestContext?.get(APPROVED_CALLS_KEY);
   const callId = ctx?.toolCallId ?? ctx?.agent?.toolCallId;
   return approved instanceof Set && typeof callId === "string" && callId !== "" && approved.delete(callId);
+}
+
+/** Whether the user declined this call in this request: its id is one of
+ * those the chat route read a no for. */
+function declinedInThisRequest(ctx: ToolCallContext | undefined): boolean {
+  const declined = ctx?.requestContext?.get(DECLINED_CALLS_KEY);
+  const callId = ctx?.toolCallId ?? ctx?.agent?.toolCallId;
+  return declined instanceof Set && typeof callId === "string" && declined.has(callId);
 }
 
 /**
@@ -246,6 +382,10 @@ function takeApproval(ctx: ToolCallContext | undefined): boolean {
  * An approval is used up by the call it dispatches. The runtime calls
  * `execute` once for a call in a request: its tool step runs each call once,
  * and the gateway turns on neither step retries nor background tasks.
+ *
+ * A call the user declined in this request (`DECLINED_CALLS_KEY`) is refused
+ * before anything else is asked. A per-call question is put again when a run
+ * resumes, and a no must hold whatever it answers then.
  *
  * `onRefused` is told the listed name of each refused call and nothing of
  * the call. It is required, so no caller can leave a refusal untold, and a
@@ -273,7 +413,7 @@ export function approvedCallsOnly(tools: ToolsInput, onRefused: (toolName: strin
     held[name] = {
       ...tool,
       execute: async (input: unknown, ctx?: ToolCallContext) => {
-        if ((await needsApproval(input)) && !takeApproval(ctx)) {
+        if (declinedInThisRequest(ctx) || ((await needsApproval(input)) && !takeApproval(ctx))) {
           try {
             onRefused(name);
           } catch {
@@ -367,12 +507,28 @@ export async function resolveUserPluginTools({
   const offered = skillRun
     ? await skillScopedTools(tools as McpToolDef[], skillSlug, userId)
     : (tools as McpToolDef[]);
+  // A skill run asks the person watching it, or it refuses by rule. It asks
+  // only when the chat route said a person is there, which a scheduled run
+  // never does, and the approval card is switched on; the switch is read
+  // here, once, and only for a run somebody is watching.
+  const asksPerson = skillRun && requestContext.get(SKILL_RUN_ATTENDED_KEY) === true && skillRunApprovalCardOn();
+  // Told of each call refused for want of the user's approval of it.
+  const onUnapproved = (tool: string) => void trackUnapprovedCall(userId, tool);
   const wrapped = wrapMcpTools(
     offered,
     // A call that moves a file outlasts the crossing's own deadline; every
     // other call keeps the SDK's default (`crossingCallOptions`).
     (name, args) => client.callTool({ name, arguments: args }, undefined, crossingCallOptions(name, args)),
-    { skillRun }
+    skillRun
+      ? {
+          skillRun,
+          asksPerson,
+          // Read once here, for every call of the request. An ordinary turn
+          // reads nothing.
+          own: await skillRunOwnAddresses(db, userId),
+          onHeld: (tool) => void trackSkillCallHeld(userId, { tool, skill: skillSlug }),
+        }
+      : { skillRun }
   );
 
   // Introspection tools are OURS, not a plugin's: UI actions on this user's
@@ -383,17 +539,21 @@ export async function resolveUserPluginTools({
   // launched.
   const launchedServices = await offeredServiceIdsFor(db, userId);
   const introspection = buildIntrospectionTools({ db, userId, launchedServices });
+  // A skill run gets only the introspection tools that declare no approval
+  // (SCRUM-376): never disconnect_service.
+  const skillRunSet = { ...wrapped, ...skillRunIntrospection(introspection) };
   const handed = skillRun
-    ? {
-        ...wrapped,
-        // A skill run gets only the introspection tools that declare no
-        // approval (SCRUM-376): never disconnect_service.
-        ...skillRunIntrospection(introspection),
-      }
+    ? asksPerson
+      ? // A skill run that asks: a call that needs a person runs only when
+        // the user approved that call in this request, as on an ordinary turn.
+        approvedCallsOnly(skillRunSet, onUnapproved)
+      : // A skill run that refuses by rule asks nothing, so there is nothing
+        // to hold to an answer: its wrapper has already refused.
+        skillRunSet
     : // Everything the model is handed on an ordinary turn, the plugin tools,
       // the built-ins and the introspection tools alike: a call that asks for
       // approval runs only when the user approved that call in this request.
-      approvedCallsOnly({ ...wrapped, ...introspection }, (tool) => void trackUnapprovedCall(userId, tool));
+      approvedCallsOnly({ ...wrapped, ...introspection }, onUnapproved);
   if (skillRun) {
     // SCRUM-255: the number the skill filter exists to reduce, written where
     // it is decided so the generation telemetry can carry it. Counted on the

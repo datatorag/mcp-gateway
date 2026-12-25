@@ -824,6 +824,23 @@ export async function trackConnectLinkEvent(
   }
 }
 
+/** A skill run's call was held back because it would reach someone other
+ * than the user. Under the user's id so it joins their other events; the
+ * tool's listed name and the skill's slug, and nothing of the call: no
+ * argument and no address. Reads nothing, so it adds no query to the tool
+ * call it is sent from. Never throws. */
+export async function trackSkillCallHeld(userId: string, props: { tool: string; skill: string }): Promise<void> {
+  try {
+    getPosthog()?.capture({
+      distinctId: userId,
+      event: EVENTS.SKILL_CALL_HELD,
+      properties: { tool: props.tool, skill: props.skill },
+    });
+  } catch (err) {
+    console.warn(`[track] ${EVENTS.SKILL_CALL_HELD} failed:`, err instanceof Error ? err.message : err);
+  }
+}
+
 /** SCRUM-226 (and the scheduler's events on its own branch): a skill
  * lifecycle event (`skill_created`, `skill_updated`, `skill_forked`,
  * `skill_deleted`, `skill_run_*`, `skill_schedule_*`), captured the same way

@@ -5,6 +5,7 @@ import { capStoredErrorMessage } from "../usage/write";
 import { deriveThreadId, mintRunId } from "../playground/run-ownership";
 import { runEmail } from "./notify";
 import type { NotConnectedMark, NotConnectedReason } from "../not-connected";
+import { heldCallsNote } from "../held-for-approval";
 import type { CallUse } from "./call-record";
 import type { ScheduleRow, ScheduleStore } from "./store";
 
@@ -41,6 +42,10 @@ export type EngineToolCall = {
    * the service, the reason and, for a missing scope, the access to grant.
    * Null when the result carries none. Never read from the text. */
   notConnected: NotConnectedMark | null;
+  /** The gateway held the call back because it would reach someone other
+   * than the user (`CallRecord.heldForApproval`). Left out, the call was not
+   * held. Never read from the text. */
+  heldForApproval?: boolean;
 };
 
 export type EngineResult = { text: string; toolCalls: EngineToolCall[] };
@@ -113,6 +118,17 @@ export function countTools(calls: EngineToolCall[]): {
     if (!c.isError && SELF_DELIVERY_TOOLS.has(bareName(c.toolName))) selfDelivered = true;
   }
   return { toolCalls, toolCallCount: calls.length, selfDelivered };
+}
+
+/** The calls the gateway held back, by the name each tool is listed under,
+ * in the order the run met them. A held call is an errored call to
+ * `countTools`: counted, and never a delivery. */
+function heldCalls(calls: EngineToolCall[]): Record<string, number> {
+  const held: Record<string, number> = {};
+  for (const c of calls) {
+    if (c.heldForApproval === true) held[c.toolName] = (held[c.toolName] ?? 0) + 1;
+  }
+  return held;
 }
 
 /** Whether any call in the run succeeded for the mark's service and access
@@ -196,6 +212,7 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
   let access: string | null = null;
   let account: string | null = null;
   let gaps: AccessGap[] = [];
+  let held: Record<string, number> = {};
   let error: string | null = null;
   let resultText = "";
   let turnStarted = false;
@@ -220,12 +237,16 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
       account = classified.account;
       gaps = classified.gaps;
       counts = classified;
+      held = heldCalls(result.toolCalls);
       resultText = result.text;
     } catch (err) {
       status = "failed";
       error = capStoredErrorMessage(err instanceof Error ? err.message : String(err));
       const partial = (err as { toolCalls?: EngineToolCall[] })?.toolCalls;
-      if (Array.isArray(partial)) counts = countTools(partial);
+      if (Array.isArray(partial)) {
+        counts = countTools(partial);
+        held = heldCalls(partial);
+      }
     }
   }
 
@@ -252,13 +273,19 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
       : "thread_only";
   }
 
+  // The row says which tools were held back, before a failure's own message
+  // so the cap cannot cut it off. The email above was given the failure's
+  // message alone, so its words are the same with or without a held call.
+  const heldNote = heldCallsNote(held);
+  const rowError = heldNote ? capStoredErrorMessage(error ? `${heldNote} ${error}` : heldNote) : error;
+
   await deps.store.finishRun(runRowId, {
     status,
     threadId: turnStarted ? threadId : null,
     toolCalls: counts.toolCalls,
     toolCallCount: counts.toolCallCount,
     delivered,
-    error,
+    error: rowError,
     finishedAt: deps.now(),
   });
 

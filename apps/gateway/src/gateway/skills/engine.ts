@@ -16,7 +16,8 @@ import { callRecordOf, type CallRecord } from "./call-record";
  * The scheduler's model turn (SCRUM-225): the same agent, the same message
  * the dashboard submits, the same per-request context the chat route builds
  * (identity, the run id the usage events carry, and the skill-run key that
- * swaps the approval policy to "nothing prompts"), on a thread the user
+ * puts the turn under the skill-run policy: nobody is there to ask, so a
+ * call that would reach someone else is refused), on a thread the user
  * owns. What differs from the chat route is only that nothing streams to a
  * browser, so this awaits the turn and hands back its text and tool calls.
  */
@@ -47,6 +48,7 @@ export function normalizeToolResult(raw: unknown, records?: ReadonlyMap<string, 
     succeeded: record.succeeded,
     uses: record.uses,
     notConnected: record.mark,
+    ...(record.heldForApproval ? { heldForApproval: true } : {}),
   };
 }
 
@@ -69,6 +71,22 @@ function resultToText(result: unknown): string | null {
   }
 }
 
+/** What a run's record says when its turn stopped to wait for an approval.
+ * A draft, kept in this one place. */
+export const RUN_WAITED_FOR_APPROVAL =
+  "The run stopped to wait for an approval, and nobody was there to give one.";
+
+/**
+ * Whether the runtime handed back a turn that is waiting on a person: the
+ * finish reason it gives a suspended turn, or the thing it is waiting on.
+ * Such a turn has an empty answer and would otherwise read as one that
+ * finished.
+ */
+export function turnIsWaiting(result: unknown): boolean {
+  if (!result || typeof result !== "object") return false;
+  const r = result as { finishReason?: unknown; suspendPayload?: unknown };
+  return r.finishReason === "suspended" || (r.suspendPayload !== undefined && r.suspendPayload !== null);
+}
 
 export function mastraEngine(db: Database): RunEngine {
   return async ({ userId, skill, threadId, runId, timezone }) => {
@@ -105,6 +123,9 @@ export function mastraEngine(db: Database): RunEngine {
       // The runtime resolves an aborted turn with an empty answer rather than
       // throwing, and an empty answer would be recorded as a run that worked.
       if (abortSignal.aborted) throw new Error("The run took too long and was stopped.");
+      // Nobody is in this run, so it never says a person is watching and its
+      // tools never wait. A turn that waits all the same has not finished.
+      if (turnIsWaiting(result)) throw new Error(RUN_WAITED_FOR_APPROVAL);
       // A scheduled thread gets its title from the skill, not from the seeded
       // message's first line, which is the same for every run of every skill.
       void setThreadTitleIfEmpty(userId, threadId, skill.title).catch(() => undefined);

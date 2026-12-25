@@ -104,6 +104,18 @@ export function runStatus(threadId: string): RunRecord | undefined {
   return record ? { ...record } : undefined;
 }
 
+/**
+ * The skill a run was started with, from the record the chat route made when
+ * it claimed the run: the slug for a skill run, null for an ordinary one.
+ * Null too when this process has no record of that run on that thread (it
+ * restarted, the record expired, or a later run replaced it), so a caller
+ * that cannot be told treats the run as ordinary.
+ */
+export function skillOfRun(threadId: string, runId: string): string | null {
+  const record = live(threadId);
+  return record && record.runId === runId ? record.skill : null;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Approval answers already handed to the runtime                              */
 /* -------------------------------------------------------------------------- */
