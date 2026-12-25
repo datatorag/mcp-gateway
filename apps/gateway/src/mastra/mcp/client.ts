@@ -288,7 +288,9 @@ export function wrapMcpTools(
         ? // Held back whatever is answered, so nothing asks.
           false
         : asksPerson
-          ? (input: unknown) => skillRunNeedsPerson(def.name, input ?? {}, own)
+          ? // A call the run never makes asks nothing either: the raw call
+            // is one by its arguments, so that is read per call, first.
+            (input: unknown) => !skillRunNeverRuns(def.name, input ?? {}) && skillRunNeedsPerson(def.name, input ?? {}, own)
           : approvalOf(def.name, approvalFor),
       // The result is returned as the MCP server shaped it — including its
       // worded scope refusals and error rewrites — capped for context size.
@@ -311,7 +313,7 @@ export function wrapMcpTools(
         // run never takes says so, and a call that would reach someone else
         // says that. The tool is never called.
         const heldBack = () => {
-          const refusal = heldForApprovalResult(def.name);
+          const refusal = heldForApprovalResult(def.name, args);
           record(refusal);
           try {
             opts?.onHeld?.(def.name);
@@ -329,7 +331,9 @@ export function wrapMcpTools(
         // wrapped with. With no context, what it was wrapped with decides.
         const context = ctx?.requestContext;
         const mayNow = !skillRun && (context ? context.get(NEVER_STEPS_ALLOWED_KEY) === true : neverStepsAllowed);
-        if (!mayNow && skillRunNeverRuns(def.name)) return heldBack();
+        // Read with the call's arguments: the raw Google call is such a step
+        // only when they name a method that deletes for good.
+        if (!mayNow && skillRunNeverRuns(def.name, args)) return heldBack();
         if (skillRun) {
           // In a run that does not ask, a call that reaches anyone other
           // than the user does not go out on the run's own say: the tool is

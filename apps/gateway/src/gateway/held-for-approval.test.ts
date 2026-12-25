@@ -59,6 +59,19 @@ describe("the refusal a step a skill run never takes gets", () => {
     }
   });
 
+  it("is for the raw Google call only when its arguments name a Drive method that deletes for good", () => {
+    const RAW = "gws-mcp__gws_run";
+    for (const [resource, method] of [["files", "delete"], ["files", "emptyTrash"], ["drives", "delete"], ["teamdrives", "delete"]]) {
+      const args = { service: "drive", resource, method };
+      expect(heldBackMessageFor(RAW, args), `${resource}.${method}`).toBe(NEVER_IN_SKILL_RUN_MESSAGE);
+      expect(heldForApprovalResult(RAW, args).content).toEqual([{ type: "text", text: NEVER_IN_SKILL_RUN_MESSAGE }]);
+    }
+    // Any other raw call that is held is held as a call that may reach someone.
+    for (const args of [{ service: "drive", resource: "files", method: "update" }, { service: "gmail", resource: "users.messages", method: "send" }, {}, undefined]) {
+      expect(heldBackMessageFor(RAW, args), JSON.stringify(args)).toBe(HELD_FOR_APPROVAL_MESSAGE);
+    }
+  });
+
   it("one helper knows both sentences as held-back words, and nothing else", () => {
     expect(saysHeldBack(HELD_FOR_APPROVAL_MESSAGE)).toBe(true);
     expect(saysHeldBack(NEVER_IN_SKILL_RUN_MESSAGE)).toBe(true);

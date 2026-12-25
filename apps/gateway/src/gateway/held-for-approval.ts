@@ -31,8 +31,8 @@ const NEVER_REASON = "A skill run does not take this step.";
 export const NEVER_IN_SKILL_RUN_MESSAGE = `Not done. ${NEVER_REASON} Nothing was sent or changed. Do not retry it or do it another way; tell the user what was held back and that they can do it from an ordinary conversation.`;
 
 /** The sentence a held call of this tool is answered with. */
-export function heldBackMessageFor(toolName: string): string {
-  return neverInSkillRun(toolName) ? NEVER_IN_SKILL_RUN_MESSAGE : HELD_FOR_APPROVAL_MESSAGE;
+export function heldBackMessageFor(toolName: string, args?: unknown): string {
+  return neverInSkillRun(toolName, args) ? NEVER_IN_SKILL_RUN_MESSAGE : HELD_FOR_APPROVAL_MESSAGE;
 }
 
 /**
@@ -59,9 +59,9 @@ type ToolResultLike = { _meta?: Record<string, unknown>; [key: string]: unknown 
  * sentence is the held tool's own (`heldBackMessageFor`); with no tool
  * named it is the one for a call that would reach someone else. The mark is
  * the same for both. */
-export function heldForApprovalResult(toolName?: string): CallToolResult {
+export function heldForApprovalResult(toolName?: string, args?: unknown): CallToolResult {
   return {
-    content: [{ type: "text", text: toolName === undefined ? HELD_FOR_APPROVAL_MESSAGE : heldBackMessageFor(toolName) }],
+    content: [{ type: "text", text: toolName === undefined ? HELD_FOR_APPROVAL_MESSAGE : heldBackMessageFor(toolName, args) }],
     isError: true,
     _meta: { [HELD_FOR_APPROVAL_META_KEY]: true },
   };

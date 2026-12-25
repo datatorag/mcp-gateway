@@ -111,8 +111,8 @@ export function skillRunNeedsPerson(name: string, input: unknown, own: ReadonlyS
  * later step would then show a name the run itself may have set, which is no
  * person's confirmation. In an ordinary conversation every write asks.
  */
-export function skillRunNeverRuns(name: string): boolean {
-  return neverInSkillRun(name);
+export function skillRunNeverRuns(name: string, input?: unknown): boolean {
+  return neverInSkillRun(name, input);
 }
 
 /**

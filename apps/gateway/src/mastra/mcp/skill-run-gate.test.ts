@@ -144,6 +144,29 @@ describe("a call a skill run never makes", () => {
     }
   });
 
+  it("is also the raw Google call, when its arguments name a Drive method that deletes for good, and only then", () => {
+    const RAW = "gws-mcp__gws_run";
+    for (const [resource, method] of [["files", "delete"], ["files", "emptyTrash"], ["drives", "delete"], ["teamdrives", "delete"]]) {
+      const args = { service: "drive", resource, method };
+      expect(skillRunNeverRuns(RAW, args), `${resource}.${method}`).toBe(true);
+      // And it is no call the run makes on its own.
+      expect(needsPerson(RAW, args), `${resource}.${method}`).toBe(true);
+    }
+    // By its name alone the raw call is not one: its arguments decide.
+    expect(skillRunNeverRuns(RAW)).toBe(false);
+    for (const args of [
+      { service: "drive", resource: "files", method: "get" },
+      { service: "drive", resource: "files", method: "update" },
+      { service: "drive", resource: "permissions", method: "delete" },
+      { service: "drive", resource: "comments", method: "delete" },
+      { service: "drive", resource: "revisions", method: "delete" },
+      { service: "gmail", resource: "users.messages", method: "delete" },
+      { service: "calendar", resource: "events", method: "delete" },
+    ]) {
+      expect(skillRunNeverRuns(RAW, args), JSON.stringify(args)).toBe(false);
+    }
+  });
+
   it("is never a call the run makes on its own either, whatever its arguments say", () => {
     for (const input of [{ file_id: "fake-file-id", expected_name: "Fixture plan.txt" }, {}, null, "fake-file-id"]) {
       expect(needsPerson(DELETE, input), JSON.stringify(input)).toBe(true);
