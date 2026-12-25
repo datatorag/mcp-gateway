@@ -29,6 +29,9 @@ import {
   MessageList,
   isToolPart,
   pendingApprovalId,
+  waitsItsTurn,
+  wasDeclined,
+  type MessageListProps,
   type PlaygroundMessage,
 } from "./playground-presentation";
 
@@ -104,7 +107,14 @@ let container: HTMLDivElement;
 let root: Root;
 const onDecide = vi.fn();
 
-function render(messages: PlaygroundMessage[], awaitingConfirm: boolean) {
+/** The list while a response is still streaming into its last message. */
+const STREAMING = { busy: true, lastMessageComplete: false };
+
+function render(
+  messages: PlaygroundMessage[],
+  awaitingConfirm: boolean,
+  extra: Partial<Pick<MessageListProps, "busy" | "lastMessageComplete">> = {}
+) {
   act(() => {
     root.render(
       <MessageList
@@ -114,6 +124,7 @@ function render(messages: PlaygroundMessage[], awaitingConfirm: boolean) {
         erroredIds={new Set()}
         feedback={{}}
         lastMessageComplete
+        {...extra}
         messages={messages}
         onCommentChange={() => {}}
         onDecide={onDecide}
@@ -294,6 +305,105 @@ describe("after the decision", () => {
     const text = visibleText();
     expect(text).toContain("Responded");
     expect(text).not.toContain("Denied");
+  });
+
+  it("reads a card the person answered no as denied from the answer itself, before anything comes back", async () => {
+    // The agent runtime sends the page nothing about a declined call, so the
+    // part can stay as answered. The card must not read as an approval on
+    // its way.
+    const declined: UIMessageChunk[] = [
+      ...SUSPENDED_TURN,
+      { type: "tool-approval-response", approvalId: APPROVAL_ID, approved: false },
+    ];
+    const message = await assemble(declined);
+    const part = message.parts.filter(isToolPart).find((p) => p.toolCallId === "call-2")!;
+    expect(part.state).toBe("approval-responded");
+    expect(wasDeclined(part)).toBe(true);
+
+    render([message], false);
+    const text = visibleText();
+    expect(text).toContain("Denied");
+    expect(text).not.toContain("Responded");
+  });
+});
+
+/* One step, two calls that each need a yes. The runtime asks about the
+ * first and leaves the second with its arguments and no card until the
+ * first answer has reached it. */
+describe("a call waiting its turn behind another call's card", () => {
+  const FIRST_ID = APPROVAL_ID.replace("::call-2", "::call-1");
+  const TWO_CALLS: UIMessageChunk[] = [
+    { type: "start", messageId: "assistant-1" },
+    { type: "start-step" },
+    { type: "tool-input-start", toolCallId: "call-1", toolName: "gws-mcp__docs_create" },
+    { type: "tool-input-available", toolCallId: "call-1", toolName: "gws-mcp__docs_create", input: { title: "First" } },
+    { type: "tool-input-start", toolCallId: "call-2", toolName: "gws-mcp__docs_create" },
+    { type: "tool-input-available", toolCallId: "call-2", toolName: "gws-mcp__docs_create", input: { title: "Second" } },
+    { type: "tool-approval-request", toolCallId: "call-1", approvalId: FIRST_ID },
+    // Ends here: one card, and the second call not asked about.
+  ];
+  const ANSWERED: UIMessageChunk[] = [...TWO_CALLS, { type: "tool-approval-response", approvalId: FIRST_ID, approved: true }];
+
+  /** The badge on each tool card, in order. */
+  const badges = () => Array.from(container.querySelectorAll('[data-slot="badge"]')).map((badge) => (badge.textContent ?? "").trim());
+  const notice = () => container.querySelector('[data-testid="run-interrupted"]');
+  const part = (message: PlaygroundMessage, id: string) => message.parts.filter(isToolPart).find((p) => p.toolCallId === id)!;
+
+  it("reads Pending, not Interrupted, while the other card waits for its answer", async () => {
+    const message = await assemble(TWO_CALLS);
+    expect(part(message, "call-2").state).toBe("input-available");
+    render([message], true);
+
+    expect(badges()).toEqual(["Awaiting Approval", "Pending"]);
+    expect(notice()).toBeNull();
+    // One card to answer, on the call that was asked about.
+    expect(container.querySelectorAll("div.rounded-2xl").length).toBe(1);
+    expect(waitsItsTurn(message, part(message, "call-2"), false)).toBe(true);
+  });
+
+  it("still reads Pending once the card is answered and the answer is on its way", async () => {
+    const message = await assemble(ANSWERED);
+    // The page holds the step open until the answer is posted.
+    render([message], true);
+    expect(badges()).toEqual(["Responded", "Pending"]);
+    expect(notice()).toBeNull();
+  });
+
+  it("and while the response to that answer is streaming", async () => {
+    const message = await assemble(ANSWERED);
+    render([message], false, STREAMING);
+    expect(badges()).toEqual(["Responded", "Pending"]);
+    expect(notice()).toBeNull();
+  });
+
+  it("reads Interrupted, with the notice, only when the step really is over: nothing waiting, nothing on its way, nothing streaming", async () => {
+    const message = await assemble(ANSWERED);
+    render([message], false);
+    expect(badges()).toEqual(["Responded", "Interrupted"]);
+    expect(notice()).not.toBeNull();
+  });
+
+  it("a call with no card beside it is not waiting: an in-flight call alone keeps its own word", async () => {
+    const alone: UIMessageChunk[] = TWO_CALLS.slice(0, 6);
+    const message = await assemble(alone);
+    for (const stepOpen of [true, false]) {
+      expect(waitsItsTurn(message, part(message, "call-1"), stepOpen)).toBe(false);
+      expect(waitsItsTurn(message, part(message, "call-2"), stepOpen)).toBe(false);
+    }
+    // Streaming, it is Running. Settled, its result never came.
+    render([message], false, STREAMING);
+    expect(badges()).toEqual(["Running", "Running"]);
+    render([message], false);
+    expect(badges()).toEqual(["Interrupted", "Interrupted"]);
+  });
+
+  it("only a call still in flight can be waiting: the asked, the answered, and the finished are not", async () => {
+    const message = await assemble(ANSWERED);
+    expect(waitsItsTurn(message, part(message, "call-1"), true)).toBe(false);
+    const asked = await assemble(TWO_CALLS);
+    expect(waitsItsTurn(asked, part(asked, "call-1"), true)).toBe(false);
+    const done = await assemble([...ANSWERED, { type: "tool-output-available", toolCallId: "call-2", output: {} }]);
+    expect(waitsItsTurn(done, part(done, "call-2"), true)).toBe(false);
   });
 });
 

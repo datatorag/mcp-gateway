@@ -31,10 +31,8 @@ import {
 import { useChat } from "@ai-sdk/react";
 import { AgentMeter, type AgentQuota } from "./agent-meter";
 import type { ConnectedAccount } from "./connections/types";
-import {
-  DefaultChatTransport,
-  lastAssistantMessageIsCompleteWithApprovalResponses,
-} from "ai";
+import { DefaultChatTransport } from "ai";
+import { approvalAnswerSender } from "./approval-answers";
 
 import {
   Conversation,
@@ -573,6 +571,11 @@ export const Playground = forwardRef<PlaygroundHandle, PlaygroundProps>(
       [threadId]
     );
 
+    // The answers given on this page and not yet posted, and the rule that
+    // reads them. One per mount, so one per conversation: the caller keys
+    // this component on the thread.
+    const [answerSender] = useState(approvalAnswerSender);
+
     const {
       messages,
       sendMessage,
@@ -608,13 +611,25 @@ export const Playground = forwardRef<PlaygroundHandle, PlaygroundProps>(
       // Restoring a conversation means restoring its messages and handling
       // that state, together, in one change.
       // Recording a decision has to POST it, or the suspended turn never
-      // resumes. This fires that request once every gated call in the last
-      // step has an answer — so a turn that paused on two writes waits for
-      // both decisions and then resumes once.
-      sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithApprovalResponses,
+      // resumes. The rule is the page's own (`approval-answers.ts`): post
+      // when no card is still waiting and an answer given here has not been
+      // posted, whatever state the step's other calls are in. The runtime
+      // asks about a step's gated calls one after another, so a call it has
+      // not asked about yet must never hold an answer back.
+      sendAutomaticallyWhen: answerSender.shouldSend,
     });
 
     const streaming = status === "submitted" || status === "streaming";
+
+    // The same rule, asked again whenever nothing is streaming. The chat
+    // runtime asks it when an answer is recorded and when a response ends;
+    // this covers every other way of arriving at "an answer given here, not
+    // posted, nothing streaming", so that state cannot last. Asking takes the
+    // answers out of the record, so the two can never both post one, and a
+    // post that fails is not tried again on its own.
+    useEffect(() => {
+      if (!streaming && answerSender.shouldSend({ messages })) void sendMessage();
+    }, [streaming, messages, answerSender, sendMessage]);
 
     /** Stop means stop (SCRUM-258). The run's id is posted to the stop
      * endpoint and the stream is left open: the server ends the run at the
@@ -714,7 +729,14 @@ export const Playground = forwardRef<PlaygroundHandle, PlaygroundProps>(
     // something this component has to remember. It is also what makes this
     // correct across a suspended stream, which closes with no `finish` part
     // and therefore gives no other signal that the turn stopped.
-    const awaitingConfirm = useMemo(() => hasPendingApproval(messages), [messages]);
+    //
+    // One thing is remembered, and only until it is posted: an answer given
+    // here that has not left the page yet. The step is still the person's
+    // until it has, so the conversation stays held for that moment too.
+    // Read on every render, not memoized on the messages: the record empties
+    // when the answer is posted, which changes no message.
+    const cardWaiting = useMemo(() => hasPendingApproval(messages), [messages]);
+    const awaitingConfirm = cardWaiting || answerSender.holdsUnposted(messages);
 
     const send = useCallback(
       (raw: string, options?: RunOptions) => {
@@ -791,18 +813,21 @@ export const Playground = forwardRef<PlaygroundHandle, PlaygroundProps>(
      * unable to approve their own write. There is deliberately no
      * normalisation step here to be tempted into "fixing".
      *
-     * Recording the response rewrites the tool part in place and, once every
-     * gated call in the step has an answer, posts the whole conversation back
-     * (see `sendAutomaticallyWhen`). `regenerate()` would be wrong here: it
-     * drops the last assistant message, destroying the suspended turn. */
+     * Recording the response rewrites the tool part in place and, once no
+     * card is still waiting, posts the whole conversation back (see
+     * `sendAutomaticallyWhen`). The answer is noted as given here first:
+     * only an answer given on this page is ever posted. `regenerate()` would
+     * be wrong here: it drops the agent's last message, destroying the
+     * suspended turn. */
     const respondToApproval = useCallback(
       (approvalId: string, approved: boolean) => {
         if (streaming || busyRef.current) return;
         void runExclusive(async () => {
+          answerSender.given(approvalId);
           await addToolApprovalResponse({ id: approvalId, approved });
         });
       },
-      [streaming, runExclusive, addToolApprovalResponse]
+      [streaming, runExclusive, addToolApprovalResponse, answerSender]
     );
 
     useImperativeHandle(ref, () => ({ runPrompt: send }), [send]);
