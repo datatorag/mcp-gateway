@@ -872,15 +872,26 @@ export const POST = withRoute(async (userId, request) => {
    * and the answers this request took are given back there, so they count
    * the next time they are posted. Giving back touches only what this
    * request still holds. Once the runtime has been handed the request the
-   * answers are kept, whatever becomes of the resume. */
+   * answers are kept, whatever becomes of the resume.
+   *
+   * An answer this request did not take is told apart by why. One on record
+   * was handed on by an earlier request, and this request may mark it again
+   * as the user's newest. One another request holds, or one given no take
+   * for want of room, was handed on by nobody: this request leaves it
+   * exactly as it found it. */
   const taken: ApprovalAnswer[] = [];
   /** This request's takes, by approval id. */
   const takes = new Map<string, ApprovalTake>();
+  /** The answers this request carries that an earlier one handed on. */
+  const handedOnBefore: ApprovalAnswer[] = [];
   for (const answer of answers) {
-    const take = takeApproval(answer.approvalId);
-    if (take === null) continue;
+    const outcome = takeApproval(answer.approvalId);
+    if (outcome.take === null) {
+      if (outcome.why === "on-record") handedOnBefore.push(answer);
+      continue;
+    }
     taken.push(answer);
-    takes.set(answer.approvalId, take);
+    takes.set(answer.approvalId, outcome.take);
   }
   /** Whether an answer in this request was taken by another one first. */
   const takenBefore = (approvalId: string) =>
@@ -1050,14 +1061,12 @@ export const POST = withRoute(async (userId, request) => {
   // newest: the record is also what tells the next request which answers
   // were handed on before, and a request carries no more answers than a
   // share holds, so the record knows every answer the page still carries.
-  // An answer this request took is kept here. One it did not take is marked
-  // again only when no other request still holds it: that request keeps it
-  // or gives it back.
-  for (const answer of answers) {
-    const take = takes.get(answer.approvalId);
-    if (take) take.keep(userId);
-    else if (answer.toolCallId !== null) approvalAnswered(answer.approvalId, userId);
-  }
+  // An answer this request took is kept here. Of the ones it did not take,
+  // only an answer the record already held is marked again. One another
+  // request holds is that request's to keep or give back, and one given no
+  // take for want of room was handed on by nobody.
+  for (const take of takes.values()) take.keep(userId);
+  for (const answer of handedOnBefore) approvalAnswered(answer.approvalId, userId);
 
   // The keepalive wraps OUTSIDE the instrumented stream, so a keepalive never
   // reaches the refund gate as delivered content (SCRUM-254).

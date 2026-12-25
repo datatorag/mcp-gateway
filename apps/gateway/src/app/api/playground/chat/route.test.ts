@@ -147,7 +147,7 @@ import { RUN_ID_CONTEXT_KEY } from "@/mastra/llm-usage";
 import { readSkillFiles, runAccountsFrom, skillContinueMessage, skillRunMessage } from "@/lib/skills";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import { NO_NEW_ANSWER_ERROR, RUN_ID_HEADER, THREAD_ID_HEADER } from "@/gateway/playground/quota-headers";
-import { resetRunRegistry, runStatus, wasApprovalAnswered } from "@/gateway/playground/run-registry";
+import { MAX_HELD_ANSWERS, resetRunRegistry, runStatus, takeApproval, wasApprovalAnswered } from "@/gateway/playground/run-registry";
 import { ownsRunId } from "@/gateway/playground/run-ownership";
 import { STOP_REASON } from "@/mastra/user-stop";
 import { KEEPALIVE_INTERVAL_MS } from "./keepalive";
@@ -2141,6 +2141,49 @@ describe("the approvals a request hands the tools", () => {
       handOn.succeed();
       await drain(await first.response);
       expect(await statusOf(answerTurn(a))).toBe(409);
+    });
+
+    it("an answer another request holds is left to that request: given back by it, it is not on record, and the next request to carry it approves its call once", async () => {
+      const runId = mintRunId(OWNER);
+      const [x, y] = [answered(runId, "call-x"), answered(runId, "call-y")];
+      handleChatStream.mockClear();
+      const holder = heldHandOn();
+      const first = await reachRuntime(answerTurn(x));
+      // A second request carries the held answer beside a new one, takes the
+      // new one, and is on its way to the runtime.
+      const other = heldHandOn();
+      const second = await reachRuntime(answerTurn(x, y));
+      expect(approvedIn(1)).toEqual(new Set(["call-y"]));
+
+      // The holder never reaches the runtime and gives its answer back. The
+      // second request then goes on.
+      holder.fail();
+      expect((await first.response).status).toBe(500);
+      other.succeed();
+      await drain(await second.response);
+
+      expect(wasApprovalAnswered(x.approval.id)).toBe(false);
+      expect(wasApprovalAnswered(y.approval.id)).toBe(true);
+      await send({ messages: answerTurn(x) });
+      expect(approvedCalls()).toEqual(new Set(["call-x"]));
+      expect(await statusOf(answerTurn(x))).toBe(409);
+    });
+
+    it("an answer given no take for want of room is left free: it is not on record, and the next request to carry it approves its call once", async () => {
+      const runId = mintRunId(OWNER);
+      const [first, second] = [answered(runId, "call-1"), answered(runId, "call-2")];
+      // Takes held elsewhere leave room for one more.
+      const elsewhere = Array.from({ length: MAX_HELD_ANSWERS - 1 }, (_, i) => takeApproval(`elsewhere::call-${i}`).take!);
+      handleChatStream.mockClear();
+      await send({ messages: answerTurn(first, second) });
+      expect(approvedIn(0)).toEqual(new Set(["call-1"]));
+      expect(wasApprovalAnswered(first.approval.id)).toBe(true);
+      expect(wasApprovalAnswered(second.approval.id)).toBe(false);
+
+      for (const take of elsewhere) take.giveBack();
+      await send({ messages: answerTurn(first, second) });
+      expect(approvedCalls()).toEqual(new Set(["call-2"]));
+      expect(await statusOf(answerTurn(first, second))).toBe(409);
     });
 
     it("the caller leaving before the runtime is reached changes nothing: the request is handed on, and the answer is kept", async () => {

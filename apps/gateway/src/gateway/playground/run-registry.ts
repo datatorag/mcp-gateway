@@ -165,12 +165,16 @@ function forgetAnswer(key: string | undefined): void {
   if (own?.size === 0) answeredByUser.delete(entry.userId);
 }
 
+/** The most takes held at once, over every user: as many as the record
+ * tracks. */
+export const MAX_HELD_ANSWERS = MAX_TRACKED_THREADS;
+
 /** Answers a request has taken and has not yet handed to the runtime or
  * given back, by key: the take that holds each, and when it was made. Kept
  * apart from the record above, so a take makes room from no one's share. A
  * request holds its takes only from the take to the moment the runtime
  * accepts or fails the request, so this stays small; it holds no more than
- * the record tracks, and a take lives no longer than a record does. */
+ * {@link MAX_HELD_ANSWERS}, and a take lives no longer than a record does. */
 const held = new Map<string, { take: symbol; at: number }>();
 
 /** Whether a request holds a take on this key now. */
@@ -198,37 +202,57 @@ export interface ApprovalTake {
 }
 
 /**
+ * Why an answer was given no take.
+ *
+ * - `on-record`: an earlier request handed it to the runtime, and the record
+ *   says so.
+ * - `held`: a request holds a take on it now, and will keep it or give it
+ *   back.
+ * - `full`: {@link MAX_HELD_ANSWERS} takes are held, and no more are given.
+ *
+ * Only the first says the answer was handed on. An answer refused for either
+ * of the others is in no record, and nothing may put it there but a request
+ * that takes it.
+ */
+export type NoTake = "on-record" | "held" | "full";
+
+/** What {@link takeApproval} answers: the take, or why there is none. */
+export type TakeOutcome = { take: ApprovalTake } | { take: null; why: NoTake };
+
+/**
  * Takes an approval answer for the first request that carries it.
  *
  * The check and the take are one step, with nothing between them: of any
  * number of requests carrying the same answer, one is handed the take, and
- * every other is handed null, as it is for an answer handed on before. So an
- * answer is acted on by one request.
+ * every other is told why it has none. So an answer is acted on by one
+ * request.
  *
  * The request that took it either hands it to the runtime and keeps it, or
  * never reaches the runtime and gives it back.
  *
- * With as many takes held as the record tracks, no more are given: the
- * answer reads as taken, nothing is marked, and it counts when it is posted
- * again.
+ * An answer given no take is left as it was: nothing is marked and nothing
+ * is held for it here.
  */
-export function takeApproval(approvalId: string): ApprovalTake | null {
-  if (wasApprovalAnswered(approvalId)) return null;
-  if (held.size >= MAX_TRACKED_THREADS) {
-    for (const key of [...held.keys()]) isHeld(key);
-    if (held.size >= MAX_TRACKED_THREADS) return null;
-  }
+export function takeApproval(approvalId: string): TakeOutcome {
   const key = approvalKey(approvalId);
+  if (isHeld(key)) return { take: null, why: "held" };
+  if (onRecord(key)) return { take: null, why: "on-record" };
+  if (held.size >= MAX_HELD_ANSWERS) {
+    for (const each of [...held.keys()]) isHeld(each);
+    if (held.size >= MAX_HELD_ANSWERS) return { take: null, why: "full" };
+  }
   const take = Symbol("take");
   held.set(key, { take, at: Date.now() });
   /** Ends this take, and says whether it was still the one holding. */
   const end = () => held.get(key)?.take === take && held.delete(key);
   return {
-    keep(userId) {
-      if (end()) mark(key, userId);
-    },
-    giveBack() {
-      end();
+    take: {
+      keep(userId) {
+        if (end()) mark(key, userId);
+      },
+      giveBack() {
+        end();
+      },
     },
   };
 }
@@ -253,11 +277,8 @@ export function approvalAnswered(approvalId: string, userId: string): void {
   mark(key, userId);
 }
 
-/** Whether an approval id was marked as answered, or is taken by a request
- * that has not yet handed it on or given it back. */
-export function wasApprovalAnswered(approvalId: string): boolean {
-  const key = approvalKey(approvalId);
-  if (isHeld(key)) return true;
+/** Whether a key is in the record of answers handed on. */
+function onRecord(key: string): boolean {
   const entry = answered.get(key);
   if (!entry) return false;
   if (Date.now() - entry.at > RUN_REGISTRY_TTL_MS) {
@@ -265,6 +286,13 @@ export function wasApprovalAnswered(approvalId: string): boolean {
     return false;
   }
   return true;
+}
+
+/** Whether an approval id was marked as answered, or is taken by a request
+ * that has not yet handed it on or given it back. */
+export function wasApprovalAnswered(approvalId: string): boolean {
+  const key = approvalKey(approvalId);
+  return isHeld(key) || onRecord(key);
 }
 
 /* -------------------------------------------------------------------------- */
