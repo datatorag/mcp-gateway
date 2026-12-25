@@ -7,7 +7,7 @@ import { CREATE, MUTATE, READ, ToolDef } from "./annotations.js";
 import { jsonResponse } from "./response.js";
 import { coveredResponse, type CoverageParts } from "./coverage.js";
 import { requireNonBlank } from "./validate.js";
-import { convertCopy, copyDriveFile, makeTempCopy, removeTempCopy, trashDriveFile } from "./drive-ops.js";
+import { GOOGLE_FOLDER, convertCopy, copyDriveFile, deleteTrashedDriveFile, makeTempCopy, removeTempCopy, trashDriveFile } from "./drive-ops.js";
 import { GOOGLE_DOC, GOOGLE_SHEET, GOOGLE_SLIDES, googleTypeFor } from "./office-files.js";
 import { DocumentArgumentError, readDocument, type AnswerShape } from "../readers/document.js";
 import { DeckArgumentError, checkDeckArgs, readDeck, type DeckShape } from "../readers/deck.js";
@@ -233,7 +233,9 @@ export const driveTools: ToolDef[] = [
   {
     name: "drive_trash_file",
     description:
-      "Moves a file or folder in Google Drive to Trash. Takes the file ID. The item stays in Trash, where Drive deletes it for good after 30 days and where its owner can restore it before then; trashing a folder trashes what is inside it. Returns the item's ID, name and its trashed state as Drive reports it afterwards. Works on any Drive item the account is allowed to trash, including Docs, Sheets and Slides.",
+      "Moves a file or folder in Google Drive to the Trash. Takes the file ID. The file or folder stays in the Trash, where it can be restored for 30 days before Drive deletes it for good; trashing a folder trashes what is inside it. " +
+      "People the file or folder is shared with can still open it until it is deleted for good. drive_delete_trashed_file deletes a trashed file or folder for good. " +
+      "Returns the item's ID, name, and its trashed state as Drive reports it afterwards. Works on any Drive item the account is allowed to trash, including Docs, Sheets, and Slides.",
     inputSchema: {
       type: "object",
       properties: {
@@ -245,6 +247,36 @@ export const driveTools: ToolDef[] = [
       required: ["file_id"],
     },
     annotations: MUTATE("Move Drive file to Trash"),
+  },
+  {
+    name: "drive_delete_trashed_file",
+    description:
+      "Deletes one Google Drive file or folder for good, and only an item that was itself moved to the Trash; drive_trash_file is the tool that moves an item there. " +
+      "Takes the item's ID and expected_name, the item's current name, which is compared exactly, with no trimming and no change of case: when it is not the item's name, nothing is deleted and the answer gives the name the item has. " +
+      "An item that is not in the Trash is refused with nothing deleted, and so is one that is in the Trash only because a folder it is in was trashed: the item named is the one that was trashed. " +
+      "Outside a shared drive, deleting a folder deletes with it every item in it that the account owns; an item in it that someone else owns is not deleted and stays with its owner. A folder's contents are not listed or counted, before the delete or after it. " +
+      "The account cannot undo the delete: the item does not go back to the Trash. In a Google Workspace organization, an administrator may be able to recover deleted Drive items for up to 25 days. " +
+      "Deleting an item for good ends access for everyone it was shared with, where an item in the Trash can still be opened by them. " +
+      "In a shared drive only a manager of the drive can delete an item for good, and outside a shared drive only its owner can; for anyone else the call is refused. " +
+      "Drive has no delete that is conditional on the Trash, so the tool checks the item and then deletes it, and a restore by someone else between the check and the delete is not seen. " +
+      "Returns the item's ID and name with deleted: true and kind, which is file or folder; for a folder, folder_contents says what Drive deletes with a folder.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        file_id: {
+          type: "string",
+          description: "The ID of the Google Drive file or folder to delete for good.",
+        },
+        expected_name: {
+          type: "string",
+          description:
+            "The item's current name, as drive_get_file or drive_search reports it. Compared exactly with the name Drive holds, with no trimming and no change of case; when the two differ, nothing is deleted.",
+        },
+      },
+      required: ["file_id", "expected_name"],
+    },
+    // Deletes for good: the item does not go back to the Trash.
+    annotations: MUTATE("Delete file or folder from Trash for good"),
   },
   {
     name: "drive_share_file",
@@ -505,6 +537,11 @@ export async function handleDrive(
       return jsonResponse(result.data);
     }
 
+    case "drive_delete_trashed_file": {
+      const fileId = requireNonBlank(toolName, "file_id", args.file_id as string);
+      return jsonResponse(await deleteTrashedDriveFile(client, fileId, args.expected_name));
+    }
+
     case "drive_share_file": {
       const fileId = requireNonBlank(toolName, "file_id", args.file_id as string);
       const email = String(args.email ?? "").trim();
@@ -715,7 +752,6 @@ const GOOGLE_LABEL: Record<string, string> = {
   [GOOGLE_SLIDES]: "Slides",
 };
 
-const GOOGLE_FOLDER = "application/vnd.google-apps.folder";
 const GOOGLE_NATIVE = "application/vnd.google-apps.";
 
 /** The route that saves a stored file: a download link, which carries the

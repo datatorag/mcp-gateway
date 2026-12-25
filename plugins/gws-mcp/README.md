@@ -11,13 +11,13 @@ This server powers the Google Workspace connector of [DataToRAG](https://datator
 | **Gmail** | 28 | send, reply, forward, read, read thread, search, list, create draft, get draft, update draft, send draft, delete draft, mark read, list filters, create label, list labels, update label, delete label, label message or thread, save attachment to Drive, trash, untrash, trash thread, untrash thread, mark spam (a message or a thread), unmark spam (a message or a thread), list drafts, get attachment |
 | **Calendar** | 9 | list events, get event, create, update, delete, freebusy, respond to an invitation, list calendars, suggest a time |
 | **Contacts** | 7 | search, get, list, create, update, delete, directory search |
-| **Drive** | 12 | search, read file, create folder, rename, copy, upload a referenced file, get file, move, trash, share, list permissions, list recent files |
+| **Drive** | 13 | search, read file, create folder, rename, copy, upload a referenced file, get file, move, trash, delete a trashed file or folder for good, share, list permissions, list recent files |
 | **Sheets** | 16 | read, query, update, append, create, delete, add tab, rename tab, delete tab, clear, find rows, format range, format table, batch update, get metadata, copy tab to another spreadsheet |
 | **Docs** | 5 | get, write, batch update, create, delete |
 | **Slides** | 4 | get, create, batch update, delete |
 | **Tasks** | 7 | list task lists, create task list, list tasks, create, update, complete, delete |
 
-**88 tools total.** All tools support shared (team) Drives.
+**89 tools total.** All tools support shared (team) Drives.
 
 The plugin also serves a raw API fallback for internal use; the gateway does not list it to users, and the counts above leave it out.
 
@@ -73,6 +73,8 @@ immutable, so when they return, "editing" one means create new + delete old.
 **drive_rename_file** — Renames a file or folder. Sends only `name`, so nothing else about the file changes; a blank or whitespace-only name is rejected rather than written, because Drive accepts an empty name and the file then cannot be found by name.
 
 **drive_copy_file** — Copies a file and names the copy in the same call, optionally into `parent_id`. This is the template path: the copy carries the original's tabs, formatting and formulas, where a hand-rebuild drifts from the template. Folders cannot be copied — Drive returns `403 cannotCopyFile: "This file cannot be copied by the user"`, which reads like a permissions problem and is not one.
+
+**drive_delete_trashed_file**: Deletes one file or folder for good, and only an item that was itself moved to the Trash (`drive_trash_file` moves it there). Takes `file_id` and `expected_name`, the item's current name, compared exactly. It reads the item with one `files.get`, then sends `files.delete`; an item that was not itself moved to the Trash, a name that does not match, and an item Drive reports the account may not delete are each refused with nothing deleted. Outside a shared drive, a folder goes with the items in it that the account owns; its contents are not listed or counted. In a shared drive only a manager of the drive can delete. The account cannot undo the delete. Drive has no conditional delete, so a restore by someone else between the read and the delete is not seen.
 
 **drive_read_file** — Reads the text content of any file in Drive by file ID. Routes by mimeType:
 - Google Docs → plain text extraction

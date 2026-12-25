@@ -73,6 +73,36 @@ describe.each(TOOLS)("$tool moves the file to the Trash (fake client)", ({ tool,
   });
 });
 
+describe("drive_trash_file describes the same move, for a file or folder", () => {
+  const trash = allTools.find((t) => t.name === "drive_trash_file")!;
+
+  it("says where the item goes, how long it can be restored, and that it stays shared, in the three delete tools' words", () => {
+    for (const word of ["to the Trash", "restore", "30 days", "is shared with can still open it", "folder"]) {
+      expect(trash.description, word).toContain(word);
+    }
+    for (const words of [
+      "where it can be restored for 30 days before Drive deletes it for good",
+      "People the file or folder is shared with can still open it until it is deleted for good",
+      "trashing a folder trashes what is inside it",
+    ]) {
+      expect(trash.description, words).toContain(words);
+    }
+    expect(trash.description).not.toContain("owner can restore");
+    expect(trash.description).not.toMatch(/permanent/i);
+  });
+
+  it("names the tool that deletes a trashed file or folder for good, which is served", () => {
+    expect(trash.description).toContain("drive_delete_trashed_file deletes a trashed file or folder for good");
+    expect(allTools.some((t) => t.name === "drive_delete_trashed_file")).toBe(true);
+  });
+
+  it("keeps its name, its one argument, and its hints", () => {
+    expect(Object.keys(trash.inputSchema.properties)).toEqual(["file_id"]);
+    expect(trash.inputSchema.required).toEqual(["file_id"]);
+    expect(trash.annotations).toEqual(MUTATE("Move Drive file to Trash"));
+  });
+});
+
 /* Through the MCP server the way the gateway calls it, against a stubbed
  * fetch: the request that would reach Google, and the answer a caller reads
  * when Drive refuses, each held equal to drive_trash_file's. */

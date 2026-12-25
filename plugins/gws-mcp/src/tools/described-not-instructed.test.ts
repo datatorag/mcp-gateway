@@ -66,6 +66,8 @@ const DESCRIBED = [
   "docs_delete",
   "sheets_delete",
   "slides_delete",
+  // The delete for good, which takes only a file already in the Trash.
+  "drive_delete_trashed_file",
 ];
 
 /** Words that address the reader's behaviour instead of the tool's. */
