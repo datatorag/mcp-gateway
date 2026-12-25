@@ -240,6 +240,7 @@ edit means the design-time check was skipped.
 | Session cookie → userId | `apps/gateway/src/lib/session.ts` |
 | Agent (Mastra): system prompt, prompt-cache markers, model resolution | `apps/gateway/src/mastra/agents/datatorag.ts` |
 | Agent step caps (chat and skill runs) | `apps/gateway/src/mastra/run-steps.ts` |
+| Who can write the text a read tool returns: one entry per read tool, held equal to `KNOWN_READ_TOOLS` by its test (data only; nothing reads it yet) | `apps/gateway/src/gateway/text-sources.ts` |
 | Write classification (`classifyWrite`), and `executeUserTool`, the unmetered direct read the agent's empty-state suggestions make (never for a call a user asks for) | `apps/gateway/src/gateway/playground/tools.ts` |
 | The tool tester's call (`/api/playground/call`): an in-process client of `createToolTesterServer`, so the full CallTool dispatch with no tracking | `apps/gateway/src/gateway/playground/tool-tester.ts` |
 | Shared "which tools can this user see" policy + plugin URL + one-shot call | `apps/gateway/src/gateway/user-tools.ts` |

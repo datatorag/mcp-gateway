@@ -229,6 +229,10 @@ gateway deploy carries it. What goes with it:
    `apps/gateway/src/gateway/playground/tool-classification.test.ts` and,
    if it is a read, to `KNOWN_READ_TOOLS` in
    `apps/gateway/src/gateway/playground/tools.ts`, in the same commit.
+   A read also gets its entry in `apps/gateway/src/gateway/text-sources.ts`,
+   which says who can write the text it returns (`anyone`, `shared`, or
+   `own`; the widest case, and the wider one in doubt). Its test fails until
+   the entry is there.
 4. **Sessions**: a gateway deploy restarts the gateway, which drops every
    live MCP session. Expected; clients re-initialize on their next call.
 
