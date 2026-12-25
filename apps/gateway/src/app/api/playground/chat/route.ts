@@ -27,6 +27,7 @@ import {
 import {
   NO_NEW_ANSWER_ERROR,
   TOO_MANY_ANSWERS_ERROR,
+  TOO_MANY_ANSWER_REQUESTS_ERROR,
   RUN_ID_HEADER,
   RUNS_CAP_HEADER,
   RUNS_REMAINING_HEADER,
@@ -56,7 +57,8 @@ import { runReasoningTokensUsed, runUsage } from "@/mastra/run-token-budget";
 import { recordRunUsage } from "@/gateway/usage/run-usage";
 import { costUsd } from "@/gateway/usage/model-prices";
 import {
-  approvalAnswered, runEnded, runStarted, runStep, skillOfRun, takeApproval, wasApprovalAnswered, type ApprovalTake, type RunLimit,
+  answerRequestStarted, approvalAnswered, runEnded, runStarted, runStep, skillOfRun, takeApproval, wasApprovalAnswered,
+  type ApprovalTake, type RunLimit,
 } from "@/gateway/playground/run-registry";
 import { MAX_CHAT_MESSAGES, readChatBody } from "./read-body";
 
@@ -734,10 +736,10 @@ export const POST = withRoute(async (userId, request) => {
   /* A REQUEST WHOSE EVERY ANSWER IS TAKEN. A request that answers a card,
    * and whose every answer another request took first, approves nothing, and
    * the run those answers name is the other request's to resume. It hands the
-   * runtime nothing and is answered here. It starts no run, claims none, and
-   * is not read as a new turn. For an answer leg nothing from here to the
-   * take below waits or returns, so what is read here is what the take
-   * finds. */
+   * runtime nothing and is answered here. It starts no run, claims none,
+   * takes no place among the user's answer requests in flight, and is not
+   * read as a new turn. For an answer leg nothing from here to the take
+   * below waits, so what is read here is what the take finds. */
   const alreadyAnswered = () => NextResponse.json({ error: NO_NEW_ANSWER_ERROR }, { status: 409 });
   if (isApprovalLeg && answers.every((answer) => wasApprovalAnswered(answer.approvalId))) return alreadyAnswered();
 
@@ -910,7 +912,18 @@ export const POST = withRoute(async (userId, request) => {
    * as the user's newest. One another request holds, or one given no take
    * for want of room, was handed on by nobody: this request leaves it
    * exactly as it found it. Room is bounded for each user and over all of
-   * them, and a user at their bound takes none from anyone else. */
+   * them, and a user at their bound takes none from anyone else.
+   *
+   * A PLACE IN FLIGHT COMES FIRST. A user has at most so many requests that
+   * answer a card in flight at once. One more is refused here, before any
+   * answer of it is taken, so nothing of it is held, counted, or handed on,
+   * and the same answer can be given again. The place is given up where the
+   * answers stop being this request's to hold: when it took none, when the
+   * runtime was never handed it, and when its response has ended. */
+  const place = isApprovalLeg ? answerRequestStarted(userId) : null;
+  if (isApprovalLeg && place === null) {
+    return NextResponse.json({ error: TOO_MANY_ANSWER_REQUESTS_ERROR }, { status: 429 });
+  }
   const taken: ApprovalAnswer[] = [];
   /** This request's takes, by approval id. */
   const takes = new Map<string, ApprovalTake>();
@@ -931,8 +944,11 @@ export const POST = withRoute(async (userId, request) => {
   // A request with no answer left to take was answered above, and nothing
   // waited between that and the take. So this is met only when there was
   // no room for a take of any answer this request carries. Nothing was
-  // taken, and there is nothing to give back.
-  if (isApprovalLeg && taken.length === 0) return alreadyAnswered();
+  // taken, and there is nothing to give back but the place.
+  if (isApprovalLeg && taken.length === 0) {
+    place?.();
+    return alreadyAnswered();
+  }
   try {
     // The person's decision is reported by a request that took an answer, and
     // by no other: one answered above reports nothing. It says what the
@@ -1084,8 +1100,10 @@ export const POST = withRoute(async (userId, request) => {
     // but no work happened.
     refundIfWasted();
     // The runtime was never handed this request, so the answers it took are
-    // given back: they count the next time they are posted.
+    // given back: they count the next time they are posted. Its place in
+    // flight is given up with them.
     for (const take of takes.values()) take.giveBack();
+    place?.();
     return NextResponse.json(
       { error: logAndGenericError("[playground] turn failed", err) },
       { status: 500 }
@@ -1188,9 +1206,11 @@ export const POST = withRoute(async (userId, request) => {
       // The response has ended: the runtime's stream is done, or it threw,
       // or something thrown while it was read ended the response, or the
       // caller left and the rest of it was read to its end. This is the one
-      // place that is learned, and every ending reaches it.
+      // place that is learned, and every ending reaches it. The answers go
+      // on record, and the place in flight is free again.
       onClosed: () => {
         keepTaken();
+        place?.();
         // The thread row exists by now, which is the whole reason the title
         // waits.
         if (!pendingTitle) return;

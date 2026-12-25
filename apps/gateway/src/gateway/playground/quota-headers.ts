@@ -41,3 +41,8 @@ export const NO_NEW_ANSWER_ERROR = "approval_already_answered";
  * count, which the sender already knows, so the page can say what happened.
  * A refusal about whose approval it is stays worded as it always was. */
 export const TOO_MANY_ANSWERS_ERROR = "too_many_approval_answers";
+
+/** The error a request that answers a card is refused with when the user
+ * already has as many answer requests in flight as one user may. Nothing of
+ * it was taken and nothing was run: the same answer can be given again. */
+export const TOO_MANY_ANSWER_REQUESTS_ERROR = "too_many_answer_requests";

@@ -146,9 +146,11 @@ import {
 import { RUN_ID_CONTEXT_KEY } from "@/mastra/llm-usage";
 import { readSkillFiles, runAccountsFrom, skillContinueMessage, skillRunMessage } from "@/lib/skills";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
-import { NO_NEW_ANSWER_ERROR, RUN_ID_HEADER, THREAD_ID_HEADER, TOO_MANY_ANSWERS_ERROR } from "@/gateway/playground/quota-headers";
 import {
-  MAX_HELD_ANSWERS, RUN_REGISTRY_TTL_MS, approvalAnswered, resetRunRegistry, runStatus, takeApproval, wasApprovalAnswered,
+  NO_NEW_ANSWER_ERROR, RUN_ID_HEADER, THREAD_ID_HEADER, TOO_MANY_ANSWERS_ERROR, TOO_MANY_ANSWER_REQUESTS_ERROR,
+} from "@/gateway/playground/quota-headers";
+import {
+  MAX_ANSWER_REQUESTS_IN_FLIGHT, MAX_HELD_ANSWERS, RUN_REGISTRY_TTL_MS, answerRequestStarted, approvalAnswered, resetRunRegistry, runStatus, takeApproval, wasApprovalAnswered,
 } from "@/gateway/playground/run-registry";
 import { ownsRunId } from "@/gateway/playground/run-ownership";
 import { STOP_REASON } from "@/mastra/user-stop";
@@ -2126,6 +2128,138 @@ describe("the approvals a request hands the tools", () => {
       const holder = takeApproval(elsewhere.approval.id, ANSWERER).take!;
       expect(await runOf(answerTurn(elsewhere, answered(newer, "call-2")))).toEqual({ context: newer, header: newer });
       holder.giveBack();
+    });
+  });
+
+  /* A user has at most so many requests that answer a card in flight at
+   * once. An answer claims no run, so this is the bound it has. */
+  describe("the answer requests one user has in flight", () => {
+    // A user of this block's own, for the limiter.
+    const BUSY = "user-answers-in-flight";
+    /** Each response the runtime has open, ended by calling its entry. */
+    let open: Array<() => void>;
+    beforeEach(() => {
+      getSessionUserId.mockResolvedValue(BUSY);
+      open = [];
+      handleChatStream.mockImplementation(
+        async () =>
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "start" });
+              open.push(() => {
+                controller.enqueue({ type: "finish" });
+                controller.close();
+              });
+            },
+          })
+      );
+    });
+    const answer = (call: string) => POST(post({ messages: answerTurn(answered(mintRunId(BUSY), call)) }));
+    const endOne = async (response: Response) => {
+      open.shift()!();
+      await drain(response);
+    };
+    /** As many answer requests as one user may have in flight, each open. */
+    const fillPlaces = async (label: string) => {
+      const inFlight = [];
+      for (let i = 0; i < MAX_ANSWER_REQUESTS_IN_FLIGHT; i++) inFlight.push(await answer(`${label}-${i}`));
+      expect(inFlight.map((response) => response.status)).toEqual(inFlight.map(() => 200));
+      return inFlight;
+    };
+
+    it("one more than the bound is refused at once: nothing of it is taken, counted, or handed on, and the same answer is taken once a place is free", async () => {
+      const inFlight = await fillPlaces("call");
+      handleChatStream.mockClear();
+      trackPlaygroundConfirm.mockClear();
+
+      const extra = answered(mintRunId(BUSY), "call-extra");
+      const refused = await POST(post({ messages: answerTurn(extra) }));
+      expect(refused.status).toBe(429);
+      expect(await refused.json()).toEqual({ error: TOO_MANY_ANSWER_REQUESTS_ERROR });
+      expect(handleChatStream).not.toHaveBeenCalled();
+      expect(trackPlaygroundConfirm).not.toHaveBeenCalled();
+      expect(claimAgentRun).not.toHaveBeenCalled();
+      expect(refused.headers.get(RUN_ID_HEADER)).toBeNull();
+      // Neither on record nor held: the answer is free.
+      expect(wasApprovalAnswered(extra.approval.id)).toBe(false);
+
+      // One response ends, and the same answer is taken, and approves its call.
+      await endOne(inFlight[0]!);
+      const taken = await POST(post({ messages: answerTurn(extra) }));
+      expect(taken.status).toBe(200);
+      expect(approvedCalls()).toEqual(new Set(["call-extra"]));
+    });
+
+    it("a place is given up however the response ends: read to its end, left by its reader, or never started", async () => {
+      /** Whether the user has a place free, asked without keeping one. */
+      const placeFree = () => {
+        const place = answerRequestStarted(BUSY);
+        place?.();
+        return place !== null;
+      };
+      const [first, second] = await fillPlaces("call");
+      expect(placeFree()).toBe(false);
+      // Read to its end.
+      await endOne(first!);
+      expect(placeFree()).toBe(true);
+      const third = await answer("call-third");
+      expect(third.status).toBe(200);
+
+      // Left by its reader before its end: the place is held until the
+      // runtime's stream has been read to its end.
+      await second!.body!.cancel();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(placeFree()).toBe(false);
+      open.shift()!();
+      await vi.waitFor(() => expect(placeFree()).toBe(true));
+
+      // The runtime never handed back a response.
+      handleChatStream.mockRejectedValueOnce(new Error("the runtime did not start"));
+      expect((await answer("call-fourth")).status).toBe(500);
+      expect(placeFree()).toBe(true);
+
+      // Every place is free again.
+      await endOne(third);
+      await fillPlaces("again");
+    });
+
+    it("a request with no answer left to take takes no place, and is answered the same whether or not a place is free", async () => {
+      const stale = answerTurn(answered(mintRunId(BUSY), "call-stale"));
+      await endOne(await POST(post({ messages: stale })));
+
+      // With every place free: answered here, as often as it is posted.
+      for (let i = 0; i < MAX_ANSWER_REQUESTS_IN_FLIGHT + 1; i++) {
+        const again = await POST(post({ messages: stale }));
+        expect(again.status, String(i)).toBe(409);
+      }
+      // None of those took a place: as many answers as the bound still go on.
+      await fillPlaces("call");
+
+      // With every place taken, it is answered as it was, not as one too many.
+      const whileFull = await POST(post({ messages: stale }));
+      expect(whileFull.status).toBe(409);
+      expect(await whileFull.json()).toEqual({ error: NO_NEW_ANSWER_ERROR });
+    });
+
+    it("a request given no take gives its place up", async () => {
+      // The user's own requests hold as many answers as a user may.
+      const own = Array.from({ length: MAX_APPROVAL_ANSWERS }, (_, i) => takeApproval(`own::call-${i}`, BUSY).take!);
+      const fresh = answerTurn(answered(mintRunId(BUSY), "call-fresh"));
+      for (let i = 0; i < MAX_ANSWER_REQUESTS_IN_FLIGHT + 1; i++) {
+        expect((await POST(post({ messages: fresh }))).status, String(i)).toBe(409);
+      }
+      // Every place is still free.
+      for (const take of own) take.giveBack();
+      await fillPlaces("call");
+    });
+
+    it("the bound is each user's own, and a new message is not an answer request", async () => {
+      await fillPlaces("call");
+      // A new message from the same person goes on.
+      expect((await POST(post({ messages: USER_TURN }))).status).toBe(200);
+      // And so does another person's answer.
+      getSessionUserId.mockResolvedValue("user-answers-in-flight-too");
+      expect((await POST(post({ messages: answerTurn(answered(mintRunId("user-answers-in-flight-too"), "call-1")) }))).status).toBe(200);
     });
   });
 
