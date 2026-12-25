@@ -134,7 +134,7 @@ vi.mock("@mastra/ai-sdk", () => ({
   handleChatStream: (...args: unknown[]) => handleChatStream(...args),
 }));
 
-import { MAX_APPROVAL_ANSWERS, MAX_APPROVAL_ID_LENGTH, mintRunId } from "@/gateway/playground/run-ownership";
+import { MAX_APPROVAL_ANSWERS, MAX_APPROVAL_ID_LENGTH, MAX_NEW_APPROVAL_ANSWERS, mintRunId } from "@/gateway/playground/run-ownership";
 import {
   APPROVED_CALLS_KEY,
   DECLINED_CALLS_KEY,
@@ -3120,9 +3120,9 @@ describe("the number of approval answers one request may carry", () => {
   const OTHER = "user-one-answer";
   /** More answers than the record of counted answers holds. */
   const MORE_THAN_THE_RECORD = 2_000;
-  /** Numbers of answers that are each over a count a request is refused
-   * for. The last is over every one. */
-  const OVER_A_COUNT = [MAX_APPROVAL_ANSWERS + 1, MORE_THAN_THE_RECORD];
+  /** Numbers of answers the record has not seen, each over a count a
+   * request is refused for. */
+  const OVER_A_COUNT = [MAX_NEW_APPROVAL_ANSWERS + 1, MAX_APPROVAL_ANSWERS + 1, MORE_THAN_THE_RECORD];
 
   beforeEach(() => {
     resetRunRegistry();
@@ -3158,6 +3158,14 @@ describe("the number of approval answers one request may carry", () => {
   const context = () => lastParams().requestContext as { get: (k: string) => unknown };
   const approvedCalls = () => context().get(APPROVED_CALLS_KEY);
   const callIds = (parts: Array<{ toolCallId: string }>) => new Set(parts.map((part) => part.toolCallId));
+  /** Splits cards into the ones an earlier request handed on, marked so in
+   * the record by its own function, and the last few, which the record has
+   * not seen: as many as one request may carry of those. */
+  const mostHandedOn = <T extends { approval: { id: string } }>(user: string, parts: T[]) => {
+    const before = parts.slice(0, -MAX_NEW_APPROVAL_ANSWERS);
+    for (const part of before) approvalAnswered(part.approval.id, user);
+    return { before, fresh: parts.slice(-MAX_NEW_APPROVAL_ANSWERS) };
+  };
   /** More steps than any run has, and more than the bound. */
   const MANY_STEPS = 200;
 
@@ -3176,23 +3184,34 @@ describe("the number of approval answers one request may carry", () => {
     await expectRefused(endingOn(parts));
     for (const part of parts) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(false);
 
-    // Nothing of it was counted: the same answers, within the bound, still count.
-    const within = parts.slice(0, MAX_APPROVAL_ANSWERS);
+    // Nothing of it was counted: the same answers, as many of them as one
+    // request may carry that the record has not seen, still count.
+    const within = parts.slice(0, MAX_NEW_APPROVAL_ANSWERS);
     await drain(await POST(post({ messages: endingOn(within) })));
     expect(approvedCalls()).toEqual(callIds(within));
   });
 
   it("a request at the bound is an answer like any other", async () => {
+    // As the page carries them: most handed on by earlier requests of the
+    // step, and a few the record has not seen.
     const parts = cards(mintRunId(SENDER), MAX_APPROVAL_ANSWERS);
+    const { fresh } = mostHandedOn(SENDER, parts);
     const response = await POST(post({ messages: endingOn(parts) }));
     await drain(response);
 
     expect(response.status).toBe(200);
-    expect(approvedCalls()).toEqual(callIds(parts));
+    expect(approvedCalls()).toEqual(callIds(fresh));
     for (const part of parts) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(true);
-    // An answer claims no run, and is reported as the answers it gave.
+    // An answer claims no run, and is reported as the answers it took.
     expect(claimAgentRun).not.toHaveBeenCalled();
-    expect(trackPlaygroundConfirm).toHaveBeenCalledWith(expect.anything(), SENDER, "approved", MAX_APPROVAL_ANSWERS);
+    expect(trackPlaygroundConfirm).toHaveBeenCalledWith(expect.anything(), SENDER, "approved", MAX_NEW_APPROVAL_ANSWERS);
+
+    // One more answer, itself handed on before, and the request is over the
+    // count of all answers: it is the whole count that is taken first.
+    const oneMore = answered(mintRunId(SENDER), "call-one-more");
+    approvalAnswered(oneMore.approval.id, SENDER);
+    for (const watched of [handleChatStream, trackPlaygroundConfirm]) watched.mockClear();
+    await expectRefused(endingOn([...parts, oneMore]));
   });
 
   it("a late post of a long run: cards whose calls have their results are no answers, and are not counted", async () => {
@@ -3216,10 +3235,11 @@ describe("the number of approval answers one request may carry", () => {
 
     // The same history under a last step at the bound is still within it.
     const lastStep = cards(mintRunId(SENDER), MAX_APPROVAL_ANSWERS);
+    const { fresh } = mostHandedOn(SENDER, lastStep);
     const full = await POST(post({ messages: endingOn([...earlier, ...step(...lastStep)]) }));
     await drain(full);
     expect(full.status).toBe(200);
-    expect(approvedCalls()).toEqual(callIds(lastStep));
+    expect(approvedCalls()).toEqual(callIds(fresh));
   });
 
   it("a step answered card by card: each request carries the step's earlier answers again, and all of them are counted", async () => {
@@ -3262,14 +3282,17 @@ describe("the number of approval answers one request may carry", () => {
     // One over the bound, with a no making the difference.
     await expectRefused(endingOn([...cards(runId, half), ...declinedCards(runId, half + 1)]));
 
-    // At the bound it is an answer: each yes approves, each no declines, and
-    // all of them are kept as handed on.
+    // At the bound it is an answer: each yes it takes approves, each no
+    // declines, and all of them are kept as handed on. Most were handed on
+    // before, as many yes as no, and the rest are half yes and half no.
     const yes = cards(mintRunId(SENDER), half);
     const no = declinedCards(mintRunId(SENDER), half);
+    const newEach = MAX_NEW_APPROVAL_ANSWERS / 2;
+    for (const part of [...yes.slice(0, -newEach), ...no.slice(0, -newEach)]) approvalAnswered(part.approval.id, SENDER);
     const response = await POST(post({ messages: endingOn([...yes, ...no]) }));
     await drain(response);
     expect(response.status).toBe(200);
-    expect(approvedCalls()).toEqual(callIds(yes));
+    expect(approvedCalls()).toEqual(callIds(yes.slice(-newEach)));
     expect(context().get(DECLINED_CALLS_KEY)).toEqual(callIds(no));
     for (const part of [...yes, ...no]) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(true);
   });
@@ -3295,7 +3318,9 @@ describe("the number of approval answers one request may carry", () => {
     expect(claimAgentRun).not.toHaveBeenCalled();
 
     // The control: within the bound the record is read, and the leg is the skill run's.
-    await drain(await POST(post(posted(cards(runId, MAX_APPROVAL_ANSWERS)))));
+    const within = cards(runId, MAX_APPROVAL_ANSWERS);
+    mostHandedOn(SENDER, within);
+    await drain(await POST(post(posted(within))));
     expect(skillOfRun).toHaveBeenCalledWith(expect.any(String), runId);
     expect(context().get(SKILL_RUN_CONTEXT_KEY)).toBe(skill.slug);
     skillOfRun.mockRestore();
@@ -3394,10 +3419,154 @@ describe("the number of approval answers one request may carry", () => {
     warn.mockRestore();
   });
 
-  /* The count is refused by its own name only once the conversation is
+  /* Of the answers a request carries, few may be ones the record has not
+   * seen (`MAX_NEW_APPROVAL_ANSWERS`). The page posts each answer when it is
+   * given, so a request from it gives one, and more only when earlier posts
+   * never arrived. */
+  describe("the answers among them that the record has not seen", () => {
+    // A user of this block's own, for the limiter.
+    const GIVER = "user-new-answers";
+    beforeEach(() => {
+      getSessionUserId.mockResolvedValue(GIVER);
+    });
+    /** Everything of a response a caller can read. */
+    const read = async (response: Response) => ({
+      status: response.status,
+      headers: [...response.headers.entries()].sort(),
+      body: Buffer.from(await response.arrayBuffer()).toString("hex"),
+    });
+
+    it("as many as a request may carry are taken: each approves its call and is kept", async () => {
+      const parts = cards(mintRunId(GIVER), MAX_NEW_APPROVAL_ANSWERS);
+      const response = await POST(post({ messages: endingOn(parts) }));
+      await drain(response);
+
+      expect(response.status).toBe(200);
+      expect(approvedCalls()).toEqual(callIds(parts));
+      for (const part of parts) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(true);
+      expect(claimAgentRun).not.toHaveBeenCalled();
+      expect(trackPlaygroundConfirm).toHaveBeenCalledWith(expect.anything(), GIVER, "approved", MAX_NEW_APPROVAL_ANSWERS);
+      expect(MAX_NEW_APPROVAL_ANSWERS).toBe(8);
+    });
+
+    it("one more refuses the whole request: no run, nothing taken, nothing kept, nothing handed on", async () => {
+      const parts = cards(mintRunId(GIVER), MAX_NEW_APPROVAL_ANSWERS + 1);
+      await expectRefused(endingOn(parts));
+      // Neither on record nor held.
+      for (const part of parts) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(false);
+
+      // Nothing of it was counted: one fewer of the same answers still count.
+      const within = parts.slice(1);
+      await drain(await POST(post({ messages: endingOn(within) })));
+      expect(approvedCalls()).toEqual(callIds(within));
+    });
+
+    it("a request refused for it takes no place among the user's answer requests in flight", async () => {
+      const parts = cards(mintRunId(GIVER), MAX_NEW_APPROVAL_ANSWERS + 1);
+      for (let i = 0; i < MAX_ANSWER_REQUESTS_IN_FLIGHT + 1; i++) {
+        const response = await POST(post({ messages: endingOn(parts) }));
+        expect(response.status, String(i)).toBe(403);
+      }
+      const place = answerRequestStarted(GIVER);
+      const other = answerRequestStarted(GIVER);
+      expect([place, other].every((each) => each !== null)).toBe(true);
+    });
+
+    it("an answer that says no is counted as one that says yes is", async () => {
+      const half = MAX_NEW_APPROVAL_ANSWERS / 2;
+      const runId = mintRunId(GIVER);
+      await expectRefused(endingOn([...cards(runId, half), ...declinedCards(runId, half + 1)]));
+
+      const yes = cards(mintRunId(GIVER), half);
+      const no = declinedCards(mintRunId(GIVER), half);
+      const response = await POST(post({ messages: endingOn([...yes, ...no]) }));
+      await drain(response);
+      expect(response.status).toBe(200);
+      expect(approvedCalls()).toEqual(callIds(yes));
+      expect(context().get(DECLINED_CALLS_KEY)).toEqual(callIds(no));
+    });
+
+    it("answers handed on before are not counted among them, wherever they sit", async () => {
+      const runId = mintRunId(GIVER);
+      const older = cards(mintRunId(GIVER), 20);
+      for (const part of older) approvalAnswered(part.approval.id, GIVER);
+      const fresh = Array.from({ length: MAX_NEW_APPROVAL_ANSWERS + 1 }, (_, i) => answered(runId, `new-${i}`));
+      // Old and new in turn, so neither kind sits first or last.
+      const mixed = (news: typeof fresh) => [...older.slice(0, 10), ...news.slice(0, 3), ...older.slice(10), ...news.slice(3)];
+
+      await expectRefused(endingOn(mixed(fresh)));
+      for (const part of fresh) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(false);
+
+      const within = fresh.slice(1);
+      const response = await POST(post({ messages: endingOn(mixed(within)) }));
+      await drain(response);
+      expect(response.status).toBe(200);
+      expect(approvedCalls()).toEqual(callIds(within));
+    });
+
+    it("nor are answers another request holds: the request goes on, and takes only the ones nobody took", async () => {
+      const runId = mintRunId(GIVER);
+      const elsewhere = Array.from({ length: 3 }, (_, i) => answered(runId, `held-${i}`));
+      const holders = elsewhere.map((part) => takeApproval(part.approval.id, GIVER).take!);
+      const fresh = cards(runId, MAX_NEW_APPROVAL_ANSWERS);
+
+      const response = await POST(post({ messages: endingOn([...elsewhere, ...fresh]) }));
+      await drain(response);
+      expect(response.status).toBe(200);
+      expect(approvedCalls()).toEqual(callIds(fresh));
+      for (const holder of holders) holder.giveBack();
+      // The held ones were left to their holder: given back, they are free.
+      for (const part of elsewhere) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(false);
+    });
+
+    it("is answered as a request over the count of all answers is, byte for byte, and logged as what it was", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const runId = mintRunId(GIVER);
+      const tooManyNew = await read(await POST(post({ messages: endingOn(cards(runId, MAX_NEW_APPROVAL_ANSWERS + 1)) })));
+      const tooMany = await read(await POST(post({ messages: endingOn(cards(runId, MAX_APPROVAL_ANSWERS + 1)) })));
+
+      expect(tooManyNew.status).toBe(403);
+      expect(tooManyNew).toEqual(tooMany);
+      expect(warn.mock.calls.map((args) => String(args[0])).filter((line) => line.includes("rejected"))).toEqual([
+        `[playground] rejected a request giving ${MAX_NEW_APPROVAL_ANSWERS + 1} new approval answers, over the limit of ${MAX_NEW_APPROVAL_ANSWERS}`,
+        `[playground] rejected a request carrying ${MAX_APPROVAL_ANSWERS + 1} approval answers, over the limit of ${MAX_APPROVAL_ANSWERS}`,
+      ]);
+      warn.mockRestore();
+    });
+
+    it("is decided after whose the answers are: an approval that is not the user's among them is answered as it always was", async () => {
+      const runId = mintRunId(GIVER);
+      const alone = await read(await POST(post({ messages: endingOn([answered(mintRunId("someone-else"), "call-1")]) })));
+      const among = await read(
+        await POST(post({ messages: endingOn([...cards(runId, MAX_NEW_APPROVAL_ANSWERS), answered(mintRunId("someone-else"), "call-x")]) }))
+      );
+      const overlong = await read(
+        await POST(post({ messages: endingOn([...cards(runId, MAX_NEW_APPROVAL_ANSWERS), answered(runId, "c".repeat(MAX_APPROVAL_ID_LENGTH))]) }))
+      );
+
+      expect(alone.status).toBe(403);
+      expect(Buffer.from(alone.body, "hex").toString("utf8")).toBe(JSON.stringify({ error: "approval_not_found" }));
+      expect(among).toEqual(alone);
+      expect(overlong).toEqual(alone);
+      expect(handleChatStream).not.toHaveBeenCalled();
+    });
+
+    it("a new message is not counted: any number of answered cards the record has not seen ride in its history", async () => {
+      const unseen = cards(mintRunId(GIVER), MAX_APPROVAL_ANSWERS);
+      const response = await POST(post({ messages: [...endingOn(unseen), { id: "u2", role: "user", parts: [{ type: "text", text: "and now?" }] }] }));
+      await drain(response);
+
+      expect(response.status).toBe(200);
+      expect(claimAgentRun).toHaveBeenCalledTimes(1);
+      expect(approvedCalls()).toEqual(new Set());
+      for (const part of unseen) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(false);
+    });
+  });
+
+  /* Either count is refused by its own name only once the conversation is
    * known to be the sender's. A request for a conversation that is not
    * theirs is answered as any such request is, whatever it carries. */
-  it("a request over the count for a conversation that is not the sender's gets that conversation's refusal, never the count's", async () => {
+  it("a request over either count for a conversation that is not the sender's gets that conversation's refusal, never the count's", async () => {
     const runId = mintRunId(SENDER);
     userOwnsThread.mockResolvedValue(false);
     const plain = await POST(post({ messages: USER_TURN, threadId: "someone-elses-thread" }));
@@ -3415,10 +3584,10 @@ describe("the number of approval answers one request may carry", () => {
     expect(claimAgentRun).not.toHaveBeenCalled();
     for (const part of cards(runId, MAX_APPROVAL_ANSWERS + 1)) expect(wasApprovalAnswered(part.approval.id)).toBe(false);
 
-    // The control: the same request for a conversation of the sender's own
-    // is refused for the count.
+    // The control: the same requests for a conversation of the sender's own
+    // are refused for the count.
     userOwnsThread.mockResolvedValue(true);
-    for (const count of OVER_A_COUNT.slice(0, -1)) {
+    for (const count of OVER_A_COUNT) {
       const response = await POST(post({ messages: endingOn(cards(runId, count)), threadId: "the-senders-own-thread" }));
       expect(response.status, String(count)).toBe(403);
       expect(await response.json()).toEqual({ error: TOO_MANY_ANSWERS_ERROR });
@@ -3457,6 +3626,7 @@ describe("the number of approval answers one request may carry", () => {
     let latest: ReturnType<typeof cards> = [];
     for (let sent = 0; sent < MORE_THAN_THE_RECORD; sent += MAX_APPROVAL_ANSWERS) {
       latest = cards(mintRunId("user-many-requests"), MAX_APPROVAL_ANSWERS);
+      mostHandedOn("user-many-requests", latest);
       const response = await POST(post({ messages: endingOn(latest) }));
       await response.text();
       expect(response.status).toBe(200);

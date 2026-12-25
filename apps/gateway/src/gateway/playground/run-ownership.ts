@@ -44,6 +44,11 @@ import { safeStringEqual } from "@datatorag-mcp/auth";
  * configuration — otherwise an approval would only verify on the instance that
  * happened to serve the turn that minted it. Until then a shared secret would
  * be a liability with no benefit.
+ *
+ * The same holds for the record of answers handed on and for the answers a
+ * request holds (`run-registry.ts`). Both are this process's memory, and an
+ * answer counts once because one process reads and writes them. With more
+ * than one process they would have to be shared, as the key would.
  */
 const KEY = randomBytes(32);
 
@@ -175,6 +180,23 @@ export const MAX_APPROVAL_ID_LENGTH = 256;
  * and nothing about whose the answers are, since none has been checked.
  */
 export const MAX_APPROVAL_ANSWERS = 64;
+
+/**
+ * The most answers in one request that the record has not seen: ones no
+ * request has taken, on record or held.
+ *
+ * The runtime asks about one card at a time and the page posts each answer
+ * when it is given, so a request from the page gives one answer the record
+ * has not seen. It carries more only when earlier posts never arrived, one
+ * for each, or when the record no longer holds answers the page still
+ * carries. Eight leaves room for several of those in a row.
+ *
+ * A request over it is refused whole, as one over
+ * {@link MAX_APPROVAL_ANSWERS} is and with the same words, before any answer
+ * of it is taken. It is decided after the answers have passed the ownership
+ * check: the record is read only for answers that are the user's own.
+ */
+export const MAX_NEW_APPROVAL_ANSWERS = 8;
 
 /** One approval decision with the whole of what it names: the approval id as
  * the browser sent it, and the tool call it answers. `toolCallId` is the id's

@@ -22,7 +22,7 @@ import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import { CHAT_RUN_TIMEOUT_MS, SKILL_RUN_TIMEOUT_MS } from "@/mastra/run-timeout";
 import {
   answersToResume, declinedOnLastMessage, deriveThreadId, findApprovalAnswers, MAX_APPROVAL_ANSWERS, MAX_APPROVAL_ID_LENGTH,
-  mintRunId, ownsRunId, withoutHandedOnAnswers, type ApprovalAnswer,
+  MAX_NEW_APPROVAL_ANSWERS, mintRunId, ownsRunId, withoutHandedOnAnswers, type ApprovalAnswer,
 } from "@/gateway/playground/run-ownership";
 import {
   NO_NEW_ANSWER_ERROR,
@@ -697,11 +697,12 @@ export const POST = withRoute(async (userId, request) => {
   // knows. It says nothing of whose the answers are, since none has been
   // checked yet, and it is reached only for a conversation that is the
   // sender's own.
+  const tooManyAnswers = () => NextResponse.json({ error: TOO_MANY_ANSWERS_ERROR }, { status: 403 });
   if (answers.length > 0 && approvals.length > MAX_APPROVAL_ANSWERS) {
     console.warn(
       `[playground] rejected a request carrying ${approvals.length} approval answers, over the limit of ${MAX_APPROVAL_ANSWERS}`
     );
-    return NextResponse.json({ error: TOO_MANY_ANSWERS_ERROR }, { status: 403 });
+    return tooManyAnswers();
   }
   // An approval that is not the user's refuses the request, on a new message
   // as much as on an answer. An id longer than any this process issues is
@@ -741,7 +742,25 @@ export const POST = withRoute(async (userId, request) => {
    * read as a new turn. For an answer leg nothing from here to the take
    * below waits, so what is read here is what the take finds. */
   const alreadyAnswered = () => NextResponse.json({ error: NO_NEW_ANSWER_ERROR }, { status: 409 });
-  if (isApprovalLeg && answers.every((answer) => wasApprovalAnswered(answer.approvalId))) return alreadyAnswered();
+  /** The answers no request has taken: neither on record nor held. A read
+   * of the record, which takes nothing. */
+  const notSeen = answers.filter((answer) => !wasApprovalAnswered(answer.approvalId));
+  if (isApprovalLeg && notSeen.length === 0) return alreadyAnswered();
+
+  /* AN ANSWER LEG CARRIES FEW ANSWERS THE RECORD HAS NOT SEEN. The page
+   * posts each answer when it is given, so its request gives one, and more
+   * only when earlier posts never arrived. A request over
+   * MAX_NEW_APPROVAL_ANSWERS is refused whole, as one over the count of all
+   * answers is and with the same words. It is decided from the same read as
+   * the check above, with no wait between it and the take, so a request
+   * that goes on takes no more than this many, and one refused here has
+   * taken nothing, holds nothing, and has no place in flight. */
+  if (notSeen.length > MAX_NEW_APPROVAL_ANSWERS) {
+    console.warn(
+      `[playground] rejected a request giving ${notSeen.length} new approval answers, over the limit of ${MAX_NEW_APPROVAL_ANSWERS}`
+    );
+    return tooManyAnswers();
+  }
 
   // Quota headers ride on the streaming response; an approval leg claims
   // nothing and so reports nothing, leaving the client's notion of the quota
