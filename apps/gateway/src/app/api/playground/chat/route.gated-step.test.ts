@@ -110,8 +110,11 @@ function promptShape(prompt: unknown): string[] {
  * holding them all; null, and anything past the end, is words. One model
  * for the whole test, so a run that goes on after its calls reaches its
  * closing words.
+ *
+ * `work` is what a call does once it has reached the tool, before it
+ * answers: nothing, unless a test keeps a call running.
  */
-function setup(script: Array<Call[] | null>, rule: Rule = "the page's") {
+function setup(script: Array<Call[] | null>, rule: Rule = "the page's", work: () => Promise<void> = async () => {}) {
   const executed: Array<{ tool: string; args: Record<string, unknown> }> = [];
   const refused: string[] = [];
   const prompts: string[][] = [];
@@ -122,6 +125,7 @@ function setup(script: Array<Call[] | null>, rule: Rule = "the page's") {
     ],
     async (name, args) => {
       executed.push({ tool: name, args });
+      await work();
       return { content: [{ type: "text", text: `done ${String(args.title ?? args.query)}` }] };
     }
   );
@@ -258,7 +262,7 @@ function setup(script: Array<Call[] | null>, rule: Rule = "the page's") {
   }
 
   const page = openPage(rule);
-  return { page, chat: page.chat, openPage, storedThread, posts, executed, refused, prompts };
+  return { page, chat: page.chat, openPage, storedThread, posts, executed, refused, prompts, storage };
 }
 
 const write = (id: string, title: string): Call => ({ id, tool: WRITE, args: { title } });
@@ -767,5 +771,128 @@ describe("a conversation left with an answer that was never posted", () => {
 
     expect(posts).toHaveLength(1);
     expect(executed).toEqual([]);
+  });
+});
+
+/* An approval answer is taken by the first request that carries it. Here
+ * one waiting card is held by several pages at once, and answered on all of
+ * them at the same moment. */
+describe("an approval carried by several requests at once", () => {
+  for (const pages of [2, 3]) {
+    it(`an approval carried by ${pages} requests at once approves one call`, async () => {
+      const { page, openPage, posts, executed, refused, prompts } = setup([[write("call-1", "first")]]);
+      await page.say("create a document");
+      expect(page.cards()).toEqual(["call-1"]);
+      const others = Array.from({ length: pages - 1 }, () =>
+        openPage("the page's", { id: page.chat.id, messages: JSON.parse(JSON.stringify(page.chat.messages)) as Message[] })
+      );
+      for (const other of others) await other.settle();
+      const all = [page, ...others];
+      expect(all.map((each) => each.cards())).toEqual(all.map(() => ["call-1"]));
+
+      await Promise.all(all.map((each) => each.answer("call-1", true)));
+
+      // One request took the answer, and its call ran.
+      expect(executed).toEqual([ran("first")]);
+      expect(refused).toEqual([]);
+      // Every other request was answered by the route, and the runtime was
+      // handed nothing of it.
+      expect(posts.map((post) => post.status).sort()).toEqual([200, 200, ...Array.from({ length: pages - 1 }, () => 409)]);
+      expect(prompts).toHaveLength(2);
+      // Every page has come to rest, with no card left to press: the one
+      // whose request took the answer with its result and the closing words,
+      // each other with an error on the answer it gave.
+      expect(all.map((each) => each.chat.status).sort()).toEqual([...Array.from({ length: pages - 1 }, () => "error"), "ready"]);
+      expect(all.flatMap((each) => each.cards())).toEqual([]);
+      expect(all.filter((each) => each.text() === "words 2")).toHaveLength(1);
+      // The answer is spent.
+      const card = (page.chat.messages[1]!.parts as Part[]).find((part) => part.toolCallId === "call-1")!;
+      expect(wasApprovalAnswered(card.approval!.id)).toBe(true);
+    });
+  }
+
+  it("handed to the runtime, an answer stays taken when its resume then fails: nothing runs, carried again it approves nothing, and a new card is answered cleanly", async () => {
+    const { page, posts, executed, refused, prompts, storage } = setup([[write("call-1", "first")], [write("call-2", "second")]]);
+    await page.say("create a document");
+    // The store fails the runtime's next read of a waiting run, once.
+    const workflows = (await storage.getStore("workflows")) as unknown as { loadWorkflowSnapshot: (args: unknown) => Promise<unknown> };
+    const read = workflows.loadWorkflowSnapshot.bind(workflows);
+    let failed = false;
+    workflows.loadWorkflowSnapshot = async (args: unknown) => {
+      if (failed) return read(args);
+      failed = true;
+      throw new Error("the store did not answer");
+    };
+    await page.answer("call-1", true);
+
+    // The person sees an error on that answer, and the card stays answered.
+    expect(posts[1]!.chunks.map((chunk) => chunk.type)).toEqual(["error"]);
+    expect(page.chat.status).toBe("error");
+    expect(executed).toEqual([]);
+    const card = (page.chat.messages[1]!.parts as Part[]).find((part) => part.toolCallId === "call-1")!;
+    expect(wasApprovalAnswered(card.approval!.id)).toBe(true);
+
+    // Carried again by hand, it approves nothing: the route answers it, and
+    // neither the runtime nor the tools nor a model sees anything of it.
+    const again = await POST(
+      new NextRequest("http://localhost/api/playground/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: page.chat.id, messages: page.chat.messages, trigger: "submit-message" }),
+      })
+    );
+    expect(again.status).toBe(409);
+    expect(executed).toEqual([]);
+    expect(refused).toEqual([]);
+    expect(prompts).toHaveLength(1);
+
+    // The person asks again, and answers the new card: only its call runs.
+    await page.say("another please");
+    expect(page.cards()).toEqual(["call-2"]);
+    await page.answer("call-2", true);
+    expect(executed).toEqual([ran("second")]);
+    expect(page.chat.status).toBe("ready");
+  });
+});
+
+/* A request holds the answer it took until its response has ended. A held
+ * answer is outside every user's share of the record, and is given to no
+ * other request. */
+describe("an answer held by a response that is still open", () => {
+  it("an answer whose call is still running is given to no other request", async () => {
+    let release!: () => void;
+    const running = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { page, executed, refused, prompts } = setup([[write("call-1", "first")]], "the page's", () => running);
+    await page.say("create a document");
+    expect(page.cards()).toEqual(["call-1"]);
+
+    const answering = page.answer("call-1", true);
+    await vi.waitFor(() => expect(executed).toEqual([ran("first")]));
+    const card = (page.chat.messages[1]!.parts as Part[]).find((part) => part.toolCallId === "call-1")!;
+    expect(card.state).toBe("approval-responded");
+    for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) approvalAnswered(`another-run::call-${i}`, USER);
+
+    const again = await POST(
+      new NextRequest("http://localhost/api/playground/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: page.chat.id, messages: page.chat.messages, trigger: "submit-message" }),
+      })
+    );
+    try {
+      expect({ status: again.status, executed }).toEqual({ status: 409, executed: [ran("first")] });
+    } finally {
+      release();
+    }
+    await answering;
+    expect(executed).toEqual([ran("first")]);
+    expect(refused).toEqual([]);
+    expect(prompts).toHaveLength(2);
+    expect(page.calls()).toEqual({ "call-1": "output-available" });
+    expect(page.text()).toBe("words 2");
+    // Its response over, the answer is on record.
+    expect(wasApprovalAnswered(card.approval!.id)).toBe(true);
   });
 });

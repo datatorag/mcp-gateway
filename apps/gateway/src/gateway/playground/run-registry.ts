@@ -182,9 +182,160 @@ function forgetAnswer(key: string | undefined): void {
   if (own?.size === 0) answeredByUser.delete(entry.userId);
 }
 
-/** Marks an approval id as answered, for the user whose answer it is. */
-export function approvalAnswered(approvalId: string, userId: string): void {
+/** The room for takes over every user: the most held at once. Sized on its
+ * own, apart from the record: filling it takes the room divided by a user's
+ * bound ({@link MAX_ANSWERS_PER_USER}), no fewer than a thousand users each
+ * at their own bound. */
+export const MAX_HELD_ANSWERS = 65_536;
+
+/** Answers a request has taken and has neither kept nor given back, by key:
+ * the take that holds each, whose it is, and when it was made. Kept apart
+ * from the record above, so a take makes room from no one's share, and no
+ * answer a user gives makes room from a held one.
+ *
+ * A request holds what it took from the take until its response has ended,
+ * or until the runtime fails to take the request.
+ *
+ * Bounded twice. A user holds no more than {@link MAX_ANSWERS_PER_USER}
+ * takes at once, as many as one request may carry answers, so one user's
+ * requests never fill the room. And {@link MAX_HELD_ANSWERS} are held over
+ * every user. A take lives no longer than a record does, and one that
+ * reaches that age ends on record (see {@link isHeld}). */
+const held = new Map<string, { take: symbol; at: number; userId: string }>();
+
+/** Each user's keys in {@link held}. A key is here exactly while it is
+ * there: {@link hold} and {@link release} are the only functions that put a
+ * key in either or take one out, and each does both. */
+const heldByUser = new Map<string, Set<string>>();
+
+/** Holds a key for a user, under a new take. */
+function hold(key: string, userId: string): symbol {
+  const take = Symbol("take");
+  held.set(key, { take, at: Date.now(), userId });
+  heldByUser.set(userId, (heldByUser.get(userId) ?? new Set<string>()).add(key));
+  return take;
+}
+
+/** Ends the hold on a key, and gives its user the place back. */
+function release(key: string): void {
+  const entry = held.get(key);
+  if (!entry) return;
+  held.delete(key);
+  const own = heldByUser.get(entry.userId);
+  own?.delete(key);
+  if (own?.size === 0) heldByUser.delete(entry.userId);
+}
+
+/** Whether a request holds a take on this key now.
+ *
+ * A hold past its time to live ends here, and its answer goes on record
+ * for the user who took it. A hold is given back only by a request the
+ * runtime was never handed, and a hold given back is gone from that moment.
+ * So a hold still here past its time belongs to a request the runtime was
+ * handed, and its answer was handed on with it: it is never read as new. */
+function isHeld(key: string): boolean {
+  const entry = held.get(key);
+  if (!entry) return false;
+  if (Date.now() - entry.at > RUN_REGISTRY_TTL_MS) {
+    release(key);
+    mark(key, entry.userId);
+    return false;
+  }
+  return true;
+}
+
+/** Whether a count of holds is at its bound once the holds among `keys`
+ * that have outlived their time are ended. Nothing is looked at while the
+ * count is under the bound. `keys` are oldest first, as the holds were
+ * made, so the ones that have outlived their time come first, and the look
+ * stops at the first that has not. */
+function atBound(count: () => number, bound: number, keys: () => Iterable<string>): boolean {
+  if (count() < bound) return false;
+  for (const key of keys()) {
+    if (isHeld(key)) break;
+  }
+  return count() >= bound;
+}
+
+/** One request's take of one approval answer. Each of the two ends it, and
+ * does something only while this take still holds the answer: once it is
+ * kept, or given back and taken by another request, both do nothing. So a
+ * request never keeps or gives back what another holds. */
+export interface ApprovalTake {
+  /** The runtime was handed the request, and the request's response has
+   * ended: the answer is marked as answered, for the user who took it. */
+  keep(): void;
+  /** The runtime was never handed the request: the answer is free again,
+   * and counts the next time it is posted. */
+  giveBack(): void;
+}
+
+/**
+ * Why an answer was given no take.
+ *
+ * - `on-record`: an earlier request handed it to the runtime, and the record
+ *   says so.
+ * - `held`: a request holds a take on it now, and will keep it or give it
+ *   back.
+ * - `user-full`: the user holds {@link MAX_ANSWERS_PER_USER} takes, and is
+ *   given no more until one of them ends.
+ * - `full`: {@link MAX_HELD_ANSWERS} takes are held, and no more are given.
+ *
+ * Only the first says the answer was handed on. An answer refused for any
+ * of the others is in no record, and nothing may put it there but a request
+ * that takes it.
+ */
+export type NoTake = "on-record" | "held" | "user-full" | "full";
+
+/** What {@link takeApproval} answers: the take, or why there is none. */
+export type TakeOutcome = { take: ApprovalTake } | { take: null; why: NoTake };
+
+/**
+ * Takes an approval answer for the first request that carries it, on behalf
+ * of the user whose request it is.
+ *
+ * The check and the take are one step, with nothing between them: of any
+ * number of requests carrying the same answer, one is handed the take, and
+ * every other is told why it has none. So an answer is acted on by one
+ * request.
+ *
+ * The request that took it either hands it to the runtime, holds it until
+ * its response has ended, and then keeps it, or never reaches the runtime
+ * and gives it back.
+ *
+ * A user at their bound is given no further take, and takes no room from
+ * another user. An answer given no take is left as it was: nothing is marked
+ * and nothing is held for it here.
+ */
+export function takeApproval(approvalId: string, userId: string): TakeOutcome {
   const key = approvalKey(approvalId);
+  if (isHeld(key)) return { take: null, why: "held" };
+  if (onRecord(key)) return { take: null, why: "on-record" };
+  const own = () => heldByUser.get(userId) ?? [];
+  if (atBound(() => heldByUser.get(userId)?.size ?? 0, MAX_ANSWERS_PER_USER, own)) return { take: null, why: "user-full" };
+  if (atBound(() => held.size, MAX_HELD_ANSWERS, () => held.keys())) return { take: null, why: "full" };
+  const take = hold(key, userId);
+  /** Ends this take, and says whether it was still the one holding. */
+  const end = () => {
+    if (held.get(key)?.take !== take) return false;
+    release(key);
+    return true;
+  };
+  return {
+    take: {
+      keep() {
+        if (end()) mark(key, userId);
+      },
+      giveBack() {
+        end();
+      },
+    },
+  };
+}
+
+/** Puts a key in the record as its user's newest answer, making room from
+ * that user's own oldest when their share is full. */
+function mark(key: string, userId: string): void {
   forgetAnswer(key);
   const own = answeredByUser.get(userId) ?? new Set<string>();
   if (own.size >= MAX_ANSWERS_PER_USER) forgetAnswer(own.values().next().value);
@@ -193,8 +344,17 @@ export function approvalAnswered(approvalId: string, userId: string): void {
   answeredByUser.set(userId, own.add(key));
 }
 
-export function wasApprovalAnswered(approvalId: string): boolean {
+/** Marks an approval id as answered, for the user whose answer it is. One a
+ * request holds a take on is left to that request, which keeps it or gives
+ * it back. */
+export function approvalAnswered(approvalId: string, userId: string): void {
   const key = approvalKey(approvalId);
+  if (isHeld(key)) return;
+  mark(key, userId);
+}
+
+/** Whether a key is in the record of answers handed on. */
+function onRecord(key: string): boolean {
   const entry = answered.get(key);
   if (!entry) return false;
   if (Date.now() - entry.at > RUN_REGISTRY_TTL_MS) {
@@ -202,6 +362,13 @@ export function wasApprovalAnswered(approvalId: string): boolean {
     return false;
   }
   return true;
+}
+
+/** Whether an approval id was marked as answered, or is held by a request
+ * that has neither kept it nor given it back. */
+export function wasApprovalAnswered(approvalId: string): boolean {
+  const key = approvalKey(approvalId);
+  return isHeld(key) || onRecord(key);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -238,4 +405,6 @@ export function resetRunRegistry(): void {
   stops.clear();
   answered.clear();
   answeredByUser.clear();
+  held.clear();
+  heldByUser.clear();
 }

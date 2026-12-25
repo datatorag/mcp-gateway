@@ -26,6 +26,7 @@ import {
   mintRunId, ownsRunId, withoutHandedOnAnswers, type ApprovalAnswer,
 } from "@/gateway/playground/run-ownership";
 import {
+  NO_NEW_ANSWER_ERROR,
   RUN_ID_HEADER,
   RUNS_CAP_HEADER,
   RUNS_REMAINING_HEADER,
@@ -55,7 +56,7 @@ import { runReasoningTokensUsed, runUsage } from "@/mastra/run-token-budget";
 import { recordRunUsage } from "@/gateway/usage/run-usage";
 import { costUsd } from "@/gateway/usage/model-prices";
 import {
-  approvalAnswered, kindOfRun, runEnded, runStarted, runStep, skillOfRun, wasApprovalAnswered, type RunLimit,
+  approvalAnswered, kindOfRun, runEnded, runStarted, runStep, skillOfRun, takeApproval, wasApprovalAnswered, type ApprovalTake, type RunLimit,
 } from "@/gateway/playground/run-registry";
 import { MAX_CHAT_MESSAGES, readChatBody } from "./read-body";
 
@@ -318,6 +319,17 @@ function instrumentStream(
     else end({ state: "failed" });
   };
 
+  /** Says the stream has ended, once, whichever path ends it: the stream is
+   * done, reading it threw, something thrown while a chunk was observed
+   * ended the response, or the caller left and the rest was read to its
+   * end. */
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    taps.onClosed?.();
+  };
+
   /** SCRUM-254: the viewer left. The run does not stop for that, and the
    * runtime persists what it produces only if someone keeps reading, so the
    * rest of the stream is read here to the end, observed for the record and
@@ -334,34 +346,42 @@ function instrumentStream(
     } catch (err) {
       endOnReadFailure(err);
     } finally {
-      taps.onClosed?.();
+      close();
     }
   };
 
   return new ReadableStream<UIMessageChunk>({
     async pull(controller) {
-      let result;
       try {
-        result = await reader.read();
-      } catch (err) {
-        // The notice belongs in the thread beside the error text.
-        if (isRunTokenCeilingError(err) && !sizeNoticed) {
-          sizeNoticed = true;
-          controller.enqueue(stoppedPart("size"));
+        let result;
+        try {
+          result = await reader.read();
+        } catch (err) {
+          // The notice belongs in the thread beside the error text.
+          if (isRunTokenCeilingError(err) && !sizeNoticed) {
+            sizeNoticed = true;
+            controller.enqueue(stoppedPart("size"));
+          }
+          endOnReadFailure(err);
+          controller.enqueue({ type: "error", errorText: taps.onFailure(err) });
+          controller.close();
+          close();
+          return;
         }
-        endOnReadFailure(err);
-        controller.enqueue({ type: "error", errorText: taps.onFailure(err) });
-        controller.close();
-        taps.onClosed?.();
-        return;
+        if (result.done) {
+          end({ state: "completed" });
+          controller.close();
+          close();
+          return;
+        }
+        for (const chunk of observe(result.value)) controller.enqueue(chunk);
+      } catch (err) {
+        // Anything thrown here ends the response, so the end is said here
+        // too. With the caller gone, the rest of the stream is being read to
+        // its end by `drain`, and the end is said there.
+        if (!viewerLeft) close();
+        throw err;
       }
-      if (result.done) {
-        end({ state: "completed" });
-        controller.close();
-        taps.onClosed?.();
-        return;
-      }
-      for (const chunk of observe(result.value)) controller.enqueue(chunk);
     },
     cancel() {
       viewerLeft = true;
@@ -516,18 +536,16 @@ function sayingDeclined(source: ReadableStream<UIMessageChunk>, declined: readon
 /**
  * The tool calls the user approved in this request, by call id.
  *
- * From the answers the request carries, which have passed the ownership
- * gate: one that says yes (exactly `true`), on a part that names the same
- * call its approval id names, and that has not been handed to the runtime
- * by an earlier request. An approval counts once: the tools take a call's
- * id out of this set as they dispatch it.
+ * From the answers this request took: ones it carries, which have passed
+ * the ownership gate, and which no other request took first. Of those, one
+ * that says yes (exactly `true`), on a part that names the same call its
+ * approval id names. An approval counts once: the tools take a call's id
+ * out of this set as they dispatch it.
  */
-function approvedCallsIn(answers: readonly ApprovalAnswer[]): Set<string> {
+function approvedCallsIn(taken: readonly ApprovalAnswer[]): Set<string> {
   const approved = new Set<string>();
-  for (const answer of answers) {
-    if (answer.approved && answer.toolCallId !== null && !wasApprovalAnswered(answer.approvalId)) {
-      approved.add(answer.toolCallId);
-    }
+  for (const answer of taken) {
+    if (answer.approved && answer.toolCallId !== null) approved.add(answer.toolCallId);
   }
   return approved;
 }
@@ -704,6 +722,16 @@ export const POST = withRoute(async (userId, request) => {
   const skillRun = seededSkill ?? resumed?.skill ?? null;
   const skillSlug = seededSlug ?? resumed?.slug ?? null;
 
+  /* A REQUEST WHOSE EVERY ANSWER IS TAKEN. A request that answers a card,
+   * and whose every answer another request took first, approves nothing, and
+   * the run those answers name is the other request's to resume. It hands the
+   * runtime nothing and is answered here. It starts no run, claims none, and
+   * is not read as a new turn. For an answer leg nothing from here to the
+   * take below waits or returns, so what is read here is what the take
+   * finds. */
+  const alreadyAnswered = () => NextResponse.json({ error: NO_NEW_ANSWER_ERROR }, { status: 409 });
+  if (isApprovalLeg && answers.every((answer) => wasApprovalAnswered(answer.approvalId))) return alreadyAnswered();
+
   // Quota headers ride on the streaming response; an approval leg claims
   // nothing and so reports nothing, leaving the client's notion of the quota
   // untouched rather than resetting it.
@@ -718,14 +746,9 @@ export const POST = withRoute(async (userId, request) => {
    * so the allowance is readable from the event stream alone. */
   let runsUsed = 0;
 
-  if (isApprovalLeg) {
-    void trackPlaygroundConfirm(
-      db,
-      userId,
-      answers.some((target) => target.approved) ? "approved" : "denied",
-      answers.length
-    );
-  } else {
+  // An answer leg claims no run. What it reports is decided below, once it
+  // is known to have taken an answer.
+  if (!isApprovalLeg) {
     // A PERIOD allowance, not a lifetime one. The counter this replaces was a
     // lifetime column explicitly excluded from billing, which was the right
     // shape for a buried demo and the wrong one for a metered surface: it
@@ -851,7 +874,72 @@ export const POST = withRoute(async (userId, request) => {
       model: env.PLAYGROUND_MODEL,
     };
   };
+  /* THE ANSWERS THIS REQUEST TAKES. An approval answer is taken by the first
+   * request that carries it: the record checks and marks it in one step, so
+   * of any number of requests carrying the same answer, one acts on it. Yes
+   * and no are taken alike. What this request took is decided here, once,
+   * and everything below reads that one decision: the calls it approves and
+   * the answers the runtime is handed.
+   *
+   * Only the check right after it stands between this and the block that
+   * hands the request to the runtime, and that check returns with nothing
+   * taken. If the block throws, the runtime was never handed the request,
+   * and the answers this request took are given back there, so they count
+   * the next time they are posted. Giving back touches only what this
+   * request still holds.
+   *
+   * Once the runtime has been handed the request, this request holds what
+   * it took until its response has ended, and then the answers are kept in
+   * the record, whatever became of the resume. A held answer is in no
+   * user's share of the record, so nothing a user answers while a response
+   * is open makes room from an answer that response took. The response's
+   * end is learned in one place, the `onClosed` tap of the stream below,
+   * which is met however the response ends.
+   *
+   * An answer this request did not take is told apart by why. One on record
+   * was handed on by an earlier request, and this request may mark it again
+   * as the user's newest. One another request holds, or one given no take
+   * for want of room, was handed on by nobody: this request leaves it
+   * exactly as it found it. Room is bounded for each user and over all of
+   * them, and a user at their bound takes none from anyone else. */
+  const taken: ApprovalAnswer[] = [];
+  /** This request's takes, by approval id. */
+  const takes = new Map<string, ApprovalTake>();
+  /** The answers this request carries that an earlier one handed on. */
+  const handedOnBefore: ApprovalAnswer[] = [];
+  for (const answer of answers) {
+    const outcome = takeApproval(answer.approvalId, userId);
+    if (outcome.take === null) {
+      if (outcome.why === "on-record") handedOnBefore.push(answer);
+      continue;
+    }
+    taken.push(answer);
+    takes.set(answer.approvalId, outcome.take);
+  }
+  /** Whether an answer in this request is one this request did not take. */
+  const takenBefore = (approvalId: string) =>
+    !takes.has(approvalId) && answers.some((answer) => answer.approvalId === approvalId);
+  // A request with no answer left to take was answered above, and nothing
+  // waited between that and the take. So this is met only when there was
+  // no room for a take of any answer this request carries. Nothing was
+  // taken, and there is nothing to give back.
+  if (isApprovalLeg && taken.length === 0) return alreadyAnswered();
   try {
+    // The person's decision is reported by a request that took an answer, and
+    // by no other: one answered above reports nothing. It says what the
+    // request carries, every answer of it. Sent from inside this block, so
+    // nothing but the check above stands between the take and the block.
+    // The report is not waited for and its failure is its own: it cannot
+    // end this block. Anything that does end it before the runtime is
+    // handed the request gives the answers back below, as it must.
+    if (isApprovalLeg) {
+      void trackPlaygroundConfirm(
+        db,
+        userId,
+        answers.some((target) => target.approved) ? "approved" : "denied",
+        answers.length
+      );
+    }
     // Per-request identity, and identity only (SCRUM-188): the agent is an
     // in-process client of our own MCP, which resolves tokens, accounts and
     // scope gates per call itself. The agent layer no longer loads or
@@ -883,10 +971,10 @@ export const POST = withRoute(async (userId, request) => {
     // The calls the user approved in this request, for every leg that answers
     // a card, a skill run's included. The tools run a call that asks for
     // approval only when its id is here, so this is built from the answers
-    // that passed the ownership gate above and from nothing else in the
-    // body. A turn that answers nothing keeps the empty set it was built
-    // with, and approves none.
-    if (isApprovalLeg) requestContext.set(APPROVED_CALLS_KEY, approvedCallsIn(answers));
+    // that passed the ownership gate above and that this request took, and
+    // from nothing else in the body. A turn that answers nothing keeps the
+    // empty set it was built with, and approves none.
+    if (isApprovalLeg) requestContext.set(APPROVED_CALLS_KEY, approvedCallsIn(taken));
     // And the calls the user said no to. The tools never run one of those,
     // whatever a tool's own approval question answers when the run resumes.
     if (isApprovalLeg) requestContext.set(DECLINED_CALLS_KEY, declinedCallsIn(answers));
@@ -945,7 +1033,7 @@ export const POST = withRoute(async (userId, request) => {
         // An answer an earlier request already handed on is not handed on
         // again beside a new one: it approves nothing, and the runtime
         // would wait on it before acting on the new one.
-        messages: withoutHandedOnAnswers(runMessages, trigger, wasApprovalAnswered) as never,
+        messages: withoutHandedOnAnswers(runMessages, trigger, takenBefore) as never,
         trigger,
         // `requestContext` belongs in `params`, not in `defaultOptions`. The
         // handler spreads these options into the resume leg it starts when it
@@ -993,6 +1081,9 @@ export const POST = withRoute(async (userId, request) => {
     // Failed before a single chunk existed — refund, since the claim landed
     // but no work happened.
     refundIfWasted();
+    // The runtime was never handed this request, so the answers it took are
+    // given back: they count the next time they are posted.
+    for (const take of takes.values()) take.giveBack();
     return NextResponse.json(
       { error: logAndGenericError("[playground] turn failed", err) },
       { status: 500 }
@@ -1018,9 +1109,16 @@ export const POST = withRoute(async (userId, request) => {
   // newest: the record is also what tells the next request which answers
   // were handed on before, and a request carries no more answers than a
   // share holds, so the record knows every answer the page still carries.
-  for (const answer of answers) {
-    if (answer.toolCallId !== null) approvalAnswered(answer.approvalId, userId);
-  }
+  // Of the answers this request did not take, only one the record already
+  // held is marked again, here. One another request holds is that request's
+  // to keep or give back, and one given no take for want of room was handed
+  // on by nobody.
+  for (const answer of handedOnBefore) approvalAnswered(answer.approvalId, userId);
+  /** Puts the answers this request took in the record. Called when this
+   * request's response has ended: until then the request holds them. */
+  const keepTaken = () => {
+    for (const take of takes.values()) take.keep();
+  };
 
   // The keepalive wraps OUTSIDE the instrumented stream, so a keepalive never
   // reaches the refund gate as delivered content (SCRUM-254).
@@ -1085,8 +1183,14 @@ export const POST = withRoute(async (userId, request) => {
         });
       },
       summary,
-      // The thread row exists by now, which is the whole reason this waits.
+      // The response has ended: the runtime's stream is done, or it threw,
+      // or something thrown while it was read ended the response, or the
+      // caller left and the rest of it was read to its end. This is the one
+      // place that is learned, and every ending reaches it.
       onClosed: () => {
+        keepTaken();
+        // The thread row exists by now, which is the whole reason the title
+        // waits.
         if (!pendingTitle) return;
         void setThreadTitleIfEmpty(userId, threadForTurn, pendingTitle).catch(
           () => {

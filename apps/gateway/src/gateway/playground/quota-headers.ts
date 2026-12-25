@@ -30,3 +30,8 @@ export const THREAD_ID_HEADER = "X-Playground-Thread-Id";
  * telling the user their own run id gives nobody a handle on anyone
  * else's. Same header-not-stream-part reasoning as the thread id. */
 export const RUN_ID_HEADER = "X-Playground-Run-Id";
+
+/** The error a request is answered with when it answers a card and every
+ * answer in it was taken by an earlier request. Nothing was read past that,
+ * nothing was handed on, and nothing was run. */
+export const NO_NEW_ANSWER_ERROR = "approval_already_answered";
