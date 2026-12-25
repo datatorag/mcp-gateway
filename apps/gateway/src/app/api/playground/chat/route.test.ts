@@ -147,7 +147,9 @@ import { RUN_ID_CONTEXT_KEY } from "@/mastra/llm-usage";
 import { readSkillFiles, runAccountsFrom, skillContinueMessage, skillRunMessage } from "@/lib/skills";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import { NO_NEW_ANSWER_ERROR, RUN_ID_HEADER, THREAD_ID_HEADER } from "@/gateway/playground/quota-headers";
-import { MAX_HELD_ANSWERS, resetRunRegistry, runStatus, takeApproval, wasApprovalAnswered } from "@/gateway/playground/run-registry";
+import {
+  MAX_HELD_ANSWERS, approvalAnswered, resetRunRegistry, runStatus, takeApproval, wasApprovalAnswered,
+} from "@/gateway/playground/run-registry";
 import { ownsRunId } from "@/gateway/playground/run-ownership";
 import { STOP_REASON } from "@/mastra/user-stop";
 import { KEEPALIVE_INTERVAL_MS } from "./keepalive";
@@ -2004,8 +2006,9 @@ describe("the approvals a request hands the tools", () => {
   });
 
   /* An approval answer is taken by the first request that carries it. The
-   * request keeps it once the runtime has been handed the request, and gives
-   * it back when the runtime never was. */
+   * request holds it, and keeps it once the runtime was handed the request
+   * and the response has ended, and gives it back when the runtime never
+   * was. */
   describe("an answer carried by several requests at once", () => {
     type Context = { get: (key: string) => unknown };
     /** What the route handed the runtime on its nth call. */
@@ -2261,6 +2264,186 @@ describe("the approvals a request hands the tools", () => {
 
       await send({ messages: turn });
       expect(approvedCalls()).toEqual(new Set(["call-1"]));
+    });
+  });
+
+  /* A request holds the answers it took until its response has ended,
+   * however it ends, and only then are they put on record. A held answer is
+   * outside every user's share, so nothing a user answers meanwhile makes
+   * room from it. */
+  describe("a taken answer is held until its response ends", () => {
+    /** A runtime stream that stays open until the test ends it, either way. */
+    const openStream = () => {
+      let controller!: ReadableStreamDefaultController<UIMessageChunk>;
+      const stream = new ReadableStream<UIMessageChunk>({
+        start(c) {
+          controller = c;
+          c.enqueue({ type: "start" });
+        },
+      });
+      return {
+        stream,
+        finish: () => {
+          controller.enqueue({ type: "finish" } as UIMessageChunk);
+          controller.close();
+        },
+        fail: () => controller.error(new Error("the stream broke")),
+      };
+    };
+    /** Where the record of answers has an answer now, read without taking it. */
+    const whereIs = (approvalId: string) => {
+      const outcome = takeApproval(approvalId, OWNER);
+      if (outcome.take === null) return outcome.why;
+      outcome.take.giveBack();
+      return "free";
+    };
+    /** As many newer answers of the same user as a user's share holds. */
+    const newerAnswers = (run: string) => {
+      for (let i = 0; i < MAX_APPROVAL_ANSWERS; i++) approvalAnswered(`${run}::call-${i}`, OWNER);
+    };
+    const statusOf = async (messages: unknown[]) => (await POST(post({ messages }))).status;
+
+    it("an answer held by a request whose response is still open is given to no other request, whatever the user answers meanwhile", async () => {
+      const runId = mintRunId(OWNER);
+      const [card, other] = [answered(runId, "call-1"), answered(runId, "call-2")];
+      const open = openStream();
+      handleChatStream.mockClear();
+      handleChatStream.mockResolvedValueOnce(open.stream);
+      const response = await POST(post({ messages: answerTurn(card) }));
+      expect(response.status).toBe(200);
+      expect(whereIs(card.approval.id)).toBe("held");
+
+      newerAnswers("newer");
+      expect(whereIs(card.approval.id)).toBe("held");
+      // Carried alone, it is answered by the route.
+      expect(await statusOf(answerTurn(card))).toBe(409);
+      expect(handleChatStream).toHaveBeenCalledTimes(1);
+      // Carried beside a new answer, it is left out of what the runtime is
+      // handed, and only the new one approves a call.
+      await send({ messages: answerTurn(card, other) });
+      expect(approvedCalls()).toEqual(new Set(["call-2"]));
+      const handed = (lastParams().messages as Array<{ parts: Array<{ toolCallId?: string; state?: string }> }>).at(-1)!.parts;
+      expect(handed.map((part) => [part.toolCallId, part.state])).toEqual([["call-1", "input-available"], ["call-2", "approval-responded"]]);
+
+      open.finish();
+      await drain(response);
+      expect(whereIs(card.approval.id)).toBe("on-record");
+      expect(await statusOf(answerTurn(card))).toBe(409);
+    });
+
+    it("once the response has ended the answer is on record, in the user's own share", async () => {
+      const card = answered(mintRunId(OWNER), "call-1");
+      const open = openStream();
+      handleChatStream.mockResolvedValueOnce(open.stream);
+      const response = await POST(post({ messages: answerTurn(card) }));
+      open.finish();
+      await drain(response);
+
+      expect(whereIs(card.approval.id)).toBe("on-record");
+      // It is one of the user's answers there: their newer ones make room from it.
+      newerAnswers("newer");
+      expect(whereIs(card.approval.id)).toBe("free");
+    });
+
+    it("a response that ends frees the user's place for a take", async () => {
+      const held = Array.from({ length: MAX_APPROVAL_ANSWERS - 1 }, (_, i) => takeApproval(`own::call-${i}`, OWNER).take!);
+      expect(held.every((take) => take !== null)).toBe(true);
+      const runId = mintRunId(OWNER);
+      const [card, next] = [answered(runId, "call-1"), answered(runId, "call-2")];
+      const open = openStream();
+      handleChatStream.mockResolvedValueOnce(open.stream);
+      const response = await POST(post({ messages: answerTurn(card) }));
+      // The open response holds the user's last place.
+      expect(await statusOf(answerTurn(next))).toBe(409);
+      expect(whereIs(next.approval.id)).toBe("user-full");
+
+      open.finish();
+      await drain(response);
+      await send({ messages: answerTurn(next) });
+      expect(approvedCalls()).toEqual(new Set(["call-2"]));
+    });
+
+    for (const [decision, approved] of [["a yes", true], ["a no", false]] as const) {
+      it(`a response the caller leaves holds ${decision} until the runtime's stream is read to its end, and then puts it on record`, async () => {
+        const card = answered(mintRunId(OWNER), "call-1", approved);
+        const open = openStream();
+        handleChatStream.mockResolvedValueOnce(open.stream);
+        const response = await POST(post({ messages: answerTurn(card) }));
+        const reader = response.body!.getReader();
+        await reader.read();
+        await reader.cancel("connection dropped");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(whereIs(card.approval.id)).toBe("held");
+
+        open.finish();
+        await vi.waitFor(() => expect(whereIs(card.approval.id)).toBe("on-record"));
+      });
+    }
+
+    it("a stream that throws ends the hold, and the answer is on record", async () => {
+      const card = answered(mintRunId(OWNER), "call-1");
+      const open = openStream();
+      handleChatStream.mockResolvedValueOnce(open.stream);
+      const response = await POST(post({ messages: answerTurn(card) }));
+      expect(whereIs(card.approval.id)).toBe("held");
+
+      open.fail();
+      const chunks = await drain(response);
+      expect(chunks.at(-1)!.type).toBe("error");
+      expect(whereIs(card.approval.id)).toBe("on-record");
+    });
+
+    it("a stream that throws after the caller left ends the hold, and the answer is on record", async () => {
+      const card = answered(mintRunId(OWNER), "call-1");
+      const open = openStream();
+      handleChatStream.mockResolvedValueOnce(open.stream);
+      const response = await POST(post({ messages: answerTurn(card) }));
+      const reader = response.body!.getReader();
+      await reader.read();
+      await reader.cancel("connection dropped");
+      expect(whereIs(card.approval.id)).toBe("held");
+
+      open.fail();
+      await vi.waitFor(() => expect(whereIs(card.approval.id)).toBe("on-record"));
+    });
+
+    it("a run that passes its time limit ends the hold, and the answer is on record", async () => {
+      const card = answered(mintRunId(OWNER), "call-1");
+      handleChatStream.mockResolvedValueOnce(chunkStream([{ type: "start" }, { type: "abort" }, { type: "finish" }] as UIMessageChunk[]));
+      const chunks = await drain(await POST(post({ messages: answerTurn(card) })));
+      expect(chunks.some((chunk) => chunk.type === "error")).toBe(true);
+      expect(whereIs(card.approval.id)).toBe("on-record");
+    });
+
+    it("a response nobody reads still ends the hold when the runtime's stream ends", async () => {
+      const card = answered(mintRunId(OWNER), "call-1");
+      const open = openStream();
+      handleChatStream.mockResolvedValueOnce(open.stream);
+      await POST(post({ messages: answerTurn(card) }));
+      expect(whereIs(card.approval.id)).toBe("held");
+
+      open.finish();
+      await vi.waitFor(() => expect(whereIs(card.approval.id)).toBe("on-record"));
+    });
+
+    it("an answer already on record is marked again as the user's newest when the request is handed on, while the new answer is held", async () => {
+      const runId = mintRunId(OWNER);
+      const [old, fresh] = [answered(runId, "call-1"), answered(runId, "call-2")];
+      await send({ messages: answerTurn(old) });
+      // One fewer newer answers than a share holds: the old one is the
+      // user's oldest, and the next answer marked makes room from it.
+      for (let i = 0; i < MAX_APPROVAL_ANSWERS - 1; i++) approvalAnswered(`newer::call-${i}`, OWNER);
+      const open = openStream();
+      handleChatStream.mockResolvedValueOnce(open.stream);
+      const response = await POST(post({ messages: answerTurn(old, fresh) }));
+      expect(whereIs(fresh.approval.id)).toBe("held");
+
+      // Marked again, the old answer is the newest: another answer makes
+      // room from an older one.
+      approvalAnswered("one-more::call-0", OWNER);
+      expect(whereIs(old.approval.id)).toBe("on-record");
+      open.finish();
+      await drain(response);
     });
   });
 

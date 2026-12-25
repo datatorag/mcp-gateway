@@ -169,10 +169,13 @@ function forgetAnswer(key: string | undefined): void {
  * tracks. */
 export const MAX_HELD_ANSWERS = MAX_TRACKED_THREADS;
 
-/** Answers a request has taken and has not yet handed to the runtime or
- * given back, by key: the take that holds each, whose it is, and when it was
- * made. Kept apart from the record above, so a take makes room from no one's
- * share.
+/** Answers a request has taken and has neither kept nor given back, by key:
+ * the take that holds each, whose it is, and when it was made. Kept apart
+ * from the record above, so a take makes room from no one's share, and no
+ * answer a user gives makes room from a held one.
+ *
+ * A request holds what it took from the take until its response has ended,
+ * or until the runtime fails to take the request.
  *
  * Bounded twice. A user holds no more than {@link MAX_ANSWERS_PER_USER}
  * takes at once, as many as one request may carry answers, so one user's
@@ -181,8 +184,8 @@ export const MAX_HELD_ANSWERS = MAX_TRACKED_THREADS;
 const held = new Map<string, { take: symbol; at: number; userId: string }>();
 
 /** Each user's keys in {@link held}. A key is here exactly while it is
- * there: {@link hold} and {@link release} are the only writers of either,
- * and each writes both. */
+ * there: {@link hold} and {@link release} are the only functions that put a
+ * key in either or take one out, and each does both. */
 const heldByUser = new Map<string, Set<string>>();
 
 /** Holds a key for a user, under a new take. */
@@ -228,8 +231,8 @@ function atBound(count: () => number, bound: number, keys: () => Iterable<string
  * kept, or given back and taken by another request, both do nothing. So a
  * request never keeps or gives back what another holds. */
 export interface ApprovalTake {
-  /** The runtime was handed the request: the answer is marked as answered,
-   * for the user who took it. */
+  /** The runtime was handed the request, and the request's response has
+   * ended: the answer is marked as answered, for the user who took it. */
   keep(): void;
   /** The runtime was never handed the request: the answer is free again,
    * and counts the next time it is posted. */
@@ -265,8 +268,9 @@ export type TakeOutcome = { take: ApprovalTake } | { take: null; why: NoTake };
  * every other is told why it has none. So an answer is acted on by one
  * request.
  *
- * The request that took it either hands it to the runtime and keeps it, or
- * never reaches the runtime and gives it back.
+ * The request that took it either hands it to the runtime, holds it until
+ * its response has ended, and then keeps it, or never reaches the runtime
+ * and gives it back.
  *
  * A user at their bound is given no further take, and takes no room from
  * another user. An answer given no take is left as it was: nothing is marked
@@ -329,8 +333,8 @@ function onRecord(key: string): boolean {
   return true;
 }
 
-/** Whether an approval id was marked as answered, or is taken by a request
- * that has not yet handed it on or given it back. */
+/** Whether an approval id was marked as answered, or is held by a request
+ * that has neither kept it nor given it back. */
 export function wasApprovalAnswered(approvalId: string): boolean {
   const key = approvalKey(approvalId);
   return isHeld(key) || onRecord(key);

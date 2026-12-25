@@ -300,8 +300,8 @@ describe("approval answers already handed to the runtime", () => {
 });
 
 /* An approval answer is taken by the first request that carries it. The
- * request keeps it once the runtime has been handed the request, or gives it
- * back when the runtime never was. */
+ * request holds it, and keeps it once the runtime was handed the request and
+ * the response has ended, or gives it back when the runtime never was. */
 describe("taking an approval answer", () => {
   beforeEach(() => {
     vi.useFakeTimers();

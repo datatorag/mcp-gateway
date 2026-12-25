@@ -866,8 +866,15 @@ export const POST = withRoute(async (userId, request) => {
    * taken. If the block throws, the runtime was never handed the request,
    * and the answers this request took are given back there, so they count
    * the next time they are posted. Giving back touches only what this
-   * request still holds. Once the runtime has been handed the request the
-   * answers are kept, whatever becomes of the resume.
+   * request still holds.
+   *
+   * Once the runtime has been handed the request, this request holds what
+   * it took until its response has ended, and then the answers are kept in
+   * the record, whatever became of the resume. A held answer is in no
+   * user's share of the record, so nothing a user answers while a response
+   * is open makes room from an answer that response took. The response's
+   * end is learned in one place, the `onClosed` tap of the stream below,
+   * which is met however the response ends.
    *
    * An answer this request did not take is told apart by why. One on record
    * was handed on by an earlier request, and this request may mark it again
@@ -889,13 +896,13 @@ export const POST = withRoute(async (userId, request) => {
     taken.push(answer);
     takes.set(answer.approvalId, outcome.take);
   }
-  /** Whether an answer in this request was taken by another one first. */
+  /** Whether an answer in this request is one this request did not take. */
   const takenBefore = (approvalId: string) =>
     !takes.has(approvalId) && answers.some((answer) => answer.approvalId === approvalId);
   // A request with no answer left to take was answered above, and nothing
-  // waited between that and the take. So this is met only when the record
-  // gave this request no take at all. Nothing was taken, and there is
-  // nothing to give back.
+  // waited between that and the take. So this is met only when there was
+  // no room for a take of any answer this request carries. Nothing was
+  // taken, and there is nothing to give back.
   if (isApprovalLeg && taken.length === 0) return alreadyAnswered();
   // The person's decision is reported by a request that took an answer, and
   // by no other: one answered above reports nothing. It says what the
@@ -1068,12 +1075,16 @@ export const POST = withRoute(async (userId, request) => {
   // newest: the record is also what tells the next request which answers
   // were handed on before, and a request carries no more answers than a
   // share holds, so the record knows every answer the page still carries.
-  // An answer this request took is kept here. Of the ones it did not take,
-  // only an answer the record already held is marked again. One another
-  // request holds is that request's to keep or give back, and one given no
-  // take for want of room was handed on by nobody.
-  for (const take of takes.values()) take.keep();
+  // Of the answers this request did not take, only one the record already
+  // held is marked again, here. One another request holds is that request's
+  // to keep or give back, and one given no take for want of room was handed
+  // on by nobody.
   for (const answer of handedOnBefore) approvalAnswered(answer.approvalId, userId);
+  /** Puts the answers this request took in the record. Called when this
+   * request's response has ended: until then the request holds them. */
+  const keepTaken = () => {
+    for (const take of takes.values()) take.keep();
+  };
 
   // The keepalive wraps OUTSIDE the instrumented stream, so a keepalive never
   // reaches the refund gate as delivered content (SCRUM-254).
@@ -1138,8 +1149,13 @@ export const POST = withRoute(async (userId, request) => {
         });
       },
       summary,
-      // The thread row exists by now, which is the whole reason this waits.
+      // The response has ended: the runtime's stream is done, or it threw,
+      // or the caller left and the rest of it was read to its end. This is
+      // the one place that is learned, and every ending reaches it.
       onClosed: () => {
+        keepTaken();
+        // The thread row exists by now, which is the whole reason the title
+        // waits.
         if (!pendingTitle) return;
         void setThreadTitleIfEmpty(userId, threadForTurn, pendingTitle).catch(
           () => {
