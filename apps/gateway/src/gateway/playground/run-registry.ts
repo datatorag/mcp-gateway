@@ -383,7 +383,10 @@ export function wasApprovalAnswered(approvalId: string): boolean {
  * run that the approved card let go on has ended its response. So the bound
  * is the number of conversations of one user that can each be running after
  * an approved card, and four of them can. A person answers one card at a
- * time in a conversation, so one conversation holds one place. */
+ * time in a conversation, so one conversation holds one place.
+ *
+ * The count is this process's memory, so the bound is for each process: it
+ * is one bound for a user only while one process serves the route. */
 export const MAX_ANSWER_REQUESTS_IN_FLIGHT = 4;
 
 /** Each user's answer requests in flight: a place for each, and when it was

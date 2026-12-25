@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MAX_APPROVAL_ANSWERS } from "./run-ownership";
+import { MAX_APPROVAL_ANSWERS, MAX_NEW_APPROVAL_ANSWERS } from "./run-ownership";
 import {
   MAX_ANSWERS_PER_USER,
   MAX_ANSWER_REQUESTS_IN_FLIGHT,
@@ -651,5 +651,13 @@ describe("the answer requests a user has in flight", () => {
     fill("u1");
     resetRunRegistry();
     expect(answerRequestStarted("u1")).not.toBeNull();
+  });
+
+  /* The chat route's requests in flight, each taking at most so many
+   * answers, hold fewer answers together than one user may. While that is
+   * so, the route never meets a user's own hold bound. A change to any of
+   * the three that ends it makes that refusal one a person can meet. */
+  it("as many requests as a user has places, each taking as many answers as one may, stay under the user's own hold bound", () => {
+    expect(MAX_ANSWER_REQUESTS_IN_FLIGHT * MAX_NEW_APPROVAL_ANSWERS).toBeLessThan(MAX_ANSWERS_PER_USER);
   });
 });

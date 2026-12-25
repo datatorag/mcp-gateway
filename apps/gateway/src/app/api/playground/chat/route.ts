@@ -940,7 +940,8 @@ export const POST = withRoute(async (userId, request) => {
    * answer of it is taken, so nothing of it is held, counted, or handed on,
    * and the same answer can be given again. The place is given up where the
    * answers stop being this request's to hold: when it took none, when the
-   * runtime was never handed it, and when its response has ended. */
+   * runtime was never handed it, and when its response has ended or could
+   * not be made. */
   const place = isApprovalLeg ? answerRequestStarted(userId) : null;
   if (isApprovalLeg && place === null) {
     return NextResponse.json({ error: TOO_MANY_ANSWER_REQUESTS_ERROR }, { status: 429 });
@@ -950,7 +951,15 @@ export const POST = withRoute(async (userId, request) => {
   const takes = new Map<string, ApprovalTake>();
   /** The answers this request carries that an earlier one handed on. */
   const handedOnBefore: ApprovalAnswer[] = [];
-  /** How many answers were given no take for want of room, by which bound. */
+  /** How many answers were given no take for want of room, by which bound.
+   *
+   * The user's own bound is counted whether or not this route can meet it.
+   * A user's requests in flight (`MAX_ANSWER_REQUESTS_IN_FLIGHT`), each
+   * taking at most `MAX_NEW_APPROVAL_ANSWERS`, hold fewer answers together
+   * than one user may (`MAX_ANSWERS_PER_USER`), so no request through this
+   * route is refused at that bound while the three stand as they are. It is
+   * the record's own rule, and it is the one that holds whatever the other
+   * two become, so it is read and reported here. */
   const noRoom = { "user-full": 0, full: 0 };
   for (const answer of answers) {
     const outcome = takeApproval(answer.approvalId, userId);
@@ -1186,7 +1195,7 @@ export const POST = withRoute(async (userId, request) => {
 
   // The keepalive wraps OUTSIDE the instrumented stream, so a keepalive never
   // reaches the refund gate as delivered content (SCRUM-254).
-  return createUIMessageStreamResponse({
+  const respond = () => createUIMessageStreamResponse({
     headers: quotaHeaders,
     stream: withKeepalive(sayingDeclined(instrumentStream(
       stream,
@@ -1269,4 +1278,17 @@ export const POST = withRoute(async (userId, request) => {
       { skill: skillSlug, stepCap }
     ), declinedOnLastMessage(messages, trigger))),
   });
+  // The runtime has the request from here, so nothing below gives an answer
+  // back. If the response cannot be made, there is no stream whose end would
+  // be learned, and the request ends here instead: what it took goes on
+  // record, as it would at the response's end, and its place in flight is
+  // free. Both are safe to do twice, so a response that was partly made and
+  // ends later changes nothing.
+  try {
+    return respond();
+  } catch (err) {
+    keepTaken();
+    place?.();
+    throw err;
+  }
 });

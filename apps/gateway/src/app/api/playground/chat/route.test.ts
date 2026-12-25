@@ -2239,6 +2239,27 @@ describe("the approvals a request hands the tools", () => {
       await fillPlaces("again");
     });
 
+    it("a request the runtime took, whose response then cannot be made, gives its place up, and its answer goes on record", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      // One more such request than a user has places: each is answered for
+      // what it is, never for a place.
+      for (let i = 0; i < MAX_ANSWER_REQUESTS_IN_FLIGHT + 1; i++) {
+        // The runtime hands back a stream that cannot be read.
+        const unreadable = new ReadableStream({ start: (controller) => controller.close() });
+        unreadable.getReader();
+        handleChatStream.mockResolvedValueOnce(unreadable);
+        const card = answered(mintRunId(BUSY), `call-unreadable-${i}`);
+        const response = await POST(post({ messages: answerTurn(card) }));
+        expect(response.status, String(i)).toBe(500);
+        // The runtime was handed the answer, so it counts once: on record,
+        // held by nothing.
+        expect(takeApproval(card.approval.id, BUSY), String(i)).toEqual({ take: null, why: "on-record" });
+      }
+      error.mockRestore();
+      // Every place is free.
+      await fillPlaces("call");
+    });
+
     it("a request with no answer left to take takes no place, and is answered the same whether or not a place is free", async () => {
       const stale = answerTurn(answered(mintRunId(BUSY), "call-stale"));
       await endOne(await POST(post({ messages: stale })));
