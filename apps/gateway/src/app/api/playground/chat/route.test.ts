@@ -2243,6 +2243,19 @@ describe("the approvals a request hands the tools", () => {
       expect(trackPlaygroundConfirm.mock.calls).toEqual([[expect.anything(), OWNER, "denied", 1]]);
     });
 
+    it("a report that throws is a failure on the way to the runtime: the runtime is handed nothing, and the answers are given back", async () => {
+      const turn = answerTurn(answered(mintRunId(OWNER), "call-1"));
+      handleChatStream.mockClear();
+      trackPlaygroundConfirm.mockImplementationOnce(() => {
+        throw new Error("the report failed");
+      });
+      expect((await POST(post({ messages: turn }))).status).toBe(500);
+      expect(handleChatStream).not.toHaveBeenCalled();
+
+      await send({ messages: turn });
+      expect(approvedCalls()).toEqual(new Set(["call-1"]));
+    });
+
     it("the caller leaving before the runtime is reached changes nothing: the request is handed on, and the answer is kept", async () => {
       const turn = answerTurn(answered(mintRunId(OWNER), "call-1"));
       const controller = new AbortController();

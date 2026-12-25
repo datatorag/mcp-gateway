@@ -923,18 +923,22 @@ export const POST = withRoute(async (userId, request) => {
   // no room for a take of any answer this request carries. Nothing was
   // taken, and there is nothing to give back.
   if (isApprovalLeg && taken.length === 0) return alreadyAnswered();
-  // The person's decision is reported by a request that took an answer, and
-  // by no other: one answered above reports nothing. It says what the
-  // request carries, every answer of it.
-  if (isApprovalLeg) {
-    void trackPlaygroundConfirm(
-      db,
-      userId,
-      answers.some((target) => target.approved) ? "approved" : "denied",
-      answers.length
-    );
-  }
   try {
+    // The person's decision is reported by a request that took an answer, and
+    // by no other: one answered above reports nothing. It says what the
+    // request carries, every answer of it. Sent from inside this block, so
+    // nothing but the check above stands between the take and the block.
+    // The report is not waited for and its failure is its own: it cannot
+    // end this block. Anything that does end it before the runtime is
+    // handed the request gives the answers back below, as it must.
+    if (isApprovalLeg) {
+      void trackPlaygroundConfirm(
+        db,
+        userId,
+        answers.some((target) => target.approved) ? "approved" : "denied",
+        answers.length
+      );
+    }
     // Per-request identity, and identity only (SCRUM-188): the agent is an
     // in-process client of our own MCP, which resolves tokens, accounts and
     // scope gates per call itself. The agent layer no longer loads or
