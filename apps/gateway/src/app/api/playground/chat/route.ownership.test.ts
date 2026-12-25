@@ -6,6 +6,7 @@ import { InMemoryStore } from "@mastra/core/storage";
 import { Memory } from "@mastra/memory";
 import { handleChatStream } from "@mastra/ai-sdk";
 import { MockLanguageModelV3 } from "ai/test";
+import { lastAssistantMessageIsCompleteWithApprovalResponses, readUIMessageStream, type UIMessageChunk } from "ai";
 
 /**
  * Who may approve a suspended write.
@@ -84,7 +85,7 @@ vi.mock("@/mastra", async (importOriginal) => ({
 }));
 
 import { approvedCallsOnly, buildPluginRequestContext, UNAPPROVED_CALL_MESSAGE, wrapMcpTools } from "@/mastra/mcp/client";
-import { mintRunId } from "@/gateway/playground/run-ownership";
+import { findApprovalAnswers, MAX_APPROVAL_ANSWERS, mintRunId } from "@/gateway/playground/run-ownership";
 import { POST } from "./route";
 
 /* -------------------------------------------------------------------------- */
@@ -164,6 +165,9 @@ async function setup(
      * closing words and ends, as a real one does. Left out, each request
      * meets a model that starts over. */
     oneModel?: boolean;
+    /** The one model for the whole test, in place of the one that calls a
+     * tool once. */
+    model?: MockLanguageModelV3;
   } = {}
 ) {
   // The tool set as SCRUM-188 builds it: the wrapped MCP boundary, with a
@@ -191,7 +195,7 @@ async function setup(
   const plugin = { executed };
 
   const storage = new InMemoryStore();
-  const theOneModel = opts.oneModel ? modelCallingOnce(WRITE_TOOL, TOOL_CALL_ID) : null;
+  const theOneModel = opts.model ?? (opts.oneModel ? modelCallingOnce(WRITE_TOOL, TOOL_CALL_ID) : null);
   const agent = new Agent({
     id: "datatorag-playground",
     name: "playground",
@@ -525,6 +529,175 @@ describe("a request that starts a run is counted as one", () => {
     expect(runsCounted()).toBe(2);
     expect(trackAgentRun).toHaveBeenCalledTimes(2);
     expect(plugin.executed).toHaveLength(1);
+  });
+});
+
+/* A request carries a bounded number of approval answers, counted over the
+ * whole posted conversation. Here the route, the runtime, and the scripted
+ * model are real: a request over the bound runs nothing and calls no model,
+ * even with the user's own answer to a waiting call in it, and a request at
+ * the bound is the answer it always was. */
+describe("a request carries a bounded number of approval answers", () => {
+  /** The posted answer to the waiting call, beside `others` answered cards
+   * the runtime does not act on, each for the user's own run. */
+  function answerBeside(approvalId: string, others: number) {
+    const runId = approvalId.slice(0, approvalId.lastIndexOf("::"));
+    const messages = approvalMessages(approvalId);
+    for (let i = 0; i < others; i++) {
+      (messages[1] as { parts: unknown[] }).parts.push({
+        type: "text",
+        text: "sure",
+        state: "approval-responded",
+        approval: { id: `${runId}::call-${i}`, approved: true },
+      });
+    }
+    return messages;
+  }
+
+  it("one answer over the bound: nothing runs, no model is called, and no run is counted", async () => {
+    const { plugin } = await setup({ onRefused: vi.fn(), oneModel: true });
+    const approvalId = await suspendAsUserA(plugin);
+    expect(modelCalls).toBe(1);
+
+    const response = await POST(post({ messages: answerBeside(approvalId, MAX_APPROVAL_ANSWERS), id: "chat-1" }));
+
+    expect(response.status).toBe(403);
+    expect(plugin.executed).toEqual([]);
+    expect(modelCalls).toBe(1);
+    expect(claimAgentRun).toHaveBeenCalledTimes(1);
+    expect(refundAgentRun).not.toHaveBeenCalled();
+
+    // The refusal spent nothing: the answer, posted as the page posts it, still runs.
+    await drain(await POST(post({ messages: approvalMessages(approvalId), id: "chat-1" })));
+    expect(plugin.executed).toEqual([{ tool: WRITE_TOOL, args: { title: "victim-doc" } }]);
+  });
+
+  it("a request at the bound runs the approved write once", async () => {
+    const { plugin } = await setup({ onRefused: vi.fn(), oneModel: true });
+    const approvalId = await suspendAsUserA(plugin);
+
+    await drain(await POST(post({ messages: answerBeside(approvalId, MAX_APPROVAL_ANSWERS - 1), id: "chat-1" })));
+
+    expect(plugin.executed).toEqual([{ tool: WRITE_TOOL, args: { title: "victim-doc" } }]);
+    expect(modelCalls).toBe(2);
+    expect(claimAgentRun).toHaveBeenCalledTimes(1);
+  });
+});
+
+/* What the page posts late in a long run. The bound is counted over the
+ * whole posted conversation, so it matters what state a card is in once its
+ * answer has been acted on. Here the route, the runtime, and the scripted
+ * model are real, and the page is the SDK's own client-side assembly, the
+ * code `useChat` runs: each response is read into the message the page holds,
+ * each card is answered the way the page answers one, and the conversation
+ * is posted again.
+ *
+ * What it shows: an answered card is an answer in one post only. A card
+ * answered yes gets its call's result on the response, and a card answered
+ * no is said back to the page as declined on the response, so neither is an
+ * answer in the next post. */
+describe("the answers a page posts over a long run", () => {
+  type Part = Record<string, unknown> & { type: string; state?: string; toolCallId?: string; approval?: { id: string } };
+  type PageMessage = { id: string; role: "user" | "assistant"; parts: Part[] };
+  const STEPS = 6;
+  const DECLINED_STEPS = [2, 4];
+  const saidNo = (step: number) => DECLINED_STEPS.includes(step);
+
+  /** Calls the write tool once at each of the first `steps` steps, each call
+   * under an id of its own, then talks. */
+  function modelCallingAtEachStep(steps: number) {
+    let step = 0;
+    return new MockLanguageModelV3({
+      doStream: async () => {
+        modelCalls += 1;
+        step += 1;
+        const calls = step <= steps;
+        const parts: unknown[] = [{ type: "stream-start", warnings: [] }];
+        if (calls) {
+          parts.push({ type: "tool-call", toolCallId: `call-${step}`, toolName: WRITE_TOOL, input: JSON.stringify({ title: `doc-${step}` }) });
+        } else {
+          parts.push({ type: "text-start", id: "t0" }, { type: "text-delta", id: "t0", delta: "done" }, { type: "text-end", id: "t0" });
+        }
+        parts.push({ type: "finish", finishReason: calls ? "tool-calls" : "stop", usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } });
+        return {
+          stream: new ReadableStream({
+            start(controller) {
+              for (const part of parts) controller.enqueue(part);
+              controller.close();
+            },
+          }),
+        } as never;
+      },
+    });
+  }
+
+  /** The page's reading of one response: its chunks through the SDK's
+   * client-side assembly, continuing the message the page already holds. */
+  async function pageReads(response: Response, held?: PageMessage): Promise<PageMessage> {
+    const chunks = (await drain(response)) as unknown as UIMessageChunk[];
+    const stream = new ReadableStream<UIMessageChunk>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    let last: PageMessage | undefined = held;
+    for await (const message of readUIMessageStream({ message: held as never, stream })) last = message as unknown as PageMessage;
+    if (!last) throw new Error("the response produced no message");
+    return last;
+  }
+
+  /** The page's answer to the card that is waiting: the same change the
+   * SDK makes to the part when the user presses a button. */
+  function pageAnswers(message: PageMessage, approved: boolean): PageMessage {
+    const parts = message.parts.map((part) =>
+      part.state === "approval-requested" ? { ...part, state: "approval-responded", approval: { ...part.approval!, approved } } : part
+    );
+    return { ...message, parts };
+  }
+
+  const cards = (message: PageMessage) => message.parts.filter((part) => part.type === `tool-${WRITE_TOOL}`);
+
+  it("an answer that was acted on, a yes or a no, is no answer in the next post", async () => {
+    const { plugin } = await setup({ onRefused: vi.fn(), model: modelCallingAtEachStep(STEPS) });
+    getSessionUserId.mockResolvedValue(USER_A);
+    const opening = OPENING_MESSAGES[0] as PageMessage;
+    const stepsOf = (count: number) => Array.from({ length: count }, (_, i) => i + 1);
+    const call = (step: number) => `call-${step}`;
+
+    let held = await pageReads(await POST(post({ messages: [opening], id: "chat-long" })));
+    for (const step of stepsOf(STEPS)) {
+      // The run stopped for this step's card, and for no other.
+      expect(cards(held).filter((part) => part.state === "approval-requested").map((part) => part.toolCallId)).toEqual([call(step)]);
+
+      held = pageAnswers(held, !saidNo(step));
+      const posted = [opening, held];
+      // The page posts now: every card of the last step has its answer.
+      expect(lastAssistantMessageIsCompleteWithApprovalResponses({ messages: posted as never })).toBe(true);
+      // The posted conversation holds the card of every step so far, and
+      // one answer: this step's.
+      expect(cards(held)).toHaveLength(step);
+      const answers = findApprovalAnswers(posted);
+      expect(answers.map((answer) => answer.toolCallId)).toEqual([call(step)]);
+      expect(answers.map((answer) => answer.approved)).toEqual([!saidNo(step)]);
+
+      const response = await POST(post({ messages: posted, id: "chat-long" }));
+      expect(response.status).toBe(200);
+      held = await pageReads(response, held);
+    }
+
+    // A yes has its call's result, and a no reads as declined.
+    expect(cards(held).map((part) => part.state)).toEqual(
+      stepsOf(STEPS).map((step) => (saidNo(step) ? "output-denied" : "output-available"))
+    );
+    // Every card still carries the approval it was answered with, and none
+    // is an answer.
+    for (const part of cards(held)) expect(part.approval?.id).toMatch(/::call-\d$/);
+    expect(findApprovalAnswers([opening, held])).toEqual([]);
+    // The approved writes ran once each, and the declined ones did not.
+    expect(plugin.executed.map((ran) => ran.args.title)).toEqual(
+      stepsOf(STEPS).filter((step) => !saidNo(step)).map((step) => `doc-${step}`)
+    );
   });
 });
 

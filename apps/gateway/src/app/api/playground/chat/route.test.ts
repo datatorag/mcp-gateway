@@ -134,7 +134,7 @@ vi.mock("@mastra/ai-sdk", () => ({
   handleChatStream: (...args: unknown[]) => handleChatStream(...args),
 }));
 
-import { MAX_APPROVAL_ID_LENGTH, mintRunId } from "@/gateway/playground/run-ownership";
+import { MAX_APPROVAL_ANSWERS, MAX_APPROVAL_ID_LENGTH, mintRunId } from "@/gateway/playground/run-ownership";
 import {
   APPROVED_CALLS_KEY,
   DECLINED_CALLS_KEY,
@@ -2311,6 +2311,293 @@ describe("a watched skill run and its approval answer", () => {
     const response = await POST(post({ messages: answerTurn(skillTurn(), foreign), id: "conv-1", skill: SLUG }));
     expect(response.status).toBe(403);
     expect(handleChatStream).not.toHaveBeenCalled();
+  });
+});
+
+/* A request carries a bounded number of approval answers, yes and no alike.
+ * One over the bound did not come from the page, and is refused whole,
+ * exactly as a malformed approval is: before anything of it is kept, and
+ * before a run is claimed. The record of answers already counted is one for
+ * the whole process, so one user's requests must never cost another user an
+ * entry. */
+describe("the number of approval answers one request may carry", () => {
+  const WRITE = "gws-mcp__docs_create";
+  // Users of this block's own: the dashboard limiter counts requests per user.
+  const SENDER = "user-many-answers";
+  const OTHER = "user-one-answer";
+  /** More answers than the record of counted answers holds. */
+  const MORE_THAN_THE_RECORD = 2_000;
+
+  beforeEach(() => {
+    resetRunRegistry();
+    getSessionUserId.mockResolvedValue(SENDER);
+    // Every request reads its own stream: a test here posts more than once.
+    handleChatStream.mockImplementation(async () => chunkStream([{ type: "start" }, { type: "finish" }]));
+  });
+
+  /** One answered approval card, as the browser keeps it on the message. */
+  const answered = (runId: string, callId: string, approved = true) => ({
+    type: `tool-${WRITE}`,
+    toolCallId: callId,
+    state: "approval-responded",
+    input: {},
+    approval: { id: `${runId}::${callId}`, approved },
+  });
+  /** `count` cards answered yes, each for its own call of one run. */
+  const cards = (runId: string, count: number) => Array.from({ length: count }, (_, i) => answered(runId, `call-${i}`));
+  /** `count` cards answered no, each for its own call of one run. */
+  const declinedCards = (runId: string, count: number) =>
+    Array.from({ length: count }, (_, i) => answered(runId, `no-${i}`, false));
+  /** A card as the page holds it once its yes was acted on: the call has its
+   * result, and the approval it was answered with is still on the part. */
+  const finished = (runId: string, callId: string) => ({
+    ...answered(runId, callId),
+    state: "output-available",
+    output: { content: [{ type: "text", text: "ok" }] },
+  });
+  /** One model step of a posted message: its start, then its parts. */
+  const step = (...parts: unknown[]) => [{ type: "step-start" }, ...parts];
+  /** A posted conversation whose last message carries the given parts. */
+  const endingOn = (parts: unknown[]) => [...USER_TURN, { id: "a1", role: "assistant", parts }];
+  const context = () => lastParams().requestContext as { get: (k: string) => unknown };
+  const approvedCalls = () => context().get(APPROVED_CALLS_KEY);
+  const callIds = (parts: Array<{ toolCallId: string }>) => new Set(parts.map((part) => part.toolCallId));
+  /** More steps than any run has, and more than the bound. */
+  const MANY_STEPS = 200;
+
+  async function expectRefused(messages: unknown[]) {
+    const response = await POST(post({ messages }));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "approval_not_found" });
+    expect(claimAgentRun, "a refused request claimed a run").not.toHaveBeenCalled();
+    expect(handleChatStream, "a refused request reached the runtime").not.toHaveBeenCalled();
+    expect(trackPlaygroundConfirm).not.toHaveBeenCalled();
+    expect(trackAgentRun).not.toHaveBeenCalled();
+  }
+
+  it("one answer over the bound refuses the whole request: no run, nothing kept, nothing handed on", async () => {
+    const parts = cards(mintRunId(SENDER), MAX_APPROVAL_ANSWERS + 1);
+    await expectRefused(endingOn(parts));
+    for (const part of parts) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(false);
+
+    // Nothing of it was counted: the same answers, within the bound, still count.
+    const within = parts.slice(0, MAX_APPROVAL_ANSWERS);
+    await drain(await POST(post({ messages: endingOn(within) })));
+    expect(approvedCalls()).toEqual(callIds(within));
+  });
+
+  it("a request at the bound is an answer like any other", async () => {
+    const parts = cards(mintRunId(SENDER), MAX_APPROVAL_ANSWERS);
+    const response = await POST(post({ messages: endingOn(parts) }));
+    await drain(response);
+
+    expect(response.status).toBe(200);
+    expect(approvedCalls()).toEqual(callIds(parts));
+    for (const part of parts) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(true);
+    // An answer claims no run, and is reported as the answers it gave.
+    expect(claimAgentRun).not.toHaveBeenCalled();
+    expect(trackPlaygroundConfirm).toHaveBeenCalledWith(expect.anything(), SENDER, "approved", MAX_APPROVAL_ANSWERS);
+  });
+
+  it("a late post of a long run: cards whose calls have their results are no answers, and are not counted", async () => {
+    const runId = mintRunId(SENDER);
+    // Every earlier step stopped for a card, and each was answered and acted on.
+    const earlier = Array.from({ length: MANY_STEPS }, (_, i) =>
+      step(i % 5 === 0 ? { ...answered(runId, `done-${i}`, false), state: "output-denied" } : finished(runId, `done-${i}`))
+    ).flat();
+    const now = answered(runId, "call-now");
+
+    const response = await POST(post({ messages: endingOn([...earlier, ...step(now)]) }));
+    await drain(response);
+
+    expect(response.status).toBe(200);
+    expect(approvedCalls()).toEqual(new Set(["call-now"]));
+    expect(context().get(DECLINED_CALLS_KEY)).toEqual(new Set());
+    expect(trackPlaygroundConfirm).toHaveBeenCalledWith(expect.anything(), SENDER, "approved", 1);
+    // Only the answer given now was kept.
+    expect(wasApprovalAnswered(now.approval.id)).toBe(true);
+    for (let i = 0; i < MANY_STEPS; i++) expect(wasApprovalAnswered(`${runId}::done-${i}`), String(i)).toBe(false);
+
+    // The same history under a last step at the bound is still within it.
+    const lastStep = cards(mintRunId(SENDER), MAX_APPROVAL_ANSWERS);
+    const full = await POST(post({ messages: endingOn([...earlier, ...step(...lastStep)]) }));
+    await drain(full);
+    expect(full.status).toBe(200);
+    expect(approvedCalls()).toEqual(callIds(lastStep));
+  });
+
+  it("a step answered card by card: each request carries the step's earlier answers again, and all of them are counted", async () => {
+    // A user of this test's own, for the limiter: it posts a request a card.
+    const user = "user-one-long-step";
+    getSessionUserId.mockResolvedValue(user);
+    const all = cards(mintRunId(user), MAX_APPROVAL_ANSWERS + 1);
+    const stillAnswers = () =>
+      (lastParams().messages as Array<{ parts?: Array<{ state?: string; toolCallId?: string }> }>)
+        .flatMap((message) => message.parts ?? [])
+        .filter((part) => part.state === "approval-responded")
+        .map((part) => part.toolCallId);
+
+    // The page posts each answer when it is given, and a yes stays on the
+    // message as an answer until its step is over.
+    for (let given = 1; given <= MAX_APPROVAL_ANSWERS; given++) {
+      const response = await POST(post({ messages: endingOn(step(...all.slice(0, given))) }));
+      await drain(response);
+      expect(response.status, String(given)).toBe(200);
+      // Only the new one approves its call, and only it is handed on.
+      expect(approvedCalls(), String(given)).toEqual(new Set([`call-${given - 1}`]));
+      expect(stillAnswers(), String(given)).toEqual([`call-${given - 1}`]);
+    }
+    // Every answer the page still carries is known as handed on.
+    for (const part of all.slice(0, MAX_APPROVAL_ANSWERS)) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(true);
+
+    // One more yes in that step, and the request is over the bound.
+    handleChatStream.mockClear();
+    const over = await POST(post({ messages: endingOn(step(...all)) }));
+    expect(over.status).toBe(403);
+    expect(await over.json()).toEqual({ error: "approval_not_found" });
+    expect(handleChatStream).not.toHaveBeenCalled();
+    expect(wasApprovalAnswered(all[MAX_APPROVAL_ANSWERS]!.approval.id)).toBe(false);
+  });
+
+  it("an answer that says no is counted as one that says yes is", async () => {
+    const half = MAX_APPROVAL_ANSWERS / 2;
+    const runId = mintRunId(SENDER);
+
+    // One over the bound, with a no making the difference.
+    await expectRefused(endingOn([...cards(runId, half), ...declinedCards(runId, half + 1)]));
+
+    // At the bound it is an answer: each yes approves, each no declines, and
+    // all of them are kept as handed on.
+    const yes = cards(mintRunId(SENDER), half);
+    const no = declinedCards(mintRunId(SENDER), half);
+    const response = await POST(post({ messages: endingOn([...yes, ...no]) }));
+    await drain(response);
+    expect(response.status).toBe(200);
+    expect(approvedCalls()).toEqual(callIds(yes));
+    expect(context().get(DECLINED_CALLS_KEY)).toEqual(callIds(no));
+    for (const part of [...yes, ...no]) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(true);
+  });
+
+  it("is refused before the route reads its record of the run the answers name", async () => {
+    const registry = await import("@/gateway/playground/run-registry");
+    const skillOfRun = vi.spyOn(registry, "skillOfRun");
+    const skill = readSkillFiles()[0]!;
+    const opening = [{ id: "u1", role: "user", parts: [{ type: "text", text: skillRunMessage(skill, runAccountsFrom([])) }] }];
+    const posted = (parts: unknown[]) => ({ messages: [...opening, { id: "a1", role: "assistant", parts }], id: "conv-skill" });
+
+    // A skill run of the user's own, on record as one.
+    const started = await POST(post({ messages: opening, id: "conv-skill", skill: skill.slug, skillTrigger: "manual" }));
+    await drain(started);
+    const runId = started.headers.get(RUN_ID_HEADER)!;
+    expect(context().get(SKILL_RUN_CONTEXT_KEY)).toBe(skill.slug);
+    vi.clearAllMocks();
+
+    const refused = await POST(post(posted(cards(runId, MAX_APPROVAL_ANSWERS + 1))));
+    expect(refused.status).toBe(403);
+    expect(skillOfRun, "a refused request read the run record").not.toHaveBeenCalled();
+    expect(handleChatStream).not.toHaveBeenCalled();
+    expect(claimAgentRun).not.toHaveBeenCalled();
+
+    // The control: within the bound the record is read, and the leg is the skill run's.
+    await drain(await POST(post(posted(cards(runId, MAX_APPROVAL_ANSWERS)))));
+    expect(skillOfRun).toHaveBeenCalledWith(expect.any(String), runId);
+    expect(context().get(SKILL_RUN_CONTEXT_KEY)).toBe(skill.slug);
+    skillOfRun.mockRestore();
+  });
+
+  it("counts every answer in the posted conversation, not only the ones the runtime acts on", async () => {
+    const runId = mintRunId(SENDER);
+    const over = cards(runId, MAX_APPROVAL_ANSWERS + 1);
+    const newTurn = { id: "u2", role: "user", parts: [{ type: "text", text: "and now?" }] };
+
+    // Old cards in the history of a new turn, which answers nothing.
+    await expectRefused([...endingOn(over), newTurn]);
+    // Answers on parts that are no tool call's own.
+    await expectRefused(endingOn(over.map((part) => ({ ...part, type: "text", text: "sure" }))));
+    // Spread over several messages, none of which is over the bound alone.
+    const half = Math.ceil(over.length / 2);
+    await expectRefused([
+      ...USER_TURN,
+      { id: "a1", role: "assistant", parts: over.slice(0, half) },
+      { id: "a2", role: "assistant", parts: over.slice(half) },
+    ]);
+
+    // The same history at the bound is the fresh turn it always was.
+    const response = await POST(post({ messages: [...endingOn(over.slice(0, MAX_APPROVAL_ANSWERS)), newTurn] }));
+    await drain(response);
+    expect(response.status).toBe(200);
+    expect(claimAgentRun).toHaveBeenCalledTimes(1);
+    expect(approvedCalls()).toEqual(new Set());
+  });
+
+  it("is answered byte for byte as an approval that is not the user's is, and logged as what it was", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const runId = mintRunId(SENDER);
+    const refusals = () => warn.mock.calls.map((args) => String(args[0])).filter((line) => line.includes("rejected"));
+    /** Everything of a response a caller can read. */
+    const read = async (response: Response) => ({
+      status: response.status,
+      headers: [...response.headers.entries()].sort(),
+      body: Buffer.from(await response.arrayBuffer()).toString("hex"),
+    });
+
+    const overlong = await read(await POST(post({ messages: endingOn([answered(runId, "c".repeat(MAX_APPROVAL_ID_LENGTH))]) })));
+    const foreign = await read(await POST(post({ messages: endingOn([answered(mintRunId("someone-else"), "call-1")]) })));
+    const tooMany = await read(await POST(post({ messages: endingOn(cards(runId, MAX_APPROVAL_ANSWERS + 1)) })));
+
+    // The same response: status, headers, and every byte of the body.
+    expect(tooMany.status).toBe(403);
+    expect(Buffer.from(tooMany.body, "hex").toString("utf8")).toBe(JSON.stringify({ error: "approval_not_found" }));
+    expect(tooMany).toEqual(foreign);
+    expect(tooMany).toEqual(overlong);
+
+    // One log line each. An approval that is not the user's says so, with
+    // how many; a request over the limit says that, with both numbers.
+    expect(refusals()).toEqual([
+      "[playground] rejected 1 approval(s) not owned by the session user",
+      "[playground] rejected 1 approval(s) not owned by the session user",
+      `[playground] rejected a request carrying ${MAX_APPROVAL_ANSWERS + 1} approval answers, over the limit of ${MAX_APPROVAL_ANSWERS}`,
+    ]);
+    expect(MAX_APPROVAL_ANSWERS).toBe(64);
+    warn.mockRestore();
+  });
+
+  it("one user's request with more answers than the record holds leaves another user's counted answer in place", async () => {
+    getSessionUserId.mockResolvedValue(OTHER);
+    const theirs = answered(mintRunId(OTHER), "call-1");
+    await drain(await POST(post({ messages: endingOn([theirs]) })));
+    expect(wasApprovalAnswered(theirs.approval.id)).toBe(true);
+
+    getSessionUserId.mockResolvedValue(SENDER);
+    const response = await POST(post({ messages: endingOn(cards(mintRunId(SENDER), MORE_THAN_THE_RECORD)) }));
+    await response.text();
+
+    expect(wasApprovalAnswered(theirs.approval.id), "another user's counted answer was dropped").toBe(true);
+    expect(response.status).toBe(403);
+    // So it still counts once: posted again, it approves nothing.
+    getSessionUserId.mockResolvedValue(OTHER);
+    await drain(await POST(post({ messages: endingOn([theirs]) })));
+    expect(approvedCalls()).toEqual(new Set());
+  });
+
+  it("nor do one user's many requests within the bound: their answers make room among their own", async () => {
+    getSessionUserId.mockResolvedValue(OTHER);
+    const theirs = answered(mintRunId(OTHER), "call-1");
+    await drain(await POST(post({ messages: endingOn([theirs]) })));
+
+    // A user of this test's own, for the limiter: it posts many requests.
+    getSessionUserId.mockResolvedValue("user-many-requests");
+    let latest: ReturnType<typeof cards> = [];
+    for (let sent = 0; sent < MORE_THAN_THE_RECORD; sent += MAX_APPROVAL_ANSWERS) {
+      latest = cards(mintRunId("user-many-requests"), MAX_APPROVAL_ANSWERS);
+      const response = await POST(post({ messages: endingOn(latest) }));
+      await response.text();
+      expect(response.status).toBe(200);
+    }
+
+    expect(wasApprovalAnswered(theirs.approval.id), "another user's counted answer was dropped").toBe(true);
+    // The user who posted them keeps the answers of their latest request.
+    for (const part of latest) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(true);
   });
 });
 

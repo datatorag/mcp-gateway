@@ -125,6 +125,53 @@ export function findApprovalTargets(messages: unknown): ApprovalTarget[] {
  */
 export const MAX_APPROVAL_ID_LENGTH = 256;
 
+/**
+ * The most approval answers one chat request may carry, yes and no alike,
+ * counted over the whole posted conversation as {@link findApprovalAnswers}
+ * finds them.
+ *
+ * WHAT A PAGE'S REQUEST CARRIES. A step can hold several calls that each
+ * need the person's yes. The runtime asks about them one after another, and
+ * the page posts each answer when it is given. What stays an answer on the
+ * page after that depends on what was said:
+ *
+ * - A card answered yes stays an answer until its step is over, which is
+ *   when the runtime sends the call's result. So each request of a step
+ *   carries the step's earlier yes answers again, beside the new one.
+ * - A card answered no is said back to the page as declined, on the response
+ *   to the request that carried it ({@link declinedOnLastMessage}), and is
+ *   not carried again.
+ *
+ * Once a step is over none of its cards is an answer, and a conversation
+ * opened again holds none. So a request carries the yes answers of the one
+ * step being answered, the answer just given, and any left by a request
+ * whose response never arrived. `route.gated-step.test.ts` holds this
+ * against the real runtime and the page's own rule.
+ *
+ * WHAT THE NUMBER MEANS. Sixty-four is the most calls of one step a person
+ * can approve, a card at a time. The number of steps does not enter: twelve
+ * for a chat run (`CHAT_MAX_STEPS`), sixty for a skill run
+ * (`SKILL_RUN_MAX_STEPS`), and each step starts from none. Nothing fixes how
+ * many calls one step makes, so a step that asked for more would be refused
+ * at its sixty-fifth yes. That is past what a person answers one card at a
+ * time.
+ *
+ * WHY EVERY ANSWER IS COUNTED, and not only the ones given for the first
+ * time. Which answers were handed on before is read from the record in
+ * `run-registry.ts`, and that record gives each user sixty-four places. It
+ * has to hold every answer a page still carries, or it could not tell the
+ * route which ones to leave out of what the runtime is handed
+ * ({@link withoutHandedOnAnswers}). So a request may carry no more than a
+ * user's share holds. The one count also bounds what a request can approve,
+ * what the runtime can be handed, and what the route reads, and it is taken
+ * before the record is read at all.
+ *
+ * A request over this did not come from the page. The route refuses it
+ * exactly as it refuses an approval for a run that is not the user's, before
+ * it is used for anything.
+ */
+export const MAX_APPROVAL_ANSWERS = 64;
+
 /** One approval decision with the whole of what it names: the approval id as
  * the browser sent it, and the tool call it answers. `toolCallId` is the id's
  * own tail when the runtime would act on the answer: it sits on a tool

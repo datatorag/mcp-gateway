@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { MAX_APPROVAL_ANSWERS } from "./run-ownership";
 import {
+  MAX_ANSWERS_PER_USER,
   RUN_REGISTRY_TTL_MS,
   approvalAnswered,
   approvalKey,
@@ -179,16 +181,16 @@ describe("approval answers already handed to the runtime", () => {
 
   it("an id is not answered until it is marked, and only that id is", () => {
     expect(wasApprovalAnswered("r1::c1")).toBe(false);
-    approvalAnswered("r1::c1");
+    approvalAnswered("r1::c1", "u1");
     expect(wasApprovalAnswered("r1::c1")).toBe(true);
     expect(wasApprovalAnswered("r1::c2")).toBe(false);
   });
 
   it("an id it has forgotten reads as not answered", () => {
-    approvalAnswered("r1::c1");
+    approvalAnswered("r1::c1", "u1");
     vi.advanceTimersByTime(RUN_REGISTRY_TTL_MS + 1);
     expect(wasApprovalAnswered("r1::c1")).toBe(false);
-    approvalAnswered("r1::c1");
+    approvalAnswered("r1::c1", "u1");
     resetRunRegistry();
     expect(wasApprovalAnswered("r1::c1")).toBe(false);
   });
@@ -202,16 +204,94 @@ describe("approval answers already handed to the runtime", () => {
     expect(approvalKey(long)).not.toBe(approvalKey(`${long}y`));
     expect(approvalKey(short)).toBe(approvalKey("r1::c1"));
     // A long id is remembered like any other, and is itself no key.
-    approvalAnswered(long);
+    approvalAnswered(long, "u1");
     expect(wasApprovalAnswered(long)).toBe(true);
     expect(wasApprovalAnswered(`${long}y`)).toBe(false);
   });
 
   it("holds a bounded number of ids: the oldest make room for the newest", () => {
-    for (let i = 0; i < 2000; i++) approvalAnswered(`run::call-${i}`);
+    // Each from a user of its own, so no user's share is what makes the room.
+    for (let i = 0; i < 2000; i++) approvalAnswered(`run::call-${i}`, `u${i}`);
     // The newest thousand are all remembered.
     for (let i = 1000; i < 2000; i++) expect(wasApprovalAnswered(`run::call-${i}`), String(i)).toBe(true);
     // The oldest were dropped, and read as not yet answered.
     for (let i = 0; i < 900; i++) expect(wasApprovalAnswered(`run::call-${i}`), String(i)).toBe(false);
+  });
+
+  /* The record is one for the whole process, and each user has a share of
+   * it. A user's answers make room among that user's own. */
+  it("a user past their share drops their own oldest, and never another user's", () => {
+    approvalAnswered("theirs::c1", "u-other");
+    for (let i = 0; i < 5000; i++) approvalAnswered(`mine::call-${i}`, "u-many");
+
+    expect(wasApprovalAnswered("theirs::c1")).toBe(true);
+    // The user's own newest, a full share of them, are all remembered.
+    for (let i = 5000 - MAX_ANSWERS_PER_USER; i < 5000; i++) expect(wasApprovalAnswered(`mine::call-${i}`), String(i)).toBe(true);
+    // The one before those made room, and reads as not yet answered.
+    expect(wasApprovalAnswered(`mine::call-${5000 - MAX_ANSWERS_PER_USER - 1}`)).toBe(false);
+    expect(wasApprovalAnswered("mine::call-0")).toBe(false);
+  });
+
+  it("a user at their share with answers from two runs loses only their own oldest, whichever run it was for", () => {
+    approvalAnswered("theirs::c1", "u-other");
+    // A skill run and an ordinary conversation, both waiting on the one
+    // user, answered in turn until the user's share is full.
+    const each = MAX_ANSWERS_PER_USER / 2;
+    for (let i = 0; i < each; i++) {
+      approvalAnswered(`skill-run::call-${i}`, "u1");
+      approvalAnswered(`chat-run::call-${i}`, "u1");
+    }
+    for (let i = 0; i < each; i++) {
+      expect(wasApprovalAnswered(`skill-run::call-${i}`), String(i)).toBe(true);
+      expect(wasApprovalAnswered(`chat-run::call-${i}`), String(i)).toBe(true);
+    }
+
+    // One more, for the conversation: the user's oldest makes room, and that
+    // was the skill run's first. The share is the user's, not a run's.
+    approvalAnswered("chat-run::one-more", "u1");
+    expect(wasApprovalAnswered("skill-run::call-0")).toBe(false);
+    expect(wasApprovalAnswered("chat-run::one-more")).toBe(true);
+    for (let i = 0; i < each; i++) {
+      if (i > 0) expect(wasApprovalAnswered(`skill-run::call-${i}`), String(i)).toBe(true);
+      expect(wasApprovalAnswered(`chat-run::call-${i}`), String(i)).toBe(true);
+    }
+    expect(wasApprovalAnswered("theirs::c1")).toBe(true);
+  });
+
+  it("a user's share holds everything one request may carry", () => {
+    expect(MAX_ANSWERS_PER_USER).toBeGreaterThanOrEqual(MAX_APPROVAL_ANSWERS);
+  });
+
+  it("an answer marked again is the user's newest: the ones a page keeps posting are the ones kept", () => {
+    approvalAnswered("mine::kept", "u1");
+    for (let round = 0; round < 10; round++) {
+      // A page that still shows the old card posts it with each new answer.
+      for (let i = 0; i < MAX_ANSWERS_PER_USER - 1; i++) approvalAnswered(`mine::r${round}-c${i}`, "u1");
+      approvalAnswered("mine::kept", "u1");
+    }
+    expect(wasApprovalAnswered("mine::kept")).toBe(true);
+    for (let i = 0; i < MAX_ANSWERS_PER_USER - 1; i++) expect(wasApprovalAnswered(`mine::r9-c${i}`), String(i)).toBe(true);
+    expect(wasApprovalAnswered("mine::r8-c0")).toBe(false);
+  });
+
+  it("an id forgotten for its age gives its place back to its user", () => {
+    for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) approvalAnswered(`mine::old-${i}`, "u1");
+    vi.advanceTimersByTime(RUN_REGISTRY_TTL_MS + 1);
+    for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) expect(wasApprovalAnswered(`mine::old-${i}`)).toBe(false);
+
+    // The places are the user's again, and no more than a share of them.
+    for (let i = 0; i <= MAX_ANSWERS_PER_USER; i++) approvalAnswered(`mine::new-${i}`, "u1");
+    expect(wasApprovalAnswered("mine::new-0")).toBe(false);
+    for (let i = 1; i <= MAX_ANSWERS_PER_USER; i++) expect(wasApprovalAnswered(`mine::new-${i}`), String(i)).toBe(true);
+  });
+
+  it("many users at their share fill the record, and then the record's oldest makes room", () => {
+    approvalAnswered("first::c1", "u-first");
+    for (let user = 0; user < 40; user++) {
+      for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) approvalAnswered(`run-${user}::call-${i}`, `u${user}`);
+    }
+    // Forty full shares are more than the record holds.
+    expect(wasApprovalAnswered("first::c1")).toBe(false);
+    for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) expect(wasApprovalAnswered(`run-39::call-${i}`), String(i)).toBe(true);
   });
 });
