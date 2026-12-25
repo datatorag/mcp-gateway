@@ -254,16 +254,21 @@ const DRIVE_MOVE = "drive_move_file";
  * A move whose destination is a folder this run created takes only an item
  * this run created. The run may delete that folder for good, and the delete
  * takes what the account owns in it, so nothing else may ever sit there. A
- * move to any other folder is outside this rule and passes as it did.
+ * move to any other folder passes, once its destination is one bare id:
+ * every move names its destination that way, so the folder compared here
+ * is the only folder the move can reach.
  */
 function checkDriveMove(args: Record<string, unknown>, scope: DriveScope | undefined): SendCheck {
-  const created = scope?.created;
+  // ONE BARE ID, before anything is compared. Drive takes the destination
+  // as a comma-separated list of folders, so a destination holding a comma,
+  // a space, or a link could name a folder the run made beside another and
+  // match neither as one string. The id checked is the id sent.
   const folder = args.folder_id;
-  if (!created || typeof folder !== "string" || !created.has(folder.trim())) return { ok: true };
-  // The ids checked are the ids sent, character for character.
-  if (folder !== folder.trim()) {
-    return { ok: false, reason: `send refused: ${DRIVE_MOVE} must name a folder this run created by its bare id` };
+  if (typeof folder !== "string" || !DRIVE_FILE_ID.test(folder)) {
+    return { ok: false, reason: `send refused: ${DRIVE_MOVE} must name its destination by one bare folder id` };
   }
+  const created = scope?.created;
+  if (!created || !created.has(folder)) return { ok: true };
   const id = args.file_id;
   if (typeof id !== "string" || !created.has(id)) {
     return {

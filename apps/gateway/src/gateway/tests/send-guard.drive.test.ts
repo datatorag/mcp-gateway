@@ -221,6 +221,28 @@ describe("a move into a folder this run created takes only what the run created"
     expect(await reason(move(args))).toMatch(/^send refused: drive_move_file /);
   });
 
+  /* Drive takes the destination as a comma-separated list of folders, so a
+   * destination that is not one bare id could name a folder the run made
+   * beside one it did not, and would match neither as one string. */
+  it.each([
+    ["the run's folder after another folder", `${FIXTURE_FOLDER},${FOLDER}`],
+    ["the run's folder before another folder", `${FOLDER},${FIXTURE_FOLDER}`],
+    ["the run's folder twice", `${FOLDER},${FOLDER}`],
+    ["a list with space in it", `${FIXTURE_FOLDER}, ${FOLDER}`],
+    ["two folders the run did not make", `${FIXTURE_FOLDER},${STANDING}`],
+    ["a link to the run's folder", `https://drive.google.com/drive/folders/${FOLDER}`],
+    ["a list in place of a string", [FOLDER]],
+    ["no destination", undefined],
+    ["an empty destination", ""],
+  ])("refuses a destination that is %s: it takes one bare folder id", async (_label, folder_id) => {
+    const BARE = "send refused: drive_move_file must name its destination by one bare folder id";
+    expect(await reason(move({ file_id: STANDING, folder_id }))).toBe(BARE);
+    // Whatever is moved, and whatever the run has recorded.
+    expect(await reason(move({ file_id: OWN, folder_id }))).toBe(BARE);
+    expect(await reason(move({ file_id: STANDING, folder_id }, created()))).toBe(BARE);
+    expect(await reason(move({ file_id: STANDING, folder_id }, null))).toBe(BARE);
+  });
+
   it("the tools that create inside a folder keep no rule: what they put there is the run's own", async () => {
     const opts = { readerEmail: READER, lookups: lookups(), runStamp: STAMP, drive: { created: created(OWN, FOLDER) } };
     expect(await checkSend("gws-mcp__drive_upload_file", { file: { type: "content", name: NAME, base64: "eA==" }, folder_id: FOLDER }, opts)).toEqual({ ok: true });
