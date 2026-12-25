@@ -555,7 +555,7 @@ describe("the answer requests a user has in flight", () => {
     expect(places.every((place) => typeof place === "function")).toBe(true);
     expect(answerRequestStarted("u1")).toBeNull();
     expect(answerRequestStarted("u1")).toBeNull();
-    expect(MAX_ANSWER_REQUESTS_IN_FLIGHT).toBe(2);
+    expect(MAX_ANSWER_REQUESTS_IN_FLIGHT).toBe(4);
   });
 
   it("a place given up is free again, once: giving it up twice frees no second place", () => {

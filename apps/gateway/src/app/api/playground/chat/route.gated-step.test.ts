@@ -1194,21 +1194,20 @@ describe("a new message in a conversation that holds many answered cards", () =>
 describe("the answer requests one person has in flight", () => {
   const BUSY = "user-answers-in-flight";
 
-  it("two conversations of one person, each answered at the same moment: both answers are taken, and each call runs once", async () => {
-    const { page, openPage, posts, executed, refused } = setup([[write("call-1", "first")], [write("call-2", "second")]], "the page's", undefined, BUSY);
-    const other = openPage("the page's");
-    await page.say("create a document");
-    await other.say("create another");
-    expect(page.cards()).toEqual(["call-1"]);
-    expect(other.cards()).toEqual(["call-2"]);
+  it("as many conversations of one person as the bound, each answered at the same moment: every answer is taken, and each call runs once", async () => {
+    const calls = Array.from({ length: MAX_ANSWER_REQUESTS_IN_FLIGHT }, (_, i) => write(`call-${i + 1}`, `title-${i + 1}`));
+    const { page, openPage, posts, executed, refused } = setup(calls.map((call) => [call]), "the page's", undefined, BUSY);
+    const pages = [page, ...calls.slice(1).map(() => openPage("the page's"))];
+    for (const each of pages) await each.say("create a document");
+    expect(pages.map((each) => each.cards())).toEqual(calls.map((call) => [call.id]));
 
-    await Promise.all([page.answer("call-1", true), other.answer("call-2", true)]);
+    await Promise.all(pages.map((each, i) => each.answer(calls[i]!.id, true)));
 
-    expect(posts.map((post) => post.status)).toEqual([200, 200, 200, 200]);
-    expect(byTitle(executed)).toEqual(["first", "second"]);
+    expect(posts.map((post) => post.status)).toEqual(posts.map(() => 200));
+    expect(posts).toHaveLength(2 * calls.length);
+    expect(byTitle(executed)).toEqual(calls.map((call) => String(call.args.title)).sort());
     expect(refused).toEqual([]);
-    expect(page.calls()).toEqual({ "call-1": "output-available" });
-    expect(other.calls()).toEqual({ "call-2": "output-available" });
+    expect(pages.map((each) => each.calls())).toEqual(calls.map((call) => ({ [call.id]: "output-available" })));
   });
 
   it("an answer given while as many requests as the bound are still in flight is refused at once and is not spent: given again, its call runs once", async () => {

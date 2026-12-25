@@ -2212,13 +2212,13 @@ describe("the approvals a request hands the tools", () => {
         place?.();
         return place !== null;
       };
-      const [first, second] = await fillPlaces("call");
+      const [first, second, ...others] = await fillPlaces("call");
       expect(placeFree()).toBe(false);
       // Read to its end.
       await endOne(first!);
       expect(placeFree()).toBe(true);
-      const third = await answer("call-third");
-      expect(third.status).toBe(200);
+      const next = await answer("call-next");
+      expect(next.status).toBe(200);
 
       // Left by its reader before its end: the place is held until the
       // runtime's stream has been read to its end.
@@ -2230,11 +2230,11 @@ describe("the approvals a request hands the tools", () => {
 
       // The runtime never handed back a response.
       handleChatStream.mockRejectedValueOnce(new Error("the runtime did not start"));
-      expect((await answer("call-fourth")).status).toBe(500);
+      expect((await answer("call-never-started")).status).toBe(500);
       expect(placeFree()).toBe(true);
 
-      // Every place is free again.
-      await endOne(third);
+      // Every response still open ends, and every place is free again.
+      for (const response of [...others, next]) await endOne(response);
       await fillPlaces("again");
     });
 
@@ -3617,9 +3617,8 @@ describe("the number of approval answers one request may carry", () => {
         const response = await POST(post({ messages: endingOn(parts) }));
         expect(response.status, String(i)).toBe(403);
       }
-      const place = answerRequestStarted(GIVER);
-      const other = answerRequestStarted(GIVER);
-      expect([place, other].every((each) => each !== null)).toBe(true);
+      const places = Array.from({ length: MAX_ANSWER_REQUESTS_IN_FLIGHT }, () => answerRequestStarted(GIVER));
+      expect(places.every((place) => place !== null)).toBe(true);
     });
 
     it("an answer that says no is counted as one that says yes is", async () => {

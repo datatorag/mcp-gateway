@@ -360,11 +360,14 @@ export function wasApprovalAnswered(approvalId: string): boolean {
 
 /** How many requests that answer an approval card one user may have in
  * flight at once. An answer continues a run that was already counted, so it
- * claims nothing from the run allowance; this is its own bound. A person
- * answers one card at a time in a conversation, and the response to that
- * answer ends before the next card is shown, so two covers two conversations
- * open side by side. */
-export const MAX_ANSWER_REQUESTS_IN_FLIGHT = 2;
+ * claims nothing from the run allowance; this is its own bound.
+ *
+ * A place lasts the whole response to the answer: from the take until the
+ * run that the approved card let go on has ended its response. So the bound
+ * is the number of conversations of one user that can each be running after
+ * an approved card, and four of them can. A person answers one card at a
+ * time in a conversation, so one conversation holds one place. */
+export const MAX_ANSWER_REQUESTS_IN_FLIGHT = 4;
 
 /** Each user's answer requests in flight: a place for each, and when it was
  * taken. A user is here only while they hold a place. */
