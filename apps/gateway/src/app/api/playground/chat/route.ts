@@ -318,6 +318,17 @@ function instrumentStream(
     else end({ state: "failed" });
   };
 
+  /** Says the stream has ended, once, whichever path ends it: the stream is
+   * done, reading it threw, something thrown while a chunk was observed
+   * ended the response, or the caller left and the rest was read to its
+   * end. */
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    taps.onClosed?.();
+  };
+
   /** SCRUM-254: the viewer left. The run does not stop for that, and the
    * runtime persists what it produces only if someone keeps reading, so the
    * rest of the stream is read here to the end, observed for the record and
@@ -334,34 +345,42 @@ function instrumentStream(
     } catch (err) {
       endOnReadFailure(err);
     } finally {
-      taps.onClosed?.();
+      close();
     }
   };
 
   return new ReadableStream<UIMessageChunk>({
     async pull(controller) {
-      let result;
       try {
-        result = await reader.read();
-      } catch (err) {
-        // The notice belongs in the thread beside the error text.
-        if (isRunTokenCeilingError(err) && !sizeNoticed) {
-          sizeNoticed = true;
-          controller.enqueue(stoppedPart("size"));
+        let result;
+        try {
+          result = await reader.read();
+        } catch (err) {
+          // The notice belongs in the thread beside the error text.
+          if (isRunTokenCeilingError(err) && !sizeNoticed) {
+            sizeNoticed = true;
+            controller.enqueue(stoppedPart("size"));
+          }
+          endOnReadFailure(err);
+          controller.enqueue({ type: "error", errorText: taps.onFailure(err) });
+          controller.close();
+          close();
+          return;
         }
-        endOnReadFailure(err);
-        controller.enqueue({ type: "error", errorText: taps.onFailure(err) });
-        controller.close();
-        taps.onClosed?.();
-        return;
+        if (result.done) {
+          end({ state: "completed" });
+          controller.close();
+          close();
+          return;
+        }
+        for (const chunk of observe(result.value)) controller.enqueue(chunk);
+      } catch (err) {
+        // Anything thrown here ends the response, so the end is said here
+        // too. With the caller gone, the rest of the stream is being read to
+        // its end by `drain`, and the end is said there.
+        if (!viewerLeft) close();
+        throw err;
       }
-      if (result.done) {
-        end({ state: "completed" });
-        controller.close();
-        taps.onClosed?.();
-        return;
-      }
-      for (const chunk of observe(result.value)) controller.enqueue(chunk);
     },
     cancel() {
       viewerLeft = true;
@@ -1150,8 +1169,9 @@ export const POST = withRoute(async (userId, request) => {
       },
       summary,
       // The response has ended: the runtime's stream is done, or it threw,
-      // or the caller left and the rest of it was read to its end. This is
-      // the one place that is learned, and every ending reaches it.
+      // or something thrown while it was read ended the response, or the
+      // caller left and the rest of it was read to its end. This is the one
+      // place that is learned, and every ending reaches it.
       onClosed: () => {
         keepTaken();
         // The thread row exists by now, which is the whole reason the title

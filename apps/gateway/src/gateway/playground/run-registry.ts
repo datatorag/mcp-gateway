@@ -182,7 +182,8 @@ export const MAX_HELD_ANSWERS = 65_536;
  * Bounded twice. A user holds no more than {@link MAX_ANSWERS_PER_USER}
  * takes at once, as many as one request may carry answers, so one user's
  * requests never fill the room. And {@link MAX_HELD_ANSWERS} are held over
- * every user. A take lives no longer than a record does. */
+ * every user. A take lives no longer than a record does, and one that
+ * reaches that age ends on record (see {@link isHeld}). */
 const held = new Map<string, { take: symbol; at: number; userId: string }>();
 
 /** Each user's keys in {@link held}. A key is here exactly while it is
@@ -208,12 +209,19 @@ function release(key: string): void {
   if (own?.size === 0) heldByUser.delete(entry.userId);
 }
 
-/** Whether a request holds a take on this key now. */
+/** Whether a request holds a take on this key now.
+ *
+ * A hold past its time to live ends here, and its answer goes on record
+ * for the user who took it. A hold is given back only by a request the
+ * runtime was never handed, and a hold given back is gone from that moment.
+ * So a hold still here past its time belongs to a request the runtime was
+ * handed, and its answer was handed on with it: it is never read as new. */
 function isHeld(key: string): boolean {
   const entry = held.get(key);
   if (!entry) return false;
   if (Date.now() - entry.at > RUN_REGISTRY_TTL_MS) {
     release(key);
+    mark(key, entry.userId);
     return false;
   }
   return true;

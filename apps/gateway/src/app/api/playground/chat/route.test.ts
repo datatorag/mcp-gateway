@@ -148,7 +148,7 @@ import { readSkillFiles, runAccountsFrom, skillContinueMessage, skillRunMessage 
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import { NO_NEW_ANSWER_ERROR, RUN_ID_HEADER, THREAD_ID_HEADER } from "@/gateway/playground/quota-headers";
 import {
-  MAX_HELD_ANSWERS, approvalAnswered, resetRunRegistry, runStatus, takeApproval, wasApprovalAnswered,
+  MAX_HELD_ANSWERS, RUN_REGISTRY_TTL_MS, approvalAnswered, resetRunRegistry, runStatus, takeApproval, wasApprovalAnswered,
 } from "@/gateway/playground/run-registry";
 import { ownsRunId } from "@/gateway/playground/run-ownership";
 import { STOP_REASON } from "@/mastra/user-stop";
@@ -2413,6 +2413,39 @@ describe("the approvals a request hands the tools", () => {
       const chunks = await drain(await POST(post({ messages: answerTurn(card) })));
       expect(chunks.some((chunk) => chunk.type === "error")).toBe(true);
       expect(whereIs(card.approval.id)).toBe("on-record");
+    });
+
+    it("a throw while the response is being read ends the hold, and the answer is on record", async () => {
+      const card = answered(mintRunId(OWNER), "call-1");
+      // The route's own reading of a step fails.
+      runTokensUsed.mockImplementationOnce(() => {
+        throw new Error("a reading failed");
+      });
+      handleChatStream.mockResolvedValueOnce(chunkStream([{ type: "start" }, { type: "start-step" }, { type: "finish" }] as UIMessageChunk[]));
+      const response = await POST(post({ messages: answerTurn(card) }));
+      await response.text().catch(() => {});
+
+      await vi.waitFor(() => expect(whereIs(card.approval.id)).toBe("on-record"));
+    });
+
+    it("a hold left to its time to live by a response still open is on record, and is given to no request", async () => {
+      vi.useFakeTimers();
+      try {
+        const card = answered(mintRunId(OWNER), "call-1");
+        const open = openStream();
+        handleChatStream.mockClear();
+        handleChatStream.mockResolvedValueOnce(open.stream);
+        await POST(post({ messages: answerTurn(card) }));
+        expect(whereIs(card.approval.id)).toBe("held");
+
+        vi.setSystemTime(Date.now() + RUN_REGISTRY_TTL_MS + 1);
+        expect(await statusOf(answerTurn(card))).toBe(409);
+        expect(whereIs(card.approval.id)).toBe("on-record");
+        expect(handleChatStream).toHaveBeenCalledTimes(1);
+        open.finish();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("a response nobody reads still ends the hold when the runtime's stream ends", async () => {
