@@ -91,9 +91,15 @@ describe("drive_trash_file describes the same move, for a file or folder", () =>
     expect(trash.description).not.toMatch(/permanent/i);
   });
 
-  it("names the tool that deletes a trashed file or folder for good, which is served", () => {
-    expect(trash.description).toContain("drive_delete_trashed_file deletes a trashed file or folder for good");
+  it("does not name the tool that deletes a trashed item for good: every account is served this description, and not every account that tool", () => {
     expect(allTools.some((t) => t.name === "drive_delete_trashed_file")).toBe(true);
+    expect(trash.description).not.toContain("drive_delete_trashed_file");
+    // The whole description, so the sentence cannot come back in other words.
+    expect(trash.description).toBe(
+      "Moves a file or folder in Google Drive to the Trash. Takes the file ID. The file or folder stays in the Trash, where it can be restored for 30 days before Drive deletes it for good; trashing a folder trashes what is inside it. " +
+        "People the file or folder is shared with can still open it until it is deleted for good. " +
+        "Returns the item's ID, name, and its trashed state as Drive reports it afterwards. Works on any Drive item the account is allowed to trash, including Docs, Sheets, and Slides."
+    );
   });
 
   it("keeps its name, its one argument, and its hints", () => {

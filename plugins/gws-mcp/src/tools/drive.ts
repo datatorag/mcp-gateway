@@ -234,7 +234,7 @@ export const driveTools: ToolDef[] = [
     name: "drive_trash_file",
     description:
       "Moves a file or folder in Google Drive to the Trash. Takes the file ID. The file or folder stays in the Trash, where it can be restored for 30 days before Drive deletes it for good; trashing a folder trashes what is inside it. " +
-      "People the file or folder is shared with can still open it until it is deleted for good. drive_delete_trashed_file deletes a trashed file or folder for good. " +
+      "People the file or folder is shared with can still open it until it is deleted for good. " +
       "Returns the item's ID, name, and its trashed state as Drive reports it afterwards. Works on any Drive item the account is allowed to trash, including Docs, Sheets, and Slides.",
     inputSchema: {
       type: "object",
