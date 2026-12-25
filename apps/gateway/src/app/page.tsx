@@ -79,7 +79,7 @@ const HOME_TITLE = "DataToRAG: Google Workspace MCP for several accounts";
    skill run asks before it sends to someone else. "Every write asks you
    first" with no subject claimed the gate for all three. */
 const HOME_DESCRIPTION =
-  "Your agent works across Gmail, Docs, Sheets, Jira and Notion, on every account you connect, from any MCP client. A dashboard Agent chat asks before every write.";
+  "Your agent works across Gmail, Docs, Sheets, Jira, and Notion on every account you connect, from any MCP client. A dashboard Agent chat asks before every write.";
 
 /* Canonical is self-referencing and absolute, on the non-www origin: Search
    Console was reporting the four origin variants (http/https x www/non-www)
