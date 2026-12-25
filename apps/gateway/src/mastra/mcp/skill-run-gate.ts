@@ -1,6 +1,6 @@
 import { getEnv } from "@datatorag-mcp/config";
 import { BUILT_IN_TOOLS } from "@/gateway/mcp-server";
-import { addressesNamed, comparableAddress, outwardRuleFor } from "@/gateway/outward-targets";
+import { addressesNamed, comparableAddress, neverInSkillRun, outwardRuleFor } from "@/gateway/outward-targets";
 import { classifyWrite } from "@/gateway/playground/tools";
 
 /**
@@ -23,6 +23,10 @@ import { classifyWrite } from "@/gateway/playground/tools";
  * What stays automatic: every read; work on the user's own things (a draft,
  * a label, a document, a task); and a send whose every recipient is one of
  * the user's own addresses, such as a digest a skill mails to its owner.
+ *
+ * What a skill run never does: a call the table classes `never`
+ * (`skillRunNeverRuns`). It is held back in every skill run, watched or not,
+ * and no card asks about it, because no answer would let it through.
  *
  * It fails closed. A write tool the table does not know needs a person. So
  * does a call whose arguments cannot be read as naming only the user: a
@@ -84,7 +88,8 @@ export function skillRunNeedsPerson(name: string, input: unknown, own: ReadonlyS
   const rule = outwardRuleFor(name);
   if (rule === undefined) return true;
   if (rule.kind === "own-work") return false;
-  if (rule.kind === "always") return true;
+  // A call a skill run never makes is not one it makes on its own either.
+  if (rule.kind === "always" || rule.kind === "never") return true;
 
   if (!isArguments(input)) return true;
   try {
@@ -93,6 +98,21 @@ export function skillRunNeedsPerson(name: string, input: unknown, own: ReadonlyS
   } catch {
     return true;
   }
+}
+
+/**
+ * Whether a skill run never makes a call to this tool: the table classes it
+ * `never`. Such a call is held back in every skill run, watched or not, with
+ * the approval card on or off, and no approval lets it through, so nothing
+ * asks about it. Decided by the tool's name alone: no argument changes it.
+ *
+ * The reason is the run's own shape. In a skill run the user's own work, a
+ * rename or a move to the Trash among it, runs with no card. A card on a
+ * later step would then show a name the run itself may have set, which is no
+ * person's confirmation. In an ordinary conversation every write asks.
+ */
+export function skillRunNeverRuns(name: string, input?: unknown): boolean {
+  return neverInSkillRun(name, input);
 }
 
 /**

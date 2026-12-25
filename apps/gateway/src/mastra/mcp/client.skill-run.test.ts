@@ -32,6 +32,7 @@ import { MockLanguageModelV3 } from "ai/test";
 import {
   APPROVED_CALLS_KEY,
   approvedCallsOnly,
+  NEVER_STEPS_ALLOWED_KEY,
   requireApprovalFor,
   SKILL_RUN_CALLS_KEY,
   UNAPPROVED_CALL_MESSAGE,
@@ -40,8 +41,10 @@ import {
 import { ownAddresses, skillRunApprovalCardOn, skillRunNeedsPerson } from "./skill-run-gate";
 import { capToolOutput } from "@/gateway/playground/cap";
 import {
+  APPROVAL_NOT_MATCHED_MESSAGE,
   HELD_FOR_APPROVAL_MESSAGE,
   HELD_FOR_APPROVAL_META_KEY,
+  NEVER_IN_SKILL_RUN_MESSAGE,
   heldForApprovalResult,
 } from "@/gateway/held-for-approval";
 import type { CallRecord } from "@/gateway/skills/call-record";
@@ -70,6 +73,15 @@ function wrap(names: string[], opts?: Options, answer: unknown = OK) {
 
 /** The refusal of a call that needs approval and has none this request. */
 const UNAPPROVED = { content: [{ type: "text", text: UNAPPROVED_CALL_MESSAGE }], isError: true };
+
+/** The answer a step a skill run never takes gets on a leg that is not a
+ * skill run's and that nothing vouches for: its own sentence, the error
+ * flag, and the mark every held call carries. */
+const NOT_MATCHED = {
+  content: [{ type: "text", text: APPROVAL_NOT_MATCHED_MESSAGE }],
+  isError: true,
+  _meta: { [HELD_FOR_APPROVAL_META_KEY]: true },
+};
 
 /** A skill run that asks, as the resolver builds it: the wrapper told to
  * ask, and its tools held to the approvals the request verified. */
@@ -646,5 +658,414 @@ describe("a skill run that asks, under the runtime", () => {
     expect(callTool).not.toHaveBeenCalled();
     const output = chunks.find((c) => c.type === "tool-output-available") as { output?: unknown } | undefined;
     expect(output?.output).toEqual(UNAPPROVED);
+  });
+});
+
+/* A call a skill run never makes. In a skill run a rename and a move to the
+ * Trash are the user's own work and show no card, so a card on a later delete
+ * for good would carry a name the run itself may have set. The table classes
+ * the delete `never`: every skill run holds it back, in the run's own words,
+ * asks nobody, and no approval lets it through. */
+describe("a skill run never deletes for good", () => {
+  const DELETE = "gws-mcp__drive_delete_trashed_file";
+  const RENAME = "gws-mcp__drive_rename_file";
+  const ARGS = { file_id: "fake-file-id-0123456789", expected_name: "Fixture plan to delete.txt" };
+  /** The answer a step a skill run never takes gets: its own sentence, the
+   * error flag, and the mark every held call carries. */
+  const NEVER_TAKEN = {
+    content: [{ type: "text", text: NEVER_IN_SKILL_RUN_MESSAGE }],
+    isError: true,
+    _meta: { [HELD_FOR_APPROVAL_META_KEY]: true },
+  };
+
+  type Mode ={ tools: Record<string, Wrapped>; callTool: ReturnType<typeof vi.fn>; onHeld: ReturnType<typeof vi.fn>; onUnapproved?: ReturnType<typeof vi.fn> };
+  const MODES: Array<[string, () => Mode]> = [
+    [
+      "nobody is watching",
+      () => {
+        const onHeld = vi.fn();
+        return { ...wrap([DELETE, RENAME], { skillRun: true, own: OWN, onHeld }), onHeld };
+      },
+    ],
+    [
+      "a person is watching and the approval card is off",
+      () => {
+        const onHeld = vi.fn();
+        return { ...wrap([DELETE, RENAME], { skillRun: true, asksPerson: false, own: OWN, onHeld }), onHeld };
+      },
+    ],
+    [
+      "a person is watching and the approval card is on",
+      () => {
+        const onHeld = vi.fn();
+        return { ...wrapAsking([DELETE, RENAME], { onHeld }), onHeld };
+      },
+    ],
+  ];
+
+  describe.each(MODES)("when %s", (_label, build) => {
+    it("the call is held back, never dispatched, with no card and one held event", async () => {
+      const { tools, callTool, onHeld, onUnapproved } = build();
+      // No card: nothing asks, in any mode.
+      expect(tools[DELETE]!.requireApproval).toBe(false);
+      const { records, ctx } = recording();
+
+      const result = await tools[DELETE]!.execute(ARGS, ctx);
+
+      // In its own words, with the same mark a held send carries.
+      expect(result).toEqual(NEVER_TAKEN);
+      expect(callTool).not.toHaveBeenCalled();
+      expect(onHeld.mock.calls).toEqual([[DELETE]]);
+      // Held by the run's rule, not refused for want of an approval.
+      if (onUnapproved) expect(onUnapproved).not.toHaveBeenCalled();
+      expect(records.get("call-1")).toMatchObject({ heldForApproval: true, isError: true, succeeded: false, mark: null });
+    });
+
+    it("the held-back answer and the held event name no file", async () => {
+      const { tools, onHeld } = build();
+      const said = JSON.stringify(await tools[DELETE]!.execute(ARGS, recording().ctx));
+      expect(said).toContain(NEVER_IN_SKILL_RUN_MESSAGE);
+      // Not the sentence for a send: this call would reach nobody.
+      expect(said).not.toContain(HELD_FOR_APPROVAL_MESSAGE);
+      expect(said).not.toContain("reach someone");
+      for (const value of Object.values(ARGS)) {
+        expect(said).not.toContain(value);
+        expect(JSON.stringify(onHeld.mock.calls)).not.toContain(value);
+      }
+      // The event is told the tool's listed name and nothing else.
+      expect(onHeld.mock.calls).toEqual([[DELETE]]);
+    });
+
+    it("an approval posted for that call does not let it through, and is not used", async () => {
+      const { tools, callTool, onHeld } = build();
+      const approved = new Set(["call-1"]);
+      const requestContext = new RequestContext();
+      requestContext.set(APPROVED_CALLS_KEY, approved);
+
+      const result = await tools[DELETE]!.execute(ARGS, { toolCallId: "call-1", requestContext });
+
+      expect(result).toEqual(NEVER_TAKEN);
+      expect(callTool).not.toHaveBeenCalled();
+      expect(onHeld.mock.calls).toEqual([[DELETE]]);
+      // Nothing read the approval: it is still there, and it was for nothing.
+      expect([...approved]).toEqual(["call-1"]);
+    });
+
+    it("the person's own work beside it still runs with no card", async () => {
+      const { tools, callTool, onHeld } = build();
+      const rename = { file_id: "fake-file-id-0123456789", name: "Fixture plan to delete.txt" };
+      expect(await tools[RENAME]!.execute(rename)).toBe(OK);
+      expect(callTool.mock.calls).toEqual([[RENAME, rename]]);
+      expect(onHeld).not.toHaveBeenCalled();
+    });
+  });
+
+  it("a send held back in the same run keeps the sentence for a send: each held call names its own cause", async () => {
+    const onHeld = vi.fn();
+    const { tools, callTool } = wrap([SEND, DELETE], { skillRun: true, own: OWN, onHeld });
+
+    const send = await tools[SEND]!.execute({ to: "other@example.test", subject: "s", body: "b" });
+    const gone = await tools[DELETE]!.execute(ARGS);
+
+    expect(send).toEqual(heldForApprovalResult());
+    expect(JSON.stringify(send)).toContain(HELD_FOR_APPROVAL_MESSAGE);
+    expect(JSON.stringify(send)).not.toContain(NEVER_IN_SKILL_RUN_MESSAGE);
+    expect(gone).toEqual(NEVER_TAKEN);
+    expect(callTool).not.toHaveBeenCalled();
+    // Both are held calls to everything that reads the mark or the event.
+    expect(onHeld.mock.calls).toEqual([[SEND], [DELETE]]);
+  });
+
+  it("in a run that asks, the tool is handed on untouched: there is no question for an answer to meet", () => {
+    const { tools, wrapped } = wrapAsking([DELETE, SEND]);
+    expect(tools[DELETE]).toBe(wrapped[DELETE]);
+    // The control: a send still asks per call, and is held to its answer.
+    expect(typeof tools[SEND]!.requireApproval).toBe("function");
+    expect(tools[SEND]).not.toBe(wrapped[SEND]);
+  });
+
+  /* A leg that is not a skill run's takes the step only when it is told it
+   * may: an ordinary conversation's fresh turn, or an answer leg whose every
+   * resumed run is on record as ordinary. A resumed run nothing vouches for
+   * may be a skill run whose rename and trash showed no card. */
+  it.each([
+    ["was told nothing", undefined],
+    ["was told nothing about this", {}],
+    ["was told no", { neverStepsAllowed: false }],
+    ["was told something that is not yes", { neverStepsAllowed: "true" as unknown as boolean }],
+  ] as Array<[string, Options]>)("a leg that is not a skill run's and %s holds it back, with no card", async (_label, opts) => {
+    const onHeld = vi.fn();
+    const { tools: wrapped, callTool } = wrap([DELETE, RENAME], { ...opts, onHeld });
+    expect(wrapped[DELETE]!.requireApproval).toBe(false);
+    const onUnapproved = vi.fn();
+    const tools = approvedCallsOnly(wrapped as never, onUnapproved) as unknown as Record<string, Wrapped>;
+
+    // Even for a call an answer names as approved.
+    const approved = new Set(["call-1"]);
+    const requestContext = new RequestContext();
+    requestContext.set(APPROVED_CALLS_KEY, approved);
+    const result = await tools[DELETE]!.execute(ARGS, { toolCallId: "call-1", requestContext });
+
+    // In the words for this leg: it is not a skill run's, so the answer
+    // does not say it is one.
+    expect(result).toEqual(NOT_MATCHED);
+    expect(callTool).not.toHaveBeenCalled();
+    expect(onHeld.mock.calls).toEqual([[DELETE]]);
+    expect([...approved]).toEqual(["call-1"]);
+    expect(onUnapproved).not.toHaveBeenCalled();
+    // Every other write on that leg asks and runs as it always did.
+    expect(wrapped[RENAME]!.requireApproval).toBe(true);
+    requestContext.set(APPROVED_CALLS_KEY, new Set(["call-2"]));
+    expect(await tools[RENAME]!.execute({ file_id: "fake-file-id", name: "n" }, { toolCallId: "call-2", requestContext })).toBe(OK);
+  });
+
+  it("a skill run holds it back in a skill run's words, whatever it or the request is told the leg may do", async () => {
+    for (const opts of [{ skillRun: true, own: OWN, neverStepsAllowed: true }, { skillRun: true, asksPerson: true, own: OWN, neverStepsAllowed: true }] as Options[]) {
+      for (const said of [true, false, undefined]) {
+        const onHeld = vi.fn();
+        const { tools, callTool } = wrap([DELETE], { ...opts, onHeld });
+        expect(tools[DELETE]!.requireApproval).toBe(false);
+        const requestContext = new RequestContext();
+        if (said !== undefined) requestContext.set(NEVER_STEPS_ALLOWED_KEY, said);
+        const result = await tools[DELETE]!.execute(ARGS, { toolCallId: "call-1", requestContext });
+        expect(result, String(said)).toEqual(NEVER_TAKEN);
+        expect(JSON.stringify(result)).not.toContain(APPROVAL_NOT_MATCHED_MESSAGE);
+        expect(callTool).not.toHaveBeenCalled();
+        expect(onHeld.mock.calls).toEqual([[DELETE]]);
+      }
+      // And with no request context at all.
+      const { tools, callTool } = wrap([DELETE], opts);
+      expect(await tools[DELETE]!.execute(ARGS)).toEqual(NEVER_TAKEN);
+      expect(callTool).not.toHaveBeenCalled();
+    }
+  });
+
+  it("an ordinary conversation still asks about it, and runs it once approved, with nothing held", async () => {
+    const onHeld = vi.fn();
+    const { tools: wrapped, callTool } = wrap([DELETE], { neverStepsAllowed: true, onHeld });
+    expect(wrapped[DELETE]!.requireApproval).toBe(true);
+    const onUnapproved = vi.fn();
+    const tools = approvedCallsOnly(wrapped as never, onUnapproved) as unknown as Record<string, Wrapped>;
+
+    expect(await tools[DELETE]!.execute(ARGS, { toolCallId: "call-1", requestContext: new RequestContext() })).toEqual(UNAPPROVED);
+    expect(callTool).not.toHaveBeenCalled();
+
+    const requestContext = new RequestContext();
+    requestContext.set(APPROVED_CALLS_KEY, new Set(["call-2"]));
+    requestContext.set(NEVER_STEPS_ALLOWED_KEY, true);
+    expect(await tools[DELETE]!.execute(ARGS, { toolCallId: "call-2", requestContext })).toBe(OK);
+    expect(callTool.mock.calls).toEqual([[DELETE, ARGS]]);
+    expect(onHeld).not.toHaveBeenCalled();
+  });
+
+  /* A call that waited for its card is run by the tool its own leg was
+   * handed, on the request that answers it. What that request may do is its
+   * own: the context the call is run with decides, not the leg that asked.
+   * The person approved the card in an ordinary conversation, so the answer
+   * is not a skill run's: it says the approval could not be matched, that
+   * nothing was deleted, and that asking again works. */
+  it.each([
+    ["says no", false],
+    ["says nothing", undefined],
+    ["holds no value", null],
+    ["says something that is not yes", "true"],
+  ])("a call approved on a leg that may is held when the request that answers it %s", async (_label, said) => {
+    const onHeld = vi.fn();
+    const { tools: wrapped, callTool } = wrap([DELETE], { neverStepsAllowed: true, onHeld });
+    expect(wrapped[DELETE]!.requireApproval).toBe(true);
+    const onUnapproved = vi.fn();
+    const tools = approvedCallsOnly(wrapped as never, onUnapproved) as unknown as Record<string, Wrapped>;
+
+    const requestContext = new RequestContext();
+    requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+    if (said !== undefined) requestContext.set(NEVER_STEPS_ALLOWED_KEY, said);
+    const result = await tools[DELETE]!.execute(ARGS, { toolCallId: "call-1", requestContext });
+
+    expect(result).toEqual(NOT_MATCHED);
+    expect(callTool).not.toHaveBeenCalled();
+    // Not the skill run's sentence, which would send the person to where they are.
+    const answer = JSON.stringify(result);
+    expect(answer).not.toContain(NEVER_IN_SKILL_RUN_MESSAGE);
+    expect(answer).not.toContain("skill run");
+    // The answer and the event name no file.
+    for (const value of Object.values(ARGS)) {
+      expect(answer).not.toContain(value);
+      expect(JSON.stringify(onHeld.mock.calls)).not.toContain(value);
+    }
+    // Told once, as a held call, and not as a call nobody approved.
+    expect(onHeld.mock.calls).toEqual([[DELETE]]);
+    expect(onUnapproved).not.toHaveBeenCalled();
+  });
+
+  it("a listener that throws on that leg does not throw into the call or let it through", async () => {
+    const onHeld = vi.fn(() => {
+      throw new Error("analytics is down");
+    });
+    const { tools, callTool } = wrap([DELETE], { neverStepsAllowed: true, onHeld });
+    const requestContext = new RequestContext();
+    requestContext.set(NEVER_STEPS_ALLOWED_KEY, false);
+    expect(await tools[DELETE]!.execute(ARGS, { toolCallId: "call-1", requestContext })).toEqual(NOT_MATCHED);
+    expect(onHeld).toHaveBeenCalledTimes(1);
+    expect(callTool).not.toHaveBeenCalled();
+  });
+});
+
+/* The raw Google call sends whatever method it is given. Four Drive methods
+ * delete a file, a folder, or a whole shared drive for good, with no Trash
+ * check and no name check, so a skill run never makes them either. Which
+ * methods is a named list (`gws-run-held-methods.ts`), read with the call's
+ * arguments by the same one function the delete tool is read by. */
+describe("a skill run never deletes Drive items for good through the raw call", () => {
+  const RAW = "gws-mcp__gws_run";
+  const NEVER_TAKEN = {
+    content: [{ type: "text", text: NEVER_IN_SKILL_RUN_MESSAGE }],
+    isError: true,
+    _meta: { [HELD_FOR_APPROVAL_META_KEY]: true },
+  };
+  const METHODS: Array<[string, Record<string, unknown>]> = [
+    ["files.delete", { service: "drive", resource: "files", method: "delete", params: { fileId: "fake-file-id-0123456789" } }],
+    ["files.emptyTrash", { service: "drive", resource: "files", method: "emptyTrash" }],
+    ["drives.delete", { service: "drive", resource: "drives", method: "delete", params: { driveId: "fake-drive-id-0123456789" } }],
+    ["teamdrives.delete", { service: "drive", resource: "teamdrives", method: "delete", params: { teamDriveId: "fake-drive-id-0123456789" } }],
+  ];
+  const READ_CALL = { service: "drive", resource: "files", method: "get", params: { fileId: "fake-file-id-0123456789" } };
+  const OTHER_WRITE = { service: "drive", resource: "files", method: "update", params: { fileId: "fake-file-id-0123456789" }, json_body: { name: "n" } };
+
+  type Mode = { tools: Record<string, Wrapped>; callTool: ReturnType<typeof vi.fn>; onHeld: ReturnType<typeof vi.fn>; asks: boolean };
+  const MODES: Array<[string, () => Mode]> = [
+    [
+      "nobody is watching",
+      () => {
+        const onHeld = vi.fn();
+        return { ...wrap([RAW], { skillRun: true, own: OWN, onHeld }), onHeld, asks: false };
+      },
+    ],
+    [
+      "a person is watching and the approval card is off",
+      () => {
+        const onHeld = vi.fn();
+        return { ...wrap([RAW], { skillRun: true, asksPerson: false, own: OWN, onHeld }), onHeld, asks: false };
+      },
+    ],
+    [
+      "a person is watching and the approval card is on",
+      () => {
+        const onHeld = vi.fn();
+        return { ...wrapAsking([RAW], { onHeld }), onHeld, asks: true };
+      },
+    ],
+  ];
+
+  /** Whether the tool would ask about this call: its own question, as the runtime puts it. */
+  const asksAbout = async (tool: Wrapped, input: unknown) =>
+    typeof tool.requireApproval === "function" ? Boolean(await (tool.requireApproval as (i: unknown) => unknown)(input)) : tool.requireApproval !== false;
+
+  describe.each(METHODS)("drive %s", (_key, args) => {
+    it.each(MODES)("when %s: held back, never dispatched, no card, one held event", async (_label, build) => {
+      const { tools, callTool, onHeld } = build();
+      expect(await asksAbout(tools[RAW]!, args)).toBe(false);
+
+      const result = await tools[RAW]!.execute(args, recording().ctx);
+
+      expect(result).toEqual(NEVER_TAKEN);
+      expect(callTool).not.toHaveBeenCalled();
+      expect(onHeld.mock.calls).toEqual([[RAW]]);
+      // The answer and the event carry nothing of the call.
+      for (const value of Object.values((args.params ?? {}) as Record<string, string>)) {
+        expect(JSON.stringify(result)).not.toContain(value);
+        expect(JSON.stringify(onHeld.mock.calls)).not.toContain(value);
+      }
+    });
+
+    it.each(MODES)("when %s: an approval posted for that call does not let it through", async (_label, build) => {
+      const { tools, callTool } = build();
+      const approved = new Set(["call-1"]);
+      const requestContext = new RequestContext();
+      requestContext.set(APPROVED_CALLS_KEY, approved);
+      expect(await tools[RAW]!.execute(args, { toolCallId: "call-1", requestContext })).toEqual(NEVER_TAKEN);
+      expect(callTool).not.toHaveBeenCalled();
+      expect([...approved]).toEqual(["call-1"]);
+    });
+
+    it("written another way, it is held all the same", async () => {
+      const { tools, callTool } = wrapAsking([RAW]);
+      const loud = { ...args, service: " Drive/V3 ", resource: String(args.resource).toUpperCase(), method: ` ${String(args.method).toUpperCase()} ` };
+      expect(await asksAbout(tools[RAW]!, loud)).toBe(false);
+      expect(await tools[RAW]!.execute(loud)).toEqual(NEVER_TAKEN);
+      expect(callTool).not.toHaveBeenCalled();
+    });
+
+    it("an ordinary conversation still asks about it, and runs it once approved", async () => {
+      const { tools: wrapped, callTool } = wrap([RAW], { neverStepsAllowed: true });
+      expect(wrapped[RAW]!.requireApproval).toBe(true);
+      const tools = approvedCallsOnly(wrapped as never, vi.fn()) as unknown as Record<string, Wrapped>;
+      const requestContext = new RequestContext();
+      requestContext.set(NEVER_STEPS_ALLOWED_KEY, true);
+      expect(await tools[RAW]!.execute(args, { toolCallId: "call-1", requestContext })).toEqual(UNAPPROVED);
+      requestContext.set(APPROVED_CALLS_KEY, new Set(["call-2"]));
+      expect(await tools[RAW]!.execute(args, { toolCallId: "call-2", requestContext })).toBe(OK);
+      expect(callTool.mock.calls).toEqual([[RAW, args]]);
+    });
+
+    it("a resumed run that is not known to be ordinary holds it, even approved, and says the approval could not be matched", async () => {
+      const onHeld = vi.fn();
+      const { tools: wrapped, callTool } = wrap([RAW], { neverStepsAllowed: true, onHeld });
+      const onUnapproved = vi.fn();
+      const tools = approvedCallsOnly(wrapped as never, onUnapproved) as unknown as Record<string, Wrapped>;
+      const requestContext = new RequestContext();
+      requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+      requestContext.set(NEVER_STEPS_ALLOWED_KEY, false);
+
+      const result = await tools[RAW]!.execute(args, { toolCallId: "call-1", requestContext });
+
+      expect(result).toEqual(NOT_MATCHED);
+      expect(callTool).not.toHaveBeenCalled();
+      expect(JSON.stringify(result)).not.toContain("skill run");
+      // The answer and the event carry nothing of the call.
+      for (const value of Object.values((args.params ?? {}) as Record<string, string>)) {
+        expect(JSON.stringify(result)).not.toContain(value);
+        expect(JSON.stringify(onHeld.mock.calls)).not.toContain(value);
+      }
+      expect(onHeld.mock.calls).toEqual([[RAW]]);
+      expect(onUnapproved).not.toHaveBeenCalled();
+    });
+
+    it("the same call on that leg with a method that is not held runs, with nothing held", async () => {
+      const onHeld = vi.fn();
+      const { tools: wrapped, callTool } = wrap([RAW], { neverStepsAllowed: true, onHeld });
+      const tools = approvedCallsOnly(wrapped as never, vi.fn()) as unknown as Record<string, Wrapped>;
+      const requestContext = new RequestContext();
+      requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+      requestContext.set(NEVER_STEPS_ALLOWED_KEY, false);
+      expect(await tools[RAW]!.execute(OTHER_WRITE, { toolCallId: "call-1", requestContext })).toBe(OK);
+      expect(callTool.mock.calls).toEqual([[RAW, OTHER_WRITE]]);
+      expect(onHeld).not.toHaveBeenCalled();
+    });
+  });
+
+  describe.each(MODES)("every other raw call is as it was, when %s", (_label, build) => {
+    it("a read runs with no card and nobody told", async () => {
+      const { tools, callTool, onHeld } = build();
+      expect(await asksAbout(tools[RAW]!, READ_CALL)).toBe(false);
+      expect(await tools[RAW]!.execute(READ_CALL)).toBe(OK);
+      expect(callTool.mock.calls).toEqual([[RAW, READ_CALL]]);
+      expect(onHeld).not.toHaveBeenCalled();
+    });
+
+    it("another write needs a person: asked about with the card on, held in the words for a send without it", async () => {
+      const { tools, callTool, asks } = build();
+      expect(await asksAbout(tools[RAW]!, OTHER_WRITE)).toBe(asks);
+      if (asks) {
+        // Held to an answer, and run once it has one.
+        expect(await tools[RAW]!.execute(OTHER_WRITE, { toolCallId: "call-1", requestContext: new RequestContext() })).toEqual(UNAPPROVED);
+        const requestContext = new RequestContext();
+        requestContext.set(APPROVED_CALLS_KEY, new Set(["call-2"]));
+        expect(await tools[RAW]!.execute(OTHER_WRITE, { toolCallId: "call-2", requestContext })).toBe(OK);
+        expect(callTool.mock.calls).toEqual([[RAW, OTHER_WRITE]]);
+      } else {
+        expect(await tools[RAW]!.execute(OTHER_WRITE)).toEqual(heldForApprovalResult());
+        expect(callTool).not.toHaveBeenCalled();
+      }
+    });
   });
 });

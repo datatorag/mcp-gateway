@@ -18,7 +18,7 @@ import { InMemoryStore } from "@mastra/core/storage";
 import { Memory } from "@mastra/memory";
 import { handleChatStream } from "@mastra/ai-sdk";
 import { MockLanguageModelV3 } from "ai/test";
-import { APPROVED_CALLS_KEY, DECLINED_CALLS_KEY, UNAPPROVED_CALL_MESSAGE, approvedCallsOnly, wrapMcpTools } from "./client";
+import { APPROVED_CALLS_KEY, DECLINED_CALLS_KEY, NEVER_STEPS_ALLOWED_KEY, UNAPPROVED_CALL_MESSAGE, approvedCallsOnly, wrapMcpTools } from "./client";
 
 const WRITE = "gws-mcp__docs_create";
 const UNKNOWN = "gws-mcp__totally_new_tool";
@@ -35,12 +35,13 @@ type Guarded = {
   execute: (input: unknown, ctx?: unknown) => Promise<unknown>;
 };
 
-function build(names: string[] = [READ, WRITE, UNKNOWN, PER_CALL]) {
+function build(names: string[] = [READ, WRITE, UNKNOWN, PER_CALL], opts?: Parameters<typeof wrapMcpTools>[2]) {
   const callTool = vi.fn(async (_name: string, _args: Record<string, unknown>) => OK);
   const onRefused = vi.fn();
   const wrapped = wrapMcpTools(
     names.map((name) => ({ name, description: name, inputSchema: { type: "object", properties: {} } })),
-    callTool
+    callTool,
+    opts
   );
   const tools = approvedCallsOnly(wrapped, onRefused) as unknown as Record<string, Guarded>;
   return { tools, wrapped: wrapped as unknown as Record<string, Guarded>, callTool, onRefused };
@@ -570,5 +571,44 @@ describe("what the check leaves alone", () => {
     // The prompt-cache mark stays on the last tool of the set.
     expect(tools[PER_CALL]!.providerOptions).toEqual(wrapped[PER_CALL]!.providerOptions);
     expect(tools[PER_CALL]!.providerOptions).toBeDefined();
+  });
+});
+
+/* Deleting a file from the Trash for good cannot be undone. Nothing in the
+ * approval path remembers a yes: an approval is the id of one call, taken
+ * out as that call is dispatched, so each delete needs its own. */
+describe("deleting a trashed file for good is approved one call at a time", () => {
+  const DELETE = "gws-mcp__drive_delete_trashed_file";
+
+  it("asks on every call, and a yes to one delete approves no later one, in the same request or the next", async () => {
+    // An ordinary conversation's leg, which the route says may take this step.
+    const { tools, callTool, onRefused } = build([READ, DELETE], { neverStepsAllowed: true });
+    // Every call asks: a plain yes, with no per-call rule that could wave one through.
+    expect(tools[DELETE]!.requireApproval).toBe(true);
+
+    const first = { file_id: "fake-file-id-one", expected_name: "Fixture one.txt" };
+    const second = { file_id: "fake-file-id-two", expected_name: "Fixture two.txt" };
+    const approved = new Set(["call-1"]);
+    const requestContext = new RequestContext();
+    requestContext.set(APPROVED_CALLS_KEY, approved);
+    // The route's word that this leg is an ordinary conversation's.
+    requestContext.set(NEVER_STEPS_ALLOWED_KEY, true);
+
+    expect(await tools[DELETE]!.execute(first, { toolCallId: "call-1", requestContext })).toBe(OK);
+    // The approval is spent: nothing is left for another call to use.
+    expect(approved.size).toBe(0);
+    // Another file, the same file again, and the same call id again are each refused.
+    expect(await tools[DELETE]!.execute(second, { toolCallId: "call-2", requestContext })).toEqual(REFUSAL);
+    expect(await tools[DELETE]!.execute(first, { toolCallId: "call-3", requestContext })).toEqual(REFUSAL);
+    expect(await tools[DELETE]!.execute(first, { toolCallId: "call-1", requestContext })).toEqual(REFUSAL);
+    // A later request starts with no approval, and nothing but a call's own id gives one.
+    expect(await tools[DELETE]!.execute(second, call("call-4"))).toEqual(REFUSAL);
+    for (const broad of [true, "*", new Set([DELETE]), new Set(["*"]), new Set(["drive_delete_trashed_file"]), { [DELETE]: true }]) {
+      expect(await tools[DELETE]!.execute(second, call("call-5", broad))).toEqual(REFUSAL);
+    }
+
+    expect(callTool.mock.calls).toEqual([[DELETE, first]]);
+    expect(onRefused.mock.calls.every(([name]) => name === DELETE)).toBe(true);
+    expect(onRefused).toHaveBeenCalledTimes(10);
   });
 });

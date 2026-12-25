@@ -3,7 +3,7 @@ import { BUILT_IN_TOOLS } from "@/gateway/mcp-server";
 import { OUTWARD_RULES } from "@/gateway/outward-targets";
 import { REGISTRY_CLASSIFICATION } from "@/gateway/playground/registry-snapshot";
 import { requireApprovalFor } from "./client";
-import { ownAddresses, skillRunApproval, skillRunNeedsPerson } from "./skill-run-gate";
+import { ownAddresses, skillRunApproval, skillRunNeedsPerson, skillRunNeverRuns } from "./skill-run-gate";
 
 /* SCRUM-223 / SCRUM-225: by its name alone no tool asks in a skill run.
  * Consent for work on the user's own data is the Run click or the schedule
@@ -119,6 +119,58 @@ describe("a call that reaches other people whatever it says always needs a perso
     ["sending a Brevo campaign to its lists", "brevo-mcp__campaign_send", { campaign_id: 12 }],
   ])("%s", (_label, name, input) => {
     expect(needsPerson(name, input)).toBe(true);
+  });
+});
+
+/* A call a skill run never makes. In a skill run the user's own work, a
+ * rename or a move to the Trash among it, shows no card, so a card on a
+ * later delete would carry a name the run itself may have set. The table
+ * classes such a tool `never`, and the tool's name alone decides. */
+describe("a call a skill run never makes", () => {
+  const DELETE = "gws-mcp__drive_delete_trashed_file";
+
+  it("is exactly what the table classes never, by name alone", () => {
+    expect(namesOf("never")).toEqual([DELETE]);
+    for (const name of namesOf("never")) expect(skillRunNeverRuns(name), name).toBe(true);
+    for (const kind of ["own-work", "own-address", "always"]) {
+      for (const name of namesOf(kind)) expect(skillRunNeverRuns(name), name).toBe(false);
+    }
+  });
+
+  it("is no read, no built-in, no unknown name, and no tool of the same name elsewhere", () => {
+    for (const name of [...registry("read"), ...builtins("read"), ...builtins("write")]) expect(skillRunNeverRuns(name), name).toBe(false);
+    for (const name of ["gws-mcp__totally_new_tool", "drive_delete_trashed_file", "other-mcp__drive_delete_trashed_file", "constructor", "__proto__"]) {
+      expect(skillRunNeverRuns(name), name).toBe(false);
+    }
+  });
+
+  it("is also the raw Google call, when its arguments name a Drive method that deletes for good, and only then", () => {
+    const RAW = "gws-mcp__gws_run";
+    for (const [resource, method] of [["files", "delete"], ["files", "emptyTrash"], ["drives", "delete"], ["teamdrives", "delete"]]) {
+      const args = { service: "drive", resource, method };
+      expect(skillRunNeverRuns(RAW, args), `${resource}.${method}`).toBe(true);
+      // And it is no call the run makes on its own.
+      expect(needsPerson(RAW, args), `${resource}.${method}`).toBe(true);
+    }
+    // By its name alone the raw call is not one: its arguments decide.
+    expect(skillRunNeverRuns(RAW)).toBe(false);
+    for (const args of [
+      { service: "drive", resource: "files", method: "get" },
+      { service: "drive", resource: "files", method: "update" },
+      { service: "drive", resource: "permissions", method: "delete" },
+      { service: "drive", resource: "comments", method: "delete" },
+      { service: "drive", resource: "revisions", method: "delete" },
+      { service: "gmail", resource: "users.messages", method: "delete" },
+      { service: "calendar", resource: "events", method: "delete" },
+    ]) {
+      expect(skillRunNeverRuns(RAW, args), JSON.stringify(args)).toBe(false);
+    }
+  });
+
+  it("is never a call the run makes on its own either, whatever its arguments say", () => {
+    for (const input of [{ file_id: "fake-file-id", expected_name: "Fixture plan.txt" }, {}, null, "fake-file-id"]) {
+      expect(needsPerson(DELETE, input), JSON.stringify(input)).toBe(true);
+    }
   });
 });
 

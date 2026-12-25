@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  APPROVAL_NOT_MATCHED_MESSAGE,
   HELD_FOR_APPROVAL_MESSAGE,
   HELD_FOR_APPROVAL_META_KEY,
+  NEVER_IN_SKILL_RUN_MESSAGE,
+  heldBackMessageFor,
   heldCallsNote,
   heldForApprovalResult,
   isHeldForApproval,
+  saysHeldBack,
+  unmatchedApprovalResult,
   withoutHeldForApprovalMark,
 } from "./held-for-approval";
 
@@ -22,6 +27,92 @@ describe("the refusal a held call gets", () => {
       "Not sent. This would reach someone other than you, and a skill run does not do that on its own. Nothing was sent or changed. Do not retry it or send it another way; tell the user what was held back and that they can do it from an ordinary conversation."
     );
     expect(heldForApprovalResult()).toEqual(heldForApprovalResult());
+  });
+});
+
+/* A call a skill run never makes is held back like a send to someone else,
+ * with the same mark, and in words that name its own cause: it reaches
+ * nobody, a skill run just does not take the step. */
+describe("the refusal a step a skill run never takes gets", () => {
+  const DELETE = "gws-mcp__drive_delete_trashed_file";
+  const SEND = "gws-mcp__gmail_send";
+
+  it("is its own fixed sentence, which carries no argument value and promises no card", () => {
+    expect(NEVER_IN_SKILL_RUN_MESSAGE).toBe(
+      "Not done. A skill run does not take this step. Nothing was sent or changed. Do not retry it or do it another way; tell the user what was held back and that they can do it from an ordinary conversation."
+    );
+    expect(NEVER_IN_SKILL_RUN_MESSAGE).not.toMatch(/reach someone|approv|card/i);
+  });
+
+  it("is that sentence, the error flag, and the same mark", () => {
+    expect(heldForApprovalResult(DELETE)).toEqual({
+      content: [{ type: "text", text: NEVER_IN_SKILL_RUN_MESSAGE }],
+      isError: true,
+      _meta: { [HELD_FOR_APPROVAL_META_KEY]: true },
+    });
+    expect(isHeldForApproval(heldForApprovalResult(DELETE))).toBe(true);
+  });
+
+  it("is for a tool the table classes never, and for no other: a held send keeps its sentence", () => {
+    expect(heldBackMessageFor(DELETE)).toBe(NEVER_IN_SKILL_RUN_MESSAGE);
+    for (const name of [SEND, "atlassian-mcp__jira_add_comment", "gws-mcp__totally_new_tool", "drive_delete_trashed_file", "echo", "__proto__"]) {
+      expect(heldBackMessageFor(name), name).toBe(HELD_FOR_APPROVAL_MESSAGE);
+      expect(heldForApprovalResult(name), name).toEqual(heldForApprovalResult());
+    }
+  });
+
+  it("is for the raw Google call only when its arguments name a Drive method that deletes for good", () => {
+    const RAW = "gws-mcp__gws_run";
+    for (const [resource, method] of [["files", "delete"], ["files", "emptyTrash"], ["drives", "delete"], ["teamdrives", "delete"]]) {
+      const args = { service: "drive", resource, method };
+      expect(heldBackMessageFor(RAW, args), `${resource}.${method}`).toBe(NEVER_IN_SKILL_RUN_MESSAGE);
+      expect(heldForApprovalResult(RAW, args).content).toEqual([{ type: "text", text: NEVER_IN_SKILL_RUN_MESSAGE }]);
+    }
+    // Any other raw call that is held is held as a call that may reach someone.
+    for (const args of [{ service: "drive", resource: "files", method: "update" }, { service: "gmail", resource: "users.messages", method: "send" }, {}, undefined]) {
+      expect(heldBackMessageFor(RAW, args), JSON.stringify(args)).toBe(HELD_FOR_APPROVAL_MESSAGE);
+    }
+  });
+
+  it("one helper knows all three sentences as held-back words, and nothing else", () => {
+    expect(saysHeldBack(HELD_FOR_APPROVAL_MESSAGE)).toBe(true);
+    expect(saysHeldBack(NEVER_IN_SKILL_RUN_MESSAGE)).toBe(true);
+    expect(saysHeldBack(APPROVAL_NOT_MATCHED_MESSAGE)).toBe(true);
+    expect(saysHeldBack(JSON.stringify(heldForApprovalResult(DELETE)))).toBe(true);
+    expect(saysHeldBack(JSON.stringify(heldForApprovalResult(SEND)))).toBe(true);
+    expect(saysHeldBack(JSON.stringify(unmatchedApprovalResult()))).toBe(true);
+    for (const text of ["", "Not sent.", "Not done.", "Not done, and nothing was deleted.", "Error: drive_delete_trashed_file: nothing was deleted.", "ok"]) {
+      expect(saysHeldBack(text), text).toBe(false);
+    }
+  });
+});
+
+/* The same step, held on a leg that is not a skill run's: a person approved
+ * the card in an ordinary conversation, and nothing on record says so any
+ * more. The skill run's sentence would send them to where they already are. */
+describe("the refusal a step gets when its leg is not a skill run's and nothing vouches for it", () => {
+  it("is its own fixed sentence: nothing was deleted, and asking again works", () => {
+    expect(APPROVAL_NOT_MATCHED_MESSAGE).toBe(
+      "Not done, and nothing was deleted. This approval could not be matched to the conversation it was given in. Do not try another way; tell the user that nothing was deleted and that they can ask again and approve the new card."
+    );
+    // It names no skill run and does not send the person to another conversation.
+    expect(APPROVAL_NOT_MATCHED_MESSAGE).not.toMatch(/skill run|ordinary conversation|reach someone/i);
+  });
+
+  it("is that sentence, the error flag, and the same mark, and it takes nothing of a call", () => {
+    expect(unmatchedApprovalResult()).toEqual({
+      content: [{ type: "text", text: APPROVAL_NOT_MATCHED_MESSAGE }],
+      isError: true,
+      _meta: { [HELD_FOR_APPROVAL_META_KEY]: true },
+    });
+    expect(unmatchedApprovalResult).toHaveLength(0);
+    expect(isHeldForApproval(unmatchedApprovalResult())).toBe(true);
+  });
+
+  it("is never the answer a tool's name picks: a skill run's held step keeps its own sentence", () => {
+    for (const name of ["gws-mcp__drive_delete_trashed_file", "gws-mcp__gmail_send", "echo"]) {
+      expect(heldBackMessageFor(name), name).not.toBe(APPROVAL_NOT_MATCHED_MESSAGE);
+    }
   });
 });
 
@@ -85,5 +176,23 @@ describe("the note a run's row keeps", () => {
 
   it("is nothing when nothing was held", () => {
     expect(heldCallsNote({})).toBeNull();
+  });
+
+  it("gives a step a skill run never takes its own reason, in the held-back sentence's own words", () => {
+    expect(heldCallsNote({ "gws-mcp__drive_delete_trashed_file": 1 })).toBe(
+      "Held back: gws-mcp__drive_delete_trashed_file. A skill run does not take this step."
+    );
+    expect(heldCallsNote({ "gws-mcp__drive_delete_trashed_file": 2 })).toBe(
+      "Held back: gws-mcp__drive_delete_trashed_file (2). A skill run does not take this step."
+    );
+    // The reason is the sentence's own, so the two cannot drift.
+    expect(NEVER_IN_SKILL_RUN_MESSAGE).toContain("A skill run does not take this step.");
+  });
+
+  it("keeps the two reasons apart when a run held both kinds", () => {
+    expect(heldCallsNote({ "gws-mcp__drive_delete_trashed_file": 1, "gws-mcp__gmail_send": 2 })).toBe(
+      "Held back, because it would reach someone other than you: gws-mcp__gmail_send (2). " +
+        "Held back: gws-mcp__drive_delete_trashed_file. A skill run does not take this step."
+    );
   });
 });

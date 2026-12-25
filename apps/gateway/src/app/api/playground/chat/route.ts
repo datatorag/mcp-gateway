@@ -10,6 +10,7 @@ import {
   APPROVED_CALLS_KEY,
   buildPluginRequestContext,
   DECLINED_CALLS_KEY,
+  NEVER_STEPS_ALLOWED_KEY,
   SKILL_RUN_ATTENDED_KEY,
   SKILL_RUN_CONTEXT_KEY,
 } from "@/mastra/mcp/client";
@@ -55,7 +56,7 @@ import { runReasoningTokensUsed, runUsage } from "@/mastra/run-token-budget";
 import { recordRunUsage } from "@/gateway/usage/run-usage";
 import { costUsd } from "@/gateway/usage/model-prices";
 import {
-  approvalAnswered, runEnded, runStarted, runStep, skillOfRun, takeApproval, wasApprovalAnswered, type ApprovalTake, type RunLimit,
+  approvalAnswered, kindOfRun, runEnded, runStarted, runStep, skillOfRun, takeApproval, wasApprovalAnswered, type ApprovalTake, type RunLimit,
 } from "@/gateway/playground/run-registry";
 import { MAX_CHAT_MESSAGES, readChatBody } from "./read-body";
 
@@ -977,6 +978,16 @@ export const POST = withRoute(async (userId, request) => {
     // And the calls the user said no to. The tools never run one of those,
     // whatever a tool's own approval question answers when the run resumes.
     if (isApprovalLeg) requestContext.set(DECLINED_CALLS_KEY, declinedCallsIn(answers));
+    // Whether this leg may take a step a skill run never takes. Never on a
+    // skill run's leg. On a fresh turn of an ordinary conversation, yes: the
+    // step asks, as every write does there. On an answer leg, only when this
+    // process's own record says every run the answers name is an ordinary
+    // one. A run with no record may be a skill run whose earlier steps
+    // showed no card, so it is held, as a skill run's would be.
+    requestContext.set(
+      NEVER_STEPS_ALLOWED_KEY,
+      !skillSlug && (!isApprovalLeg || answers.every((answer) => kindOfRun(threadForTurn, answer.runId) === "ordinary"))
+    );
 
     // One event per RUN, not per leg. An approval leg resumes a run that was
     // already counted and already claimed, so emitting here would report two

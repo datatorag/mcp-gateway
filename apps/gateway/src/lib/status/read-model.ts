@@ -3,6 +3,7 @@ import type { Database } from "@datatorag-mcp/db";
 import { testResults, testRuns } from "@datatorag-mcp/db";
 import { CASES } from "@/gateway/tests/cases";
 import { scenarioOf } from "@/gateway/tests/scenarios";
+import { STAFF_PLUGIN_TOOLS_ADDED_LATER } from "@/gateway/access/staff-plugin-tools-added-later";
 import { PUBLIC_TITLES } from "./public-titles";
 import { SURFACES, bareToolName, isPublicTool, surfaceOfTool, type SurfaceKey } from "./surfaces";
 
@@ -116,6 +117,18 @@ function surfaceOfCase(caseId: string): SurfaceKey | undefined {
   return CATALOG.has(caseId) ? (scenarioOf(caseId)?.key as SurfaceKey | undefined) : undefined;
 }
 
+/**
+ * Whether a case covers a plugin tool that is served to staff only
+ * (`STAFF_PLUGIN_TOOLS_ADDED_LATER`). Such a case is not shown, in the list,
+ * in the counts, or in the strip, and it decides no other tool's state: its
+ * title would announce a tool nobody outside staff is served. A case that
+ * covers the raw Google call is shown as before; the raw call is restricted
+ * and is not on that list.
+ */
+function coversStaffOnlyTool(caseId: string): boolean {
+  return (CATALOG.get(caseId)?.covers ?? []).some((tool) => STAFF_PLUGIN_TOOLS_ADDED_LATER.includes(tool));
+}
+
 /** What a reader of a status page looks for first: failures, then what did
  * not run, then the rest, each group in title order. */
 const RANK: Record<CaseState | ToolState, number> = { failing: 0, not_run: 1, not_exercised: 2, working: 3 };
@@ -146,7 +159,7 @@ export function buildStatusModel(
   history: { startedAt: Date; results: { caseId: string; kind: string; status: string }[] }[],
   now: Date
 ): StatusModel {
-  const cases = results.filter((r) => r.kind === "case");
+  const cases = results.filter((r) => r.kind === "case" && !coversStaffOnlyTool(r.caseId));
   const known = cases.filter((r) => surfaceOfCase(r.caseId) !== undefined);
   const retired = cases.length - known.length;
 
@@ -202,7 +215,7 @@ export function buildStatusModel(
     const strip = days.map((day) => {
       const h = byDay.get(day);
       if (!h) return { day, state: "none" as DayState };
-      const own = h.results.filter((r) => r.kind === "case" && surfaceOfCase(r.caseId) === key);
+      const own = h.results.filter((r) => r.kind === "case" && surfaceOfCase(r.caseId) === key && !coversStaffOnlyTool(r.caseId));
       if (own.some((r) => r.status === "fail")) return { day, state: "fail" as DayState };
       if (own.some((r) => r.status === "pass")) return { day, state: "pass" as DayState };
       return { day, state: "none" as DayState };

@@ -20,13 +20,16 @@ import { isWorkspaceRole, parseFixtureMap } from "./fixtures";
 import {
   checkSend,
   newCalendarCreated,
+  newDriveCreated,
   newNotionCreated,
   newSlackPosted,
   recordCalendarCreated,
+  recordDriveCreated,
   recordNotionCreated,
   recordSlackPosted,
   SUBJECT_PREFIX,
   type CalendarCreated,
+  type DriveCreated,
   type GuardLookups,
   type NotionCreated,
   type SlackPosted,
@@ -469,6 +472,9 @@ async function driveRun(opts: {
     /* The calendar events this run created, so an update or delete can reach
      * them and nothing else (SCRUM-531). Per run, like the two above. */
     const calendarCreated = newCalendarCreated();
+    /* The Drive files and folders this run created, so a delete for good can reach them
+     * and nothing else. Per run, like the three above. */
+    const driveCreated = newDriveCreated();
     const failed = new Set<string>();
 
     const servedNames = new Set(served.map((t) => t.name));
@@ -585,6 +591,7 @@ async function driveRun(opts: {
             notionCreated,
             slackPosted,
             calendarCreated,
+            driveCreated,
           }),
       });
       if (outcome.status !== "pass") failed.add(testCase.id);
@@ -884,6 +891,10 @@ export function makeContextParts(opts: {
    * deletes may reach them (SCRUM-531). Absent in unit tests, which get an
    * empty set. */
   calendarCreated?: CalendarCreated;
+  /** The ids of the Drive files and folders this RUN created, recorded from each
+   * create's answer as it passes through `dispatch`, so a later delete for
+   * good may reach them. Absent in unit tests, which get an empty set. */
+  driveCreated?: DriveCreated;
 }): ContextParts {
   const { client, fixtures, called } = opts;
   // A value nothing can contain, so an absent stamp refuses every trash
@@ -892,6 +903,7 @@ export function makeContextParts(opts: {
   const notionCreated = opts.notionCreated ?? newNotionCreated();
   const slackPosted = opts.slackPosted ?? newSlackPosted();
   const calendarCreated = opts.calendarCreated ?? newCalendarCreated();
+  const driveCreated = opts.driveCreated ?? newDriveCreated();
 
   const needs = (what: string) => {
     throw new Error(`ctx.gateway.${what}: this run has no database or plugin pool`);
@@ -1067,6 +1079,7 @@ export function makeContextParts(opts: {
         created: calendarCreated,
         doc: fixtures.fixture("doc"),
       },
+      drive: { created: driveCreated },
     });
     if (!verdict.ok) throw new Error(verdict.reason);
     const result = await client.callTool(tool, sent);
@@ -1075,6 +1088,7 @@ export function makeContextParts(opts: {
       recordNotionCreated(notionCreated, tool, resultText(result));
       recordSlackPosted(slackPosted, fixtures.fixture("slackChannel"), tool, resultText(result));
       recordCalendarCreated(calendarCreated, tool, resultText(result));
+      recordDriveCreated(driveCreated, tool, resultText(result));
     }
     return result;
   };

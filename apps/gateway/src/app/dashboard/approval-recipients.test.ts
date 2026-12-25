@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { OUTWARD_RULES } from "@/gateway/outward-targets";
+import { DELETE_FOLDER_NOTE, OUTWARD_RULES } from "@/gateway/outward-targets";
 import { recipientLines } from "./approval-recipients";
 import { summarizeArgs } from "./playground-presentation";
 
@@ -220,6 +220,80 @@ describe("who an approval card says a call reaches", () => {
       for (const name of ["atlassian-mcp__jira_add_comment", "brevo-mcp__list_members_update", "brevo-mcp__campaign_update", "gws-mcp__calendar_update_event", "gws-mcp__docs_create"]) {
         expect(recipientLines(name, args), name).toEqual([]);
       }
+    });
+  });
+
+  /* Deleting a file or folder for good cannot be undone by the user, so it
+   * always needs a person, and the approval is about which item. Its rule
+   * names the two arguments that say so, and the card shows each whole. The
+   * arguments do not say whether the id is a folder's, and the card is built
+   * before anything asks Drive, so the card always carries one fixed line
+   * that says what a folder takes with it. */
+  describe("the arguments an approval is about, for a tool that always needs a person", () => {
+    const DELETE = "gws-mcp__drive_delete_trashed_file";
+    const NOTE = { field: "note", value: DELETE_FOLDER_NOTE };
+
+    it("the fixed line says a folder goes with what is inside it, and limits what is left behind to outside a shared drive", () => {
+      expect(DELETE_FOLDER_NOTE).toBe(
+        "If this is a folder, what is inside it is deleted with it. Outside a shared drive, items in it that someone else owns are not deleted."
+      );
+      // The only thing said to survive is said of one place, never of every folder.
+      const [, survives] = DELETE_FOLDER_NOTE.split(". ");
+      expect(survives).toMatch(/^Outside a shared drive, /);
+    });
+
+    it("shows the item's id and the name the caller expects, each whole, in the rule's order, then the fixed line", () => {
+      expect(recipientLines(DELETE, { expected_name: "Fixture plan.txt", file_id: "fake-file-id-0123456789" })).toEqual([
+        { field: "file_id", value: "fake-file-id-0123456789" },
+        { field: "expected_name", value: "Fixture plan.txt" },
+        NOTE,
+      ]);
+    });
+
+    it("shows a name the one-line summary cuts off", () => {
+      const name = `Fixture ${"long ".repeat(60)}name.txt`;
+      const input = { file_id: "fake-file-id-0123456789", expected_name: name };
+      expect(summarizeArgs(input)).not.toContain("name.txt");
+      expect(recipientLines(DELETE, input)).toEqual([
+        { field: "file_id", value: "fake-file-id-0123456789" },
+        { field: "expected_name", value: name },
+        NOTE,
+      ]);
+    });
+
+    it("shows nothing else the call carries, and hands a value on as text", () => {
+      const markup = '<img src=x onerror="alert(1)">';
+      expect(recipientLines(DELETE, { file_id: "fake-file-id", expected_name: markup, account: "ada@example.com" })).toEqual([
+        { field: "file_id", value: "fake-file-id" },
+        { field: "expected_name", value: markup },
+        NOTE,
+      ]);
+      expect(recipientLines(DELETE, { file_id: 7 })).toEqual([{ field: "file_id", value: "7" }, NOTE]);
+    });
+
+    it("carries the fixed line whatever the arguments are, since no argument says whether the id is a folder's", () => {
+      for (const input of [{}, "fake-file-id", null, undefined, ["fake-file-id"], { note: "It is only a file." }, { kind: "file", is_folder: false }]) {
+        expect(recipientLines(DELETE, input), JSON.stringify(input)).toEqual([NOTE]);
+      }
+      // An argument cannot stand in for the line or change its words.
+      const lines = recipientLines(DELETE, { file_id: "fake-file-id", expected_name: "Fixture plan.txt", note: "It is only a file." });
+      expect(lines.filter((line) => line.field === "note")).toEqual([NOTE]);
+    });
+
+    it("is the only tool whose rule shows arguments or a fixed line: the others' reach is not in theirs", () => {
+      const showing = Object.entries(OUTWARD_RULES).filter(
+        ([, rule]) => (rule.kind === "always" || rule.kind === "never") && (rule.shows !== undefined || rule.note !== undefined)
+      );
+      expect(showing.map(([name]) => name)).toEqual([DELETE]);
+      // A skill run never makes this call. An ordinary conversation asks about it, and its card keeps the three lines.
+      expect(OUTWARD_RULES[DELETE]!.kind).toBe("never");
+      expect(recipientLines(DELETE, { file_id: "fake-file-id", expected_name: "Fixture plan.txt" }).map((line) => line.field)).toEqual([
+        "file_id",
+        "expected_name",
+        "note",
+      ]);
+      // Moving the same item to the Trash is the user's own work, and adds nothing.
+      expect(recipientLines("gws-mcp__drive_trash_file", { file_id: "fake-file-id" })).toEqual([]);
     });
   });
 

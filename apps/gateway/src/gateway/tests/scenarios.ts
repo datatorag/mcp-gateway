@@ -253,6 +253,11 @@ export const SCENARIOS: Scenario[] = [
       "DR11", // a search names the account whose Drive it searched
       "DR12", // a workbook tab read past the budget continues where it said, with no row twice
       "DR13", // a workbook read names every tab and where its data ends, and reads a hidden tab by name
+      /* The delete for good, each step on a file it makes itself. */
+      "DR14", // a file that is not in the Trash is not deleted for good
+      "DR15", // a trashed file is not deleted for good under a name that is not its own
+      "DR16", // a trashed file is deleted for good under its own name, and then cannot be found
+      "DR17", // a trashed folder is deleted for good with the file in it, and the file alone is refused
       "DR5", // a shared folder is readable by the reader, and listed as recent
       "FD3", // a Drive file named by drive_file downloads as the bytes Drive stored
       "FD4", // a Doc named by drive_export downloads as a PDF

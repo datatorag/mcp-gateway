@@ -145,4 +145,19 @@ describe("the before rules and the zero-diff command stay out of the gateway", (
   it("has the entry imported by nothing but tests", () => {
     expect(importers(read(), [ENTRY])).toEqual([]);
   });
+
+  /* The list of staff plugin tools added later is read by the before rules
+   * and by a module the gateway serves from (the status page's read model).
+   * That is safe because it is names and a pure check: it imports nothing,
+   * so it loads no before module, and it throws nothing at load. The throw
+   * for a list that contradicts today's table is in `before-access-view.ts`. */
+  it("lets the gateway read the list of staff plugin tools added later, which imports nothing and throws nothing", () => {
+    const list = join(ACCESS, "staff-plugin-tools-added-later");
+    expect(BEFORE).not.toContain(list);
+    const source = readFileSync(`${list}.ts`, "utf8");
+    expect(importsIn(source)).toEqual([]);
+    expect(source).not.toMatch(/\bthrow\b/);
+    const readers = importers(read(), [list]).map((i) => i.file).sort();
+    expect(readers).toEqual([fromGateway(join(ACCESS, "before-access-view")), join("src", "lib", "status", "read-model.ts")].sort());
+  });
 });

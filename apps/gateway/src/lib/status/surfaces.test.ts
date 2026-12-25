@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SCENARIOS } from "@/gateway/tests/scenarios";
 import { REGISTRY_CLASSIFICATION } from "@/gateway/playground/registry-snapshot";
+import { RESTRICTED_PLUGIN_TOOL_NAMES } from "@/gateway/access/restricted-tools";
 import { SURFACES, bareToolName, isPublicTool, surfaceOfTool } from "./surfaces";
 
 describe("the status page's surfaces (SCRUM-431)", () => {
@@ -33,6 +34,14 @@ describe("the status page's surfaces (SCRUM-431)", () => {
   it("leave out the runner's admin-only tools and gws_run, and keep everything else", () => {
     for (const name of ["tests_run", "tests_status", "tests_results", "gws-mcp__gws_run"]) expect(isPublicTool(name), name).toBe(false);
     for (const name of ["gws-mcp__gmail_send", "file_download_link", "skills_get"]) expect(isPublicTool(name), name).toBe(true);
+  });
+
+  it("leave out every plugin tool the restricted plugin tool table names, and keep its neighbors", () => {
+    expect(RESTRICTED_PLUGIN_TOOL_NAMES.length).toBeGreaterThan(0);
+    for (const name of RESTRICTED_PLUGIN_TOOL_NAMES) expect(isPublicTool(name), name).toBe(false);
+    // Served to staff only: no member of the public is offered it.
+    expect(isPublicTool("gws-mcp__drive_delete_trashed_file")).toBe(false);
+    for (const name of ["gws-mcp__drive_trash_file", "gws-mcp__drive_get_file"]) expect(isPublicTool(name), name).toBe(true);
   });
 
   it("leave out the tools of an admin-only service (SCRUM-454)", () => {

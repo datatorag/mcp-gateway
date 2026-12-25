@@ -16,6 +16,7 @@ import { GWS_RUN_READ_METHODS } from "./gws-run-read-methods";
 import { REGISTRY_CLASSIFICATION } from "./playground/registry-snapshot";
 import { classifyWrite } from "./playground/tools";
 import {
+  DELETE_FOLDER_NOTE,
   OUTWARD_RULES,
   addressesNamed,
   outwardRuleFor,
@@ -137,6 +138,27 @@ describe("the classes, tool by tool", () => {
     expect(outwardRuleFor("atlassian-mcp__jira_delete_issue")).toEqual({ kind: "always" });
   });
 
+  it("one tool is never run by a skill run: the delete for good, which cannot be undone", () => {
+    expect(namesOf("never")).toEqual(["gws-mcp__drive_delete_trashed_file"]);
+  });
+
+  it("every entry is one of the four kinds", () => {
+    const kinds = new Set(Object.values(OUTWARD_RULES).map((rule) => rule.kind));
+    expect([...kinds].sort()).toEqual(["always", "never", "own-address", "own-work"]);
+  });
+
+  it("deleting a trashed item for good is never a skill run's to do, and keeps its lines for an ordinary conversation's card", () => {
+    expect(outwardRuleFor("gws-mcp__drive_delete_trashed_file")).toEqual({
+      kind: "never",
+      shows: ["file_id", "expected_name"],
+      note: DELETE_FOLDER_NOTE,
+    });
+    // The card's fixed line names no argument: the arguments do not say whether the id is a folder's.
+    expect(DELETE_FOLDER_NOTE).toMatch(/^If this is a folder, /);
+    // Moving a file to the Trash can be taken back, and stays the user's own work.
+    expect(outwardRuleFor("gws-mcp__drive_trash_file")).toEqual({ kind: "own-work" });
+  });
+
   it("a new contact is the user's own work unless it is put on a list", () => {
     const rule = ownAddressRule("brevo-mcp__contact_create");
     const contact = { email: OTHER, attributes: { FIRSTNAME: "Grace" }, update_enabled: true };
@@ -190,6 +212,24 @@ describe("every argument an own-address entry reads is one the plugin serves, in
     "address-array": (p) => p.type === "array" && p.items?.type === "string",
     "email-objects": (p) => p.type === "array" && p.items?.type === "object" && p.items.properties?.email?.type === "string",
   };
+
+  /* An `always` or a `never` entry may name arguments for the approval card
+   * to show whole. Each is one the plugin serves, or the card would show
+   * nothing. */
+  it("every argument an always or a never entry shows is one the plugin serves, each once", () => {
+    const showing = Object.entries(OUTWARD_RULES).flatMap(([name, rule]) =>
+      (rule.kind === "always" || rule.kind === "never") && rule.shows !== undefined ? [[name, rule.shows] as const] : []
+    );
+    expect(showing.map(([name]) => name)).toEqual(["gws-mcp__drive_delete_trashed_file"]);
+    for (const [name, shows] of showing) {
+      const properties = Object.keys(served.get(name)!.inputSchema.properties);
+      expect(shows.length, name).toBeGreaterThan(0);
+      expect(new Set(shows).size, `${name} lists an argument twice`).toBe(shows.length);
+      expect(shows.filter((field) => !properties.includes(field)), name).toEqual([]);
+    }
+    // The delete for good shows everything it takes: both arguments say which file.
+    expect([...showing[0]![1]].sort()).toEqual(Object.keys(served.get("gws-mcp__drive_delete_trashed_file")!.inputSchema.properties).sort());
+  });
 
   it.each(namesOf("own-address"))("%s reads each target in the shape the schema declares", (name) => {
     const properties = served.get(name)!.inputSchema.properties;
