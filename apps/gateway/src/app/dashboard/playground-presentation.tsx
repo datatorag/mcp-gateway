@@ -250,13 +250,14 @@ export function messageText(message: PlaygroundMessage): string {
 
 /** One tool invocation, at whatever stage it has reached.
  *
- * DENIED VS NEVER-RAN, which used to be one conflated flag on a custom part,
- * is now simply the part's own state and needs nothing from us: the runtime
- * moves a refused call to `output-denied` ("Denied"), while a call that was
- * approved but whose turn ended before it produced anything stays at
- * `approval-responded` ("Responded") and one that was never decided stays at
- * `approval-requested` ("Awaiting Approval"). Three distinct badges, from the
- * standard part, per call rather than per batch. */
+ * DENIED VS NEVER-RAN are different badges, per call rather than per batch.
+ * A call that was approved but has produced nothing yet stays at
+ * `approval-responded` ("Responded"), and one that was never decided stays
+ * at `approval-requested` ("Awaiting Approval"). A declined call reads
+ * "Denied". The agent runtime itself sends the page nothing about a
+ * declined call, so that comes from two places: the chat route says it back
+ * as `output-denied`, and until then the card reads the answer the page
+ * itself gave ({@link wasDeclined}). */
 /** Whether a given tool card renders expanded. `true` expands every card;
  * a list expands only the named ones, matched on the SHORT name (the one
  * the card shows), so a caller never has to know the `<slug>__<tool>`
@@ -272,13 +273,57 @@ export function shouldExpandTool(
 
 const IN_FLIGHT_STATES = new Set(["input-streaming", "input-available"]);
 
+/**
+ * Whether a call is waiting its turn behind another call's approval.
+ *
+ * A step can hold several calls that need the person's yes, and the runtime
+ * asks about them one after another. While one call's card is up, or its
+ * answer is on its way or being acted on, the step's other calls have their
+ * arguments and no result. That is not an interruption: nothing went wrong,
+ * and the step goes on once the answer is in.
+ *
+ * So a call in flight is waiting when its message holds a card still waiting
+ * for an answer, or holds an answered card while the step is still open:
+ * the stream is running, or the answer has not been posted yet
+ * (`stepOpen`).
+ */
+export function waitsItsTurn(
+  message: PlaygroundMessage,
+  part: PlaygroundMessagePart,
+  stepOpen: boolean
+): boolean {
+  if (!isToolPart(part) || !IN_FLIGHT_STATES.has(part.state)) return false;
+  const others = message.parts.filter(isToolPart);
+  if (others.some((other) => other.state === "approval-requested")) return true;
+  return stepOpen && others.some((other) => other.state === "approval-responded");
+}
+
+/**
+ * Whether the person answered no on this call's card and the page holds
+ * nothing later about it.
+ *
+ * The page knows the answer it gave: it is on the part. The server says a
+ * declined call back as `output-denied`, and until that arrives, or if it
+ * never does, the card must still not read as an approval on its way.
+ */
+export function wasDeclined(part: PlaygroundMessagePart): boolean {
+  if (!isToolPart(part) || part.state !== "approval-responded") return false;
+  return (part as { approval?: { approved?: unknown } }).approval?.approved === false;
+}
+
 export function ToolCard({
   part,
   defaultOpen = false,
   settled = false,
+  waiting = false,
   summarize = false,
 }: {
   part: AnyToolPart;
+  /** The call is waiting its turn behind another call's approval
+   * ({@link waitsItsTurn}). Its card wears the badge of a call that has not
+   * started, never Interrupted and never Running. The part's own state is
+   * not touched. */
+  waiting?: boolean;
   /** Show what the call was made with on the closed card (SCRUM-409). On in
    * the chat. Off by default, so the landing demo and the docs captures,
    * whose frames are measured, render exactly what they did. */
@@ -306,7 +351,11 @@ export function ToolCard({
   const icon = InternalIcon ? (
     <InternalIcon className="size-4 text-muted-foreground" />
   ) : undefined;
-  const badgeLabel = settled && IN_FLIGHT_STATES.has(part.state) ? "Interrupted" : undefined;
+  const badgeLabel = !waiting && settled && IN_FLIGHT_STATES.has(part.state) ? "Interrupted" : undefined;
+  // A waiting call is shown as one that has not started, and a card the
+  // person answered no as declined: the header's own word and mark for
+  // those states, so no new label is made for either.
+  const badgeState = waiting ? "input-streaming" : wasDeclined(part) ? "output-denied" : part.state;
   const summary = summarize ? toolCallSummary(part.input) : undefined;
   return (
     <Tool className="mb-0 text-xs" defaultOpen={defaultOpen}>
@@ -317,7 +366,7 @@ export function ToolCard({
         <ToolHeader
           badgeLabel={badgeLabel}
           icon={icon}
-          state={part.state}
+          state={badgeState}
           summary={summary}
           title={display}
           toolName={name}
@@ -327,7 +376,7 @@ export function ToolCard({
         <ToolHeader
           badgeLabel={badgeLabel}
           icon={icon}
-          state={part.state}
+          state={badgeState}
           summary={summary}
           title={display}
           type={part.type}
@@ -585,6 +634,9 @@ export const MessageRow = memo(function MessageRow({
                   part={part}
                   settled={settled}
                   summarize={summarizeTools}
+                  // The step is open while its stream runs, and on the last
+                  // message while an answer given here is not yet posted.
+                  waiting={waitsItsTurn(message, part, !settled || (isLast && awaitingConfirm))}
                 />
                 {/* The confirm card is bound to the SAME part: an approval
                     request is a state of the tool call, not a message of its

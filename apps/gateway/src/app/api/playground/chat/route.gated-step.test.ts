@@ -1,0 +1,543 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+import { Agent } from "@mastra/core/agent";
+import { Mastra } from "@mastra/core/mastra";
+import { InMemoryStore } from "@mastra/core/storage";
+import { Memory } from "@mastra/memory";
+import { MockLanguageModelV3 } from "ai/test";
+import { Chat } from "@ai-sdk/react";
+import { DefaultChatTransport, lastAssistantMessageIsCompleteWithApprovalResponses } from "ai";
+
+/**
+ * A step that holds several calls needing the person's yes.
+ *
+ * The whole path, with nothing of ours stubbed: the chat route, the agent
+ * runtime, the tools held to the approvals a request verified, and on the
+ * page's side the SDK's own chat object with the page's automatic-send rule
+ * (`approval-answers.ts`). The model is scripted, so no provider is called.
+ *
+ * The runtime asks about such calls one after another, so the person sees
+ * one card, answers it, and then sees the next. Each test reads what
+ * happened where it happened: the tool's own record of the calls that
+ * reached it.
+ */
+
+const USER = "user-gated-step";
+
+const getSessionUserId = vi.fn();
+vi.mock("@/lib/session", () => ({ getSessionUserId: () => getSessionUserId() }));
+vi.mock("@datatorag-mcp/config", () => ({
+  getEnv: () => ({ ANTHROPIC_API_KEY: "test-key", PLAYGROUND_MODEL: "claude-haiku-4-5", PLAYGROUND_MESSAGE_CAP: 100 }),
+}));
+vi.mock("@/lib/db", () => {
+  const chain = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ plan: "free" }] }) }) }) };
+  return { db: chain, getDb: () => chain };
+});
+const claimAgentRun = vi.fn(async (..._args: unknown[]) => ({ ok: true, used: 1, remaining: 24 }));
+vi.mock("@/gateway/usage/period", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/gateway/usage/period")>()),
+  claimAgentRun: (...args: unknown[]) => claimAgentRun(...args),
+  refundAgentRun: async () => {},
+}));
+vi.mock("@/gateway/track", () => ({
+  trackPlaygroundMessage: async () => {},
+  trackPlaygroundToolCall: async () => {},
+  trackPlaygroundCapHit: async () => {},
+  trackAgentRun: vi.fn(),
+  trackToolCall: vi.fn(),
+  trackPlaygroundConfirm: async () => {},
+  trackPlaygroundRunEnded: async () => {},
+}));
+const getMastra = vi.fn();
+vi.mock("@/mastra", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/mastra")>()),
+  getMastra: () => getMastra(),
+}));
+
+import { approvedCallsOnly, wrapMcpTools } from "@/mastra/mcp/client";
+import { RUN_ID_HEADER, THREAD_ID_HEADER } from "@/gateway/playground/quota-headers";
+import { replayThread } from "@/gateway/playground/replay";
+import { resetRunRegistry } from "@/gateway/playground/run-registry";
+import { approvalAnswerSender } from "@/app/dashboard/approval-answers";
+import { POST } from "./route";
+
+const WRITE = "gws-mcp__docs_create";
+const READ = "gws-mcp__gmail_search";
+
+type Call = { id: string; tool: string; args: Record<string, unknown> };
+type Chunk = Record<string, unknown>;
+type Part = { type: string; state?: string; toolCallId?: string; text?: string; approval?: { id: string; approved?: boolean } };
+type Message = { id: string; role: string; parts: Part[] };
+type Rule = "the page's" | "the SDK's";
+
+afterEach(() => {
+  vi.clearAllMocks();
+  resetRunRegistry();
+});
+
+/** What the model was handed, one line a part. */
+function promptShape(prompt: unknown): string[] {
+  if (!Array.isArray(prompt)) return [];
+  return (prompt as Array<{ role: string; content: unknown }>).flatMap((message) =>
+    Array.isArray(message.content)
+      ? (message.content as Array<Record<string, unknown>>).map((part) =>
+          part.type === "text"
+            ? `${message.role} text: ${String(part.text)}`
+            : part.type === "tool-call" || part.type === "tool-result"
+              ? `${message.role} ${part.type}: ${String(part.toolCallId)}`
+              : `${message.role} ${String(part.type)}`
+        )
+      : [`${message.role} text: ${String(message.content)}`]
+  );
+}
+
+/**
+ * The route and the runtime, and pages opened on them.
+ *
+ * `script` is what the model answers, in order: a list of calls is one step
+ * holding them all; null, and anything past the end, is words. One model
+ * for the whole test, so a run that goes on after its calls reaches its
+ * closing words.
+ */
+function setup(script: Array<Call[] | null>, rule: Rule = "the page's") {
+  const executed: Array<{ tool: string; args: Record<string, unknown> }> = [];
+  const refused: string[] = [];
+  const prompts: string[][] = [];
+  const wrapped = wrapMcpTools(
+    [
+      { name: WRITE, description: "write", inputSchema: { type: "object", properties: {} } },
+      { name: READ, description: "read", inputSchema: { type: "object", properties: {} } },
+    ],
+    async (name, args) => {
+      executed.push({ tool: name, args });
+      return { content: [{ type: "text", text: `done ${String(args.title ?? args.query)}` }] };
+    }
+  );
+  // As the production resolver holds them.
+  const tools = approvedCallsOnly(wrapped, (name) => refused.push(name));
+
+  let answers = 0;
+  const model = new MockLanguageModelV3({
+    doStream: async (options: { prompt?: unknown }) => {
+      const calls = script[answers] ?? null;
+      answers += 1;
+      prompts.push(promptShape(options.prompt));
+      const parts: unknown[] = [{ type: "stream-start", warnings: [] }];
+      if (calls) {
+        for (const call of calls) parts.push({ type: "tool-call", toolCallId: call.id, toolName: call.tool, input: JSON.stringify(call.args) });
+      } else {
+        parts.push({ type: "text-start", id: "t0" }, { type: "text-delta", id: "t0", delta: `words ${answers}` }, { type: "text-end", id: "t0" });
+      }
+      parts.push({ type: "finish", finishReason: calls ? "tool-calls" : "stop", usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } });
+      return {
+        stream: new ReadableStream({
+          start(controller) {
+            for (const part of parts) controller.enqueue(part);
+            controller.close();
+          },
+        }),
+      } as never;
+    },
+  });
+
+  const storage = new InMemoryStore();
+  const agent = new Agent({
+    id: "datatorag-playground",
+    name: "playground",
+    instructions: "test",
+    model: () => model as never,
+    tools: () => tools as never,
+    memory: new Memory({ storage, options: { lastMessages: 20 } }),
+  });
+  getMastra.mockReturnValue(new Mastra({ storage, agents: { "datatorag-playground": agent }, logger: false }));
+  getSessionUserId.mockResolvedValue(USER);
+
+  /** Every request any page made, in order. */
+  const posts: Array<{ body: { messages: Message[]; trigger?: string }; status: number; runId: string | null; threadId: string | null; chunks: Chunk[] }> = [];
+
+  /**
+   * A page: the SDK's chat object, its default transport pointed at the
+   * route, and an automatic-send rule. `seed` opens it on a conversation
+   * that already exists, as the page does with a stored one.
+   */
+  function openPage(pageRule: Rule, seed?: { id: string; messages: Message[] }) {
+    let inFlight = 0;
+    const transport = new DefaultChatTransport({
+      api: "http://localhost/api/playground/chat",
+      fetch: (async (url: string, init: { body: string }) => {
+        inFlight += 1;
+        try {
+          const res = await POST(new NextRequest(url, { method: "POST", headers: { "content-type": "application/json" }, body: init.body }));
+          const text = await res.text();
+          posts.push({
+            body: JSON.parse(init.body),
+            status: res.status,
+            runId: res.headers.get(RUN_ID_HEADER),
+            threadId: res.headers.get(THREAD_ID_HEADER),
+            chunks: text
+              .split("\n")
+              .filter((line) => line.startsWith("data: ") && !line.includes("[DONE]"))
+              .map((line) => JSON.parse(line.slice(6)) as Chunk),
+          });
+          return new Response(text, { status: res.status, headers: res.headers });
+        } finally {
+          inFlight -= 1;
+        }
+      }) as never,
+    });
+    const sender = approvalAnswerSender();
+    const chat = new Chat({
+      transport,
+      sendAutomaticallyWhen: pageRule === "the page's" ? sender.shouldSend : lastAssistantMessageIsCompleteWithApprovalResponses,
+      ...(seed ? { id: seed.id, messages: seed.messages as never } : {}),
+    });
+
+    /** Waits until the page is at rest: no request out, and none about to be. */
+    const settle = async () => {
+      let quiet = 0;
+      const deadline = Date.now() + 20_000;
+      while (quiet < 4 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        quiet = inFlight === 0 && chat.status !== "submitted" && chat.status !== "streaming" ? quiet + 1 : 0;
+      }
+    };
+
+    const lastParts = (): Part[] => (chat.messages[chat.messages.length - 1]?.parts ?? []) as Part[];
+    const toolParts = () => lastParts().filter((part) => part.type.startsWith("tool-"));
+    return {
+      chat,
+      settle,
+      /** The person sends a message. */
+      async say(text: string) {
+        await chat.sendMessage({ text });
+        await settle();
+      },
+      /** The person presses Try again. */
+      async tryAgain() {
+        await chat.regenerate();
+        await settle();
+      },
+      /** The calls whose card is waiting for an answer. */
+      cards: () => toolParts().filter((part) => part.state === "approval-requested").map((part) => part.toolCallId),
+      /** Each call in the last message and the state the page holds it in. */
+      calls: () => Object.fromEntries(toolParts().map((part) => [part.toolCallId, part.state])),
+      text: () => lastParts().filter((part) => part.type === "text").map((part) => part.text).join(""),
+      /** The person presses Approve or Deny on one call's card, as the
+       * page's handler does: the answer is noted as given here, then
+       * recorded. */
+      async answer(toolCallId: string, approved: boolean) {
+        const card = toolParts().find((part) => part.toolCallId === toolCallId && part.state === "approval-requested");
+        if (!card?.approval) throw new Error(`no card is waiting for ${toolCallId}`);
+        sender.given(card.approval.id);
+        await chat.addToolApprovalResponse({ id: card.approval.id, approved });
+        await settle();
+      },
+    };
+  }
+
+  /** The conversation as it is stored, converted the way the page is handed
+   * it when it is opened again. */
+  async function storedThread(threadId: string): Promise<Message[]> {
+    const memory = (await storage.getStore("memory")) as unknown as {
+      listMessages: (args: object) => Promise<{ messages: Array<{ id: string; role: string; content: unknown }> }>;
+    };
+    const { messages } = await memory.listMessages({ threadId, resourceId: USER, perPage: false });
+    return replayThread(messages) as Message[];
+  }
+
+  const page = openPage(rule);
+  return { page, chat: page.chat, openPage, storedThread, posts, executed, refused, prompts };
+}
+
+const write = (id: string, title: string): Call => ({ id, tool: WRITE, args: { title } });
+const ran = (title: string) => ({ tool: WRITE, args: { title } });
+const TWO = [write("call-1", "first"), write("call-2", "second")];
+/** The lines of a prompt that are a tool call or its result. */
+const callLines = (prompt: string[]) => prompt.filter((line) => line.includes("tool-call") || line.includes("tool-result"));
+
+describe("a step holding several calls that each need a yes", () => {
+  it("two calls, both approved: one card after the other, each runs once with its own arguments, and the answer goes on", async () => {
+    const { page, posts, executed, refused, prompts } = setup([TWO]);
+
+    await page.say("create two documents");
+    // The runtime asks about the first. The second waits its turn.
+    expect(page.cards()).toEqual(["call-1"]);
+    expect(executed).toEqual([]);
+
+    await page.answer("call-1", true);
+    expect(executed).toEqual([ran("first")]);
+    // Now it asks about the second.
+    expect(page.cards()).toEqual(["call-2"]);
+
+    await page.answer("call-2", true);
+    expect(executed).toEqual([ran("first"), ran("second")]);
+    expect(page.cards()).toEqual([]);
+    expect(page.calls()).toEqual({ "call-1": "output-available", "call-2": "output-available" });
+    // The answer goes on to its closing words, on a second call to the model
+    // that holds both results.
+    expect(page.text()).toBe("words 2");
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]!.filter((line) => line.includes("tool-result"))).toEqual(["tool tool-result: call-1", "tool tool-result: call-2"]);
+    // Nothing was refused, and each answer was posted once.
+    expect(refused).toEqual([]);
+    expect(posts.map((post) => post.status)).toEqual([200, 200, 200]);
+    // One run, counted once.
+    expect(claimAgentRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("the first approved and the second declined: the first runs once, the second never", async () => {
+    const { page, posts, executed, refused, prompts } = setup([TWO]);
+    await page.say("create two documents");
+    await page.answer("call-1", true);
+    expect(page.cards()).toEqual(["call-2"]);
+    await page.answer("call-2", false);
+
+    expect(executed).toEqual([ran("first")]);
+    expect(refused).toEqual([]);
+    expect(page.cards()).toEqual([]);
+    expect(page.calls()).toEqual({ "call-1": "output-available", "call-2": "output-denied" });
+    expect(page.text()).toBe("words 2");
+    expect(posts.map((post) => post.status)).toEqual([200, 200, 200]);
+    // The model is told what became of each call.
+    expect(prompts[1]!.filter((line) => line.includes("tool-result"))).toEqual(["tool tool-result: call-1", "tool tool-result: call-2"]);
+  });
+
+  it("the first declined and the second approved: the second runs once, the first never", async () => {
+    const { page, posts, executed, refused } = setup([TWO]);
+    await page.say("create two documents");
+    await page.answer("call-1", false);
+    expect(executed).toEqual([]);
+    // Declining the first does not end the step: the second is still asked
+    // about, and the first already reads as declined.
+    expect(page.cards()).toEqual(["call-2"]);
+    expect(page.calls()).toEqual({ "call-1": "output-denied", "call-2": "approval-requested" });
+    await page.answer("call-2", true);
+
+    expect(executed).toEqual([ran("second")]);
+    expect(refused).toEqual([]);
+    expect(page.cards()).toEqual([]);
+    expect(page.calls()).toEqual({ "call-1": "output-denied", "call-2": "output-available" });
+    expect(page.text()).toBe("words 2");
+    expect(posts.map((post) => post.status)).toEqual([200, 200, 200]);
+  });
+
+  it("both declined: nothing runs, and the answer still goes on", async () => {
+    const { page, executed, refused } = setup([TWO]);
+    await page.say("create two documents");
+    await page.answer("call-1", false);
+    await page.answer("call-2", false);
+
+    expect(executed).toEqual([]);
+    expect(refused).toEqual([]);
+    expect(page.calls()).toEqual({ "call-1": "output-denied", "call-2": "output-denied" });
+    expect(page.text()).toBe("words 2");
+  });
+
+  it("three calls: three cards, one after another, and each call runs once", async () => {
+    const { page, posts, executed, refused } = setup([[write("call-1", "first"), write("call-2", "second"), write("call-3", "third")]]);
+    await page.say("create three documents");
+    expect(page.cards()).toEqual(["call-1"]);
+    const answering = Date.now();
+    await page.answer("call-1", true);
+    expect(page.cards()).toEqual(["call-2"]);
+    await page.answer("call-2", true);
+    expect(page.cards()).toEqual(["call-3"]);
+    expect(executed).toEqual([ran("first"), ran("second")]);
+    await page.answer("call-3", true);
+
+    expect(executed).toEqual([ran("first"), ran("second"), ran("third")]);
+    expect(refused).toEqual([]);
+    expect(page.calls()).toEqual({ "call-1": "output-available", "call-2": "output-available", "call-3": "output-available" });
+    expect(page.text()).toBe("words 2");
+    // One post for the message and one for each answer.
+    expect(posts).toHaveLength(4);
+    // An answer the runtime was already handed is not handed to it again.
+    // The runtime waits two seconds on each one it is: six here, were all
+    // three answers handed on every time.
+    expect(Date.now() - answering).toBeLessThan(4000);
+  });
+
+  it("a call that needs a yes and a read in one step: the read needs no card, and both run once", async () => {
+    const read: Call = { id: "call-2", tool: READ, args: { query: "is:unread" } };
+    const { page, posts, executed, refused } = setup([[write("call-1", "first"), read]]);
+    await page.say("create a document and look at my mail");
+    // Only the write is asked about.
+    expect(page.cards()).toEqual(["call-1"]);
+    expect(executed.filter((call) => call.tool === WRITE)).toEqual([]);
+    await page.answer("call-1", true);
+
+    expect(page.cards()).toEqual([]);
+    expect([...executed].sort((a, b) => a.tool.localeCompare(b.tool))).toEqual([ran("first"), { tool: READ, args: { query: "is:unread" } }]);
+    expect(refused).toEqual([]);
+    expect(page.calls()).toEqual({ "call-1": "output-available", "call-2": "output-available" });
+    expect(page.text()).toBe("words 2");
+    expect(posts).toHaveLength(2);
+  });
+
+  it("a read and then a call that needs a yes: the same, in the other order", async () => {
+    const read: Call = { id: "call-1", tool: READ, args: { query: "is:unread" } };
+    const { page, executed, refused } = setup([[read, write("call-2", "second")]]);
+    await page.say("look at my mail and create a document");
+    expect(page.cards()).toEqual(["call-2"]);
+    await page.answer("call-2", true);
+
+    expect([...executed].sort((a, b) => a.tool.localeCompare(b.tool))).toEqual([ran("second"), { tool: READ, args: { query: "is:unread" } }]);
+    expect(refused).toEqual([]);
+    expect(page.calls()).toEqual({ "call-1": "output-available", "call-2": "output-available" });
+    expect(page.text()).toBe("words 2");
+  });
+
+  it("two steps in one answer, each with its own two calls: every call is asked about and runs once", async () => {
+    const { page, executed, refused } = setup([TWO, [write("call-3", "third"), write("call-4", "fourth")]]);
+    await page.say("create four documents");
+    for (const id of ["call-1", "call-2", "call-3", "call-4"]) {
+      expect(page.cards()).toEqual([id]);
+      await page.answer(id, true);
+    }
+    expect(executed).toEqual([ran("first"), ran("second"), ran("third"), ran("fourth")]);
+    expect(refused).toEqual([]);
+    expect(page.text()).toBe("words 3");
+  });
+
+  /* The control, and the reason the page has a rule of its own. The SDK's
+   * stock rule waits until every call in the step is answered or finished.
+   * The runtime does not ask about the second call until the first answer
+   * reaches it, so under that rule the first answer is never posted. */
+  it("under the SDK's stock rule the first answer is never posted, and nothing runs", async () => {
+    const { page, posts, executed } = setup([TWO], "the SDK's");
+    await page.say("create two documents");
+    await page.answer("call-1", true);
+
+    expect(posts).toHaveLength(1);
+    expect(executed).toEqual([]);
+    expect(page.calls()).toEqual({ "call-1": "approval-responded", "call-2": "input-available" });
+  });
+});
+
+describe("a declined call", () => {
+  it("is said back to the page as declined, and is not posted as an answer again", async () => {
+    const { page, posts, executed } = setup([[write("call-1", "first")], null, [write("call-2", "second")]]);
+    await page.say("create a document");
+    await page.answer("call-1", false);
+
+    expect(posts[1]!.chunks.filter((chunk) => chunk.type === "tool-output-denied")).toEqual([{ type: "tool-output-denied", toolCallId: "call-1" }]);
+    expect(page.calls()).toEqual({ "call-1": "output-denied" });
+    expect(executed).toEqual([]);
+
+    // A later card in the same conversation is answered on its own: the
+    // declined call is no longer an answer on its way anywhere.
+    await page.say("create another");
+    await page.answer("call-2", true);
+    const answered = (post: (typeof posts)[number]) =>
+      post.body.messages.flatMap((message) => message.parts).filter((part) => part.state === "approval-responded").map((part) => part.toolCallId);
+    expect(answered(posts[posts.length - 1]!)).toEqual(["call-2"]);
+    expect(executed).toEqual([ran("second")]);
+  });
+
+  it("stays in what the model is given on the next turn, with its result", async () => {
+    const { page, prompts, executed } = setup([[write("call-1", "first")]]);
+    await page.say("create a document");
+    await page.answer("call-1", false);
+    await page.say("what did you just do?");
+
+    expect(executed).toEqual([]);
+    // The call the person declined, and the result that says so: the model
+    // is not left to think it never made the call.
+    expect(prompts[prompts.length - 1]).toEqual([
+      "system text: test",
+      "user text: create a document",
+      "assistant tool-call: call-1",
+      "tool tool-result: call-1",
+      "assistant text: words 2",
+      "user text: what did you just do?",
+    ]);
+  });
+});
+
+/* A conversation that was left stalled: the first card answered, that answer
+ * never posted, the second call never asked about. That is what the SDK's
+ * stock rule leaves, so that is how each of these gets there. */
+describe("a conversation left with an answer that was never posted", () => {
+  async function stalled(script: Array<Call[] | null>) {
+    const world = setup(script, "the SDK's");
+    await world.page.say("create two documents");
+    await world.page.answer("call-1", true);
+    expect(world.posts).toHaveLength(1);
+    return world;
+  }
+
+  it("a new message starts a new turn: a new run, counted, with the old one left where it was", async () => {
+    const { page, posts, executed, prompts } = await stalled([TWO]);
+    await page.say("are you there?");
+
+    expect(posts).toHaveLength(2);
+    // Not an answer leg: the request ends on the person's message.
+    expect(posts[1]!.body.messages.map((message) => message.role)).toEqual(["user", "assistant", "user"]);
+    expect(posts[1]!.runId).not.toBeNull();
+    expect(posts[1]!.runId).not.toBe(posts[0]!.runId);
+    expect(claimAgentRun).toHaveBeenCalledTimes(2);
+    // The old answer approved nothing, and the old run was not taken up again.
+    expect(executed).toEqual([]);
+    expect(page.text()).toBe("words 2");
+    // The model is given both of the person's messages, and no call without
+    // a result.
+    expect(prompts[1]).toEqual(["system text: test", "user text: create two documents", "user text: are you there?"]);
+  });
+
+  it("Try again starts the turn over, and the old answer still approves nothing", async () => {
+    const { page, posts, executed, prompts } = await stalled([TWO]);
+    await page.tryAgain();
+
+    expect(posts).toHaveLength(2);
+    expect(posts[1]!.body.trigger).toBe("regenerate-message");
+    expect(posts[1]!.runId).not.toBe(posts[0]!.runId);
+    expect(executed).toEqual([]);
+    expect(callLines(prompts[1]!)).toEqual([]);
+    expect(page.text()).toBe("words 2");
+  });
+
+  it("opened again, it holds nothing to post, and the same request then goes through card by card", async () => {
+    const { page, openPage, storedThread, posts, executed, refused, prompts } = await stalled([TWO, [write("call-3", "first"), write("call-4", "second")]]);
+
+    // The stored conversation, as the page is handed it: no card to press
+    // and no answer, only what is known of the calls.
+    const reopenedWith = await storedThread(posts[0]!.threadId!);
+    const states = reopenedWith.flatMap((message) => message.parts).map((part) => part.state ?? part.type);
+    expect(states).not.toContain("approval-requested");
+    expect(states).not.toContain("approval-responded");
+
+    // Same conversation id, so the same thread, as the page names it.
+    const reopened = openPage("the page's", { id: page.chat.id, messages: reopenedWith });
+    await reopened.settle();
+    expect(posts).toHaveLength(1);
+    expect(executed).toEqual([]);
+
+    // The person asks again. The model makes its two calls again, and this
+    // time each is asked about and runs.
+    await reopened.say("please create them");
+    expect(posts[1]!.runId).not.toBe(posts[0]!.runId);
+    expect(callLines(prompts[1]!)).toEqual([]);
+    expect(reopened.cards()).toEqual(["call-3"]);
+    await reopened.answer("call-3", true);
+    expect(reopened.cards()).toEqual(["call-4"]);
+    await reopened.answer("call-4", true);
+
+    expect(executed).toEqual([ran("first"), ran("second")]);
+    expect(refused).toEqual([]);
+    expect(reopened.text()).toBe("words 3");
+  });
+
+  it("an answered card the page did not see answered is never posted, whatever else is pressed", async () => {
+    const { page, openPage, posts, executed } = await stalled([TWO]);
+
+    // The page's own rule, opened on the very messages the stalled page
+    // holds: the answered first card and the second call beside it.
+    const held = JSON.parse(JSON.stringify(page.chat.messages)) as Message[];
+    expect(held[1]!.parts.filter((part) => part.type.startsWith("tool-")).map((part) => part.state)).toEqual(["approval-responded", "input-available"]);
+    const reopened = openPage("the page's", { id: page.chat.id, messages: held });
+    await reopened.settle();
+
+    expect(posts).toHaveLength(1);
+    expect(executed).toEqual([]);
+  });
+});
