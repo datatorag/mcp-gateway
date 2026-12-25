@@ -2005,6 +2005,81 @@ describe("the approvals a request hands the tools", () => {
     });
   });
 
+  /* The event that says what the person answered. An answered card can stay
+   * on the page and come back beside later answers, and it was counted by
+   * the request that took it. */
+  describe("the event for the answers a request takes", () => {
+    // A user of this block's own, for the limiter.
+    const REPORTER = "user-reporting";
+    /** The answer events sent since the last look: what was said, and of how many cards. */
+    const reported = () => {
+      const events = trackPlaygroundConfirm.mock.calls.map((call) => [call[1], call[2], call[3]]);
+      trackPlaygroundConfirm.mockClear();
+      return events;
+    };
+    beforeEach(() => {
+      getSessionUserId.mockResolvedValue(REPORTER);
+      trackPlaygroundConfirm.mockClear();
+    });
+
+    it("one card: approved, or declined, of one", async () => {
+      await send({ messages: answerTurn(answered(mintRunId(REPORTER), "call-1")) });
+      expect(reported()).toEqual([[REPORTER, "approved", 1]]);
+      await send({ messages: answerTurn(answered(mintRunId(REPORTER), "call-2", false)) });
+      expect(reported()).toEqual([[REPORTER, "denied", 1]]);
+    });
+
+    it("two cards of one step, approved and then declined: one approval, then one decline", async () => {
+      const runId = mintRunId(REPORTER);
+      await send({ messages: answerTurn(answered(runId, "call-1")) });
+      expect(reported()).toEqual([[REPORTER, "approved", 1]]);
+      // The first card is still answered on the page and is posted again.
+      await send({ messages: answerTurn(answered(runId, "call-1"), answered(runId, "call-2", false)) });
+      expect(reported()).toEqual([[REPORTER, "denied", 1]]);
+    });
+
+    it("three cards, answered one after another: each request reports the one it takes", async () => {
+      const runId = mintRunId(REPORTER);
+      const first = answered(runId, "call-1", false);
+      const second = answered(runId, "call-2");
+      await send({ messages: answerTurn(first) });
+      await send({ messages: answerTurn(first, second) });
+      await send({ messages: answerTurn(first, second, answered(runId, "call-3")) });
+      expect(reported()).toEqual([
+        [REPORTER, "denied", 1],
+        [REPORTER, "approved", 1],
+        [REPORTER, "approved", 1],
+      ]);
+    });
+
+    it("several answers taken by one request: the approvals and the declines are counted apart", async () => {
+      const runId = mintRunId(REPORTER);
+      await send({ messages: answerTurn(answered(runId, "call-1"), answered(runId, "call-2", false), answered(runId, "call-3")) });
+      expect(reported()).toEqual([
+        [REPORTER, "approved", 2],
+        [REPORTER, "denied", 1],
+      ]);
+    });
+
+    it("an answer another request holds is not counted by a request that carries it too", async () => {
+      const runId = mintRunId(REPORTER);
+      const [held, fresh] = [answered(runId, "call-1"), answered(runId, "call-2", false)];
+      const holder = takeApproval(held.approval.id, REPORTER).take!;
+      await send({ messages: answerTurn(held, fresh) });
+      expect(reported()).toEqual([[REPORTER, "denied", 1]]);
+      holder.giveBack();
+    });
+
+    it("a request whose answers were all taken before reports nothing", async () => {
+      const runId = mintRunId(REPORTER);
+      const both = answerTurn(answered(runId, "call-1"), answered(runId, "call-2", false));
+      await send({ messages: both });
+      reported();
+      expect((await POST(post({ messages: both }))).status).toBe(409);
+      expect(reported()).toEqual([]);
+    });
+  });
+
   /* An approval answer is taken by the first request that carries it. The
    * request holds it, and keeps it once the runtime was handed the request
    * and the response has ended, and gives it back when the runtime never
@@ -2216,11 +2291,14 @@ describe("the approvals a request hands the tools", () => {
       expect(approvedCalls()).toEqual(new Set(["call-1"]));
     });
 
-    it("a request that takes no answer reports no decision, whichever way it took none; one that takes an answer reports the decisions it carries", async () => {
+    it("a request that takes no answer reports no decision, whichever way it took none; one that takes an answer reports the answers it took", async () => {
       const runId = mintRunId(OWNER);
       const [yes, no] = [answered(runId, "call-1"), answered(runId, "call-2", false)];
       await send({ messages: answerTurn(yes, no) });
-      expect(trackPlaygroundConfirm.mock.calls).toEqual([[expect.anything(), OWNER, "approved", 2]]);
+      expect(trackPlaygroundConfirm.mock.calls).toEqual([
+        [expect.anything(), OWNER, "approved", 1],
+        [expect.anything(), OWNER, "denied", 1],
+      ]);
       trackPlaygroundConfirm.mockClear();
 
       // Every answer it carries is on record.
@@ -2234,10 +2312,11 @@ describe("the approvals a request hands the tools", () => {
       expect(await statusOf(answerTurn(yes, no, fresh))).toBe(409);
       expect(trackPlaygroundConfirm).not.toHaveBeenCalled();
 
-      // Given a take, a request reports once, with every answer it carries.
+      // Given a take, a request reports the answer it took, and not the ones
+      // it carries that an earlier request took.
       own[0]!.giveBack();
       await send({ messages: answerTurn(yes, no, fresh) });
-      expect(trackPlaygroundConfirm.mock.calls).toEqual([[expect.anything(), OWNER, "approved", 3]]);
+      expect(trackPlaygroundConfirm.mock.calls).toEqual([[expect.anything(), OWNER, "denied", 1]]);
       trackPlaygroundConfirm.mockClear();
       await send({ messages: answerTurn(answered(runId, "call-4", false)) });
       expect(trackPlaygroundConfirm.mock.calls).toEqual([[expect.anything(), OWNER, "denied", 1]]);
