@@ -4,8 +4,8 @@ excerpt: "DataToRAG now connects Notion. The agent that reads your inbox and fil
 searchTitle: "Notion MCP Tools Beside Gmail, Drive, and Jira | DataToRAG"
 searchDescription: "DataToRAG connects Notion: an agent can search, read, and edit the pages you share, with each workspace as its own account. Includes what it cannot do."
 date: "2026-10-22"
-updated: "2026-11-25"
-updatedNote: "November 25, 2026: the tool list figure is marked as the launch measurement, because the connector has gained tools since and its list is larger now. Notion's rate limit is restated from its documentation, which gives a higher limit on Business and Enterprise workspaces."
+updated: "2026-12-24"
+updatedNote: "December 24, 2026: a skill run now waits for your approval before it writes or edits a comment. The sentence that said a skill runs its writes without stopping to ask now names that exception. November 25, 2026: the tool list figure is marked as the launch measurement, because the connector has gained tools since and its list is larger now. Notion's rate limit is restated from its documentation, which gives a higher limit on Business and Enterprise workspaces."
 author: "Manuel Yang"
 category: "Product"
 coverImage: "/blog/notion-in-the-agent.png"
@@ -21,7 +21,7 @@ Connect Notion from the [connections page](https://datatorag.com/dashboard/conne
 
 **Reading.** `notion_search` finds pages and databases by title. `notion_get_page` returns a page's properties as plain values and its content as markdown. `notion_query_data_source` filters, sorts and pages through a database, or runs one of its saved views. `notion_get_comments` and `notion_list_users` cover the rest of what a read needs.
 
-**Writing.** Create pages and database rows, edit content in markdown, change properties, move, duplicate, trash and restore pages, write comments, create databases and views. In an Agent conversation every write asks for approval before it runs, the same as Gmail and Jira writes do; a skill you start runs its writes without stopping to ask.
+**Writing.** Create pages and database rows, edit content in markdown, change properties, move, duplicate, trash and restore pages, write comments, create databases and views. In an Agent conversation every write asks for approval before it runs, the same as Gmail and Jira writes do; a skill you start runs its writes without stopping to ask, except writing or editing a comment, which waits for your approval.
 
 **Workspaces.** Each Notion workspace is its own connected account. One Notion login that belongs to two workspaces becomes two accounts with the same email, so `account` takes the workspace name or id when the email alone is ambiguous, and an ambiguous value is refused with the choices listed. It is the same `account` argument the Google connector uses to pick between a work and a personal account in one conversation.
 
