@@ -49,6 +49,7 @@ import { ownAddresses, skillRunApprovalCardOn, skillRunNeedsPerson } from "./ski
 import { capToolOutput } from "@/gateway/playground/cap";
 import {
   APPROVAL_NOT_MATCHED_MESSAGE,
+  HELD_AS_NEVER_META_KEY,
   HELD_FOR_APPROVAL_MESSAGE,
   HELD_FOR_APPROVAL_META_KEY,
   NEVER_IN_SKILL_RUN_MESSAGE,
@@ -696,10 +697,10 @@ describe("a skill run never deletes for good", () => {
   const NEVER_TAKEN = {
     content: [{ type: "text", text: NEVER_IN_SKILL_RUN_MESSAGE }],
     isError: true,
-    _meta: { [HELD_FOR_APPROVAL_META_KEY]: true },
+    _meta: { [HELD_FOR_APPROVAL_META_KEY]: true, [HELD_AS_NEVER_META_KEY]: true },
   };
 
-  type Mode ={ tools: Record<string, Wrapped>; callTool: ReturnType<typeof vi.fn>; onHeld: ReturnType<typeof vi.fn>; onUnapproved?: ReturnType<typeof vi.fn> };
+  type Mode = { tools: Record<string, Wrapped>; callTool: ReturnType<typeof vi.fn>; onHeld: ReturnType<typeof vi.fn>; onUnapproved?: ReturnType<typeof vi.fn> };
   const MODES: Array<[string, () => Mode]> = [
     [
       "nobody is watching",
@@ -962,7 +963,7 @@ describe("a skill run never makes a raw call that destroys for good", () => {
   const NEVER_TAKEN = {
     content: [{ type: "text", text: NEVER_IN_SKILL_RUN_MESSAGE }],
     isError: true,
-    _meta: { [HELD_FOR_APPROVAL_META_KEY]: true },
+    _meta: { [HELD_FOR_APPROVAL_META_KEY]: true, [HELD_AS_NEVER_META_KEY]: true },
   };
   const METHODS: Array<[string, Record<string, unknown>]> = RAW_MATCHED.filter((m) => !m.allowed).map((m) => [`${m.service} ${m.key}`, rawArgs(m)]);
   const ALLOWED: Array<[string, Record<string, unknown>]> = RAW_MATCHED.filter((m) => m.allowed).map((m) => [`${m.service} ${m.key}`, rawArgs(m)]);

@@ -1,5 +1,5 @@
 import { notConnectedMarkOf, type NotConnectedMark } from "../not-connected";
-import { isHeldForApproval } from "../held-for-approval";
+import { heldAsNever, isHeldForApproval } from "../held-for-approval";
 import { CONNECTOR_REGISTRY } from "../connectors/registry";
 import { requiredScopeForTool } from "../scope-grant";
 import { crossingSourcesFor } from "../file-crossing";
@@ -29,6 +29,11 @@ export type CallRecord = {
    * someone other than the user (`HELD_FOR_APPROVAL_META_KEY`). Read from the
    * gateway's own mark, never from the words. */
   heldForApproval: boolean;
+  /** The held call was held as a step a skill run never takes
+   * (`HELD_AS_NEVER_META_KEY`), not as one that would reach someone else.
+   * Present only when so, and read from the answer, never from the tool's
+   * name. */
+  heldAsNever?: true;
 };
 
 /** One service, and the access within it (our display name for the scope,
@@ -70,5 +75,6 @@ export function callRecordOf(toolName: string, args: Record<string, unknown>, re
     succeeded: isObject && !isError && !mark,
     uses: callUsesOf(toolName, args),
     heldForApproval: isHeldForApproval(result),
+    ...(heldAsNever(result) ? { heldAsNever: true as const } : {}),
   };
 }
