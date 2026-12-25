@@ -74,7 +74,9 @@ const {
   sessionEntries: sessionBuiltins,
   gateOutcome,
   GATE_PASSED,
+  GATE_HIDDEN,
 } = await import("./before-access-view");
+const { STAFF_PLUGIN_TOOLS_ADDED_LATER } = await import("./staff-plugin-tools-added-later");
 const { RESTRICTED_PLUGIN_SLUGS } = await import("@/app/dashboard/connections/service-registry");
 
 type ConnectionPool = import("../pool").ConnectionPool;
@@ -424,9 +426,13 @@ async function rawToolsList(db: Database, userId: string, instructions: string) 
 
 const text = (r: unknown) => ((r as { content?: { text?: string }[] }).content?.[0]?.text ?? null);
 
+// A tool the oracle hides from the caller (a staff plugin tool added later,
+// for a user who is not staff) goes on to the allowance like one that passed:
+// the dispatch answers a hidden tool at the server lookup, past the
+// allowance, and the stand-in allowance stops both there.
 async function oracleGate(db: Database, userId: string, name: string): Promise<string> {
   const outcome = await gateOutcome(db, userId, name, sessionEntries, oracleReads());
-  return outcome === GATE_PASSED ? ALLOWANCE : outcome;
+  return outcome === GATE_PASSED || outcome === GATE_HIDDEN ? ALLOWANCE : outcome;
 }
 
 // The one approved change since the oracle was copied: a restricted
@@ -474,6 +480,20 @@ describe.skipIf(!dockerAvailable)("personal space: today's product, byte for byt
     expect(BUILT_IN_TOOLS.some((t) => t.audience === "admin")).toBe(true);
     const everything = userIds.get("staff on the gws_run list with every connection")!;
     expect([...(await listConnectedServiceIds(db, everything))].sort()).toEqual(CONNECTABLE_SERVICES.map((s) => s.id).sort());
+  });
+
+  it("covers a staff plugin tool added later: the oracle lists it for staff and for no one else", async () => {
+    expect(STAFF_PLUGIN_TOOLS_ADDED_LATER.length).toBeGreaterThan(0);
+    for (const name of STAFF_PLUGIN_TOOLS_ADDED_LATER) {
+      expect(REGISTRY_CLASSIFICATION.some(([n]) => n === name), name).toBe(true);
+      for (const f of FIXTURES) {
+        const userId = userIds.get(f.name)!;
+        const listed = (await listUserToolRows(db, userId, upstreamToolRows, oracleReads())).some((r) => r.namespacedName === name);
+        const holdsItsService = f.services.includes("google-workspace");
+        expect(listed, `${name} for ${f.name}`).toBe(f.staff && holdsItsService);
+        expect(await gateOutcome(db, userId, name, sessionEntries, oracleReads()), `${name} gate for ${f.name}`).toBe(f.staff ? GATE_PASSED : GATE_HIDDEN);
+      }
+    }
   });
 
   describe.each(FIXTURES)("$name", (f) => {

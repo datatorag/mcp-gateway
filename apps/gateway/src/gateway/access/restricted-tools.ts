@@ -20,6 +20,8 @@ export const GWS_RUN_TOOL = "gws-mcp__gws_run";
 /** A Map, so a tool named like an Object property is never found. */
 export const RESTRICTED_PLUGIN_TOOLS: ReadonlyMap<string, VisibilityDecl> = new Map<string, VisibilityDecl>([
   [GWS_RUN_TOOL, { visibility: "restricted", entitledTo: ["env_allowlist"] }],
+  // Served to staff only: an account that is not staff is neither listed the tool nor able to call it by name.
+  ["gws-mcp__drive_delete_trashed_file", { visibility: "restricted", entitledTo: ["staff"] }],
 ]);
 
 /** The restricted plugin tools' names: the rows every public read of the

@@ -13,6 +13,9 @@ import {
   type RunRow,
 } from "./read-model";
 import * as readModel from "./read-model";
+import { CASES } from "@/gateway/tests/cases";
+import { STAFF_PLUGIN_TOOLS_ADDED_LATER } from "@/gateway/access/staff-plugin-tools-added-later";
+import { PUBLIC_TITLES } from "./public-titles";
 
 /** A drizzle that builds SQL and has no connection: the query is read, not run. */
 const sqlOnly = () => drizzle.mock() as unknown as Database;
@@ -98,6 +101,73 @@ describe("an admin-only service's surface (SCRUM-454)", () => {
     );
     expect(model.surfaces.map((s) => s.key)).not.toContain("slack");
     expect(JSON.stringify(model)).not.toMatch(/slack/i);
+  });
+});
+
+/* A plugin tool served to staff only (`STAFF_PLUGIN_TOOLS_ADDED_LATER`) is on
+ * a surface the public does see. Its cases run as the staff account that
+ * starts the run, so they pass, fail, or skip like any other, and none of
+ * that is shown: a title would announce a tool nobody outside staff is
+ * served. */
+describe("the cases of a plugin tool served to staff only", () => {
+  const DELETE = "gws-mcp__drive_delete_trashed_file";
+  const STAFF_ONLY_CASES = ["DR14", "DR15", "DR16", "DR17"];
+  const TITLES = STAFF_ONLY_CASES.map((id) => PUBLIC_TITLES[id]);
+  const others = [
+    row("A0", "case", "pass"),
+    row("DR4", "case", "pass"),
+    row("contract:gws-mcp__drive_trash_file", "contract", "pass"),
+    row(`contract:${DELETE}`, "contract", "pass"),
+  ];
+  const drive = (model: ReturnType<typeof buildStatusModel>) => model.surfaces.find((s) => s.key === "drive")!;
+
+  it("are the four that cover the delete for good, and each has a public title ready", () => {
+    expect(STAFF_PLUGIN_TOOLS_ADDED_LATER).toContain(DELETE);
+    const covering = CASES.filter((c) => c.covers.some((t) => STAFF_PLUGIN_TOOLS_ADDED_LATER.includes(t))).map((c) => c.id);
+    expect(covering.sort()).toEqual([...STAFF_ONLY_CASES].sort());
+    for (const title of TITLES) expect(title).toBeTruthy();
+  });
+
+  it.each(["pass", "fail", "skip"])("are not shown when they %s: no title, no id, no count, and the tool is not in the list", (status) => {
+    const model = buildStatusModel(RUN, [...others, ...STAFF_ONLY_CASES.map((id) => row(id, "case", status))], [], NOW);
+    expect(drive(model).cases.map((c) => c.id)).toEqual(["DR4"]);
+    expect(drive(model).tools.map((t) => t.name)).toEqual(["drive_trash_file"]);
+    const page = JSON.stringify(model);
+    for (const title of TITLES) expect(page).not.toContain(title);
+    for (const id of STAFF_ONLY_CASES) expect(page).not.toContain(`"${id}"`);
+    expect(page).not.toMatch(/delete_trashed|for good/);
+    // Counted nowhere: not as a case, and not as a case retired since the run.
+    expect(model.counts.cases).toEqual({ working: 2, failing: 0, notRun: 0 });
+    expect(model.counts.retired).toBe(0);
+  });
+
+  it("decide nothing a reader sees: a failing one leaves Drive working and its other tools as they were", () => {
+    const failing = buildStatusModel(RUN, [...others, row("DR16", "case", "fail"), row("DR17", "case", "fail")], [], NOW);
+    const without = buildStatusModel(RUN, others, [], NOW);
+    expect(drive(failing)).toEqual(drive(without));
+    expect(drive(failing).state).toBe("working");
+    // DR16 covers drive_trash_file too, and its failure does not reach that tool.
+    expect(CASES.find((c) => c.id === "DR16")!.covers).toContain("gws-mcp__drive_trash_file");
+    expect(drive(failing).tools).toEqual([{ name: "drive_trash_file", state: "working" }]);
+  });
+
+  it("do not color the strip: a day whose only Drive failure is one of them is not a failed day", () => {
+    const day = (results: { caseId: string; kind: string; status: string }[]) => [{ startedAt: new Date("2026-10-20T09:00:00Z"), results }];
+    const stripOf = (results: { caseId: string; kind: string; status: string }[]) =>
+      drive(buildStatusModel(RUN, others, day(results), NOW)).strip.find((d) => d.day === "2026-10-20")!.state;
+    expect(stripOf([{ caseId: "DR16", kind: "case", status: "fail" }])).toBe("none");
+    expect(stripOf([{ caseId: "DR16", kind: "case", status: "fail" }, { caseId: "DR4", kind: "case", status: "pass" }])).toBe("pass");
+    // The control: a failure of a case that is shown does fail the day.
+    expect(stripOf([{ caseId: "DR4", kind: "case", status: "fail" }])).toBe("fail");
+  });
+
+  it("leave the cases that cover the raw Google call as they were: restricted, and not on that list", () => {
+    expect(STAFF_PLUGIN_TOOLS_ADDED_LATER).not.toContain("gws-mcp__gws_run");
+    for (const id of ["D14", "CA8"]) expect(CASES.find((c) => c.id === id)!.covers, id).toContain("gws-mcp__gws_run");
+    const model = buildStatusModel(RUN, [row("A0", "case", "pass"), row("D14", "case", "pass"), row("CA8", "case", "fail")], [], NOW);
+    const shown = model.surfaces.flatMap((s) => s.cases.map((c) => [c.id, c.state]));
+    expect(shown).toEqual(expect.arrayContaining([["D14", "working"], ["CA8", "failing"]]));
+    expect(JSON.stringify(model)).toContain(PUBLIC_TITLES.D14);
   });
 });
 

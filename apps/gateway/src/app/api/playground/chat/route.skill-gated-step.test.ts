@@ -166,6 +166,7 @@ import { getSkillBySlug, skillRunMessage } from "@/lib/skills";
 import { SKILL_RUN_EFFORT } from "@/gateway/billing/plans";
 import { SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import { resetRunRegistry } from "@/gateway/playground/run-registry";
+import { isAdmin } from "@/gateway/admin";
 import { approvalAnswerSender } from "@/app/dashboard/approval-answers";
 import { POST } from "./route";
 
@@ -495,6 +496,30 @@ describe("a watched skill run: a delete for good beside a write of the person's 
     { id: "call-1", tool: DELETE, args: GONE },
     { id: "call-2", tool: FILE, args: DOC },
   ];
+
+  // The tool is served to staff only, and this file's listing is a stand-in
+  // that lists it for whoever asks. So the account here is a staff one, as
+  // any account offered the tool is: what is under test is the hold, and
+  // the dispatch lets an approved call through.
+  beforeEach(() => {
+    vi.mocked(isAdmin).mockResolvedValue(true);
+  });
+  afterEach(() => {
+    vi.mocked(isAdmin).mockResolvedValue(false);
+  });
+
+  it("an account that is not staff gets nothing deleted even with the tool offered and its card approved: the dispatch does not know the tool", async () => {
+    vi.mocked(isAdmin).mockResolvedValue(false);
+    const { page, ran } = setup([[{ id: "call-1", tool: DELETE, args: GONE }]]);
+    await page.say("Delete that file for good.");
+    expect(page.cards()).toEqual(["call-1"]);
+
+    await page.answer("call-1", true);
+
+    expect(ran()).toEqual([]);
+    expect(page.output("call-1")).toContain('Unknown server: \\"gws-mcp\\"');
+    for (const value of Object.values(GONE)) expect(page.output("call-1")).not.toContain(value);
+  });
 
   it.each([
     ["on", true],

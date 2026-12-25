@@ -61,7 +61,7 @@ const { zeroDiffCommand, listedForUser } = await import("./zero-diff");
 const { REGISTRY_CLASSIFICATION } = await import("../playground/registry-snapshot");
 const { CONNECTOR_REGISTRY } = await import("../connectors/registry");
 const { NAMESPACE_SEPARATOR } = await import("../plugin-manager");
-const { GWS_RUN_TOOL } = await import("./restricted-tools");
+const { RESTRICTED_PLUGIN_TOOLS } = await import("./restricted-tools");
 
 const GOOGLE = "google-workspace";
 const ATLASSIAN = "atlassian";
@@ -70,9 +70,10 @@ const SLUG = { [GOOGLE]: "gws-mcp", [ATLASSIAN]: "atlassian-mcp", [NOTION]: "not
 
 const ofSlug = (slug: string) => (name: string) => name.startsWith(`${slug}${NAMESPACE_SEPARATOR}`);
 /** The registry tools a holder of the service is listed. Nobody here is on
- * the gws_run allowlist, so gws_run is listed to no one. */
+ * the gws_run allowlist or is staff, so a restricted plugin tool (gws_run,
+ * or one served to staff only) is listed to no one. */
 const toolsOf = (service: keyof typeof SLUG) =>
-  REGISTRY_CLASSIFICATION.map(([n]) => n).filter((n) => ofSlug(SLUG[service])(n) && n !== GWS_RUN_TOOL);
+  REGISTRY_CLASSIFICATION.map(([n]) => n).filter((n) => ofSlug(SLUG[service])(n) && !RESTRICTED_PLUGIN_TOOLS.has(n));
 const GOOGLE_TOOLS = toolsOf(GOOGLE).length;
 const ATLASSIAN_TOOLS = toolsOf(ATLASSIAN).length;
 const NOTION_TOOLS = toolsOf(NOTION).length;

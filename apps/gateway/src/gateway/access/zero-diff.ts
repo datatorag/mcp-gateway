@@ -52,6 +52,12 @@ import { GWS_RUN_TOOL, restrictedConnectorBySlug } from "./restricted-tools";
  * gets the unknown-server answer. Staff have no approved difference.
  * Every other difference is unexpected and fails the run.
  *
+ * A plugin tool added since and served to staff only is no difference when
+ * the before rules name it (`staff-plugin-tools-added-later.ts`): both sides
+ * then keep it from every user who is not staff. It is not counted as
+ * approved, because nothing differs. Restricted and not named, or named and
+ * served to anyone who is not staff, it is unexpected like any other.
+ *
  * Read only: the registry, the gate's names and the user ids are read once,
  * then each user inside one REPEATABLE READ, READ ONLY transaction (its before
  * and after decisions both, from one snapshot); no token is resolved or
@@ -141,9 +147,16 @@ const slugOf = (name: string) => {
 async function gateNow(db: Database, userId: string, name: string, view: AccessView): Promise<string> {
   const gate = await accessGate(db, userId, name, view);
   if ("refusal" in gate) return textOf(gate.refusal);
+  return gate.hidden ? hiddenOutcome(name) : before.GATE_PASSED;
+}
+
+/** The outcome for a tool hidden from the caller, in the dispatch's words:
+ * the unknown-server answer, or, for a superseded plugin's tool, the gate
+ * passed. One function for both sides, so a tool the before rules hide
+ * (`before.GATE_HIDDEN`) and one today's gate hides read the same. */
+function hiddenOutcome(name: string): string {
   const slug = slugOf(name);
-  if (gate.hidden && slug !== undefined && !supersededPlugin(slug)) return textOf(unknownServerResult(slug));
-  return before.GATE_PASSED;
+  return slug !== undefined && !supersededPlugin(slug) ? textOf(unknownServerResult(slug)) : before.GATE_PASSED;
 }
 
 async function decisionsNow(db: Database, userId: string, run: RunReads, email: () => Promise<string | null>): Promise<Decisions> {
@@ -173,7 +186,10 @@ async function decisionsBefore(db: Database, userId: string, run: RunReads, emai
   const rows = await before.listUserToolRows(db, userId, vendorNamed, reads);
   const builtins = await before.visibleBuiltins(db, userId, entries);
   const gates = new Map<string, string>();
-  for (const name of run.gateNames) gates.set(name, await before.gateOutcome(db, userId, name, entries, reads));
+  for (const name of run.gateNames) {
+    const outcome = await before.gateOutcome(db, userId, name, entries, reads);
+    gates.set(name, outcome === before.GATE_HIDDEN ? hiddenOutcome(name) : outcome);
+  }
   return {
     listed: new Set([...rows.map((r) => r.namespacedName), ...builtins.map((t) => t.definition.name)]),
     offered: [...(await before.offeredServiceIdsFor(db, userId))],

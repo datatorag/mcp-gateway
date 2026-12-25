@@ -41,6 +41,7 @@ describe("the all-tools list", () => {
     // Guards the guard: the lists this test leans on are not empty.
     expect(RESTRICTED_PLUGIN_SLUGS).toEqual(expect.arrayContaining(["slack-mcp", "brevo-mcp"]));
     expect(RESTRICTED_PLUGIN_TOOL_NAMES).toContain("gws-mcp__gws_run");
+    expect(RESTRICTED_PLUGIN_TOOL_NAMES).toContain("gws-mcp__drive_delete_trashed_file");
 
     const leaked = [
       ...PUBLIC_ROWS,
@@ -58,6 +59,9 @@ describe("the all-tools list", () => {
       expect(listed.filter((n) => n.startsWith(`${slug}__`))).toEqual([]);
     }
     expect(listed).not.toContain("gws-mcp__gws_run");
+    // A plugin tool served to staff only is left out by name, on a plugin whose other tools are listed.
+    expect(listed).not.toContain("gws-mcp__drive_delete_trashed_file");
+    expect(listed.some((n) => n.startsWith("gws-mcp__"))).toBe(true);
     for (const name of RESTRICTED_BUILTINS) expect(listed).not.toContain(name);
   });
 
