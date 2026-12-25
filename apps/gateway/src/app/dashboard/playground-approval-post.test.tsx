@@ -27,9 +27,10 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { UIMessageChunk } from "ai";
 
-import { Playground, TOO_MANY_ANSWERS, type PlaygroundHandle } from "./playground";
+import { Playground, RATE_LIMITED, TOO_MANY_ANSWERS, type PlaygroundHandle } from "./playground";
 import { GENERIC_ERROR, type PlaygroundMessage } from "./playground-presentation";
-import { TOO_MANY_ANSWERS_ERROR } from "@/gateway/playground/quota-headers";
+import { agentCapTitle } from "./agent-cap-copy";
+import { NO_NEW_ANSWER_ERROR, TOO_MANY_ANSWERS_ERROR, TOO_MANY_ANSWER_REQUESTS_ERROR } from "@/gateway/playground/quota-headers";
 
 /** In the shape the server mints one — a credential, relayed byte for byte. */
 const APPROVAL_ID =
@@ -371,41 +372,78 @@ describe("a step holding two calls that each need a yes", () => {
   });
 });
 
-/* An answer can be refused because the conversation, as the page holds it,
- * carries more answered cards than one request may. That refusal names
- * itself, and the page says what happened and what clears it. */
+/* The server can refuse the post that carries an answer. Each refusal says
+ * which it is, and the page shows one sentence for it. Whichever it was, the
+ * page comes to rest the same way: the answer was posted once and is not
+ * posted again, the card reads as answered with nothing left to press on
+ * it, and the composer is open for a new message. */
 describe("an answer the server refuses", () => {
   const bubble = () => (container.textContent ?? "").replace(/\s+/g, " ");
+  /** Every sentence the page has for a refused post. */
+  const SENTENCES = [GENERIC_ERROR, RATE_LIMITED, TOO_MANY_ANSWERS];
 
-  it("for the number of answered cards: the page says so, and says that opening the conversation again clears it", async () => {
-    refusals = { 1: { status: 403, body: { error: TOO_MANY_ANSWERS_ERROR } } };
+  /** The person approves the one waiting card, and the server refuses that
+   * post. Hands back the page as it has come to rest. */
+  async function approveAndBeRefused(refusal: { status: number; body: unknown }) {
+    refusals = { 1: refusal };
     await mountAndSuspend();
     act(() => {
       buttonLabelled("Approve & run").click();
     });
     await settle();
+    await settle();
+    const buttons = Array.from(container.querySelectorAll("button")).map((el) => (el.textContent ?? "").trim());
+    return {
+      posts: posted.length,
+      shown: SENTENCES.filter((sentence) => bubble().includes(sentence)),
+      badges: Array.from(container.querySelectorAll('[data-slot="badge"]')).map((badge) => (badge.textContent ?? "").trim()),
+      canAnswer: buttons.some((label) => label.includes("Approve & run") || label.includes("Deny")),
+      interrupted: container.querySelector('[data-testid="run-interrupted"]') !== null,
+      composerOpen: Array.from(container.querySelectorAll("textarea")).every((el) => !el.disabled),
+      allowancePanel: bubble().includes(agentCapTitle(0)),
+    };
+  }
+  /** The page at rest after a refused answer, showing one sentence. */
+  const atRestShowing = (sentence: string) => ({
+    posts: 2,
+    shown: [sentence],
+    badges: ["Responded"],
+    canAnswer: false,
+    interrupted: false,
+    composerOpen: true,
+    allowancePanel: false,
+  });
 
-    expect(posted).toHaveLength(2);
-    expect(bubble()).toContain(TOO_MANY_ANSWERS);
-    expect(bubble()).not.toContain(GENERIC_ERROR);
+  it("for the number of answered cards: the page says so, and says that opening the conversation again clears it", async () => {
+    expect(await approveAndBeRefused({ status: 403, body: { error: TOO_MANY_ANSWERS_ERROR } })).toEqual(atRestShowing(TOO_MANY_ANSWERS));
     expect(TOO_MANY_ANSWERS).toBe(
       "This conversation is holding more answered approval cards than one request can carry, so nothing was run. Open the conversation again from your list to clear them, then continue."
     );
-    // The answer is not posted again on its own.
-    await settle();
-    expect(posted).toHaveLength(2);
+  });
+
+  it("because every answer in it was taken before: the general sentence", async () => {
+    expect(await approveAndBeRefused({ status: 409, body: { error: NO_NEW_ANSWER_ERROR } })).toEqual(atRestShowing(GENERIC_ERROR));
+  });
+
+  it("because the person has too many answer requests in flight: the page says to wait and send it again", async () => {
+    expect(await approveAndBeRefused({ status: 429, body: { error: TOO_MANY_ANSWER_REQUESTS_ERROR } })).toEqual(atRestShowing(RATE_LIMITED));
   });
 
   it("for an approval that is not the person's: the general sentence", async () => {
-    refusals = { 1: { status: 403, body: { error: "approval_not_found" } } };
-    await mountAndSuspend();
+    expect(await approveAndBeRefused({ status: 403, body: { error: "approval_not_found" } })).toEqual(atRestShowing(GENERIC_ERROR));
+  });
+
+  it("a new message after a refused answer is a new turn: the request ends on the person's message", async () => {
+    await approveAndBeRefused({ status: 409, body: { error: NO_NEW_ANSWER_ERROR } });
     act(() => {
-      buttonLabelled("Approve & run").click();
+      handle?.runPrompt("please try that again");
     });
     await settle();
 
-    expect(bubble()).toContain(GENERIC_ERROR);
-    expect(bubble()).not.toContain(TOO_MANY_ANSWERS);
+    expect(posted).toHaveLength(3);
+    const messages = posted[2]!.messages as Array<{ role: string }>;
+    expect(messages[messages.length - 1]!.role).toBe("user");
+    expect(posted[2]!.trigger).toBe("submit-message");
   });
 });
 
