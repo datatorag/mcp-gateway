@@ -107,7 +107,9 @@ describe("gws_run allowlist", () => {
   it("the public filter is built from the table: a tool restricted there is left out, and no other", () => {
     const { params } = new PgDialect().sqlToQuery(publiclyListedTool());
     expect(RESTRICTED_PLUGIN_TOOL_NAMES).toEqual([...RESTRICTED_PLUGIN_TOOLS.keys()]);
-    expect(params).toContain("gws-mcp__drive_delete_trashed_file");
+    expect(RESTRICTED_PLUGIN_TOOL_NAMES).toEqual([GWS_RUN_TOOL]);
+    // The delete for good of a trashed Drive item is everyone's, so the filter does not name it.
+    expect(params).not.toContain("gws-mcp__drive_delete_trashed_file");
     expect(params).not.toContain("gws-mcp__drive_trash_file");
   });
 

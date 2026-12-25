@@ -38,8 +38,11 @@
  * serves from may read the names. The public status page does
  * (`lib/status/read-model.ts`): a case that covers a tool named here is not
  * shown there.
+ *
+ * The list is empty while the table restricts no plugin tool to staff
+ * alone.
  */
-export const STAFF_PLUGIN_TOOLS_ADDED_LATER: readonly string[] = ["gws-mcp__drive_delete_trashed_file"];
+export const STAFF_PLUGIN_TOOLS_ADDED_LATER: readonly string[] = [];
 
 /** A declaration as the restricted plugin tool table holds one. */
 type Declared = { readonly visibility?: string; readonly entitledTo?: readonly string[] } | undefined;
