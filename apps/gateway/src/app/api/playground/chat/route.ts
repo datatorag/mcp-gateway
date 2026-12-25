@@ -26,6 +26,7 @@ import {
 } from "@/gateway/playground/run-ownership";
 import {
   NO_NEW_ANSWER_ERROR,
+  TOO_MANY_ANSWERS_ERROR,
   RUN_ID_HEADER,
   RUNS_CAP_HEADER,
   RUNS_REMAINING_HEADER,
@@ -675,23 +676,36 @@ export const POST = withRoute(async (userId, request) => {
    * than being dropped from it. A partially honoured approval batch would be a
    * much harder thing to reason about later than a refusal. */
   const approvals = findApprovalAnswers(messages);
-  // A request carries at most MAX_APPROVAL_ANSWERS answers, yes and no alike,
-  // counted over the whole posted conversation: the ones an earlier request
-  // already handed on, which the page carries again until their step is
-  // over, as much as the new ones. One that carries more did not come from
-  // the page, and every answer in it is refused, before any of them is
-  // checked, before the record of answers handed on is read, and before the
-  // run they name is looked up. The caller is answered exactly as for an
-  // approval that is not theirs; only the log line says which it was.
-  const refuse = () => NextResponse.json({ error: "approval_not_found" }, { status: 403 });
-  if (approvals.length > MAX_APPROVAL_ANSWERS) {
+  // The answers the runtime will act on: the ones it tries to resume a
+  // waiting call for. None on any turn that is not an answer, whatever its
+  // history still carries.
+  const answers = answersToResume(messages, trigger);
+  // A request that answers a card carries at most MAX_APPROVAL_ANSWERS
+  // answers, yes and no alike, counted over the whole posted conversation:
+  // the ones an earlier request already handed on, which the page carries
+  // again until their step is over, as much as the new ones. One that
+  // carries more is refused whole, before any answer in it is checked,
+  // before the record of answers handed on is read, and before the run they
+  // name is looked up.
+  //
+  // The count is taken of a request that answers a card. A new message from
+  // the person is a fresh turn, and the answered cards its history still
+  // carries are answers to nothing, so they are not counted and the turn
+  // goes on. The refusal says it is the count, which the sender already
+  // knows. It says nothing of whose the answers are, since none has been
+  // checked yet, and it is reached only for a conversation that is the
+  // sender's own.
+  if (answers.length > 0 && approvals.length > MAX_APPROVAL_ANSWERS) {
     console.warn(
       `[playground] rejected a request carrying ${approvals.length} approval answers, over the limit of ${MAX_APPROVAL_ANSWERS}`
     );
-    return refuse();
+    return NextResponse.json({ error: TOO_MANY_ANSWERS_ERROR }, { status: 403 });
   }
-  // An id longer than any this process issues is not one of ours either, and
-  // is refused the same way, before it is hashed, compared, or kept.
+  // An approval that is not the user's refuses the request, on a new message
+  // as much as on an answer. An id longer than any this process issues is
+  // not one of ours either, and is refused the same way, before it is
+  // hashed, compared, or kept.
+  const refuse = () => NextResponse.json({ error: "approval_not_found" }, { status: 403 });
   const foreign = approvals.filter(
     (target) => target.approvalId.length > MAX_APPROVAL_ID_LENGTH || !ownsRunId(userId, target.runId)
   );
@@ -702,10 +716,6 @@ export const POST = withRoute(async (userId, request) => {
     return refuse();
   }
 
-  // The answers the runtime will act on: the ones it tries to resume a
-  // waiting call for. None on any turn that is not an answer, whatever its
-  // history still carries.
-  const answers = answersToResume(messages, trigger);
   // An approval decision continues the turn the user already paid for, so it
   // claims nothing. It is one exactly when the runtime takes its resume path
   // (`answersToResume` is the runtime's own reading). Every other request

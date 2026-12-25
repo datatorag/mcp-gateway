@@ -166,9 +166,13 @@ export const MAX_APPROVAL_ID_LENGTH = 256;
  * what the runtime can be handed, and what the route reads, and it is taken
  * before the record is read at all.
  *
- * A request over this did not come from the page. The route refuses it
- * exactly as it refuses an approval for a run that is not the user's, before
- * it is used for anything.
+ * The count is taken of a request that answers a card: one the runtime
+ * would act on an answer of. A new message from the person answers nothing,
+ * whatever answered cards its history still carries, so it is not counted
+ * and a conversation holding many of them stays open to the person. A
+ * request over the count is refused before any answer in it is used for
+ * anything. The refusal names the count, which the sender already knows,
+ * and nothing about whose the answers are, since none has been checked.
  */
 export const MAX_APPROVAL_ANSWERS = 64;
 

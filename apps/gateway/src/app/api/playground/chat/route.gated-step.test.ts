@@ -67,7 +67,7 @@ vi.mock("@/gateway/playground/run-ownership", async (importOriginal) => {
 });
 
 import { approvedCallsOnly, wrapMcpTools } from "@/mastra/mcp/client";
-import { RUN_ID_HEADER, THREAD_ID_HEADER } from "@/gateway/playground/quota-headers";
+import { RUN_ID_HEADER, THREAD_ID_HEADER, TOO_MANY_ANSWERS_ERROR } from "@/gateway/playground/quota-headers";
 import { replayThread } from "@/gateway/playground/replay";
 import { approvalAnswered, MAX_ANSWERS_PER_USER, resetRunRegistry, wasApprovalAnswered } from "@/gateway/playground/run-registry";
 import { approvalAnswerSender } from "@/app/dashboard/approval-answers";
@@ -560,13 +560,16 @@ describe("the number of answers one request carries", () => {
     expect(prompts).toHaveLength(1);
     expect(page.chat.status).toBe("error");
     // The answered cards stay on the page, so a new message carries them
-    // too and is refused the same way. Try again starts the turn over.
+    // too. It answers nothing, so it is not counted: the person is not
+    // shut out of the conversation, and nothing more of the old step runs.
     await page.say("go on");
-    expect(posts[posts.length - 1]!.status).toBe(403);
+    expect(posts[posts.length - 1]!.status).toBe(200);
+    expect(page.chat.status).toBe("ready");
+    expect(page.text()).toBe("words 2");
     expect(executed).toHaveLength(3);
   });
 
-  it("a request built by hand with more answers than the bound is refused as an approval that is not the user's: nothing kept, nothing handed on, nothing run", async () => {
+  it("a request built by hand with more answers than the bound is refused for the count: nothing kept, nothing handed on, nothing run", async () => {
     const { page, executed, prompts } = setup([[write("call-1", "first")]]);
     await page.say("create a document");
     expect(page.cards()).toEqual(["call-1"]);
@@ -591,7 +594,7 @@ describe("the number of answers one request carries", () => {
     );
 
     expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: "approval_not_found" });
+    expect(await response.json()).toEqual({ error: TOO_MANY_ANSWERS_ERROR });
     // Nothing ran, no model was called, and no answer was kept as handed on.
     expect(executed).toEqual([]);
     expect(prompts).toHaveLength(1);

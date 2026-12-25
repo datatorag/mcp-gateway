@@ -27,8 +27,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { UIMessageChunk } from "ai";
 
-import { Playground, type PlaygroundHandle } from "./playground";
-import type { PlaygroundMessage } from "./playground-presentation";
+import { Playground, TOO_MANY_ANSWERS, type PlaygroundHandle } from "./playground";
+import { GENERIC_ERROR, type PlaygroundMessage } from "./playground-presentation";
+import { TOO_MANY_ANSWERS_ERROR } from "@/gateway/playground/quota-headers";
 
 /** In the shape the server mints one — a credential, relayed byte for byte. */
 const APPROVAL_ID =
@@ -91,6 +92,8 @@ let posted: Array<Record<string, unknown>>;
 /** What the server answers each chat post with, in order. Past the end, the
  * resume leg. */
 let turns: UIMessageChunk[][];
+/** A chat post the server refuses, by its place in the order of posts. */
+let refusals: Record<number, { status: number; body: unknown }>;
 
 const fetchMock = vi.fn();
 
@@ -120,6 +123,7 @@ function buttonLabelled(label: string): HTMLButtonElement {
 beforeEach(() => {
   posted = [];
   turns = [SUSPENDED_TURN];
+  refusals = {};
   fetchMock.mockReset();
   fetchMock.mockImplementation((url: unknown, init?: RequestInit) => {
     // The meter (SCRUM-94) reads these two on mount and after each turn;
@@ -142,6 +146,10 @@ beforeEach(() => {
       );
     }
     posted.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+    const refusal = refusals[posted.length - 1];
+    if (refusal) {
+      return Promise.resolve(new Response(JSON.stringify(refusal.body), { status: refusal.status, headers: { "content-type": "application/json" } }));
+    }
     return Promise.resolve(sseResponse(turns[posted.length - 1] ?? RESUMED_TURN));
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -360,6 +368,44 @@ describe("a step holding two calls that each need a yes", () => {
     expect(approvalPartsIn(posted[1]!)[0]!.approval).toMatchObject({ id: APPROVAL_ID, approved: false });
     // Declined reads as declined from the answer the page gave.
     expect(badges()).toEqual(["Denied", "Awaiting Approval"]);
+  });
+});
+
+/* An answer can be refused because the conversation, as the page holds it,
+ * carries more answered cards than one request may. That refusal names
+ * itself, and the page says what happened and what clears it. */
+describe("an answer the server refuses", () => {
+  const bubble = () => (container.textContent ?? "").replace(/\s+/g, " ");
+
+  it("for the number of answered cards: the page says so, and says that opening the conversation again clears it", async () => {
+    refusals = { 1: { status: 403, body: { error: TOO_MANY_ANSWERS_ERROR } } };
+    await mountAndSuspend();
+    act(() => {
+      buttonLabelled("Approve & run").click();
+    });
+    await settle();
+
+    expect(posted).toHaveLength(2);
+    expect(bubble()).toContain(TOO_MANY_ANSWERS);
+    expect(bubble()).not.toContain(GENERIC_ERROR);
+    expect(TOO_MANY_ANSWERS).toBe(
+      "This conversation is holding more answered approval cards than one request can carry, so nothing was run. Open the conversation again from your list to clear them, then continue."
+    );
+    // The answer is not posted again on its own.
+    await settle();
+    expect(posted).toHaveLength(2);
+  });
+
+  it("for an approval that is not the person's: the general sentence", async () => {
+    refusals = { 1: { status: 403, body: { error: "approval_not_found" } } };
+    await mountAndSuspend();
+    act(() => {
+      buttonLabelled("Approve & run").click();
+    });
+    await settle();
+
+    expect(bubble()).toContain(GENERIC_ERROR);
+    expect(bubble()).not.toContain(TOO_MANY_ANSWERS);
   });
 });
 

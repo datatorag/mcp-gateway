@@ -35,3 +35,9 @@ export const RUN_ID_HEADER = "X-Playground-Run-Id";
  * answer in it was taken by an earlier request. Nothing was read past that,
  * nothing was handed on, and nothing was run. */
 export const NO_NEW_ANSWER_ERROR = "approval_already_answered";
+
+/** The error a request is refused with when it answers a card while
+ * carrying more approval answers than one request may. It names only the
+ * count, which the sender already knows, so the page can say what happened.
+ * A refusal about whose approval it is stays worded as it always was. */
+export const TOO_MANY_ANSWERS_ERROR = "too_many_approval_answers";

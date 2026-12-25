@@ -146,7 +146,7 @@ import {
 import { RUN_ID_CONTEXT_KEY } from "@/mastra/llm-usage";
 import { readSkillFiles, runAccountsFrom, skillContinueMessage, skillRunMessage } from "@/lib/skills";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
-import { NO_NEW_ANSWER_ERROR, RUN_ID_HEADER, THREAD_ID_HEADER } from "@/gateway/playground/quota-headers";
+import { NO_NEW_ANSWER_ERROR, RUN_ID_HEADER, THREAD_ID_HEADER, TOO_MANY_ANSWERS_ERROR } from "@/gateway/playground/quota-headers";
 import {
   MAX_HELD_ANSWERS, RUN_REGISTRY_TTL_MS, approvalAnswered, resetRunRegistry, runStatus, takeApproval, wasApprovalAnswered,
 } from "@/gateway/playground/run-registry";
@@ -2986,6 +2986,9 @@ describe("the number of approval answers one request may carry", () => {
   const OTHER = "user-one-answer";
   /** More answers than the record of counted answers holds. */
   const MORE_THAN_THE_RECORD = 2_000;
+  /** Numbers of answers that are each over a count a request is refused
+   * for. The last is over every one. */
+  const OVER_A_COUNT = [MAX_APPROVAL_ANSWERS + 1, MORE_THAN_THE_RECORD];
 
   beforeEach(() => {
     resetRunRegistry();
@@ -3027,7 +3030,7 @@ describe("the number of approval answers one request may carry", () => {
   async function expectRefused(messages: unknown[]) {
     const response = await POST(post({ messages }));
     expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: "approval_not_found" });
+    expect(await response.json()).toEqual({ error: TOO_MANY_ANSWERS_ERROR });
     expect(claimAgentRun, "a refused request claimed a run").not.toHaveBeenCalled();
     expect(handleChatStream, "a refused request reached the runtime").not.toHaveBeenCalled();
     expect(trackPlaygroundConfirm).not.toHaveBeenCalled();
@@ -3113,7 +3116,7 @@ describe("the number of approval answers one request may carry", () => {
     handleChatStream.mockClear();
     const over = await POST(post({ messages: endingOn(step(...all)) }));
     expect(over.status).toBe(403);
-    expect(await over.json()).toEqual({ error: "approval_not_found" });
+    expect(await over.json()).toEqual({ error: TOO_MANY_ANSWERS_ERROR });
     expect(handleChatStream).not.toHaveBeenCalled();
     expect(wasApprovalAnswered(all[MAX_APPROVAL_ANSWERS]!.approval.id)).toBe(false);
   });
@@ -3164,15 +3167,10 @@ describe("the number of approval answers one request may carry", () => {
     skillOfRun.mockRestore();
   });
 
-  it("counts every answer in the posted conversation, not only the ones the runtime acts on", async () => {
+  it("counts every answer in a request that answers a card, wherever in the conversation it sits", async () => {
     const runId = mintRunId(SENDER);
     const over = cards(runId, MAX_APPROVAL_ANSWERS + 1);
-    const newTurn = { id: "u2", role: "user", parts: [{ type: "text", text: "and now?" }] };
 
-    // Old cards in the history of a new turn, which answers nothing.
-    await expectRefused([...endingOn(over), newTurn]);
-    // Answers on parts that are no tool call's own.
-    await expectRefused(endingOn(over.map((part) => ({ ...part, type: "text", text: "sure" }))));
     // Spread over several messages, none of which is over the bound alone.
     const half = Math.ceil(over.length / 2);
     await expectRefused([
@@ -3180,16 +3178,48 @@ describe("the number of approval answers one request may carry", () => {
       { id: "a1", role: "assistant", parts: over.slice(0, half) },
       { id: "a2", role: "assistant", parts: over.slice(half) },
     ]);
-
-    // The same history at the bound is the fresh turn it always was.
-    const response = await POST(post({ messages: [...endingOn(over.slice(0, MAX_APPROVAL_ANSWERS)), newTurn] }));
-    await drain(response);
-    expect(response.status).toBe(200);
-    expect(claimAgentRun).toHaveBeenCalledTimes(1);
-    expect(approvedCalls()).toEqual(new Set());
+    // One answer the runtime acts on, beside more than the bound that it
+    // does not: every answer in the request is counted.
+    await expectRefused(endingOn([...over.map((part) => ({ ...part, type: "text", text: "sure" })), answered(runId, "call-real")]));
   });
 
-  it("is answered byte for byte as an approval that is not the user's is, and logged as what it was", async () => {
+  /* The count is of a request that answers a card. A new message from the
+   * person answers nothing, whatever answered cards its history still
+   * carries, so a conversation holding more of them than the bound is not
+   * closed to the person: only an answer in it is refused. */
+  it("a request that answers nothing is not counted: a new message goes on, whatever answered cards its history carries", async () => {
+    const runId = mintRunId(SENDER);
+    const over = cards(runId, MAX_APPROVAL_ANSWERS + 1);
+    const newTurn = { id: "u2", role: "user", parts: [{ type: "text", text: "and now?" }] };
+
+    for (const messages of [
+      // Old cards in the history of a new turn.
+      [...endingOn(over), newTurn],
+      // Answers on parts that are no tool call's own: the runtime acts on none.
+      endingOn(over.map((part) => ({ ...part, type: "text", text: "sure" }))),
+    ]) {
+      claimAgentRun.mockClear();
+      const response = await POST(post({ messages }));
+      await drain(response);
+      expect(response.status).toBe(200);
+      // A fresh turn: counted as a run, approving nothing, and nothing of
+      // it kept as handed on.
+      expect(claimAgentRun).toHaveBeenCalledTimes(1);
+      expect(approvedCalls()).toEqual(new Set());
+      expect(lastParams().runId).toEqual(expect.any(String));
+    }
+    for (const part of over) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(false);
+
+    // An answer in that conversation is still refused for the count.
+    for (const watched of [claimAgentRun, handleChatStream, trackAgentRun, trackPlaygroundConfirm]) watched.mockClear();
+    await expectRefused([...endingOn(over), newTurn, { id: "a2", role: "assistant", parts: [answered(runId, "call-new")] }]);
+    // And an answered card that is not the user's still refuses a new message.
+    const foreign = await POST(post({ messages: [...endingOn([...over, answered(mintRunId("someone-else"), "call-x")]), newTurn] }));
+    expect(foreign.status).toBe(403);
+    expect(await foreign.json()).toEqual({ error: "approval_not_found" });
+  });
+
+  it("says it is the count and nothing else: an approval that is not the user's is answered as it always was, and each is logged as what it was", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const runId = mintRunId(SENDER);
     const refusals = () => warn.mock.calls.map((args) => String(args[0])).filter((line) => line.includes("rejected"));
@@ -3204,11 +3234,19 @@ describe("the number of approval answers one request may carry", () => {
     const foreign = await read(await POST(post({ messages: endingOn([answered(mintRunId("someone-else"), "call-1")]) })));
     const tooMany = await read(await POST(post({ messages: endingOn(cards(runId, MAX_APPROVAL_ANSWERS + 1)) })));
 
-    // The same response: status, headers, and every byte of the body.
+    // An approval that is not the user's, and an id no process issued: the
+    // same response, status, headers, and every byte of the body.
+    expect(foreign.status).toBe(403);
+    expect(Buffer.from(foreign.body, "hex").toString("utf8")).toBe(JSON.stringify({ error: "approval_not_found" }));
+    expect(overlong).toEqual(foreign);
+    // The count names itself, and differs in that name alone. It is taken
+    // before any answer is checked, so it says nothing of whose they are:
+    // the same answer, over the count, whether or not they are the sender's.
     expect(tooMany.status).toBe(403);
-    expect(Buffer.from(tooMany.body, "hex").toString("utf8")).toBe(JSON.stringify({ error: "approval_not_found" }));
-    expect(tooMany).toEqual(foreign);
-    expect(tooMany).toEqual(overlong);
+    expect(Buffer.from(tooMany.body, "hex").toString("utf8")).toBe(JSON.stringify({ error: TOO_MANY_ANSWERS_ERROR }));
+    expect(tooMany.headers.filter(([name]) => name !== "content-length")).toEqual(foreign.headers.filter(([name]) => name !== "content-length"));
+    const othersOverCount = await read(await POST(post({ messages: endingOn(cards(mintRunId("someone-else"), MAX_APPROVAL_ANSWERS + 1)) })));
+    expect(othersOverCount).toEqual(tooMany);
 
     // One log line each. An approval that is not the user's says so, with
     // how many; a request over the limit says that, with both numbers.
@@ -3216,9 +3254,41 @@ describe("the number of approval answers one request may carry", () => {
       "[playground] rejected 1 approval(s) not owned by the session user",
       "[playground] rejected 1 approval(s) not owned by the session user",
       `[playground] rejected a request carrying ${MAX_APPROVAL_ANSWERS + 1} approval answers, over the limit of ${MAX_APPROVAL_ANSWERS}`,
+      `[playground] rejected a request carrying ${MAX_APPROVAL_ANSWERS + 1} approval answers, over the limit of ${MAX_APPROVAL_ANSWERS}`,
     ]);
     expect(MAX_APPROVAL_ANSWERS).toBe(64);
     warn.mockRestore();
+  });
+
+  /* The count is refused by its own name only once the conversation is
+   * known to be the sender's. A request for a conversation that is not
+   * theirs is answered as any such request is, whatever it carries. */
+  it("a request over the count for a conversation that is not the sender's gets that conversation's refusal, never the count's", async () => {
+    const runId = mintRunId(SENDER);
+    userOwnsThread.mockResolvedValue(false);
+    const plain = await POST(post({ messages: USER_TURN, threadId: "someone-elses-thread" }));
+    const plainBody = await plain.text();
+    expect(plain.status).toBe(404);
+
+    for (const count of OVER_A_COUNT) {
+      const response = await POST(post({ messages: endingOn(cards(runId, count)), threadId: "someone-elses-thread" }));
+      expect(response.status, String(count)).toBe(404);
+      const body = await response.text();
+      expect(body, String(count)).toBe(plainBody);
+      expect(body).not.toContain(TOO_MANY_ANSWERS_ERROR);
+    }
+    expect(handleChatStream).not.toHaveBeenCalled();
+    expect(claimAgentRun).not.toHaveBeenCalled();
+    for (const part of cards(runId, MAX_APPROVAL_ANSWERS + 1)) expect(wasApprovalAnswered(part.approval.id)).toBe(false);
+
+    // The control: the same request for a conversation of the sender's own
+    // is refused for the count.
+    userOwnsThread.mockResolvedValue(true);
+    for (const count of OVER_A_COUNT.slice(0, -1)) {
+      const response = await POST(post({ messages: endingOn(cards(runId, count)), threadId: "the-senders-own-thread" }));
+      expect(response.status, String(count)).toBe(403);
+      expect(await response.json()).toEqual({ error: TOO_MANY_ANSWERS_ERROR });
+    }
   });
 
   it("one user's request with more answers than the record holds leaves another user's counted answer in place", async () => {

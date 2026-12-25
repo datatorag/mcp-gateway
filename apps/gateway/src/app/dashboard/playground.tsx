@@ -73,6 +73,7 @@ import {
   PANEL_STANDFIRST,
 } from "./agent-composer-copy";
 import {
+  TOO_MANY_ANSWERS_ERROR,
   RUN_ID_HEADER,
   RUNS_CAP_HEADER,
   RUNS_REMAINING_HEADER,
@@ -102,6 +103,14 @@ const CAP_EXCEEDED = "cap_exceeded";
  * allowance, refused a turn. Nothing was spent and nothing is used up. */
 export const RATE_LIMITED =
   "That was a lot of requests in a short time. Wait a moment, then send it again.";
+
+/** Shown when an answer to an approval card is refused because the
+ * conversation, as this page holds it, carries more answered cards than one
+ * request may. Opening the conversation again clears them: a stored
+ * conversation comes back with no answered card in it. */
+export const TOO_MANY_ANSWERS =
+  "This conversation is holding more answered approval cards than one request can carry, so nothing was run. " +
+  "Open the conversation again from your list to clear them, then continue.";
 
 /** Shown when the posted conversation is over the route's size limit. Every
  * later turn posts more, so trying again can never work here. */
@@ -482,8 +491,11 @@ export const Playground = forwardRef<PlaygroundHandle, PlaygroundProps>(
             }
             if (res.status === 403) {
               const data = (await res.json().catch(() => null)) as { error?: string } | null;
-              // Two refusals here too: an approval that is not this user's
-              // is an error in this conversation, not an agent that is off.
+              // Three refusals here: an approval that is not this user's is
+              // an error in this conversation, not an agent that is off. And
+              // one names itself: the conversation carries more answered
+              // cards than one request may, which opening it again clears.
+              if (data?.error === TOO_MANY_ANSWERS_ERROR) throw new Error(TOO_MANY_ANSWERS);
               if (data?.error !== "playground_disabled") throw new Error(GENERIC_ERROR);
               setHidden(true);
               throw new Error("playground_disabled");
