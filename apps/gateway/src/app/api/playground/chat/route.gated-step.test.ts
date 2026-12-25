@@ -88,8 +88,9 @@ import { approvedCallsOnly, wrapMcpTools } from "@/mastra/mcp/client";
 import { RUN_ID_HEADER, THREAD_ID_HEADER, TOO_MANY_ANSWERS_ERROR } from "@/gateway/playground/quota-headers";
 import { replayThread } from "@/gateway/playground/replay";
 import {
-  approvalAnswered, MAX_ANSWERS_PER_USER, MAX_ANSWER_REQUESTS_IN_FLIGHT, resetRunRegistry, takeApproval, wasApprovalAnswered,
+  approvalAnswered, MAX_ANSWERS_PER_USER, MAX_ANSWER_REQUESTS_IN_FLIGHT, resetRunRegistry, RUN_REGISTRY_TTL_MS, takeApproval, wasApprovalAnswered,
 } from "@/gateway/playground/run-registry";
+import { MAX_NEW_APPROVAL_ANSWERS } from "@/gateway/playground/run-ownership";
 import { approvalAnswerSender } from "@/app/dashboard/approval-answers";
 import { POST } from "./route";
 
@@ -1248,10 +1249,24 @@ describe("the answer requests one person has in flight", () => {
   });
 });
 
+/** Records, from now on, the run of each waiting run the runtime reads from
+ * the store: what it does first with an answer it is handed. */
+async function resumeReadsByRun(storage: InMemoryStore): Promise<string[]> {
+  const workflows = (await storage.getStore("workflows")) as unknown as { loadWorkflowSnapshot: (args: unknown) => Promise<unknown> };
+  const read = workflows.loadWorkflowSnapshot.bind(workflows);
+  const runs: string[] = [];
+  workflows.loadWorkflowSnapshot = async (args: unknown) => {
+    runs.push(String((args as { runId?: unknown } | null)?.runId));
+    return read(args);
+  };
+  return runs;
+}
+
 /* The page posts each answer when it is given, so a request from it gives
- * one answer the record has not seen. It gives more only when an earlier
- * post never arrived: that answer is still on the page, and rides with the
- * next one. */
+ * one answer the record has not seen. An answer whose post never arrived
+ * stays on the page. Once the person has sent a new message it sits on an
+ * earlier message, and rides in every later request without being an
+ * answer the request gives. */
 describe("the answers in one request that the record has not seen", () => {
   const GIVER = "user-new-answers";
 
@@ -1270,9 +1285,18 @@ describe("the answers in one request that the record has not seen", () => {
     expect(page.text()).toBe("words 2");
   });
 
-  it("an answer whose post never arrived rides with the next card's answer: two such answers, and each call runs once", async () => {
-    const { page, posts, executed, refused } = setup([[write("call-1", "first")], [write("call-2", "second")]], "the page's", undefined, GIVER);
+  it("a yes whose post never arrived, for a call still waiting in an earlier run, is not run by the answer to a later card: that card's call runs once, the earlier run stays waiting, and asking again brings a new card for it", async () => {
+    const { page, posts, executed, refused, storage } = setup(
+      [[write("call-1", "first")], [write("call-2", "second")], null, [write("call-3", "first, asked again")]],
+      "the page's",
+      undefined,
+      GIVER
+    );
     await page.say("create a document");
+    const earlierRun = posts[0]!.runId!;
+    /** What the store holds waiting for one run that stopped on a card. */
+    const waitingForOne = await waitingRuns(storage);
+    expect(waitingForOne).toBeGreaterThan(0);
     page.losePosts(1);
     await page.answer("call-1", true);
     // The server took nothing, and the page shows an error on that answer.
@@ -1284,22 +1308,137 @@ describe("the answers in one request that the record has not seen", () => {
 
     // The person goes on, and answers the card of the next turn.
     await page.say("another please");
+    const laterRun = posts[1]!.runId!;
     expect(page.cards()).toEqual(["call-2"]);
     expect(executed).toEqual([]);
+    // Two runs are waiting: the one left behind, and the one just asked about.
+    expect(await waitingRuns(storage)).toBe(2 * waitingForOne);
+    const reads = await resumeReadsByRun(storage);
     await page.answer("call-2", true);
 
+    // The earlier yes rides in the request, on its earlier message.
     const last = posts[posts.length - 1]!;
     expect(last.status).toBe(200);
     expect(answersIn(last)).toEqual(["call-1", "call-2"]);
-    expect(byTitle(executed)).toEqual(["first", "second"]);
+    // Only the card answered now has its call run. The earlier call does
+    // not: the runtime was handed no answer for it, read no waiting run for
+    // it, and its run is waiting as it was.
+    expect(byTitle(executed)).toEqual(["second"]);
     expect(refused).toEqual([]);
-    expect(wasApprovalAnswered(first.approval!.id)).toBe(true);
+    expect(reads).toContain(laterRun);
+    expect(reads).not.toContain(earlierRun);
+    expect(await waitingRuns(storage)).toBe(waitingForOne);
+    expect(page.text()).toBe("words 3");
+    // The earlier yes was not taken, and is not kept as handed on.
+    expect(wasApprovalAnswered(first.approval!.id)).toBe(false);
+
+    // To have it, the person asks again, and answers the new card.
+    await page.say("and the first one, please");
+    expect(page.cards()).toEqual(["call-3"]);
+    await page.answer("call-3", true);
+    expect(byTitle(executed)).toEqual(["first, asked again", "second"]);
+    expect(refused).toEqual([]);
+    // The run left behind is waiting still, and no request resumed it.
+    expect(reads).not.toContain(earlierRun);
+    expect(await waitingRuns(storage)).toBe(waitingForOne);
+  });
+});
+
+const lostPostTitle = (n: number) => `title-${n}`;
+
+/** A conversation of `user`'s in which the post of each of the first `lost`
+ * answers never arrived. After each, the person sent a new message, which
+ * brought the next card. So each of those answers sits on an earlier
+ * message, for a call still waiting in a run of its own, and the last card
+ * is waiting. */
+async function afterLostPosts(lost: number, user: string) {
+  const world = setup(Array.from({ length: lost + 1 }, (_, i) => [write(`call-${i + 1}`, lostPostTitle(i + 1))]), "the page's", undefined, user);
+  await world.page.say("create a document");
+  for (let i = 1; i <= lost; i++) {
+    world.page.losePosts(1);
+    await world.page.answer(`call-${i}`, true);
+    await world.page.say("another please");
+  }
+  expect(world.page.cards()).toEqual([`call-${lost + 1}`]);
+  expect(world.executed).toEqual([]);
+  return world;
+}
+
+/* A request answers the cards of its last message. Answered cards on
+ * earlier messages ride in it, and it takes none of them: they are not
+ * counted, their calls do not run, and the runtime looks for none of their
+ * runs. The count that bounds a request's new answers is the real one here. */
+describe("a conversation holding more answered cards on earlier messages than one request may give new answers", () => {
+  const HOLDER = "user-earlier-answers";
+  /** More than a request may give of answers the record has not seen. */
+  const LEFT = MAX_NEW_APPROVAL_ANSWERS + 1;
+
+  /** The conversation, with what each test reads of it. */
+  async function withLeftAnswers() {
+    const world = await afterLostPosts(LEFT, HOLDER);
+    const left = world.page.chat.messages.flatMap((message) => message.parts as Part[]).filter((part) => part.state === "approval-responded");
+    expect(left).toHaveLength(LEFT);
+    /** The run each fresh turn started: every one but the last is left behind. */
+    const runs = world.posts.map((post) => post.runId!);
+    expect(runs).toHaveLength(LEFT + 1);
+    /** What the store holds waiting for one run that stopped on a card. */
+    const waitingForOne = (await waitingRuns(world.storage)) / runs.length;
+    expect(waitingForOne).toBeGreaterThan(0);
+    return { ...world, left, earlierRuns: runs.slice(0, -1), lastRun: runs[runs.length - 1]!, waitingForOne };
+  }
+
+  /** The person answers the waiting card, and what must hold after it. */
+  async function answerLastCard(world: Awaited<ReturnType<typeof withLeftAnswers>>) {
+    const { page, posts, executed, refused, storage, left, earlierRuns, lastRun, waitingForOne } = world;
+    const reads = await resumeReadsByRun(storage);
+    await page.answer(`call-${LEFT + 1}`, true);
+
+    // Taken as one answer: not refused for the count, though every left
+    // answer rode in it.
+    const last = posts[posts.length - 1]!;
+    expect(last.status).toBe(200);
+    expect(answersIn(last)).toHaveLength(LEFT + 1);
+    // Its call ran once, and no earlier card's call ran.
+    expect(byTitle(executed)).toEqual([lostPostTitle(LEFT + 1)]);
+    expect(refused).toEqual([]);
+    // Nothing waited on the earlier cards: the runtime read no waiting run
+    // of theirs, and each of those runs is waiting as it was.
+    expect(reads).toContain(lastRun);
+    for (const run of earlierRuns) expect(reads).not.toContain(run);
+    expect(await waitingRuns(storage)).toBe(LEFT * waitingForOne);
+    // The answer went on to its closing words, with no error.
+    expect(last.chunks.some((chunk) => chunk.type === "error")).toBe(false);
+    expect(page.calls()).toEqual({ [`call-${LEFT + 1}`]: "output-available" });
+    expect(page.chat.status).toBe("ready");
+    // None of the left answers was taken or kept.
+    for (const part of left) expect(wasApprovalAnswered(part.approval!.id), part.toolCallId).toBe(false);
+  }
+
+  it("answers the record never saw: the card answered now is one answer, its call runs once, and no earlier card's call runs", async () => {
+    await answerLastCard(await withLeftAnswers());
+  });
+
+  it("answers the record held and has let go of at the end of its lifetime: the same", async () => {
+    const world = await withLeftAnswers();
+    // Each left answer on record, as one handed on is.
+    for (const part of world.left) approvalAnswered(part.approval!.id, HOLDER);
+    for (const part of world.left) expect(wasApprovalAnswered(part.approval!.id), part.toolCallId).toBe(true);
+
+    // The record's lifetime passes with the page left open.
+    const real = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => real() + RUN_REGISTRY_TTL_MS + 1);
+    try {
+      for (const part of world.left) expect(wasApprovalAnswered(part.approval!.id), part.toolCallId).toBe(false);
+      await answerLastCard(world);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 
 /* A request carries at most so many answers the record has not seen
- * (`MAX_NEW_APPROVAL_ANSWERS`). The bound is set small here, so that a real
- * conversation reaches it. */
+ * (`MAX_NEW_APPROVAL_ANSWERS`), counted on its last message. The bound is
+ * set small here, so that a real conversation reaches it. */
 describe("the number of answers in one request that the record has not seen", () => {
   const BOUND = 3;
   const GIVER = "user-new-answer-bound";
@@ -1309,43 +1448,44 @@ describe("the number of answers in one request that the record has not seen", ()
   afterEach(() => {
     newAnswerBound.value = undefined;
   });
-  const title = (n: number) => `title-${n}`;
+  const title = lostPostTitle;
+  /** Drops every entry of the person's share of the record, by as many
+   * newer answers of theirs as a share holds. */
+  const forgetAll = () => {
+    for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) approvalAnswered(`another-run::call-${i}`, GIVER);
+  };
 
-  /** A conversation in which the post of each of the first `lost` answers
-   * never arrived. After each, the person sent a new message, which brought
-   * the next card. The last card is waiting. */
-  async function afterLostPosts(lost: number) {
-    const world = setup(Array.from({ length: lost + 1 }, (_, i) => [write(`call-${i + 1}`, title(i + 1))]), "the page's", undefined, GIVER);
-    await world.page.say("create a document");
-    for (let i = 1; i <= lost; i++) {
-      world.page.losePosts(1);
-      await world.page.answer(`call-${i}`, true);
-      await world.page.say("another please");
-    }
-    expect(world.page.cards()).toEqual([`call-${lost + 1}`]);
-    expect(world.executed).toEqual([]);
-    return world;
-  }
+  it("answers left on earlier messages by posts that never arrived are not counted, however many: the next card's answer is one answer, and only its call runs", async () => {
+    const { page, posts, executed, refused } = await afterLostPosts(BOUND, GIVER);
+    await page.answer(`call-${BOUND + 1}`, true);
 
-  it("as many as the bound, after posts that never arrived: the request goes on, and each call runs once", async () => {
-    const { page, posts, executed, refused } = await afterLostPosts(BOUND - 1);
-    await page.answer(`call-${BOUND}`, true);
-
+    // One more answer rides in the request than a request may give of
+    // answers the record has not seen. All but the last sit on earlier
+    // messages.
     const last = posts[posts.length - 1]!;
     expect(last.status).toBe(200);
-    expect(answersIn(last)).toHaveLength(BOUND);
-    expect(byTitle(executed)).toEqual(Array.from({ length: BOUND }, (_, i) => title(i + 1)));
+    expect(answersIn(last)).toHaveLength(BOUND + 1);
+    expect(byTitle(executed)).toEqual([title(BOUND + 1)]);
     expect(refused).toEqual([]);
   });
 
-  it("one more than the bound is refused for the count: nothing runs or is kept, and the conversation stays open to the person", async () => {
-    const { page, openPage, storedThread, posts, executed } = await afterLostPosts(BOUND);
+  it("one more than the bound on the last message is refused for the count: nothing more runs, the answer is not kept, and the conversation stays open to the person", async () => {
+    const calls = Array.from({ length: BOUND + 1 }, (_, i) => write(`call-${i + 1}`, title(i + 1)));
+    const { page, openPage, storedThread, posts, executed } = setup([calls], "the page's", undefined, GIVER);
+    await page.say("create the documents");
+    for (const call of calls.slice(0, BOUND)) await page.answer(call.id, true);
+    const ranSoFar = calls.slice(0, BOUND).map((call) => ran(String(call.args.title)));
+    expect(executed).toEqual(ranSoFar);
+
+    // The record no longer holds the step's earlier answers, so the last
+    // answer rides with as many the record has not seen as the bound.
+    forgetAll();
     await page.answer(`call-${BOUND + 1}`, true);
 
     const refusal = posts[posts.length - 1]!;
     expect(refusal.status).toBe(403);
     expect(answersIn(refusal)).toHaveLength(BOUND + 1);
-    expect(executed).toEqual([]);
+    expect(executed).toEqual(ranSoFar);
     for (const part of page.chat.messages.flatMap((message) => message.parts as Part[])) {
       if (part.approval) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(false);
     }
@@ -1358,15 +1498,12 @@ describe("the number of answers in one request that the record has not seen", ()
     await reopened.say("go on");
     expect(posts[posts.length - 1]!.status).toBe(200);
     expect(answersIn(posts[posts.length - 1]!)).toEqual([]);
-    expect(executed).toEqual([]);
+    expect(executed).toEqual(ranSoFar);
   });
 
   it("answers the record no longer holds read as not seen: within the bound each call still runs once, and past it the request is refused for the count", async () => {
     const calls = Array.from({ length: BOUND + 1 }, (_, i) => write(`call-${i + 1}`, title(i + 1)));
     const { page, posts, executed, refused } = setup([calls], "the page's", undefined, GIVER);
-    const forgetAll = () => {
-      for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) approvalAnswered(`another-run::call-${i}`, GIVER);
-    };
     await page.say("create the documents");
     for (const call of calls.slice(0, BOUND - 1)) await page.answer(call.id, true);
     const ranSoFar = calls.slice(0, BOUND - 1).map((call) => ran(String(call.args.title)));

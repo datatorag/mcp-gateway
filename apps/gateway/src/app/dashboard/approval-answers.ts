@@ -22,7 +22,9 @@
  * - Nothing is posted when nothing new was answered, so a post is never the
  *   cause of the next one.
  * - A new message from the person ends the matter: the last message is then
- *   theirs, and an answer left on an earlier message stays where it is.
+ *   theirs, and an answer left on an earlier message stays where it is. The
+ *   chat route holds the same line: a request answers the cards of its last
+ *   message, and an answered card on an earlier one is never acted on.
  *
  * Pure, and no React: the page's wiring is `given` when a card is answered
  * and `shouldSend` as the chat's automatic-send rule.

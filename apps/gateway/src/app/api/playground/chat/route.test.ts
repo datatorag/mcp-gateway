@@ -3280,6 +3280,19 @@ describe("a watched skill run and its approval answer", () => {
       expect(may()).toBe(false);
     });
 
+    it("an answer left on an earlier message, for a run the record no longer names, keeps the leg from it: every posted answer is read, though only the last message's is taken", async () => {
+      const olderRunId = await start({ messages: USER_TURN, id: "conv-2" });
+      const leftover = answered(olderRunId, "call-old");
+      const again = [...answerTurn(USER_TURN, leftover), { id: "u2", role: "user", parts: [{ type: "text", text: "again please" }] }];
+      const runId = await start({ messages: again, id: "conv-2" });
+      await drain(await POST(post({ messages: [...again, { id: "a2", role: "assistant", parts: [answered(runId, "call-new")] }], id: "conv-2" })));
+
+      // The leftover is not taken and approves nothing, and it is still read.
+      expectOrdinaryLeg(["call-new"]);
+      expect(wasApprovalAnswered(leftover.approval.id)).toBe(false);
+      expect(may()).toBe(false);
+    });
+
     it("two runs answered in one request, one of them a skill run, is the ordinary leg, and may not", async () => {
       const skillRunId = await startSkillRun("conv-3");
       const ordinaryRunId = await start({ messages: USER_TURN, id: "conv-4" });
@@ -3652,8 +3665,9 @@ describe("the number of approval answers one request may carry", () => {
 
   /* Of the answers a request carries, few may be ones the record has not
    * seen (`MAX_NEW_APPROVAL_ANSWERS`). The page posts each answer when it is
-   * given, so a request from it gives one, and more only when earlier posts
-   * never arrived. */
+   * given, so a request from it gives one, and more only when the record no
+   * longer holds answers of the step being answered. They are counted on
+   * the last message, as every test of this block posts them. */
   describe("the answers among them that the record has not seen", () => {
     // A user of this block's own, for the limiter.
     const GIVER = "user-new-answers";
@@ -3790,6 +3804,147 @@ describe("the number of approval answers one request may carry", () => {
       expect(claimAgentRun).toHaveBeenCalledTimes(1);
       expect(approvedCalls()).toEqual(new Set());
       for (const part of unseen) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(false);
+    });
+  });
+
+  /* A request answers the cards of its last message. An answered card on an
+   * earlier message is left from a run the person has moved past: the
+   * request does not take it, approve its call, or hand it to the runtime,
+   * and it is not counted among the answers the record has not seen. It is
+   * still read for whose it is, for the count of all answers, and for what
+   * the leg may do. */
+  describe("the answered cards on messages before the last", () => {
+    // A user of this block's own, for the limiter.
+    const ASKER = "user-last-message";
+    /** More than one request may give of answers the record has not seen. */
+    const MANY = MAX_NEW_APPROVAL_ANSWERS + 1;
+    beforeEach(() => {
+      getSessionUserId.mockResolvedValue(ASKER);
+    });
+    /** A posted conversation: an earlier message of the agent's with the
+     * given parts, a new message of the person's, and the agent's last
+     * message with the given parts. */
+    const across = (earlier: unknown[], last: unknown[]) => [
+      ...USER_TURN,
+      { id: "a1", role: "assistant", parts: earlier },
+      { id: "u2", role: "user", parts: [{ type: "text", text: "again please" }] },
+      { id: "a2", role: "assistant", parts: last },
+    ];
+    /** Each call the runtime was handed on an agent message, and its state. */
+    const handedOn = () =>
+      (lastParams().messages as Array<{ role: string; parts: Array<{ toolCallId?: string; state?: string }> }>)
+        .filter((message) => message.role === "assistant")
+        .flatMap((message) => message.parts.map((part) => [part.toolCallId, part.state]));
+    /** What was said of the answers taken: yes or no, and of how many. */
+    const reported = () => trackPlaygroundConfirm.mock.calls.map((call) => [call[2], call[3]]);
+
+    it("many the record has not seen, and one card answered now: the request is taken as one answer, and only its call is approved", async () => {
+      const old = cards(mintRunId(ASKER), MANY);
+      const now = answered(mintRunId(ASKER), "call-now");
+      const response = await POST(post({ messages: across(old, [now]) }));
+      await drain(response);
+
+      expect(response.status).toBe(200);
+      expect(approvedCalls()).toEqual(new Set(["call-now"]));
+      expect(reported()).toEqual([["approved", 1]]);
+      // The run is the one the card answered now names.
+      expect(response.headers.get(RUN_ID_HEADER)).toBe(now.approval.id.slice(0, now.approval.id.lastIndexOf("::")));
+      // The runtime is handed the earlier calls with no answer on them.
+      expect(handedOn()).toEqual([...old.map((part) => [part.toolCallId, "input-available"]), ["call-now", "approval-responded"]]);
+      // None of them was taken or kept: neither on record nor held.
+      for (const part of old) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(false);
+      expect(wasApprovalAnswered(now.approval.id)).toBe(true);
+    });
+
+    it("the same once the record has let go of them at the end of its lifetime", async () => {
+      const old = cards(mintRunId(ASKER), MANY);
+      for (const part of old) approvalAnswered(part.approval.id, ASKER);
+      const started = Date.now();
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => started + RUN_REGISTRY_TTL_MS + 1);
+      try {
+        for (const part of old) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(false);
+        const response = await POST(post({ messages: across(old, [answered(mintRunId(ASKER), "call-now")]) }));
+        await drain(response);
+
+        expect(response.status).toBe(200);
+        expect(approvedCalls()).toEqual(new Set(["call-now"]));
+        expect(reported()).toEqual([["approved", 1]]);
+        expect(handedOn()).toEqual([...old.map((part) => [part.toolCallId, "input-available"]), ["call-now", "approval-responded"]]);
+        for (const part of old) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(false);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it("answers the record has not seen on the last message are still counted, whatever sits before it", async () => {
+      const old = cards(mintRunId(ASKER), 3);
+      const runId = mintRunId(ASKER);
+      const fresh = Array.from({ length: MANY }, (_, i) => answered(runId, `new-${i}`));
+      await expectRefused(across(old, fresh));
+
+      const within = fresh.slice(1);
+      await drain(await POST(post({ messages: across(old, within) })));
+      expect(approvedCalls()).toEqual(callIds(within));
+      for (const part of old) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(false);
+    });
+
+    it("alone, with no answer on the last message: the request is answered here, nothing is taken, and the runtime is handed nothing", async () => {
+      const old = cards(mintRunId(ASKER), 2);
+      const response = await POST(post({ messages: across(old, [{ type: "text", text: "which one?" }]) }));
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: NO_NEW_ANSWER_ERROR });
+      expect(handleChatStream).not.toHaveBeenCalled();
+      expect(claimAgentRun).not.toHaveBeenCalled();
+      expect(trackPlaygroundConfirm).not.toHaveBeenCalled();
+      for (const part of old) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(false);
+      // No place in flight was kept.
+      const places = Array.from({ length: MAX_ANSWER_REQUESTS_IN_FLIGHT }, () => answerRequestStarted(ASKER));
+      expect(places.every((place) => place !== null)).toBe(true);
+    });
+
+    it("beside an answer on the last message that was taken before: answered here too, and the earlier one is not taken in its place", async () => {
+      const old = answered(mintRunId(ASKER), "call-old");
+      const spent = answered(mintRunId(ASKER), "call-spent");
+      approvalAnswered(spent.approval.id, ASKER);
+      const response = await POST(post({ messages: across([old], [spent]) }));
+
+      expect(response.status).toBe(409);
+      expect(handleChatStream).not.toHaveBeenCalled();
+      expect(wasApprovalAnswered(old.approval.id)).toBe(false);
+    });
+
+    it("a no among them still declines its call, and a yes among them approves nothing", async () => {
+      const runId = mintRunId(ASKER);
+      const old = [answered(runId, "old-yes"), answered(runId, "old-no", false)];
+      await drain(await POST(post({ messages: across(old, [answered(mintRunId(ASKER), "call-now")]) })));
+
+      expect(approvedCalls()).toEqual(new Set(["call-now"]));
+      expect(context().get(DECLINED_CALLS_KEY)).toEqual(new Set(["old-no"]));
+      expect(reported()).toEqual([["approved", 1]]);
+    });
+
+    it("the same card answered on an earlier message and on the last is one answer, read from the last", async () => {
+      const runId = mintRunId(ASKER);
+      await drain(await POST(post({ messages: across([answered(runId, "call-1")], [answered(runId, "call-1", false)]) })));
+      expect(approvedCalls()).toEqual(new Set());
+      expect(context().get(DECLINED_CALLS_KEY)).toEqual(new Set(["call-1"]));
+      expect(reported()).toEqual([["denied", 1]]);
+
+      const other = mintRunId(ASKER);
+      await drain(await POST(post({ messages: across([answered(other, "call-2", false)], [answered(other, "call-2")]) })));
+      // A no anywhere in the request declines the call.
+      expect(context().get(DECLINED_CALLS_KEY)).toEqual(new Set(["call-2"]));
+    });
+
+    it("they are still read for whose they are, and for the count of all answers", async () => {
+      const now = answered(mintRunId(ASKER), "call-now");
+      const foreign = await POST(post({ messages: across([answered(mintRunId("someone-else"), "call-old")], [now]) }));
+      expect(foreign.status).toBe(403);
+      expect(await foreign.json()).toEqual({ error: "approval_not_found" });
+
+      await expectRefused(across(cards(mintRunId(ASKER), MAX_APPROVAL_ANSWERS), [now]));
+      expect(wasApprovalAnswered(now.approval.id)).toBe(false);
     });
   });
 

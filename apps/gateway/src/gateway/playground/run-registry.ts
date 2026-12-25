@@ -160,9 +160,11 @@ const answeredByUser = new Map<string, Set<string>>();
 
 /** A user's share of the record: as many entries as one request may carry
  * answers. An answer marked again becomes its user's newest, so the share
- * always holds every answer of the user's latest request, yes and no alike.
- * Those are the answers their page still carries, and the ones the chat
- * route must know were handed on before. The share is the user's across all
+ * always holds every answer on the last message of the user's latest
+ * request, yes and no alike. Those are the answers of the step their page
+ * is answering, and the ones the chat route must know were handed on
+ * before. An answer on an earlier message is never taken, so it is never
+ * marked. The share is the user's across all
  * of their runs and conversations. */
 export const MAX_ANSWERS_PER_USER = MAX_APPROVAL_ANSWERS;
 
