@@ -480,28 +480,41 @@ function forgetDispatch(key: string | undefined): void {
 }
 
 /**
+ * What {@link dispatchOnce} answers.
+ *
+ * - `recorded`: the call is on record from now, and may be dispatched.
+ * - `dispatched-before`: the call was on record already, and must not be
+ *   dispatched.
+ * - `unidentified`: nothing says which call it is. Nothing is recorded, and
+ *   the call must not be dispatched.
+ *
+ * Only the second says the call was dispatched.
+ */
+export type DispatchOutcome = "recorded" | "dispatched-before" | "unidentified";
+
+/**
  * Records a gated call as dispatched for a user, unless it was dispatched
- * before. True when it is recorded now, and the call may be dispatched;
- * false when it is on record already, and the call must not be.
+ * before, and says which of the two it was.
  *
  * The check and the write are one step, with nothing between them: of any
- * number of dispatches of the same call, one is told yes.
+ * number of dispatches of the same call, one is told `recorded`.
  *
  * `runIds` are the runs the call was approved under. A request names one
  * for a call. When it names more, the gate cannot tell which run's call it
  * is dispatching, so the call is on record if it is under any of them, and
  * is recorded under each. A call with no user, no id, or no run is no call
- * that can be told from another: nothing is recorded, and the answer is
- * false.
+ * that can be told from another: it is `unidentified`, whatever the record
+ * holds, and nothing is recorded.
  */
-export function dispatchOnce(userId: string, runIds: Iterable<unknown>, callId: string): boolean {
-  if (userId === "" || callId === "") return false;
+export function dispatchOnce(userId: string, runIds: Iterable<unknown>, callId: string): DispatchOutcome {
+  if (userId === "" || callId === "") return "unidentified";
   const keys: string[] = [];
   for (const runId of runIds) {
-    if (typeof runId !== "string" || runId === "") return false;
+    if (typeof runId !== "string" || runId === "") return "unidentified";
     keys.push(dispatchKey(runId, callId));
   }
-  if (keys.length === 0 || keys.some((key) => dispatched.has(key))) return false;
+  if (keys.length === 0) return "unidentified";
+  if (keys.some((key) => dispatched.has(key))) return "dispatched-before";
   for (const key of keys) {
     const own = dispatchedByUser.get(userId) ?? new Set<string>();
     const full = dispatched.size >= MAX_DISPATCHED_CALLS;
@@ -510,7 +523,7 @@ export function dispatchOnce(userId: string, runIds: Iterable<unknown>, callId: 
     dispatched.set(key, userId);
     dispatchedByUser.set(userId, own.add(key));
   }
-  return true;
+  return "recorded";
 }
 
 /**

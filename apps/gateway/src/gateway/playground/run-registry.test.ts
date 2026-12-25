@@ -705,60 +705,70 @@ describe("looking a call up on the record of dispatched calls", () => {
 describe("the gated calls the tool gate has dispatched", () => {
   beforeEach(() => resetRunRegistry());
 
-  it("a call is recorded once: the first dispatch is told yes, and every later one no", () => {
-    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(true);
-    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(false);
-    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(false);
+  /* What a dispatch is told: it is recorded now, it was dispatched before,
+   * or nothing identifies the call. */
+  const RECORDED = "recorded";
+  const BEFORE = "dispatched-before";
+  const UNIDENTIFIED = "unidentified";
+
+  it("a call is recorded once: the first dispatch is told so, and every later one that it was dispatched before", () => {
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(RECORDED);
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(BEFORE);
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(BEFORE);
   });
 
   it("a call is its run and its id together", () => {
-    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(true);
-    expect(dispatchOnce("u1", ["run-1"], "call-2")).toBe(true);
-    expect(dispatchOnce("u1", ["run-2"], "call-1")).toBe(true);
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(RECORDED);
+    expect(dispatchOnce("u1", ["run-1"], "call-2")).toBe(RECORDED);
+    expect(dispatchOnce("u1", ["run-2"], "call-1")).toBe(RECORDED);
     // No other pair reads as the same call, however the two are split.
-    expect(dispatchOnce("u1", ["run"], "-1call-1")).toBe(true);
-    expect(dispatchOnce("u1", ['run-1","call'], "-1")).toBe(true);
-    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(false);
+    expect(dispatchOnce("u1", ["run"], "-1call-1")).toBe(RECORDED);
+    expect(dispatchOnce("u1", ['run-1","call'], "-1")).toBe(RECORDED);
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(BEFORE);
   });
 
   it("the user is whose share an entry takes, and no part of which call it is", () => {
-    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(true);
-    expect(dispatchOnce("u2", ["run-1"], "call-1")).toBe(false);
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(RECORDED);
+    expect(dispatchOnce("u2", ["run-1"], "call-1")).toBe(BEFORE);
   });
 
-  it("a call with no user, no id, or no run is no call: nothing is recorded for it", () => {
-    expect(dispatchOnce("", ["run-1"], "call-1")).toBe(false);
-    expect(dispatchOnce("u1", ["run-1"], "")).toBe(false);
-    expect(dispatchOnce("u1", [], "call-1")).toBe(false);
-    expect(dispatchOnce("u1", [""], "call-1")).toBe(false);
-    expect(dispatchOnce("u1", ["run-1", 1], "call-1")).toBe(false);
-    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(true);
+  it("a call with no user, no id, or no run is no call: it is told apart from one dispatched before, and nothing is recorded for it", () => {
+    expect(dispatchOnce("", ["run-1"], "call-1")).toBe(UNIDENTIFIED);
+    expect(dispatchOnce("u1", ["run-1"], "")).toBe(UNIDENTIFIED);
+    expect(dispatchOnce("u1", [], "call-1")).toBe(UNIDENTIFIED);
+    expect(dispatchOnce("u1", [""], "call-1")).toBe(UNIDENTIFIED);
+    expect(dispatchOnce("u1", ["run-1", 1], "call-1")).toBe(UNIDENTIFIED);
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(RECORDED);
+    // Still unidentified once the call is on record: what does not name a
+    // call is never read as one that was dispatched.
+    expect(dispatchOnce("", ["run-1"], "call-1")).toBe(UNIDENTIFIED);
+    expect(dispatchOnce("u1", ["run-1", 1], "call-1")).toBe(UNIDENTIFIED);
   });
 
   it("a call named under several runs is on record if it is under any, and is recorded under each", () => {
-    expect(dispatchOnce("u1", ["run-1", "run-2"], "call-1")).toBe(true);
-    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(false);
-    expect(dispatchOnce("u1", ["run-2"], "call-1")).toBe(false);
+    expect(dispatchOnce("u1", ["run-1", "run-2"], "call-1")).toBe(RECORDED);
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(BEFORE);
+    expect(dispatchOnce("u1", ["run-2"], "call-1")).toBe(BEFORE);
     // Refused under one, it is recorded under none.
-    expect(dispatchOnce("u1", ["run-3", "run-2"], "call-1")).toBe(false);
-    expect(dispatchOnce("u1", ["run-3"], "call-1")).toBe(true);
+    expect(dispatchOnce("u1", ["run-3", "run-2"], "call-1")).toBe(BEFORE);
+    expect(dispatchOnce("u1", ["run-3"], "call-1")).toBe(RECORDED);
   });
 
   it("a user's share holds their newest entries: one more makes room from their own oldest, and from no other user's", () => {
-    expect(dispatchOnce("u2", ["run-1"], "theirs")).toBe(true);
-    for (let i = 0; i < MAX_DISPATCHED_PER_USER; i++) expect(dispatchOnce("u1", ["run-1"], `call-${i}`)).toBe(true);
-    expect(dispatchOnce("u1", ["run-1"], "call-0")).toBe(false);
+    expect(dispatchOnce("u2", ["run-1"], "theirs")).toBe(RECORDED);
+    for (let i = 0; i < MAX_DISPATCHED_PER_USER; i++) expect(dispatchOnce("u1", ["run-1"], `call-${i}`)).toBe(RECORDED);
+    expect(dispatchOnce("u1", ["run-1"], "call-0")).toBe(BEFORE);
 
-    expect(dispatchOnce("u1", ["run-1"], "one-more")).toBe(true);
-    expect(dispatchOnce("u2", ["run-1"], "theirs")).toBe(false);
-    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(false);
-    expect(dispatchOnce("u1", ["run-1"], "call-0")).toBe(true);
+    expect(dispatchOnce("u1", ["run-1"], "one-more")).toBe(RECORDED);
+    expect(dispatchOnce("u2", ["run-1"], "theirs")).toBe(BEFORE);
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(BEFORE);
+    expect(dispatchOnce("u1", ["run-1"], "call-0")).toBe(RECORDED);
   });
 
   describe("when the record is full over every user", () => {
     /** Fills the record: `first` users' entries are the oldest, in order. */
     function fillAfter(first: Array<[user: string, callId: string]>) {
-      for (const [user, callId] of first) expect(dispatchOnce(user, ["run-1"], callId)).toBe(true);
+      for (const [user, callId] of first) expect(dispatchOnce(user, ["run-1"], callId)).toBe(RECORDED);
       let entries = first.length;
       for (let user = 0; entries < MAX_DISPATCHED_CALLS; user++) {
         for (let i = 0; i < MAX_DISPATCHED_PER_USER && entries < MAX_DISPATCHED_CALLS; i++, entries++) {
@@ -770,37 +780,37 @@ describe("the gated calls the tool gate has dispatched", () => {
     it("a user with entries makes room from their own oldest, though another user's is older", () => {
       fillAfter([["u2", "theirs"], ["u1", "first"], ["u1", "second"]]);
 
-      expect(dispatchOnce("u1", ["run-1"], "third")).toBe(true);
-      expect(dispatchOnce("u2", ["run-1"], "theirs")).toBe(false);
-      expect(dispatchOnce("u1", ["run-1"], "second")).toBe(false);
-      expect(dispatchOnce("u1", ["run-1"], "first")).toBe(true);
+      expect(dispatchOnce("u1", ["run-1"], "third")).toBe(RECORDED);
+      expect(dispatchOnce("u2", ["run-1"], "theirs")).toBe(BEFORE);
+      expect(dispatchOnce("u1", ["run-1"], "second")).toBe(BEFORE);
+      expect(dispatchOnce("u1", ["run-1"], "first")).toBe(RECORDED);
     });
 
     it("a user with no entry makes room from the record's oldest", () => {
       fillAfter([["u2", "oldest"], ["u2", "next"]]);
 
-      expect(dispatchOnce("newcomer", ["run-1"], "call-1")).toBe(true);
-      expect(dispatchOnce("u2", ["run-1"], "next")).toBe(false);
-      expect(dispatchOnce("newcomer", ["run-1"], "call-1")).toBe(false);
+      expect(dispatchOnce("newcomer", ["run-1"], "call-1")).toBe(RECORDED);
+      expect(dispatchOnce("u2", ["run-1"], "next")).toBe(BEFORE);
+      expect(dispatchOnce("newcomer", ["run-1"], "call-1")).toBe(BEFORE);
     });
   });
 
   it("an entry has no time to live: it is kept for as long as the process lives", () => {
     vi.useFakeTimers();
     try {
-      expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(true);
+      expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(RECORDED);
       vi.advanceTimersByTime(RUN_REGISTRY_TTL_MS + 1);
-      expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(false);
+      expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(BEFORE);
       vi.advanceTimersByTime(365 * 24 * 60 * 60 * 1000);
-      expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(false);
+      expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(BEFORE);
     } finally {
       vi.useRealTimers();
     }
   });
 
   it("the reset clears the record", () => {
-    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(true);
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(RECORDED);
     resetRunRegistry();
-    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(true);
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(RECORDED);
   });
 });

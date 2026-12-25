@@ -84,7 +84,7 @@ vi.mock("@/mastra/run-timeout", async (importOriginal) => {
   };
 });
 
-import { approvedCallsOnly, wrapMcpTools } from "@/mastra/mcp/client";
+import { ALREADY_DISPATCHED_CALL_MESSAGE, UNAPPROVED_CALL_MESSAGE, approvedCallsOnly, wrapMcpTools } from "@/mastra/mcp/client";
 import { RUN_ID_HEADER, THREAD_ID_HEADER, TOO_MANY_ANSWERS_ERROR } from "@/gateway/playground/quota-headers";
 import { replayThread } from "@/gateway/playground/replay";
 import {
@@ -1539,8 +1539,8 @@ describe("an answer posted again once the record of answers no longer holds it",
   const answerIn = (post: Posted) =>
     post.body.messages.flatMap((message) => message.parts).find((part) => part.state === "approval-responded")!.approval!.id;
 
-  it("for a call that ran: nothing runs a second time", async () => {
-    const { page, posts, executed, prompts } = setup([[write("call-1", "first")]]);
+  it("for a call that ran: nothing runs a second time, and no model is told anything of it", async () => {
+    const { page, posts, executed, refused, prompts } = setup([[write("call-1", "first")]]);
     await page.say("create a document");
     await page.answer("call-1", true);
     expect(executed).toEqual([ran("first")]);
@@ -1556,7 +1556,14 @@ describe("an answer posted again once the record of answers no longer holds it",
     expect(again.status).toBe(200);
     expect(again.chunks.map((chunk) => chunk.type)).toEqual(["error"]);
     expect(executed).toEqual([ran("first")]);
+    // The runtime finds the call no longer waiting, so the call does not
+    // reach the gate and no model call is made. Neither of the gate's
+    // sentences is said: not to a model, and not to the page.
+    expect(refused).toEqual([]);
     expect(prompts).toHaveLength(2);
+    const said = JSON.stringify(again.chunks);
+    expect(said).not.toContain(ALREADY_DISPATCHED_CALL_MESSAGE);
+    expect(said).not.toContain(UNAPPROVED_CALL_MESSAGE);
   });
 
   it("for a call the gate has not dispatched, its answer's resume having failed before the step started: the call runs once on that answer, however late, and never again", async () => {

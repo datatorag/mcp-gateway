@@ -8,7 +8,7 @@ import { NAMESPACE_SEPARATOR } from "@/gateway/plugin-manager";
 import { getSkillBySlug } from "@/lib/skills";
 import { ConnectionPool } from "@/gateway/pool";
 import { classifyWrite } from "@/gateway/playground/tools";
-import { dispatchedBefore, dispatchOnce } from "@/gateway/playground/run-registry";
+import { dispatchedBefore, dispatchOnce, type DispatchOutcome } from "@/gateway/playground/run-registry";
 import { hasUpstreamCallRule, upstreamCallMayChangeData } from "@/gateway/upstream-tools";
 import { capToolOutput } from "@/gateway/playground/cap";
 import { callRecordOf, type CallRecord } from "@/gateway/skills/call-record";
@@ -437,23 +437,30 @@ function takeApproval(ctx: ToolCallContext | undefined): boolean {
   return approved instanceof Set && typeof callId === "string" && callId !== "" && approved.delete(callId);
 }
 
+/** What the model is told when a call is refused because the gate has
+ * dispatched that call before: the call of the same run with the same id.
+ * Said for that refusal and no other. Kept in this one place. It carries
+ * nothing of the call. */
+export const ALREADY_DISPATCHED_CALL_MESSAGE =
+  "Not run again. This call already ran once on the approval given for it. Do not retry it; tell the user it was already done.";
+
 /** Puts this call on the record of dispatched calls, unless the gate has
- * dispatched it before (`dispatchOnce` in the run registry). True when this
- * is the call's first dispatch.
+ * dispatched it before (`dispatchOnce` in the run registry), and says which:
+ * recorded now, dispatched before, or not identified.
  *
  * A call is the run it belongs to and its id. The runtime hands a tool the
  * id and not the run, so the run is the one this request approved the call
  * under (`APPROVED_CALL_RUNS_KEY`), and the entry is kept in the share of
  * the user the request runs as. A request that names no run for the call,
- * or no user, identifies no call: nothing is recorded, and the answer is
- * false. */
-function firstDispatch(ctx: ToolCallContext | undefined): boolean {
+ * or no user, identifies no call: nothing is recorded for it, and it is
+ * never read as a call that was dispatched. */
+function recordDispatch(ctx: ToolCallContext | undefined): DispatchOutcome {
   const userId = ctx?.requestContext?.get(USER_ID_CONTEXT_KEY);
   const runs = ctx?.requestContext?.get(APPROVED_CALL_RUNS_KEY);
   const callId = ctx?.toolCallId ?? ctx?.agent?.toolCallId;
-  if (typeof userId !== "string" || typeof callId !== "string" || !(runs instanceof Map)) return false;
+  if (typeof userId !== "string" || typeof callId !== "string" || !(runs instanceof Map)) return "unidentified";
   const under: unknown = runs.get(callId);
-  return under instanceof Set && dispatchOnce(userId, under, callId);
+  return under instanceof Set ? dispatchOnce(userId, under, callId) : "unidentified";
 }
 
 /** Whether the gate has dispatched this call before, read from the same
@@ -513,6 +520,13 @@ function declinedInThisRequest(ctx: ToolCallContext | undefined): boolean {
  * it back, which sends it on to the tool's own answer with nothing
  * recorded. Only a call that passes all three is recorded and dispatched.
  *
+ * A call refused because it is on that record is told so, in its own fixed
+ * sentence (`ALREADY_DISPATCHED_CALL_MESSAGE`), as a failed call, on a leg
+ * that would hold it back as on any other. Every other refusal keeps the
+ * sentence for a call nobody approved: one this request holds no approval
+ * for, one it declines, and one it approves without naming the run or the
+ * user.
+ *
  * A call the user declined in this request (`DECLINED_CALLS_KEY`) is refused
  * before anything else is asked. A per-call question is put again when a run
  * resumes, and a no must hold whatever it answers then.
@@ -541,20 +555,34 @@ export function approvedCallsOnly(tools: ToolsInput, onRefused: (toolName: strin
         return true;
       }
     };
+    /** Tells the refusal and answers the call with the sentence, as a
+     * failed call. */
+    const refuse = (sentence: string) => {
+      try {
+        onRefused(name);
+      } catch {
+        // Whoever listens must not be able to change the answer.
+      }
+      return { content: [{ type: "text", text: sentence }], isError: true };
+    };
     held[name] = {
       ...tool,
       execute: async (input: unknown, ctx?: ToolCallContext) => {
-        // Read after the approval is taken, with nothing awaited from here
-        // to the tool: a call its tool holds back is only looked up, and any
-        // other is put on the record as it is dispatched.
-        const mayGoOn = () => (willHold?.(input, ctx) === true ? !alreadyDispatched(ctx) : firstDispatch(ctx));
-        if (declinedInThisRequest(ctx) || ((await needsApproval(input)) && !(takeApproval(ctx) && mayGoOn()))) {
-          try {
-            onRefused(name);
-          } catch {
-            // Whoever listens must not be able to change the answer.
+        if (declinedInThisRequest(ctx)) return refuse(UNAPPROVED_CALL_MESSAGE);
+        if (await needsApproval(input)) {
+          if (!takeApproval(ctx)) return refuse(UNAPPROVED_CALL_MESSAGE);
+          // Nothing is awaited from here to the tool. A call its tool holds
+          // back is only looked up on the record: found there, it is told
+          // so, and otherwise it goes on to the tool's own answer with
+          // nothing recorded. Any other call is put on the record as it is
+          // dispatched.
+          if (willHold?.(input, ctx) === true) {
+            if (alreadyDispatched(ctx)) return refuse(ALREADY_DISPATCHED_CALL_MESSAGE);
+          } else {
+            const dispatch = recordDispatch(ctx);
+            if (dispatch === "dispatched-before") return refuse(ALREADY_DISPATCHED_CALL_MESSAGE);
+            if (dispatch !== "recorded") return refuse(UNAPPROVED_CALL_MESSAGE);
           }
-          return { content: [{ type: "text", text: UNAPPROVED_CALL_MESSAGE }], isError: true };
         }
         return execute.call(tool, input, ctx);
       },

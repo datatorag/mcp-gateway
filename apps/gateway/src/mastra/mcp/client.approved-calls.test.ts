@@ -26,8 +26,8 @@ import {
   MAX_DISPATCHED_CALLS, MAX_DISPATCHED_PER_USER, RUN_REGISTRY_TTL_MS, dispatchOnce, resetRunRegistry,
 } from "@/gateway/playground/run-registry";
 import {
-  APPROVED_CALL_RUNS_KEY, APPROVED_CALLS_KEY, DECLINED_CALLS_KEY, NEVER_STEPS_ALLOWED_KEY, UNAPPROVED_CALL_MESSAGE, USER_ID_CONTEXT_KEY,
-  approvedCallsOnly, wrapMcpTools,
+  ALREADY_DISPATCHED_CALL_MESSAGE, APPROVED_CALL_RUNS_KEY, APPROVED_CALLS_KEY, DECLINED_CALLS_KEY, NEVER_STEPS_ALLOWED_KEY, UNAPPROVED_CALL_MESSAGE,
+  USER_ID_CONTEXT_KEY, approvedCallsOnly, wrapMcpTools,
 } from "./client";
 
 const USER = "user-1";
@@ -39,6 +39,8 @@ const READ = "gws-mcp__docs_get";
 const PER_CALL = "posthog__exec";
 const OK = { content: [{ type: "text", text: "ok" }] };
 const REFUSAL = { content: [{ type: "text", text: UNAPPROVED_CALL_MESSAGE }], isError: true };
+/** What a call the gate has dispatched before is answered with. */
+const ALREADY_RAN = { content: [{ type: "text", text: ALREADY_DISPATCHED_CALL_MESSAGE }], isError: true };
 
 type Guarded = {
   requireApproval: unknown;
@@ -586,15 +588,16 @@ describe("a gated call is dispatched at most once", () => {
     const { tools, callTool, onRefused } = build();
     expect(await tools[WRITE]!.execute({ title: "a" }, call("call-1", new Set(["call-1"])))).toBe(OK);
 
-    // A later request, with an approval of its own for the same call.
-    expect(await tools[WRITE]!.execute({ title: "a" }, call("call-1", new Set(["call-1"])))).toEqual(REFUSAL);
+    // A later request, with an approval of its own for the same call. The
+    // refusal says the call already ran.
+    expect(await tools[WRITE]!.execute({ title: "a" }, call("call-1", new Set(["call-1"])))).toEqual(ALREADY_RAN);
     // Under no other tool either, and not for a tool decided per call.
-    expect(await tools[UNKNOWN]!.execute({}, call("call-1", new Set(["call-1"])))).toEqual(REFUSAL);
-    expect(await tools[PER_CALL]!.execute({ command: "call project-get {}" }, call("call-1", new Set(["call-1"])))).toEqual(REFUSAL);
+    expect(await tools[UNKNOWN]!.execute({}, call("call-1", new Set(["call-1"])))).toEqual(ALREADY_RAN);
+    expect(await tools[PER_CALL]!.execute({ command: "call project-get {}" }, call("call-1", new Set(["call-1"])))).toEqual(ALREADY_RAN);
     // The record is the gate's, not one tool set's: a later request is
     // handed a set of its own.
     const later = build();
-    expect(await later.tools[WRITE]!.execute({ title: "a" }, call("call-1", new Set(["call-1"])))).toEqual(REFUSAL);
+    expect(await later.tools[WRITE]!.execute({ title: "a" }, call("call-1", new Set(["call-1"])))).toEqual(ALREADY_RAN);
 
     expect(callTool.mock.calls).toEqual([[WRITE, { title: "a" }]]);
     expect(onRefused.mock.calls).toEqual([[WRITE], [UNKNOWN], [PER_CALL]]);
@@ -630,7 +633,7 @@ describe("a gated call is dispatched at most once", () => {
     const first = tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])));
     await vi.waitFor(() => expect(callTool).toHaveBeenCalledTimes(1));
     try {
-      expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).toEqual(REFUSAL);
+      expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).toEqual(ALREADY_RAN);
     } finally {
       finish();
     }
@@ -648,8 +651,58 @@ describe("a gated call is dispatched at most once", () => {
     ) as unknown as Record<string, Guarded>;
 
     await expect(tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).rejects.toThrow("upstream failed");
-    expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).toEqual(REFUSAL);
+    expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).toEqual(ALREADY_RAN);
     expect(callTool).toHaveBeenCalledTimes(1);
+  });
+
+  describe("what a refused call is told", () => {
+    it("a call the gate has dispatched before is told it already ran, in one fixed sentence, as a failed call", async () => {
+      const { tools, callTool, onRefused } = build();
+      expect(await tools[WRITE]!.execute({ title: "a" }, call("call-1", new Set(["call-1"])))).toBe(OK);
+
+      const again = await tools[WRITE]!.execute({ title: "a" }, call("call-1", new Set(["call-1"])));
+
+      expect(again).toEqual({ content: [{ type: "text", text: ALREADY_DISPATCHED_CALL_MESSAGE }], isError: true });
+      expect(ALREADY_DISPATCHED_CALL_MESSAGE).toBe(
+        "Not run again. This call already ran once on the approval given for it. Do not retry it; tell the user it was already done."
+      );
+      expect(callTool).toHaveBeenCalledTimes(1);
+      // Told as every refusal is: the tool's listed name, and nothing else.
+      expect(onRefused.mock.calls).toEqual([[WRITE]]);
+    });
+
+    it("the sentence carries nothing of the call", async () => {
+      const { tools } = build();
+      const args = { title: "Quarterly numbers", body: "for-your-eyes-only" };
+      await tools[WRITE]!.execute(args, call("call-quarterly", new Set(["call-quarterly"]), "run-quarterly"));
+
+      const text = JSON.stringify(await tools[WRITE]!.execute(args, call("call-quarterly", new Set(["call-quarterly"]), "run-quarterly")));
+
+      expect(text).toContain(ALREADY_DISPATCHED_CALL_MESSAGE);
+      for (const value of [...Object.values(args), "call-quarterly", "run-quarterly", WRITE, USER]) expect(text).not.toContain(value);
+    });
+
+    it("only a call on the record is told so: every other refusal keeps the sentence for a call nobody approved", async () => {
+      const { tools, callTool } = build();
+      // The call ran once.
+      expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).toBe(OK);
+
+      // The same call again, in a request that approves nothing.
+      expect(await tools[WRITE]!.execute({}, call("call-1"))).toEqual(REFUSAL);
+      expect(await tools[WRITE]!.execute({}, call("call-1", new Set()))).toEqual(REFUSAL);
+      // In a request that approves it and names no run for it, or no user.
+      expect(await tools[WRITE]!.execute({}, approving(USER, undefined))).toEqual(REFUSAL);
+      expect(await tools[WRITE]!.execute({}, approving(USER, new Map()))).toEqual(REFUSAL);
+      expect(await tools[WRITE]!.execute({}, approving(undefined, new Map([["call-1", new Set([RUN])]])))).toEqual(REFUSAL);
+      // In a request that declines it, with an approval beside the no.
+      const declining = request(new Set(["call-1"]));
+      declining.set(DECLINED_CALLS_KEY, new Set(["call-1"]));
+      expect(await tools[WRITE]!.execute({}, { toolCallId: "call-1", requestContext: declining })).toEqual(REFUSAL);
+      // And a call that never ran, which nobody approved.
+      expect(await tools[WRITE]!.execute({}, call("call-2"))).toEqual(REFUSAL);
+
+      expect(callTool).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("a refusal is no dispatch: a call refused for want of approval, or declined, is not on record", async () => {
@@ -718,13 +771,13 @@ describe("a gated call is dispatched at most once", () => {
     // The gate is told a call's id and the runs it was approved under, and
     // not which of them it is dispatching.
     expect(await tools[WRITE]!.execute({}, under("call-1", ["run-1", "run-2"]))).toBe(OK);
-    expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"]), "run-1"))).toEqual(REFUSAL);
-    expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"]), "run-2"))).toEqual(REFUSAL);
+    expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"]), "run-1"))).toEqual(ALREADY_RAN);
+    expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"]), "run-2"))).toEqual(ALREADY_RAN);
 
     // One on record under any of the runs is refused, and nothing is then
     // recorded under the others.
     expect(await tools[WRITE]!.execute({}, call("call-2", new Set(["call-2"]), "run-2"))).toBe(OK);
-    expect(await tools[WRITE]!.execute({}, under("call-2", ["run-3", "run-2"]))).toEqual(REFUSAL);
+    expect(await tools[WRITE]!.execute({}, under("call-2", ["run-3", "run-2"]))).toEqual(ALREADY_RAN);
     expect(await tools[WRITE]!.execute({}, call("call-2", new Set(["call-2"]), "run-3"))).toBe(OK);
     expect(callTool).toHaveBeenCalledTimes(3);
   });
@@ -742,12 +795,12 @@ describe("a gated call is dispatched at most once", () => {
       for (let i = 1; i < MAX_DISPATCHED_PER_USER; i++) dispatchOnce("user-b", [RUN], `newer-${i}`);
 
       // At their share, every one of the user's calls is on record.
-      expect(await dispatch("oldest", "user-b")).toEqual(REFUSAL);
-      expect(await dispatch("newer-1", "user-b")).toEqual(REFUSAL);
+      expect(await dispatch("oldest", "user-b")).toEqual(ALREADY_RAN);
+      expect(await dispatch("newer-1", "user-b")).toEqual(ALREADY_RAN);
       // One more makes room from that user's oldest.
       expect(await dispatch("one-more", "user-b")).toBe(OK);
-      expect(await dispatch("newer-1", "user-b")).toEqual(REFUSAL);
-      expect(await dispatch("another-user's", "user-a")).toEqual(REFUSAL);
+      expect(await dispatch("newer-1", "user-b")).toEqual(ALREADY_RAN);
+      expect(await dispatch("another-user's", "user-a")).toEqual(ALREADY_RAN);
       // The share holds the user's newest calls, so the room came from the oldest.
       expect(await dispatch("oldest", "user-b")).toBe(OK);
     });
@@ -768,9 +821,9 @@ describe("a gated call is dispatched at most once", () => {
 
       expect(await dispatch("third", "user-a")).toBe(OK);
       // Every other user's entries are where they were, the oldest included.
-      expect(await dispatch("another-user's", "user-b")).toEqual(REFUSAL);
-      expect(dispatchOnce("user-0", [RUN], "call-0-0")).toBe(false);
-      expect(await dispatch("second", "user-a")).toEqual(REFUSAL);
+      expect(await dispatch("another-user's", "user-b")).toEqual(ALREADY_RAN);
+      expect(dispatchOnce("user-0", [RUN], "call-0-0")).toBe("dispatched-before");
+      expect(await dispatch("second", "user-a")).toEqual(ALREADY_RAN);
       // The room came from the user's own oldest.
       expect(await dispatch("first", "user-a")).toBe(OK);
     });
@@ -788,7 +841,7 @@ describe("a gated call is dispatched at most once", () => {
 
       for (const later of [RUN_REGISTRY_TTL_MS + 1, 30 * 24 * 60 * 60 * 1000]) {
         vi.advanceTimersByTime(later);
-        expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).toEqual(REFUSAL);
+        expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).toEqual(ALREADY_RAN);
       }
       expect(callTool).toHaveBeenCalledTimes(1);
       expect(onRefused.mock.calls).toEqual([[WRITE], [WRITE]]);
@@ -843,7 +896,7 @@ describe("a call its tool holds back is not a dispatched call", () => {
     // is dispatched, and then it is on the record.
     expect(await tools[TRASHED]!.execute(item, approvedOn("may take the step"))).toBe(OK);
     expect(callTool.mock.calls).toEqual([[TRASHED, item]]);
-    expect(await tools[TRASHED]!.execute(item, approvedOn("may take the step"))).toEqual(REFUSAL);
+    expect(await tools[TRASHED]!.execute(item, approvedOn("may take the step"))).toEqual(ALREADY_RAN);
     expect(callTool).toHaveBeenCalledTimes(1);
   });
 
@@ -857,12 +910,12 @@ describe("a call its tool holds back is not a dispatched call", () => {
     expect(callTool).toHaveBeenCalledTimes(1);
   });
 
-  it("a call the gate has dispatched is refused as one on every leg, one that would hold it included", async () => {
+  it("a call the gate has dispatched is refused as one, in its own sentence, on every leg, one that would hold it included", async () => {
     const { tools, callTool, onRefused } = ordinary();
     expect(await tools[TRASHED]!.execute(item, approvedOn("may take the step"))).toBe(OK);
 
-    expect(await tools[TRASHED]!.execute(item, approvedOn("may not"))).toEqual(REFUSAL);
-    expect(await tools[TRASHED]!.execute(item, approvedOn("may take the step"))).toEqual(REFUSAL);
+    expect(await tools[TRASHED]!.execute(item, approvedOn("may not"))).toEqual(ALREADY_RAN);
+    expect(await tools[TRASHED]!.execute(item, approvedOn("may take the step"))).toEqual(ALREADY_RAN);
 
     expect(callTool).toHaveBeenCalledTimes(1);
     expect(onRefused.mock.calls).toEqual([[TRASHED], [TRASHED]]);
