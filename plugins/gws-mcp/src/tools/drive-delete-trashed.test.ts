@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../create-server.js";
 import { GwsClient } from "../gws-client.js";
-import { GwsApiError } from "../google-api/errors.js";
+import { GwsApiError, GwsUnreachableError, TransientGwsError } from "../google-api/errors.js";
 import { ERROR_META_KEY, errorMetaFor } from "../error-meta.js";
 import { retryClock } from "../google-api/rate-limit-retry.js";
 import { MUTATE } from "./annotations.js";
@@ -160,15 +160,15 @@ describe("drive_delete_trashed_file (fake client)", () => {
       "a file outside a shared drive that the account does not own",
       { ...trashedFile, capabilities: { canDelete: false } },
       args,
-      'drive_delete_trashed_file: Drive reports that this account may not delete "Fixture plan" for good. ' +
-        "It is not in a shared drive, so only its owner can. Nothing was deleted.",
+      'drive_delete_trashed_file: Drive reports that this account may not delete "Fixture plan" for good, so nothing was deleted. ' +
+        "It is not in a shared drive, where that usually means the account is not its owner.",
     ],
     [
       "a folder in a shared drive the account does not manage",
       { ...trashedFolder, driveId: "fake-drive-id", capabilities: { canDelete: false } },
       folderArgs,
-      'drive_delete_trashed_file: Drive reports that this account may not delete "Fixture folder" for good. ' +
-        "It is in a shared drive, where only a manager of the drive can. Nothing was deleted.",
+      'drive_delete_trashed_file: Drive reports that this account may not delete "Fixture folder" for good, so nothing was deleted. ' +
+        "It is in a shared drive, where that usually means the account is not a manager of the drive.",
     ],
   ])("refuses %s in its own sentence, after the one read and with no delete sent", async (_label, meta, given, sentence) => {
     const { client, calls } = fakeClient([{ data: meta }]);
@@ -192,6 +192,59 @@ describe("drive_delete_trashed_file (fake client)", () => {
   ])("compares the name exactly: %s is not a match", async (_label, expected_name) => {
     const { client, calls } = fakeClient([{ data: trashedFile }]);
     await expect(handleDrive(client, TOOL, { file_id: "fake-file-id", expected_name })).rejects.toThrow(/expected_name does not match/);
+    expect(calls.map((c) => c.method)).toEqual(["get"]);
+  });
+
+  it("a refusal for what the account may do states what Drive reported and the usual cause, never a certainty", async () => {
+    for (const meta of [
+      { ...trashedFile, capabilities: { canDelete: false } },
+      { ...trashedFile, driveId: "fake-drive-id", capabilities: { canDelete: false } },
+    ]) {
+      const { client } = fakeClient([{ data: meta }]);
+      const said = ((await handleDrive(client, TOOL, args).catch((err: unknown) => err)) as Error).message;
+      expect(said).toContain("Drive reports that this account may not delete");
+      expect(said).toContain("usually means");
+      expect(said).not.toMatch(/\bonly\b/);
+    }
+  });
+
+  /* Two names can differ and print the same: one form of an accented letter
+   * against another, or a full-width letter against a plain one. The compare
+   * stays exact, so the delete is refused, and the refusal says why two
+   * names that look identical did not match. */
+  const LOOK_ALIKE = " The two names differ only in characters that look alike.";
+  const WRONG_NAME = (name: string, expected: string) =>
+    `drive_delete_trashed_file: expected_name does not match. The file with this id is named ${JSON.stringify(name)}, ` +
+    `and expected_name was ${JSON.stringify(expected)}. Nothing was deleted.`;
+
+  it.each([
+    ["an accented letter as one character against a letter and a combining accent", "Caf\u00e9 plan", "Cafe\u0301 plan"],
+    ["the same the other way round", "Cafe\u0301 plan", "Caf\u00e9 plan"],
+    ["a full-width letter against a plain one", "\uff26ixture plan", "Fixture plan"],
+    ["the same the other way round", "Fixture plan", "\uff26ixture plan"],
+  ])("refuses a name that differs only in Unicode form, and says the two look alike: %s", async (_label, held, expected_name) => {
+    expect(held).not.toBe(expected_name);
+    const { client, calls } = fakeClient([{ data: { ...trashedFile, name: held } }]);
+    const refusal = await handleDrive(client, TOOL, { file_id: "fake-file-id", expected_name }).catch((err: unknown) => err);
+
+    expect((refusal as Error).message).toBe(WRONG_NAME(held, expected_name) + LOOK_ALIKE);
+    expect(calls.map((c) => c.method)).toEqual(["get"]);
+    expect(errorMetaFor(refusal)).toEqual({ kind: "refused" });
+  });
+
+  it.each([
+    ["another name", "Fixture plan (final)"],
+    ["another case", "fixture plan"],
+    ["a space after it", "Fixture plan "],
+    // Normalization folds forms of one character, not letters of two scripts.
+    ["a Cyrillic letter in place of a Latin one", "Fixture pl\u0430n"],
+    ["something that is not text", 7],
+  ])("an ordinary mismatch is refused without that sentence: %s", async (_label, expected_name) => {
+    const { client, calls } = fakeClient([{ data: trashedFile }]);
+    const refusal = await handleDrive(client, TOOL, { file_id: "fake-file-id", expected_name }).catch((err: unknown) => err);
+
+    expect((refusal as Error).message).toBe(WRONG_NAME("Fixture plan", expected_name as string));
+    expect((refusal as Error).message).not.toContain("look alike");
     expect(calls.map((c) => c.method)).toEqual(["get"]);
   });
 
@@ -228,6 +281,62 @@ describe("drive_delete_trashed_file (fake client)", () => {
     expect(err).toBe(refused);
     expect(errorMetaFor(err)).toEqual({ kind: "http", status: 403, reason: "insufficientFilePermissions" });
     expect(calls.map((c) => c.method)).toEqual(["get", "delete"]);
+  });
+
+  /* A delete that got no answer may have happened: the request can reach
+   * Drive and the answer be lost. So that failure does not say the delete
+   * failed. It keeps the kind the transport gave it, which is never the
+   * caller's, and says the item may or may not be gone. */
+  const NO_ANSWER =
+    'drive_delete_trashed_file: Drive did not answer the delete, so "Fixture plan" may or may not have been deleted. ' +
+    "drive_get_file shows whether it still exists.";
+  const timedOut = () => new TransientGwsError("drive files delete timed out (ETIMEDOUT)");
+  const rawTimeout = () => new DOMException("The operation was aborted due to timeout", "TimeoutError");
+
+  it.each([
+    ["times out", timedOut, { kind: "transient" }],
+    ["loses its connection", () => new TransientGwsError("drive files delete could not reach Google: ECONNRESET"), { kind: "transient" }],
+    ["cannot reach Google", () => new GwsUnreachableError("drive files delete could not reach Google: UND_ERR_SOCKET"), { kind: "unreachable" }],
+    ["times out while its answer is read", rawTimeout, { kind: "unreachable" }],
+  ])("a delete that %s says the item may or may not be gone, as a failure that is not the caller's", async (_label, failure, meta) => {
+    const thrown = failure();
+    const { client, calls } = fakeClient([{ data: trashedFile }, { throws: thrown }]);
+    const err = await handleDrive(client, TOOL, args).catch((e: unknown) => e);
+
+    expect((err as Error).message).toBe(NO_ANSWER);
+    // The same error, reworded: its class decides whose failure it was.
+    expect(err).toBe(thrown);
+    expect(errorMetaFor(err)).toEqual(meta);
+    expect(calls.map((c) => c.method)).toEqual(["get", "delete"]);
+    // It does not say the delete failed, or that a retry usually works.
+    expect((err as Error).message).not.toMatch(/failed|retry|transient/i);
+  });
+
+  it("a read that times out is as it was: nothing was sent to delete, and the failure keeps its own words", async () => {
+    const thrown = new TransientGwsError("drive files get timed out (ETIMEDOUT)");
+    const said = thrown.message;
+    const { client, calls } = fakeClient([{ throws: thrown }]);
+    const err = await handleDrive(client, TOOL, args).catch((e: unknown) => e);
+
+    expect(err).toBe(thrown);
+    expect((err as Error).message).toBe(said);
+    expect((err as Error).message).not.toContain("may or may not");
+    expect(errorMetaFor(err)).toEqual({ kind: "transient" });
+    expect(calls.map((c) => c.method)).toEqual(["get"]);
+  });
+
+  it.each([
+    ["a 503", () => new TransientGwsError('API error: {"error":{"code":503,"message":"Backend Error"}}', 503), { kind: "transient", status: 503 }],
+    ["a 404", () => new GwsApiError("API error: 404 notFound", 404, "notFound"), { kind: "http", status: 404, reason: "notFound" }],
+  ])("an answer from Drive to the delete, %s, keeps its own words: Drive did answer", async (_label, failure, meta) => {
+    const thrown = failure();
+    const said = thrown.message;
+    const { client } = fakeClient([{ data: trashedFile }, { throws: thrown }]);
+    const err = await handleDrive(client, TOOL, args).catch((e: unknown) => e);
+
+    expect(err).toBe(thrown);
+    expect((err as Error).message).toBe(said);
+    expect(errorMetaFor(err)).toEqual(meta);
   });
 });
 
@@ -277,6 +386,15 @@ describe("drive_delete_trashed_file as it is served", () => {
     // an emptied trash, so neither is claimed for a shared drive's folder or as a certainty.
     expect(served.description).not.toMatch(/an administrator can recover/);
     expect(served.description.match(/deletes with it/g)).toHaveLength(1);
+  });
+
+  it("says who refuses a delete the account may not make: the tool when Drive reports it, Drive otherwise", () => {
+    expect(served.description).toContain(
+      "In a shared drive only a manager of the drive can delete an item for good, and outside a shared drive only its owner can; " +
+        "for anyone else the delete is refused, by this tool when Drive reports the account may not delete the item and by Drive otherwise. "
+    );
+    // The tool refuses only on what Drive reports, so it does not claim every such call.
+    expect(served.description).not.toContain("the call is refused");
   });
 });
 
@@ -393,6 +511,39 @@ describe("drive_delete_trashed_file through the server", () => {
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toMatch(/^Error: API error: \{"error":\{"code":403,/);
     expect(result._meta?.[ERROR_META_KEY]).toEqual({ kind: "http", status: 403, reason: "insufficientFilePermissions" });
+  });
+
+  const NO_ANSWER =
+    'Error: drive_delete_trashed_file: Drive did not answer the delete, so "Fixture plan" may or may not have been deleted. ' +
+    "drive_get_file shows whether it still exists.";
+  const failing = (error: Error) => (): Response => {
+    throw error;
+  };
+
+  it.each([
+    ["times out", () => new DOMException("The operation was aborted due to timeout", "TimeoutError"), { kind: "transient" }],
+    ["loses its connection", () => Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } }), { kind: "transient" }],
+    ["cannot reach Google", () => Object.assign(new TypeError("fetch failed"), { cause: { code: "UND_ERR_SOCKET" } }), { kind: "unreachable" }],
+  ])("a DELETE that %s is answered as a delete that may have happened, and is not the caller's failure", async (_label, failure, meta) => {
+    const sent = drive([() => json(trashedFile), failing(failure())]);
+    const result = await call(args);
+
+    // One DELETE, never sent again.
+    expect(sent).toEqual([GET, DELETE]);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe(NO_ANSWER);
+    expect(result._meta?.[ERROR_META_KEY]).toEqual(meta);
+  });
+
+  it("a GET that times out is as it was: no DELETE, and the transport's own words", async () => {
+    const sent = drive([failing(new DOMException("The operation was aborted due to timeout", "TimeoutError"))]);
+    const result = await call(args);
+
+    expect(sent).toEqual([GET]);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("drive files get timed out (ETIMEDOUT)");
+    expect(result.content[0].text).not.toContain("may or may not");
+    expect(result._meta?.[ERROR_META_KEY]).toEqual({ kind: "transient" });
   });
 
   it("a call without expected_name is refused before anything is read", async () => {

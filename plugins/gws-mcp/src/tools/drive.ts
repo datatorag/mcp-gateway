@@ -257,7 +257,7 @@ export const driveTools: ToolDef[] = [
       "Outside a shared drive, deleting a folder deletes with it every item in it that the account owns; an item in it that someone else owns is not deleted and stays with its owner. A folder's contents are not listed or counted, before the delete or after it. " +
       "The account cannot undo the delete: the item does not go back to the Trash. In a Google Workspace organization, an administrator may be able to recover deleted Drive items for up to 25 days. " +
       "Deleting an item for good ends access for everyone it was shared with, where an item in the Trash can still be opened by them. " +
-      "In a shared drive only a manager of the drive can delete an item for good, and outside a shared drive only its owner can; for anyone else the call is refused. " +
+      "In a shared drive only a manager of the drive can delete an item for good, and outside a shared drive only its owner can; for anyone else the delete is refused, by this tool when Drive reports the account may not delete the item and by Drive otherwise. " +
       "Drive has no delete that is conditional on the Trash, so the tool checks the item and then deletes it, and a restore by someone else between the check and the delete is not seen. " +
       "Returns the item's ID and name with deleted: true and kind, which is file or folder; for a folder, folder_contents says what Drive deletes with a folder.",
     inputSchema: {

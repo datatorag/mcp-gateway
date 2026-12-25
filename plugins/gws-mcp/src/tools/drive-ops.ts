@@ -1,7 +1,8 @@
 import type { GwsClient } from "../gws-client.js";
 import { textResponse } from "./response.js";
 import { googleTypeFor } from "./office-files.js";
-import { GwsApiError } from "../google-api/errors.js";
+import { GwsApiError, reworded } from "../google-api/errors.js";
+import { errorMetaFor } from "../error-meta.js";
 
 /** The answer waits for the temporary copy's delete, so a slow one is given
  * up on well before the default timeout. */
@@ -66,6 +67,26 @@ function refuseDelete(sentence: string): never {
   throw new Error(`drive_delete_trashed_file: ${sentence}`);
 }
 
+/** Whether two names that are not equal become equal under a Unicode
+ * normalization: one form of an accented letter against another (NFC), or a
+ * full-width or other compatibility character against the plain one (NFKC).
+ * Such a pair can print as the same name twice. The compare that decides the
+ * delete stays exact; this only adds a sentence to the refusal. */
+function differOnlyInForm(name: string, expected: unknown): boolean {
+  if (typeof expected !== "string" || name === expected) return false;
+  return name.normalize("NFC") === expected.normalize("NFC") || name.normalize("NFKC") === expected.normalize("NFKC");
+}
+
+/** Whether a failed request got no answer from Drive: it timed out, or the
+ * connection failed. Read from what `error-meta.ts` reports for the error,
+ * so it follows the transport's own classes: `unreachable`, or `transient`
+ * with no status. A status means Drive, or something in front of it,
+ * answered. */
+function gotNoAnswer(err: unknown): boolean {
+  const meta = errorMetaFor(err);
+  return meta.kind === "unreachable" || (meta.kind === "transient" && meta.status === undefined);
+}
+
 /**
  * Deletes one Drive file or folder for good, and only an item that was
  * itself moved to the Trash: `drive_delete_trashed_file`. The account cannot
@@ -90,6 +111,10 @@ function refuseDelete(sentence: string): never {
  * The delete follows the read with nothing between them. Drive has no
  * conditional delete, so a restore by someone else between the two requests
  * is not seen.
+ *
+ * A delete that gets no answer (a timeout, a failed connection) may have
+ * happened, and is never sent again. Its error says the item may or may not
+ * be gone. A refusal Drive answered with keeps Drive's words.
  */
 export async function deleteTrashedDriveFile(client: GwsClient, fileId: string, expectedName: unknown) {
   const file = await getDriveFileMeta<{
@@ -123,20 +148,34 @@ export async function deleteTrashedDriveFile(client: GwsClient, fileId: string, 
   if (name !== expectedName) {
     refuseDelete(
       `expected_name does not match. The ${kind} with this id is named ${called}, ` +
-        `and expected_name was ${JSON.stringify(expectedName)}. Nothing was deleted.`
+        `and expected_name was ${JSON.stringify(expectedName)}. Nothing was deleted.` +
+        (differOnlyInForm(name, expectedName) ? " The two names differ only in characters that look alike." : "")
     );
   }
+  // Drive reports the capability and not why, so the cause is the usual one
+  // and is worded as that.
   if (file.capabilities?.canDelete === false) {
     refuseDelete(
-      `Drive reports that this account may not delete ${called} for good. ` +
+      `Drive reports that this account may not delete ${called} for good, so nothing was deleted. ` +
         (file.driveId
-          ? "It is in a shared drive, where only a manager of the drive can."
-          : "It is not in a shared drive, so only its owner can.") +
-        " Nothing was deleted."
+          ? "It is in a shared drive, where that usually means the account is not a manager of the drive."
+          : "It is not in a shared drive, where that usually means the account is not its owner.")
     );
   }
 
-  await deleteDriveFile(client, fileId);
+  try {
+    await deleteDriveFile(client, fileId);
+  } catch (err) {
+    // A delete with no answer may have happened. The same error, in words
+    // that say so: its class still says the failure was not the caller's.
+    if (!gotNoAnswer(err)) throw err;
+    throw reworded(
+      err,
+      () =>
+        `drive_delete_trashed_file: Drive did not answer the delete, so ${called} may or may not have been deleted. ` +
+        "drive_get_file shows whether it still exists."
+    );
+  }
   return {
     id: file.id ?? fileId,
     name,
