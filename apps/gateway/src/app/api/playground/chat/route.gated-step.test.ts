@@ -71,12 +71,24 @@ vi.mock("@/gateway/playground/run-ownership", async (importOriginal) => {
     },
   };
 });
+/** How long a chat run may take. The real limit everywhere but in the test
+ * that sets a short one, so that a run passes it while a call is running. */
+const runTimeLimit = vi.hoisted(() => ({ value: undefined as number | undefined }));
+vi.mock("@/mastra/run-timeout", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/mastra/run-timeout")>();
+  return {
+    ...real,
+    get CHAT_RUN_TIMEOUT_MS() {
+      return runTimeLimit.value ?? real.CHAT_RUN_TIMEOUT_MS;
+    },
+  };
+});
 
 import { approvedCallsOnly, wrapMcpTools } from "@/mastra/mcp/client";
 import { RUN_ID_HEADER, THREAD_ID_HEADER, TOO_MANY_ANSWERS_ERROR } from "@/gateway/playground/quota-headers";
 import { replayThread } from "@/gateway/playground/replay";
 import {
-  approvalAnswered, MAX_ANSWERS_PER_USER, MAX_ANSWER_REQUESTS_IN_FLIGHT, resetRunRegistry, wasApprovalAnswered,
+  approvalAnswered, MAX_ANSWERS_PER_USER, MAX_ANSWER_REQUESTS_IN_FLIGHT, resetRunRegistry, takeApproval, wasApprovalAnswered,
 } from "@/gateway/playground/run-registry";
 import { approvalAnswerSender } from "@/app/dashboard/approval-answers";
 import { POST } from "./route";
@@ -933,6 +945,69 @@ describe("an answer held by a response that is still open", () => {
     expect(page.text()).toBe("words 2");
     // Its response over, the answer is on record.
     expect(wasApprovalAnswered(card.approval!.id)).toBe(true);
+  });
+
+  /* A run that passes its time limit starts no other step, and a call
+   * already under way finishes first. The response stays open for as long,
+   * so the answer that approved the call stays held for as long. */
+  describe("past the run's time limit", () => {
+    const LIMIT_MS = 50;
+    afterEach(() => {
+      runTimeLimit.value = undefined;
+    });
+
+    it("an answer is held for as long as its call runs, past the run's time limit", async () => {
+      let release!: () => void;
+      const running = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const { page, posts, executed, refused, prompts } = setup([[write("call-1", "first")]], "the page's", () => running);
+      await page.say("create a document");
+      expect(page.cards()).toEqual(["call-1"]);
+      /** Where the record has the answer now, read without keeping it. */
+      const whereIs = (approvalId: string) => {
+        const outcome = takeApproval(approvalId, USER);
+        if (outcome.take === null) return outcome.why;
+        outcome.take.giveBack();
+        return "free";
+      };
+
+      // The answer's leg is given a short limit, and its call outlasts it.
+      runTimeLimit.value = LIMIT_MS;
+      let responseEnded = false;
+      const answering = page.answer("call-1", true).then(() => {
+        responseEnded = true;
+      });
+      await vi.waitFor(() => expect(executed).toEqual([ran("first")]));
+      const card = (page.chat.messages[1]!.parts as Part[]).find((part) => part.toolCallId === "call-1")!;
+      await new Promise((resolve) => setTimeout(resolve, LIMIT_MS * 6));
+
+      try {
+        // Past the limit, with the call still running: the response has not
+        // ended, and the answer is still held.
+        expect(responseEnded).toBe(false);
+        expect(posts).toHaveLength(1);
+        expect(whereIs(card.approval!.id)).toBe("held");
+        // Posted again meanwhile, it is given to no request, and nothing
+        // more runs.
+        const again = await postByHand(page.chat.id, JSON.parse(JSON.stringify(page.chat.messages)));
+        expect(again.status).toBe(409);
+        expect(executed).toEqual([ran("first")]);
+        expect(whereIs(card.approval!.id)).toBe("held");
+      } finally {
+        release();
+      }
+
+      // The call finishes, the response ends, and the answer is on record.
+      await answering;
+      expect(posts).toHaveLength(2);
+      expect(whereIs(card.approval!.id)).toBe("on-record");
+      expect(executed).toEqual([ran("first")]);
+      expect(refused).toEqual([]);
+      // The run ended at its limit: no further step was started.
+      expect(prompts).toHaveLength(1);
+      expect(posts[1]!.chunks.some((chunk) => chunk.type === "error")).toBe(true);
+    });
   });
 });
 
