@@ -726,14 +726,9 @@ export const POST = withRoute(async (userId, request) => {
    * so the allowance is readable from the event stream alone. */
   let runsUsed = 0;
 
-  if (isApprovalLeg) {
-    void trackPlaygroundConfirm(
-      db,
-      userId,
-      answers.some((target) => target.approved) ? "approved" : "denied",
-      answers.length
-    );
-  } else {
+  // An answer leg claims no run. What it reports is decided below, once it
+  // is known to have taken an answer.
+  if (!isApprovalLeg) {
     // A PERIOD allowance, not a lifetime one. The counter this replaces was a
     // lifetime column explicitly excluded from billing, which was the right
     // shape for a buried demo and the wrong one for a metered surface: it
@@ -902,6 +897,17 @@ export const POST = withRoute(async (userId, request) => {
   // gave this request no take at all. Nothing was taken, and there is
   // nothing to give back.
   if (isApprovalLeg && taken.length === 0) return alreadyAnswered();
+  // The person's decision is reported by a request that took an answer, and
+  // by no other: one answered above reports nothing. It says what the
+  // request carries, every answer of it.
+  if (isApprovalLeg) {
+    void trackPlaygroundConfirm(
+      db,
+      userId,
+      answers.some((target) => target.approved) ? "approved" : "denied",
+      answers.length
+    );
+  }
   try {
     // Per-request identity, and identity only (SCRUM-188): the agent is an
     // in-process client of our own MCP, which resolves tokens, accounts and

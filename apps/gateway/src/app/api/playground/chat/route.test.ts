@@ -2213,6 +2213,33 @@ describe("the approvals a request hands the tools", () => {
       expect(approvedCalls()).toEqual(new Set(["call-1"]));
     });
 
+    it("a request that takes no answer reports no decision, whichever way it took none; one that takes an answer reports the decisions it carries", async () => {
+      const runId = mintRunId(OWNER);
+      const [yes, no] = [answered(runId, "call-1"), answered(runId, "call-2", false)];
+      await send({ messages: answerTurn(yes, no) });
+      expect(trackPlaygroundConfirm.mock.calls).toEqual([[expect.anything(), OWNER, "approved", 2]]);
+      trackPlaygroundConfirm.mockClear();
+
+      // Every answer it carries is on record.
+      expect(await statusOf(answerTurn(yes, no))).toBe(409);
+      expect(trackPlaygroundConfirm).not.toHaveBeenCalled();
+
+      // Its answer is new, and the user is given no take.
+      const own = Array.from({ length: MAX_APPROVAL_ANSWERS }, (_, i) => takeApproval(`own::call-${i}`, OWNER).take!);
+      const fresh = answered(runId, "call-3", false);
+      expect(await statusOf(answerTurn(fresh))).toBe(409);
+      expect(await statusOf(answerTurn(yes, no, fresh))).toBe(409);
+      expect(trackPlaygroundConfirm).not.toHaveBeenCalled();
+
+      // Given a take, a request reports once, with every answer it carries.
+      own[0]!.giveBack();
+      await send({ messages: answerTurn(yes, no, fresh) });
+      expect(trackPlaygroundConfirm.mock.calls).toEqual([[expect.anything(), OWNER, "approved", 3]]);
+      trackPlaygroundConfirm.mockClear();
+      await send({ messages: answerTurn(answered(runId, "call-4", false)) });
+      expect(trackPlaygroundConfirm.mock.calls).toEqual([[expect.anything(), OWNER, "denied", 1]]);
+    });
+
     it("the caller leaving before the runtime is reached changes nothing: the request is handed on, and the answer is kept", async () => {
       const turn = answerTurn(answered(mintRunId(OWNER), "call-1"));
       const controller = new AbortController();
