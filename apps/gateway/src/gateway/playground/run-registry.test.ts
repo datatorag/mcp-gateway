@@ -418,8 +418,17 @@ describe("taking an approval answer", () => {
   const fill = (userId: string, run = "full") =>
     Array.from({ length: MAX_ANSWERS_PER_USER }, (_, i) => takeApproval(`${run}-${userId}::c${i}`, userId).take!);
 
-  it("with as many takes held as are ever held at once, an answer is given none and told so, and it stays free", () => {
+  it("the room for takes is filled by as many users at their own bound as the quotient of the two bounds, and by no fewer than a thousand", () => {
     expect(Number.isInteger(USERS_TO_FILL)).toBe(true);
+    expect(USERS_TO_FILL).toBeGreaterThanOrEqual(1000);
+
+    // One user fewer than that leaves a whole bound for another user.
+    for (let user = 0; user < USERS_TO_FILL - 1; user++) fill(`u${user}`);
+    expect(fill("u-last").every((take) => take !== null)).toBe(true);
+    expect(takeApproval("r::one-more", "u-late")).toEqual({ take: null, why: "full" });
+  });
+
+  it("with as many takes held as are ever held at once, an answer is given none and told so, and it stays free", () => {
     const takes = Array.from({ length: USERS_TO_FILL }, (_, user) => fill(`u${user}`)).flat();
     expect(takes.every((take) => take !== null)).toBe(true);
 
@@ -483,6 +492,19 @@ describe("taking an approval answer", () => {
       expect(takeApproval("r::one-more", "u1")).toEqual({ take: null, why: "user-full" });
     });
   }
+
+  it("of a user's holds, the ones past their time to live make room and the others still count", () => {
+    const half = MAX_ANSWERS_PER_USER / 2;
+    for (let i = 0; i < half; i++) takeApproval(`older::c${i}`, "u1");
+    vi.advanceTimersByTime(RUN_REGISTRY_TTL_MS - 1000);
+    for (let i = 0; i < half; i++) takeApproval(`newer::c${i}`, "u1");
+    expect(takeApproval("r::one-more", "u1")).toEqual({ take: null, why: "user-full" });
+    vi.advanceTimersByTime(2000);
+
+    for (let i = 0; i < half; i++) expect(takeApproval(`next::c${i}`, "u1").take, String(i)).not.toBeNull();
+    expect(takeApproval("r::one-more", "u1")).toEqual({ take: null, why: "user-full" });
+    for (let i = 0; i < half; i++) expect(takeApproval(`newer::c${i}`, "u2"), String(i)).toEqual({ take: null, why: "held" });
+  });
 
   it("holds that ended with the time to live make room for every user once the room for takes is full", () => {
     for (let user = 0; user < USERS_TO_FILL; user++) fill(`u${user}`);

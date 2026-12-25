@@ -165,9 +165,11 @@ function forgetAnswer(key: string | undefined): void {
   if (own?.size === 0) answeredByUser.delete(entry.userId);
 }
 
-/** The most takes held at once, over every user: as many as the record
- * tracks. */
-export const MAX_HELD_ANSWERS = MAX_TRACKED_THREADS;
+/** The room for takes over every user: the most held at once. Sized on its
+ * own, apart from the record: filling it takes the room divided by a user's
+ * bound ({@link MAX_ANSWERS_PER_USER}), no fewer than a thousand users each
+ * at their own bound. */
+export const MAX_HELD_ANSWERS = 65_536;
 
 /** Answers a request has taken and has neither kept nor given back, by key:
  * the take that holds each, whose it is, and when it was made. Kept apart
@@ -219,10 +221,14 @@ function isHeld(key: string): boolean {
 
 /** Whether a count of holds is at its bound once the holds among `keys`
  * that have outlived their time are ended. Nothing is looked at while the
- * count is under the bound. */
+ * count is under the bound. `keys` are oldest first, as the holds were
+ * made, so the ones that have outlived their time come first, and the look
+ * stops at the first that has not. */
 function atBound(count: () => number, bound: number, keys: () => Iterable<string>): boolean {
   if (count() < bound) return false;
-  for (const key of [...keys()]) isHeld(key);
+  for (const key of keys()) {
+    if (isHeld(key)) break;
+  }
   return count() >= bound;
 }
 
