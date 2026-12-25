@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { Agent } from "@mastra/core/agent";
 import { Mastra } from "@mastra/core/mastra";
@@ -53,11 +53,23 @@ vi.mock("@/mastra", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/mastra")>()),
   getMastra: () => getMastra(),
 }));
+/** The most answers one request may carry. The real number everywhere but in
+ * the tests that set a small one, so that a real step reaches it. */
+const answerBound = vi.hoisted(() => ({ value: undefined as number | undefined }));
+vi.mock("@/gateway/playground/run-ownership", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/gateway/playground/run-ownership")>();
+  return {
+    ...real,
+    get MAX_APPROVAL_ANSWERS() {
+      return answerBound.value ?? real.MAX_APPROVAL_ANSWERS;
+    },
+  };
+});
 
 import { approvedCallsOnly, wrapMcpTools } from "@/mastra/mcp/client";
 import { RUN_ID_HEADER, THREAD_ID_HEADER } from "@/gateway/playground/quota-headers";
 import { replayThread } from "@/gateway/playground/replay";
-import { resetRunRegistry } from "@/gateway/playground/run-registry";
+import { resetRunRegistry, wasApprovalAnswered } from "@/gateway/playground/run-registry";
 import { approvalAnswerSender } from "@/app/dashboard/approval-answers";
 import { POST } from "./route";
 
@@ -451,6 +463,141 @@ describe("a declined call", () => {
       "assistant text: words 2",
       "user text: what did you just do?",
     ]);
+  });
+});
+
+/* A request carries a bounded number of approval answers, yes and no alike
+ * (`MAX_APPROVAL_ANSWERS`). The page posts each answer when it is given. A
+ * yes stays on the message as an answer until its step is over, so it is
+ * carried again by each later request of the step; a no is said back as
+ * declined and is carried once. The bound is set small here, so that a real
+ * step reaches it. */
+describe("the number of answers one request carries", () => {
+  const BOUND = 3;
+  beforeEach(() => {
+    answerBound.value = BOUND;
+  });
+  afterEach(() => {
+    answerBound.value = undefined;
+  });
+
+  type Posts = ReturnType<typeof setup>["posts"];
+  /** How many answers each request carried, in the order they were posted. */
+  const carried = (posts: Posts) =>
+    posts.map((post) => post.body.messages.flatMap((message) => message.parts).filter((part) => part.state === "approval-responded").length);
+  const titles = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"];
+  const writes = (count: number, from = 0) => Array.from({ length: count }, (_, i) => write(`call-${from + i + 1}`, titles[from + i]!));
+
+  it("a step with more cards than the bound is not refused while no request carries more than the bound", async () => {
+    const five = writes(5);
+    const { page, posts, executed, refused } = setup([five]);
+    await page.say("create five documents");
+    // Yes, no, yes, no, yes.
+    for (const [index, call] of five.entries()) {
+      expect(page.cards()).toEqual([call.id]);
+      await page.answer(call.id, index % 2 === 0);
+    }
+
+    expect(posts.map((post) => post.status)).toEqual([200, 200, 200, 200, 200, 200]);
+    // The message, then one request an answer: each yes so far, and a no once.
+    expect(carried(posts)).toEqual([0, 1, 2, 2, 3, 3]);
+    expect(executed).toEqual([ran("first"), ran("third"), ran("fifth")]);
+    expect(refused).toEqual([]);
+    expect(page.calls()).toEqual({
+      "call-1": "output-available",
+      "call-2": "output-denied",
+      "call-3": "output-available",
+      "call-4": "output-denied",
+      "call-5": "output-available",
+    });
+    expect(page.text()).toBe("words 2");
+  });
+
+  it("a run with more approved cards than the bound, over several steps: each step starts from none", async () => {
+    const { page, posts, executed, refused } = setup([writes(2), writes(2, 2), writes(2, 4)]);
+    await page.say("create six documents");
+    for (const call of writes(6)) {
+      expect(page.cards()).toEqual([call.id]);
+      await page.answer(call.id, true);
+    }
+
+    expect(posts.every((post) => post.status === 200)).toBe(true);
+    expect(carried(posts)).toEqual([0, 1, 2, 1, 2, 1, 2]);
+    expect(executed).toEqual(titles.slice(0, 6).map(ran));
+    expect(refused).toEqual([]);
+    expect(page.text()).toBe("words 4");
+  });
+
+  it("a long run with a no at every step is not refused: a declined card is carried once", async () => {
+    const steps = writes(8).map((call) => [call]);
+    const { page, posts, executed } = setup(steps);
+    await page.say("create eight documents, one at a time");
+    for (const [call] of steps) {
+      expect(page.cards()).toEqual([call!.id]);
+      await page.answer(call!.id, false);
+    }
+
+    expect(posts.every((post) => post.status === 200)).toBe(true);
+    expect(carried(posts)).toEqual([0, 1, 1, 1, 1, 1, 1, 1, 1]);
+    expect(executed).toEqual([]);
+    expect(Object.values(page.calls())).toEqual(Array.from({ length: 8 }, () => "output-denied"));
+    expect(page.text()).toBe("words 9");
+  });
+
+  it("one more yes in a step than the bound is refused: the calls already approved ran, and the rest of the step does not", async () => {
+    const { page, posts, executed, prompts } = setup([writes(4)]);
+    await page.say("create four documents");
+    for (const call of writes(4)) await page.answer(call.id, true);
+
+    // The fourth answer makes a request that carries four.
+    expect(carried(posts)).toEqual([0, 1, 2, 3, 4]);
+    expect(posts.map((post) => post.status)).toEqual([200, 200, 200, 200, 403]);
+    expect(executed).toEqual([ran("first"), ran("second"), ran("third")]);
+    expect(prompts).toHaveLength(1);
+    expect(page.chat.status).toBe("error");
+    // The answered cards stay on the page, so a new message carries them
+    // too and is refused the same way. Try again starts the turn over.
+    await page.say("go on");
+    expect(posts[posts.length - 1]!.status).toBe(403);
+    expect(executed).toHaveLength(3);
+  });
+
+  it("a request built by hand with more answers than the bound is refused as an approval that is not the user's: nothing kept, nothing handed on, nothing run", async () => {
+    const { page, executed, prompts } = setup([[write("call-1", "first")]]);
+    await page.say("create a document");
+    expect(page.cards()).toEqual(["call-1"]);
+
+    // The waiting card answered yes, beside as many answers for calls that
+    // were never made as bring the request to one over the bound.
+    const held = JSON.parse(JSON.stringify(page.chat.messages)) as Message[];
+    const card = held[1]!.parts.find((part) => part.toolCallId === "call-1")!;
+    const approvalId = card.approval!.id;
+    const runId = approvalId.slice(0, approvalId.lastIndexOf("::"));
+    card.state = "approval-responded";
+    card.approval = { id: approvalId, approved: true };
+    for (let i = 0; i < BOUND; i++) {
+      held[1]!.parts.push({ type: `tool-${WRITE}`, toolCallId: `never-made-${i}`, state: "approval-responded", approval: { id: `${runId}::never-made-${i}`, approved: true } });
+    }
+    const response = await POST(
+      new NextRequest("http://localhost/api/playground/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: page.chat.id, messages: held, trigger: "submit-message" }),
+      })
+    );
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "approval_not_found" });
+    // Nothing ran, no model was called, and no answer was kept as handed on.
+    expect(executed).toEqual([]);
+    expect(prompts).toHaveLength(1);
+    expect(wasApprovalAnswered(approvalId)).toBe(false);
+
+    // The run is where it was: the person's own answer, given on the page,
+    // still runs the call, once.
+    await page.answer("call-1", true);
+    expect(executed).toEqual([ran("first")]);
+    expect(page.text()).toBe("words 2");
   });
 });
 

@@ -21,8 +21,8 @@ import { accessFor, usableAccounts } from "@/gateway/access/access";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import { CHAT_RUN_TIMEOUT_MS, SKILL_RUN_TIMEOUT_MS } from "@/mastra/run-timeout";
 import {
-  answersToResume, declinedOnLastMessage, deriveThreadId, findApprovalAnswers, MAX_APPROVAL_ID_LENGTH, mintRunId, ownsRunId,
-  withoutHandedOnAnswers, type ApprovalAnswer,
+  answersToResume, declinedOnLastMessage, deriveThreadId, findApprovalAnswers, MAX_APPROVAL_ANSWERS, MAX_APPROVAL_ID_LENGTH,
+  mintRunId, ownsRunId, withoutHandedOnAnswers, type ApprovalAnswer,
 } from "@/gateway/playground/run-ownership";
 import {
   RUN_ID_HEADER,
@@ -657,14 +657,24 @@ export const POST = withRoute(async (userId, request) => {
    * than being dropped from it. A partially honoured approval batch would be a
    * much harder thing to reason about later than a refusal. */
   const approvals = findApprovalAnswers(messages);
-  // An id longer than any this process issues is not one of ours either, and
-  // is refused the same way, before it is hashed, compared or kept.
-  const foreign = approvals.filter(
-    (target) => target.approvalId.length > MAX_APPROVAL_ID_LENGTH || !ownsRunId(userId, target.runId)
-  );
-  if (foreign.length > 0) {
+  // A request carries at most MAX_APPROVAL_ANSWERS answers, yes and no alike,
+  // counted over the whole posted conversation: the ones an earlier request
+  // already handed on, which the page carries again until their step is
+  // over, as much as the new ones. One that carries more did not come from
+  // the page, and every answer in it is refused, before any of them is
+  // checked, before the record of answers handed on is read, and before the
+  // run they name is looked up. An id longer than any this process issues is
+  // not one of ours either, and is refused the same way, before it is
+  // hashed, compared, or kept.
+  const refused =
+    approvals.length > MAX_APPROVAL_ANSWERS
+      ? approvals
+      : approvals.filter(
+          (target) => target.approvalId.length > MAX_APPROVAL_ID_LENGTH || !ownsRunId(userId, target.runId)
+        );
+  if (refused.length > 0) {
     console.warn(
-      `[playground] rejected ${foreign.length} approval(s) not owned by the session user`
+      `[playground] rejected ${refused.length} approval(s) not owned by the session user`
     );
     return NextResponse.json({ error: "approval_not_found" }, { status: 403 });
   }
@@ -986,9 +996,14 @@ export const POST = withRoute(async (userId, request) => {
   // answered card can stay on the user's page and come back with every later
   // answer, and it must not approve anything then; if its resume failed, the
   // user asks again and answers a new card. Only an answer that names a call
-  // is kept: no other can approve one.
+  // is kept: no other can approve one. Each is kept in the user's own share
+  // of the record, so no user's answers take another user's place. Yes and
+  // no are both kept, and one carried again is kept again as the user's
+  // newest: the record is also what tells the next request which answers
+  // were handed on before, and a request carries no more answers than a
+  // share holds, so the record knows every answer the page still carries.
   for (const answer of answers) {
-    if (answer.toolCallId !== null) approvalAnswered(answer.approvalId);
+    if (answer.toolCallId !== null) approvalAnswered(answer.approvalId, userId);
   }
 
   // The keepalive wraps OUTSIDE the instrumented stream, so a keepalive never

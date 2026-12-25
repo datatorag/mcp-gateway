@@ -21,6 +21,7 @@
  * ever.
  */
 import { createHash } from "node:crypto";
+import { MAX_APPROVAL_ANSWERS } from "./run-ownership";
 
 export type RunState = "running" | "completed" | "stopped" | "failed";
 
@@ -129,8 +130,24 @@ export function skillOfRun(threadId: string, runId: string): string | null {
  *
  * Keyed by a hash of the id, never the id: part of an approval id is text
  * the browser sent, and a hash makes every entry the same small size, so the
- * count bound is also a bound on memory. */
-const answered = new Map<string, number>();
+ * count bound is also a bound on memory.
+ *
+ * The record is one for the whole process, so each user has a share of it,
+ * {@link MAX_ANSWERS_PER_USER} entries. A user at their share makes room
+ * from their own oldest entry, and never from another user's; only many
+ * users together fill the record, and then its oldest entry makes room. */
+const answered = new Map<string, { at: number; userId: string }>();
+
+/** Each user's keys in {@link answered}, oldest first. */
+const answeredByUser = new Map<string, Set<string>>();
+
+/** A user's share of the record: as many entries as one request may carry
+ * answers. An answer marked again becomes its user's newest, so the share
+ * always holds every answer of the user's latest request, yes and no alike.
+ * Those are the answers their page still carries, and the ones the chat
+ * route must know were handed on before. The share is the user's across all
+ * of their runs and conversations. */
+export const MAX_ANSWERS_PER_USER = MAX_APPROVAL_ANSWERS;
 
 /** The key an approval id is kept under: its SHA-256, in hex. Sixty-four
  * characters whatever the id's length. */
@@ -138,21 +155,33 @@ export function approvalKey(approvalId: string): string {
   return createHash("sha256").update(approvalId).digest("hex");
 }
 
-export function approvalAnswered(approvalId: string): void {
+/** Drops one entry from the record and from its user's share. */
+function forgetAnswer(key: string | undefined): void {
+  const entry = key === undefined ? undefined : answered.get(key);
+  if (key === undefined || entry === undefined) return;
+  answered.delete(key);
+  const own = answeredByUser.get(entry.userId);
+  own?.delete(key);
+  if (own?.size === 0) answeredByUser.delete(entry.userId);
+}
+
+/** Marks an approval id as answered, for the user whose answer it is. */
+export function approvalAnswered(approvalId: string, userId: string): void {
   const key = approvalKey(approvalId);
-  if (!answered.has(key) && answered.size >= MAX_TRACKED_THREADS) {
-    const oldest = answered.keys().next().value;
-    if (oldest !== undefined) answered.delete(oldest);
-  }
-  answered.set(key, Date.now());
+  forgetAnswer(key);
+  const own = answeredByUser.get(userId) ?? new Set<string>();
+  if (own.size >= MAX_ANSWERS_PER_USER) forgetAnswer(own.values().next().value);
+  else if (answered.size >= MAX_TRACKED_THREADS) forgetAnswer(answered.keys().next().value);
+  answered.set(key, { at: Date.now(), userId });
+  answeredByUser.set(userId, own.add(key));
 }
 
 export function wasApprovalAnswered(approvalId: string): boolean {
   const key = approvalKey(approvalId);
-  const at = answered.get(key);
-  if (at === undefined) return false;
-  if (Date.now() - at > RUN_REGISTRY_TTL_MS) {
-    answered.delete(key);
+  const entry = answered.get(key);
+  if (!entry) return false;
+  if (Date.now() - entry.at > RUN_REGISTRY_TTL_MS) {
+    forgetAnswer(key);
     return false;
   }
   return true;
@@ -191,4 +220,5 @@ export function resetRunRegistry(): void {
   records.clear();
   stops.clear();
   answered.clear();
+  answeredByUser.clear();
 }
