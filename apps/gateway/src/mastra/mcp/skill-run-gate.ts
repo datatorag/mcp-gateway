@@ -1,6 +1,6 @@
 import { getEnv } from "@datatorag-mcp/config";
 import { BUILT_IN_TOOLS } from "@/gateway/mcp-server";
-import { addressesNamed, comparableAddress, outwardRuleFor } from "@/gateway/outward-targets";
+import { addressesNamed, comparableAddress, neverInSkillRun, outwardRuleFor } from "@/gateway/outward-targets";
 import { classifyWrite } from "@/gateway/playground/tools";
 
 /**
@@ -112,7 +112,7 @@ export function skillRunNeedsPerson(name: string, input: unknown, own: ReadonlyS
  * person's confirmation. In an ordinary conversation every write asks.
  */
 export function skillRunNeverRuns(name: string): boolean {
-  return outwardRuleFor(name)?.kind === "never";
+  return neverInSkillRun(name);
 }
 
 /**

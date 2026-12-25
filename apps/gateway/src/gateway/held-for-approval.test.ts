@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   HELD_FOR_APPROVAL_MESSAGE,
   HELD_FOR_APPROVAL_META_KEY,
+  NEVER_IN_SKILL_RUN_MESSAGE,
+  heldBackMessageFor,
   heldCallsNote,
   heldForApprovalResult,
   isHeldForApproval,
+  saysHeldBack,
   withoutHeldForApprovalMark,
 } from "./held-for-approval";
 
@@ -22,6 +25,48 @@ describe("the refusal a held call gets", () => {
       "Not sent. This would reach someone other than you, and a skill run does not do that on its own. Nothing was sent or changed. Do not retry it or send it another way; tell the user what was held back and that they can do it from an ordinary conversation."
     );
     expect(heldForApprovalResult()).toEqual(heldForApprovalResult());
+  });
+});
+
+/* A call a skill run never makes is held back like a send to someone else,
+ * with the same mark, and in words that name its own cause: it reaches
+ * nobody, a skill run just does not take the step. */
+describe("the refusal a step a skill run never takes gets", () => {
+  const DELETE = "gws-mcp__drive_delete_trashed_file";
+  const SEND = "gws-mcp__gmail_send";
+
+  it("is its own fixed sentence, which carries no argument value and promises no card", () => {
+    expect(NEVER_IN_SKILL_RUN_MESSAGE).toBe(
+      "Not done. A skill run does not take this step. Nothing was sent or changed. Do not retry it or do it another way; tell the user what was held back and that they can do it from an ordinary conversation."
+    );
+    expect(NEVER_IN_SKILL_RUN_MESSAGE).not.toMatch(/reach someone|approv|card/i);
+  });
+
+  it("is that sentence, the error flag, and the same mark", () => {
+    expect(heldForApprovalResult(DELETE)).toEqual({
+      content: [{ type: "text", text: NEVER_IN_SKILL_RUN_MESSAGE }],
+      isError: true,
+      _meta: { [HELD_FOR_APPROVAL_META_KEY]: true },
+    });
+    expect(isHeldForApproval(heldForApprovalResult(DELETE))).toBe(true);
+  });
+
+  it("is for a tool the table classes never, and for no other: a held send keeps its sentence", () => {
+    expect(heldBackMessageFor(DELETE)).toBe(NEVER_IN_SKILL_RUN_MESSAGE);
+    for (const name of [SEND, "atlassian-mcp__jira_add_comment", "gws-mcp__totally_new_tool", "drive_delete_trashed_file", "echo", "__proto__"]) {
+      expect(heldBackMessageFor(name), name).toBe(HELD_FOR_APPROVAL_MESSAGE);
+      expect(heldForApprovalResult(name), name).toEqual(heldForApprovalResult());
+    }
+  });
+
+  it("one helper knows both sentences as held-back words, and nothing else", () => {
+    expect(saysHeldBack(HELD_FOR_APPROVAL_MESSAGE)).toBe(true);
+    expect(saysHeldBack(NEVER_IN_SKILL_RUN_MESSAGE)).toBe(true);
+    expect(saysHeldBack(JSON.stringify(heldForApprovalResult(DELETE)))).toBe(true);
+    expect(saysHeldBack(JSON.stringify(heldForApprovalResult(SEND)))).toBe(true);
+    for (const text of ["", "Not sent.", "Not done.", "Error: drive_delete_trashed_file: nothing was deleted.", "ok"]) {
+      expect(saysHeldBack(text), text).toBe(false);
+    }
   });
 });
 
@@ -85,5 +130,23 @@ describe("the note a run's row keeps", () => {
 
   it("is nothing when nothing was held", () => {
     expect(heldCallsNote({})).toBeNull();
+  });
+
+  it("gives a step a skill run never takes its own reason, in the held-back sentence's own words", () => {
+    expect(heldCallsNote({ "gws-mcp__drive_delete_trashed_file": 1 })).toBe(
+      "Held back: gws-mcp__drive_delete_trashed_file. A skill run does not take this step."
+    );
+    expect(heldCallsNote({ "gws-mcp__drive_delete_trashed_file": 2 })).toBe(
+      "Held back: gws-mcp__drive_delete_trashed_file (2). A skill run does not take this step."
+    );
+    // The reason is the sentence's own, so the two cannot drift.
+    expect(NEVER_IN_SKILL_RUN_MESSAGE).toContain("A skill run does not take this step.");
+  });
+
+  it("keeps the two reasons apart when a run held both kinds", () => {
+    expect(heldCallsNote({ "gws-mcp__drive_delete_trashed_file": 1, "gws-mcp__gmail_send": 2 })).toBe(
+      "Held back, because it would reach someone other than you: gws-mcp__gmail_send (2). " +
+        "Held back: gws-mcp__drive_delete_trashed_file. A skill run does not take this step."
+    );
   });
 });

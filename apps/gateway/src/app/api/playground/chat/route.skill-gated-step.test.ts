@@ -159,7 +159,7 @@ vi.mock("@/lib/skills", async (importOriginal) => {
 import { resolveUserPluginTools, SKILL_RUN_ATTENDED_KEY, SKILL_RUN_CONTEXT_KEY } from "@/mastra/mcp/client";
 import { skillRunApprovalCardOn, skillRunNeedsPerson } from "@/mastra/mcp/skill-run-gate";
 import { callPluginToolOnce } from "@/gateway/user-tools";
-import { HELD_FOR_APPROVAL_MESSAGE } from "@/gateway/held-for-approval";
+import { HELD_FOR_APPROVAL_MESSAGE, NEVER_IN_SKILL_RUN_MESSAGE, saysHeldBack } from "@/gateway/held-for-approval";
 import { getSkillBySlug, skillRunMessage } from "@/lib/skills";
 import { SKILL_RUN_EFFORT } from "@/gateway/billing/plans";
 import { SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
@@ -499,8 +499,11 @@ describe("a watched skill run: a delete for good beside a write of the person's 
     expect(page.cards()).toEqual([]);
     expect(ran()).toEqual([["docs_create", DOC]]);
     expect(page.calls()).toEqual({ "call-1": "output-available", "call-2": "output-available" });
-    expect(page.output("call-1")).toContain(HELD_FOR_APPROVAL_MESSAGE);
-    expect(page.output("call-2")).not.toContain(HELD_FOR_APPROVAL_MESSAGE);
+    // Held back in its own words, which are not the ones for a send.
+    expect(page.output("call-1")).toContain(NEVER_IN_SKILL_RUN_MESSAGE);
+    expect(page.output("call-1")).not.toContain(HELD_FOR_APPROVAL_MESSAGE);
+    expect(saysHeldBack(page.output("call-1"))).toBe(true);
+    expect(saysHeldBack(page.output("call-2"))).toBe(false);
     // The held-back answer names no file, and the event carries the tool and the skill only.
     for (const value of Object.values(GONE)) {
       expect(page.output("call-1")).not.toContain(value);

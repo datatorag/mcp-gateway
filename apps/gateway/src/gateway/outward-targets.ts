@@ -315,6 +315,13 @@ export function outwardRuleFor(namespacedName: string): OutwardRule | undefined 
   return Object.hasOwn(OUTWARD_RULES, namespacedName) ? OUTWARD_RULES[namespacedName] : undefined;
 }
 
+/** Whether the table classes a tool `never`: a call no skill run makes. The
+ * one reading of that kind, for the skill-run gate and for the words a held
+ * call is answered with. */
+export function neverInSkillRun(namespacedName: string): boolean {
+  return outwardRuleFor(namespacedName)?.kind === "never";
+}
+
 /**
  * Text the address parser reads past, or that a mail server may read another
  * way: a comment, an escape, the punctuation of a group, a control character.

@@ -294,7 +294,9 @@ export function wrapMcpTools(
           // `approvedCallsOnly`, around this. A call a skill run never makes
           // is held back in both, here, where no approval is read.
           if (never || (!asksPerson && skillRunNeedsPerson(def.name, args, own))) {
-            const refusal = heldForApprovalResult();
+            // In the held tool's own words: a step a skill run never takes
+            // says so, and a call that would reach someone else says that.
+            const refusal = heldForApprovalResult(def.name);
             record(refusal);
             try {
               opts?.onHeld?.(def.name);

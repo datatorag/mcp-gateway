@@ -42,6 +42,7 @@ import { capToolOutput } from "@/gateway/playground/cap";
 import {
   HELD_FOR_APPROVAL_MESSAGE,
   HELD_FOR_APPROVAL_META_KEY,
+  NEVER_IN_SKILL_RUN_MESSAGE,
   heldForApprovalResult,
 } from "@/gateway/held-for-approval";
 import type { CallRecord } from "@/gateway/skills/call-record";
@@ -658,8 +659,15 @@ describe("a skill run never deletes for good", () => {
   const DELETE = "gws-mcp__drive_delete_trashed_file";
   const RENAME = "gws-mcp__drive_rename_file";
   const ARGS = { file_id: "fake-file-id-0123456789", expected_name: "Fixture plan to delete.txt" };
+  /** The answer a step a skill run never takes gets: its own sentence, the
+   * error flag, and the mark every held call carries. */
+  const NEVER_TAKEN = {
+    content: [{ type: "text", text: NEVER_IN_SKILL_RUN_MESSAGE }],
+    isError: true,
+    _meta: { [HELD_FOR_APPROVAL_META_KEY]: true },
+  };
 
-  type Mode = { tools: Record<string, Wrapped>; callTool: ReturnType<typeof vi.fn>; onHeld: ReturnType<typeof vi.fn>; onUnapproved?: ReturnType<typeof vi.fn> };
+  type Mode ={ tools: Record<string, Wrapped>; callTool: ReturnType<typeof vi.fn>; onHeld: ReturnType<typeof vi.fn>; onUnapproved?: ReturnType<typeof vi.fn> };
   const MODES: Array<[string, () => Mode]> = [
     [
       "nobody is watching",
@@ -693,7 +701,8 @@ describe("a skill run never deletes for good", () => {
 
       const result = await tools[DELETE]!.execute(ARGS, ctx);
 
-      expect(result).toEqual(heldForApprovalResult());
+      // In its own words, with the same mark a held send carries.
+      expect(result).toEqual(NEVER_TAKEN);
       expect(callTool).not.toHaveBeenCalled();
       expect(onHeld.mock.calls).toEqual([[DELETE]]);
       // Held by the run's rule, not refused for want of an approval.
@@ -704,7 +713,10 @@ describe("a skill run never deletes for good", () => {
     it("the held-back answer and the held event name no file", async () => {
       const { tools, onHeld } = build();
       const said = JSON.stringify(await tools[DELETE]!.execute(ARGS, recording().ctx));
-      expect(said).toContain(HELD_FOR_APPROVAL_MESSAGE);
+      expect(said).toContain(NEVER_IN_SKILL_RUN_MESSAGE);
+      // Not the sentence for a send: this call would reach nobody.
+      expect(said).not.toContain(HELD_FOR_APPROVAL_MESSAGE);
+      expect(said).not.toContain("reach someone");
       for (const value of Object.values(ARGS)) {
         expect(said).not.toContain(value);
         expect(JSON.stringify(onHeld.mock.calls)).not.toContain(value);
@@ -721,7 +733,7 @@ describe("a skill run never deletes for good", () => {
 
       const result = await tools[DELETE]!.execute(ARGS, { toolCallId: "call-1", requestContext });
 
-      expect(result).toEqual(heldForApprovalResult());
+      expect(result).toEqual(NEVER_TAKEN);
       expect(callTool).not.toHaveBeenCalled();
       expect(onHeld.mock.calls).toEqual([[DELETE]]);
       // Nothing read the approval: it is still there, and it was for nothing.
@@ -735,6 +747,22 @@ describe("a skill run never deletes for good", () => {
       expect(callTool.mock.calls).toEqual([[RENAME, rename]]);
       expect(onHeld).not.toHaveBeenCalled();
     });
+  });
+
+  it("a send held back in the same run keeps the sentence for a send: each held call names its own cause", async () => {
+    const onHeld = vi.fn();
+    const { tools, callTool } = wrap([SEND, DELETE], { skillRun: true, own: OWN, onHeld });
+
+    const send = await tools[SEND]!.execute({ to: "other@example.test", subject: "s", body: "b" });
+    const gone = await tools[DELETE]!.execute(ARGS);
+
+    expect(send).toEqual(heldForApprovalResult());
+    expect(JSON.stringify(send)).toContain(HELD_FOR_APPROVAL_MESSAGE);
+    expect(JSON.stringify(send)).not.toContain(NEVER_IN_SKILL_RUN_MESSAGE);
+    expect(gone).toEqual(NEVER_TAKEN);
+    expect(callTool).not.toHaveBeenCalled();
+    // Both are held calls to everything that reads the mark or the event.
+    expect(onHeld.mock.calls).toEqual([[SEND], [DELETE]]);
   });
 
   it("in a run that asks, the tool is handed on untouched: there is no question for an answer to meet", () => {
