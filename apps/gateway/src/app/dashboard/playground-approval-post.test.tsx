@@ -28,6 +28,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { UIMessageChunk } from "ai";
 
 import { Playground, type PlaygroundHandle } from "./playground";
+import type { PlaygroundMessage } from "./playground-presentation";
 
 /** In the shape the server mints one — a credential, relayed byte for byte. */
 const APPROVAL_ID =
@@ -87,6 +88,9 @@ let root: Root;
 let handle: PlaygroundHandle | null;
 /** Every request body the component posted, parsed. THE assertion surface. */
 let posted: Array<Record<string, unknown>>;
+/** What the server answers each chat post with, in order. Past the end, the
+ * resume leg. */
+let turns: UIMessageChunk[][];
 
 const fetchMock = vi.fn();
 
@@ -115,6 +119,7 @@ function buttonLabelled(label: string): HTMLButtonElement {
 
 beforeEach(() => {
   posted = [];
+  turns = [SUSPENDED_TURN];
   fetchMock.mockReset();
   fetchMock.mockImplementation((url: unknown, init?: RequestInit) => {
     // The meter (SCRUM-94) reads these two on mount and after each turn;
@@ -137,9 +142,7 @@ beforeEach(() => {
       );
     }
     posted.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
-    return Promise.resolve(
-      sseResponse(posted.length === 1 ? SUSPENDED_TURN : RESUMED_TURN)
-    );
+    return Promise.resolve(sseResponse(turns[posted.length - 1] ?? RESUMED_TURN));
   });
   vi.stubGlobal("fetch", fetchMock);
   // jsdom has neither, and the vendored conversation/scroll components use both.
@@ -167,13 +170,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mountAndSuspend(): Promise<void> {
+function mount(initialMessages?: PlaygroundMessage[]): void {
   act(() => {
     root.render(
       <Playground
         accounts={[]}
         connectionsLoaded
         hasConnectedAccount
+        initialMessages={initialMessages}
         prompts={[{ id: "a", text: "do a thing" }]}
         ref={(instance: PlaygroundHandle | null) => {
           handle = instance;
@@ -181,6 +185,10 @@ async function mountAndSuspend(): Promise<void> {
       />
     );
   });
+}
+
+async function mountAndSuspend(): Promise<void> {
+  mount();
 
   act(() => {
     handle?.runPrompt("create the doc");
@@ -241,5 +249,158 @@ describe("delivering the user's decision on a gated write", () => {
     const approvals = approvalPartsIn(posted[1]!);
     expect(approvals).toHaveLength(1);
     expect(approvals[0]!.approval).toMatchObject({ id: APPROVAL_ID, approved: false });
+  });
+});
+
+/* One step, two calls that each need a yes. The agent runtime asks about
+ * them one after another: the first response carries one approval request
+ * and leaves the second call with its arguments and nothing else. The
+ * answer to the first has to be posted for the second to be asked about at
+ * all. */
+describe("a step holding two calls that each need a yes", () => {
+  const SECOND_ID = APPROVAL_ID.replace("::call-1", "::call-2");
+
+  /** Both calls arrive, and the runtime asks about the first. */
+  const TWO_CALLS: UIMessageChunk[] = [
+    { type: "start", messageId: "assistant-1" },
+    { type: "start-step" },
+    { type: "tool-input-start", toolCallId: "call-1", toolName: WRITE_TOOL },
+    { type: "tool-input-available", toolCallId: "call-1", toolName: WRITE_TOOL, input: { title: "First" } },
+    { type: "tool-input-start", toolCallId: "call-2", toolName: WRITE_TOOL },
+    { type: "tool-input-available", toolCallId: "call-2", toolName: WRITE_TOOL, input: { title: "Second" } },
+    { type: "tool-approval-request", toolCallId: "call-1", approvalId: APPROVAL_ID },
+  ];
+  /** The first answer's leg: the runtime now asks about the second, and
+   * sends no result for the first yet. */
+  const ASKS_SECOND: UIMessageChunk[] = [
+    { type: "start", messageId: "assistant-1" },
+    { type: "tool-approval-request", toolCallId: "call-2", approvalId: SECOND_ID },
+    { type: "finish" },
+  ];
+  /** The second answer's leg: both results, and the closing words. */
+  const BOTH_RAN: UIMessageChunk[] = [
+    { type: "start", messageId: "assistant-1" },
+    { type: "tool-output-available", toolCallId: "call-1", output: { url: "https://docs.example/1" } },
+    { type: "tool-output-available", toolCallId: "call-2", output: { url: "https://docs.example/2" } },
+    { type: "finish-step" },
+    { type: "start-step" },
+    { type: "text-start", id: "t1" },
+    { type: "text-delta", id: "t1", delta: "Both are created." },
+    { type: "text-end", id: "t1" },
+    { type: "finish-step" },
+    { type: "finish" },
+  ];
+
+  const badges = () => Array.from(container.querySelectorAll('[data-slot="badge"]')).map((badge) => (badge.textContent ?? "").trim());
+  const notice = () => container.querySelector('[data-testid="run-interrupted"]');
+  const approveButtons = () => Array.from(container.querySelectorAll("button")).filter((el) => (el.textContent ?? "").includes("Approve & run"));
+
+  async function open(): Promise<void> {
+    turns = [TWO_CALLS, ASKS_SECOND, BOTH_RAN];
+    mount();
+    act(() => {
+      handle?.runPrompt("create two docs");
+    });
+    await settle();
+    expect(posted).toHaveLength(1);
+  }
+
+  it("shows one card, and the other call as waiting its turn, not as interrupted", async () => {
+    await open();
+    expect(approveButtons()).toHaveLength(1);
+    expect(badges()).toEqual(["Awaiting Approval", "Pending"]);
+    expect(notice()).toBeNull();
+  });
+
+  it("POSTs the first answer when it is given, though the second call has not been asked about", async () => {
+    await open();
+    act(() => {
+      buttonLabelled("Approve & run").click();
+    });
+    await settle();
+
+    // The whole point: without this post the second call is never asked
+    // about, and the write the person approved never runs.
+    expect(posted).toHaveLength(2);
+    expect(approvalPartsIn(posted[1]!).map((part) => (part.approval as { id: string }).id)).toEqual([APPROVAL_ID]);
+    // The page now shows the second call's card, and no interruption.
+    expect(approveButtons()).toHaveLength(1);
+    expect(badges()).toEqual(["Responded", "Awaiting Approval"]);
+    expect(notice()).toBeNull();
+  });
+
+  it("POSTs the second answer once, and the step ends with both results", async () => {
+    await open();
+    act(() => {
+      buttonLabelled("Approve & run").click();
+    });
+    await settle();
+    act(() => {
+      buttonLabelled("Approve & run").click();
+    });
+    await settle();
+
+    // One post for the message and one for each answer, never two for one.
+    expect(posted).toHaveLength(3);
+    expect(approvalPartsIn(posted[2]!).map((part) => (part.approval as { id: string }).id)).toEqual([APPROVAL_ID, SECOND_ID]);
+    expect(badges()).toEqual(["Completed", "Completed"]);
+    expect(approveButtons()).toHaveLength(0);
+    expect(notice()).toBeNull();
+    expect(container.textContent).toContain("Both are created.");
+  });
+
+  it("POSTs a denial of the first the same way", async () => {
+    await open();
+    act(() => {
+      buttonLabelled("Deny").click();
+    });
+    await settle();
+
+    expect(posted).toHaveLength(2);
+    expect(approvalPartsIn(posted[1]!)[0]!.approval).toMatchObject({ id: APPROVAL_ID, approved: false });
+    // Declined reads as declined from the answer the page gave.
+    expect(badges()).toEqual(["Denied", "Awaiting Approval"]);
+  });
+});
+
+/* An answer is posted because the person gave it on this page. A
+ * conversation that is opened with an answered card already in it posts
+ * nothing: nobody pressed anything here. */
+describe("a conversation opened with an answered card in it", () => {
+  const held = [
+    { id: "user-1", role: "user", parts: [{ type: "text", text: "create two docs" }] },
+    {
+      id: "assistant-1",
+      role: "assistant",
+      parts: [
+        { type: "step-start" },
+        { type: `tool-${WRITE_TOOL}`, toolCallId: "call-1", state: "approval-responded", input: { title: "First" }, approval: { id: APPROVAL_ID, approved: true } },
+        { type: `tool-${WRITE_TOOL}`, toolCallId: "call-2", state: "input-available", input: { title: "Second" } },
+      ],
+    },
+  ] as unknown as PlaygroundMessage[];
+
+  it("posts nothing when it opens, and nothing afterwards on its own", async () => {
+    mount(held);
+    await settle();
+    await settle();
+    expect(posted).toHaveLength(0);
+    // The step is shown for what it is: over, with a way on.
+    expect(container.querySelector('[data-testid="run-interrupted"]')).not.toBeNull();
+  });
+
+  it("a new message is a new turn: the request ends on the person's message", async () => {
+    turns = [RESUMED_TURN];
+    mount(held);
+    await settle();
+    act(() => {
+      handle?.runPrompt("are you there?");
+    });
+    await settle();
+
+    expect(posted).toHaveLength(1);
+    const messages = posted[0]!.messages as Array<{ role: string }>;
+    expect(messages[messages.length - 1]!.role).toBe("user");
+    expect(posted[0]!.trigger).toBe("submit-message");
   });
 });
