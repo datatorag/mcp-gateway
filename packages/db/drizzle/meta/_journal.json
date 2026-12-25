@@ -281,6 +281,13 @@
       "when": 1797890650347,
       "tag": "0039_organization_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1798240316968,
+      "tag": "0040_organization_invites",
+      "breakpoints": true
     }
   ]
 }

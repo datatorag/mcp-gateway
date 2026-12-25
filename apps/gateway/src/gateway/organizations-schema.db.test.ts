@@ -54,6 +54,7 @@ const SCOPED_TABLES = [
 const NEW_TABLES = [
   "organizations",
   "organization_members",
+  "organization_invites",
   "connector_entitlements",
   "access_rules",
   "access_rule_events",
@@ -109,6 +110,7 @@ const ON_DELETE_FROM_ORGANIZATIONS: Record<string, "c" | "a"> = {
   connect_links: "c",
   skill_schedules: "c",
   organization_members: "c",
+  organization_invites: "c",
   access_rules: "c",
   connector_entitlements: "c",
   usage_events: "a",
@@ -123,6 +125,9 @@ const ON_DELETE_FROM_ORGANIZATIONS: Record<string, "c" | "a"> = {
 const ON_DELETE_FROM_USERS: Record<string, "c" | "n"> = {
   access_rule_events_actor_id_users_id_fk: "n",
   access_rules_created_by_users_id_fk: "n",
+  organization_invites_accepted_by_users_id_fk: "n",
+  organization_invites_cancelled_by_users_id_fk: "n",
+  organization_invites_invited_by_users_id_fk: "n",
   organization_member_events_actor_id_users_id_fk: "n",
   organization_member_events_member_user_id_users_id_fk: "n",
   organization_members_invited_by_users_id_fk: "n",
