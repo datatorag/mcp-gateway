@@ -73,7 +73,9 @@ import {
   PANEL_STANDFIRST,
 } from "./agent-composer-copy";
 import {
+  APPROVAL_ROOM_FULL_ERROR,
   TOO_MANY_ANSWERS_ERROR,
+  TOO_MANY_ANSWER_REQUESTS_ERROR,
   RUN_ID_HEADER,
   RUNS_CAP_HEADER,
   RUNS_REMAINING_HEADER,
@@ -111,6 +113,20 @@ export const RATE_LIMITED =
 export const TOO_MANY_ANSWERS =
   "This conversation is holding more answered approval cards than one request can carry, so nothing was run. " +
   "Open the conversation again from your list to clear them, then continue.";
+
+/** Shown when an answer to an approval card was refused before it was taken:
+ * the person has as many answer requests in flight as one user may, or there
+ * was no room to hold the answer. The card reads as answered on this page
+ * and has nothing left to press, so the sentence does not ask for the answer
+ * again. It names what works: a new message, which the agent answers with a
+ * new card. */
+export const APPROVAL_NOT_TAKEN =
+  "This approval was not taken, so nothing was run. " +
+  "The card cannot be answered again: wait a moment, then ask for the action again in a new message.";
+
+/** The refusals that say an approval answer was not taken, by the code each
+ * carries in its body. They share their status with the request limiter. */
+const APPROVAL_NOT_TAKEN_ERRORS: readonly string[] = [TOO_MANY_ANSWER_REQUESTS_ERROR, APPROVAL_ROOM_FULL_ERROR];
 
 /** Shown when the posted conversation is over the route's size limit. Every
  * later turn posts more, so trying again can never work here. */
@@ -506,13 +522,19 @@ export const Playground = forwardRef<PlaygroundHandle, PlaygroundProps>(
                 error?: string;
                 cap?: number;
               } | null;
-              // TWO DIFFERENT REFUSALS SHARE THIS STATUS. The run allowance
+              // THREE DIFFERENT REFUSALS SHARE THIS STATUS. The run allowance
               // names itself and carries its cap; that one raises the cap
               // panel. The per-user request limiter in front of every
               // dashboard route answers 429 too, with no cap, and reading it
               // as the allowance told a user who had clicked too fast that
               // they had used all 0 of their runs, with the composer gone.
               // It is a wait, so it says so and leaves the composer alone.
+              // And an answer to a card that was not taken names itself: its
+              // card cannot be answered again, so it is not told to send
+              // anything again.
+              if (typeof data?.error === "string" && APPROVAL_NOT_TAKEN_ERRORS.includes(data.error)) {
+                throw new Error(APPROVAL_NOT_TAKEN);
+              }
               if (data?.error !== "cap_exceeded") throw new Error(RATE_LIMITED);
               setCapState({ cap: typeof data.cap === "number" ? data.cap : 0 });
               throw new Error(CAP_EXCEEDED);

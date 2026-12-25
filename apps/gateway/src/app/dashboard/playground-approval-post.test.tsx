@@ -27,7 +27,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { UIMessageChunk } from "ai";
 
-import { Playground, RATE_LIMITED, TOO_MANY_ANSWERS, type PlaygroundHandle } from "./playground";
+import { APPROVAL_NOT_TAKEN, Playground, RATE_LIMITED, TOO_MANY_ANSWERS, type PlaygroundHandle } from "./playground";
 import { GENERIC_ERROR, type PlaygroundMessage } from "./playground-presentation";
 import { agentCapTitle } from "./agent-cap-copy";
 import {
@@ -382,7 +382,7 @@ describe("a step holding two calls that each need a yes", () => {
 describe("an answer the server refuses", () => {
   const bubble = () => (container.textContent ?? "").replace(/\s+/g, " ");
   /** Every sentence the page has for a refused post. */
-  const SENTENCES = [GENERIC_ERROR, RATE_LIMITED, TOO_MANY_ANSWERS];
+  const SENTENCES = [GENERIC_ERROR, RATE_LIMITED, TOO_MANY_ANSWERS, APPROVAL_NOT_TAKEN];
 
   /** The person approves the one waiting card, and the server refuses that
    * post. Hands back the page as it has come to rest. */
@@ -427,12 +427,29 @@ describe("an answer the server refuses", () => {
     expect(await approveAndBeRefused({ status: 409, body: { error: NO_NEW_ANSWER_ERROR } })).toEqual(atRestShowing(GENERIC_ERROR));
   });
 
-  it("because the person has too many answer requests in flight: the page says to wait and send it again", async () => {
-    expect(await approveAndBeRefused({ status: 429, body: { error: TOO_MANY_ANSWER_REQUESTS_ERROR } })).toEqual(atRestShowing(RATE_LIMITED));
+  /* Two refusals share their status with the request limiter. Each names
+   * itself, and the page does not ask for the answer to be sent again: the
+   * card is answered and has nothing left to press. It says what to do. */
+  it("because the person has too many answer requests in flight: the page says the approval was not taken and how to go on", async () => {
+    expect(await approveAndBeRefused({ status: 429, body: { error: TOO_MANY_ANSWER_REQUESTS_ERROR } })).toEqual(atRestShowing(APPROVAL_NOT_TAKEN));
   });
 
-  it("because there was no room to hold the answer: the page says to wait and send it again", async () => {
-    expect(await approveAndBeRefused({ status: 429, body: { error: APPROVAL_ROOM_FULL_ERROR } })).toEqual(atRestShowing(RATE_LIMITED));
+  it("because there was no room to hold the answer: the page says the approval was not taken and how to go on", async () => {
+    expect(await approveAndBeRefused({ status: 429, body: { error: APPROVAL_ROOM_FULL_ERROR } })).toEqual(atRestShowing(APPROVAL_NOT_TAKEN));
+  });
+
+  it("says, for an approval that was not taken, that nothing ran and to ask again in a new message", () => {
+    expect(APPROVAL_NOT_TAKEN).toBe(
+      "This approval was not taken, so nothing was run. The card cannot be answered again: wait a moment, then ask for the action again in a new message."
+    );
+  });
+
+  it("by the request limiter, which names no approval refusal: the page still asks for a wait", async () => {
+    expect(await approveAndBeRefused({ status: 429, body: { error: "Too many requests" } })).toEqual(atRestShowing(RATE_LIMITED));
+  });
+
+  it("with a 429 whose body cannot be read: the page still asks for a wait", async () => {
+    expect(await approveAndBeRefused({ status: 429, body: {} })).toEqual(atRestShowing(RATE_LIMITED));
   });
 
   it("for an approval that is not the person's: the general sentence", async () => {
