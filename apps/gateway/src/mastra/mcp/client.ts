@@ -440,9 +440,12 @@ function takeApproval(ctx: ToolCallContext | undefined): boolean {
 /** What the model is told when a call is refused because the gate has
  * dispatched that call before: the call of the same run with the same id.
  * Said for that refusal and no other. Kept in this one place. It carries
- * nothing of the call. */
+ * nothing of the call.
+ *
+ * It says the call was attempted, and nothing of how it ended: a call is on
+ * the gate's record from the moment it is dispatched, whatever its result. */
 export const ALREADY_DISPATCHED_CALL_MESSAGE =
-  "Not run again. This call already ran once on the approval given for it. Do not retry it; tell the user it was already done.";
+  "Not run again. This call was already run once on the approval given for it. Do not retry it; tell the user it was already attempted, and to check its result before asking for it again.";
 
 /** Puts this call on the record of dispatched calls, unless the gate has
  * dispatched it before (`dispatchOnce` in the run registry), and says which:

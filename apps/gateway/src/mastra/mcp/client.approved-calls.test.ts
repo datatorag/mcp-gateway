@@ -589,7 +589,7 @@ describe("a gated call is dispatched at most once", () => {
     expect(await tools[WRITE]!.execute({ title: "a" }, call("call-1", new Set(["call-1"])))).toBe(OK);
 
     // A later request, with an approval of its own for the same call. The
-    // refusal says the call already ran.
+    // refusal says the call was already run.
     expect(await tools[WRITE]!.execute({ title: "a" }, call("call-1", new Set(["call-1"])))).toEqual(ALREADY_RAN);
     // Under no other tool either, and not for a tool decided per call.
     expect(await tools[UNKNOWN]!.execute({}, call("call-1", new Set(["call-1"])))).toEqual(ALREADY_RAN);
@@ -653,10 +653,14 @@ describe("a gated call is dispatched at most once", () => {
     await expect(tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).rejects.toThrow("upstream failed");
     expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).toEqual(ALREADY_RAN);
     expect(callTool).toHaveBeenCalledTimes(1);
+    // The sentence holds for a call whatever its result was: it says the
+    // call was attempted, and says nothing of how it ended.
+    expect(ALREADY_DISPATCHED_CALL_MESSAGE).toContain("already attempted");
+    expect(ALREADY_DISPATCHED_CALL_MESSAGE).not.toMatch(/\b(done|succeeded|completed|changed)\b/i);
   });
 
   describe("what a refused call is told", () => {
-    it("a call the gate has dispatched before is told it already ran, in one fixed sentence, as a failed call", async () => {
+    it("a call the gate has dispatched before is told it was already run and attempted, in one fixed sentence, as a failed call", async () => {
       const { tools, callTool, onRefused } = build();
       expect(await tools[WRITE]!.execute({ title: "a" }, call("call-1", new Set(["call-1"])))).toBe(OK);
 
@@ -664,7 +668,7 @@ describe("a gated call is dispatched at most once", () => {
 
       expect(again).toEqual({ content: [{ type: "text", text: ALREADY_DISPATCHED_CALL_MESSAGE }], isError: true });
       expect(ALREADY_DISPATCHED_CALL_MESSAGE).toBe(
-        "Not run again. This call already ran once on the approval given for it. Do not retry it; tell the user it was already done."
+        "Not run again. This call was already run once on the approval given for it. Do not retry it; tell the user it was already attempted, and to check its result before asking for it again."
       );
       expect(callTool).toHaveBeenCalledTimes(1);
       // Told as every refusal is: the tool's listed name, and nothing else.
