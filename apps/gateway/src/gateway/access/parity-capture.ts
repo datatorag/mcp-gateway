@@ -34,6 +34,7 @@ import { REGISTRY_CLASSIFICATION } from "../playground/registry-snapshot";
 import { CONNECTOR_REGISTRY } from "../connectors/registry";
 import type { ConnectionPool } from "../pool";
 import { PARITY_ALLOWANCE, withoutLinkToken } from "./parity-capture-stubs";
+import { capturedSnapshot } from "./parity-capture-later-tools";
 
 export const CAPTURED_FROM =
   "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts, with the scrape settings on (PARITY_SCRAPE_ENV) and the allowance open for the two users who call restricted tools by name (PARITY_OPEN_ALLOWANCE_USERS); compared byte for byte by access/parity-captured.test.ts. Recaptured for one approved change, restricted connectors hidden from users who are not entitled: a restricted connector's tools are unknown to every user who is not entitled to it, so a user who is not staff is listed none of them, and a call to one by name past the allowance answers as a name with no registered server does. Every other entry is as captured.";
@@ -137,7 +138,10 @@ async function seedConnection(db: Database, userId: string, service: string, ema
 
 /** Seeds a fresh database: one active server per snapshot plugin and per
  * connector plugin (so every launch gate is open), one row per snapshot tool
- * with its hints, and the eight users with their connections. */
+ * with its hints, and the eight users with their connections. A tool added
+ * to the snapshot after the capture gets no row (`capturedSnapshot`): a
+ * row's hints follow its place in the list, so one more tool would change
+ * the answers for every tool after it. */
 export async function seedCaptureWorld(db: Database): Promise<void> {
   const slugs = new Set<string>(REGISTRY_CLASSIFICATION.map(([name]) => name.slice(0, name.indexOf(NAMESPACE_SEPARATOR))));
   for (const c of CONNECTOR_REGISTRY) slugs.add(c.pluginSlug);
@@ -151,7 +155,7 @@ export async function seedCaptureWorld(db: Database): Promise<void> {
     ids.set(slug, row.id);
   }
   await db.insert(tools).values(
-    REGISTRY_CLASSIFICATION.map(([namespacedName, kind], i) => {
+    capturedSnapshot().map(([namespacedName, kind], i) => {
       const slug = namespacedName.slice(0, namespacedName.indexOf(NAMESPACE_SEPARATOR));
       return {
         mcpServerId: ids.get(slug)!,
@@ -200,7 +204,7 @@ async function connect(db: Database, userId: string) {
 /** The capture of one seeded world, as the file holds it. */
 export async function captureWorld(db: Database): Promise<string> {
   const entries = sessionEntries();
-  const names = [...REGISTRY_CLASSIFICATION.map(([n]) => n), ...BUILT_IN_TOOLS.map((t) => t.definition.name)];
+  const names = [...capturedSnapshot().map(([n]) => n), ...BUILT_IN_TOOLS.map((t) => t.definition.name)];
   const captured: Record<string, unknown> = {};
   for (const f of CAPTURE_FIXTURES) {
     const { client, ct } = await connect(db, f.userId);
