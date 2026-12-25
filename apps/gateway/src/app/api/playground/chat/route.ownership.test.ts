@@ -497,9 +497,12 @@ describe("a request that starts a run is counted as one", () => {
     await drain(await POST(post({ messages: approvalMessages(approvalId), id: "chat-1" })));
     const calls = modelCalls;
 
-    const chunks = await drain(await POST(post({ messages: approvalMessages(approvalId), id: "chat-1" })));
+    // Every answer in it was handed on before, so the route answers it and
+    // the runtime is handed nothing.
+    const again = await POST(post({ messages: approvalMessages(approvalId), id: "chat-1" }));
 
-    expect(chunks.some((c) => c.type === "error")).toBe(true);
+    expect(again.status).toBe(409);
+    expect(await again.json()).toEqual({ error: "approval_already_answered" });
     expect(modelCalls).toBe(calls);
     expect(runsCounted()).toBe(1);
     expect(plugin.executed).toHaveLength(1);

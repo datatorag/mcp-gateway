@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_APPROVAL_ANSWERS } from "./run-ownership";
 import {
   MAX_ANSWERS_PER_USER,
+  MAX_HELD_ANSWERS,
   RUN_REGISTRY_TTL_MS,
   approvalAnswered,
   approvalKey,
@@ -14,7 +15,9 @@ import {
   runStep,
   skillOfRun,
   stopRequested,
+  takeApproval,
   wasApprovalAnswered,
+  type ApprovalTake,
 } from "./run-registry";
 
 /**
@@ -293,5 +296,250 @@ describe("approval answers already handed to the runtime", () => {
     // Forty full shares are more than the record holds.
     expect(wasApprovalAnswered("first::c1")).toBe(false);
     for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) expect(wasApprovalAnswered(`run-39::call-${i}`), String(i)).toBe(true);
+  });
+});
+
+/* An approval answer is taken by the first request that carries it. The
+ * request holds it, and keeps it once the runtime was handed the request and
+ * the response has ended, or gives it back when the runtime never was. */
+describe("taking an approval answer", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetRunRegistry();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is given to the first that asks, and to no other while it is held", () => {
+    expect(wasApprovalAnswered("r::c1")).toBe(false);
+    const first = takeApproval("r::c1", "u1");
+    expect(first.take).not.toBeNull();
+    expect(takeApproval("r::c1", "u1").take).toBeNull();
+    expect(takeApproval("r::c1", "u1").take).toBeNull();
+    // It reads as answered to every other reader, and only it does.
+    expect(wasApprovalAnswered("r::c1")).toBe(true);
+    expect(wasApprovalAnswered("r::c2")).toBe(false);
+    expect(takeApproval("r::c2", "u1").take).not.toBeNull();
+  });
+
+  it("kept, it is answered from then on, in the share of the user whose answer it is", () => {
+    const take = takeApproval("r::c1", "u1").take!;
+    take.keep();
+    expect(wasApprovalAnswered("r::c1")).toBe(true);
+    expect(takeApproval("r::c1", "u1").take).toBeNull();
+    // It is one of that user's answers: their newer ones make room from it.
+    for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) approvalAnswered(`later::c${i}`, "u1");
+    expect(wasApprovalAnswered("r::c1")).toBe(false);
+  });
+
+  it("given back, it is free: the next that asks is given it", () => {
+    const first = takeApproval("r::c1", "u1").take!;
+    first.giveBack();
+    expect(wasApprovalAnswered("r::c1")).toBe(false);
+    expect(takeApproval("r::c1", "u1").take).not.toBeNull();
+  });
+
+  it("a take that was given back never ends the take another then made", () => {
+    const first = takeApproval("r::c1", "u1").take!;
+    first.giveBack();
+    const second = takeApproval("r::c1", "u1").take!;
+
+    // The first request's take is over: neither of its ends touches the second's.
+    first.giveBack();
+    expect(takeApproval("r::c1", "u1").take).toBeNull();
+    first.keep();
+    expect(takeApproval("r::c1", "u1").take).toBeNull();
+    // The second still holds it, and still decides: given back, it is free.
+    second.giveBack();
+    expect(wasApprovalAnswered("r::c1")).toBe(false);
+  });
+
+  it("a take that was kept is not given back afterwards", () => {
+    const take = takeApproval("r::c1", "u1").take!;
+    take.keep();
+    take.giveBack();
+    expect(wasApprovalAnswered("r::c1")).toBe(true);
+  });
+
+  it("an answer already marked is given to nobody", () => {
+    approvalAnswered("r::c1", "u1");
+    expect(takeApproval("r::c1", "u1").take).toBeNull();
+  });
+
+  it("marking an answer another request holds leaves it to that request", () => {
+    const take = takeApproval("r::c1", "u1").take!;
+    // A request that carries the answer and did not take it marks what it carried.
+    approvalAnswered("r::c1", "u1");
+    // The holder still decides: given back, the answer is free again.
+    take.giveBack();
+    expect(wasApprovalAnswered("r::c1")).toBe(false);
+    expect(takeApproval("r::c1", "u1").take).not.toBeNull();
+  });
+
+  it("holding a take makes room from no one's share", () => {
+    for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) approvalAnswered(`held::c${i}`, "u1");
+    const takes = Array.from({ length: MAX_ANSWERS_PER_USER }, (_, i) => takeApproval(`new::c${i}`, "u1").take!);
+    for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) expect(wasApprovalAnswered(`held::c${i}`), String(i)).toBe(true);
+    // Kept, they are the user's newest, and the older ones make room.
+    for (const take of takes) take.keep();
+    for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) expect(wasApprovalAnswered(`new::c${i}`), String(i)).toBe(true);
+    expect(wasApprovalAnswered("held::c0")).toBe(false);
+  });
+
+  it("a hold left to its time to live is on record for its user afterwards, and is given to no request", () => {
+    const take = takeApproval("r::c1", "u1").take!;
+    vi.advanceTimersByTime(RUN_REGISTRY_TTL_MS + 1);
+    expect(wasApprovalAnswered("r::c1")).toBe(true);
+    expect(takeApproval("r::c1", "u1")).toEqual({ take: null, why: "on-record" });
+    expect(takeApproval("r::c1", "u2")).toEqual({ take: null, why: "on-record" });
+    // The take is over, and neither of its ends changes that.
+    take.giveBack();
+    take.keep();
+    expect(takeApproval("r::c1", "u1")).toEqual({ take: null, why: "on-record" });
+
+    // It is in its own user's share: another user's answers make no room
+    // from it, and its user's newer ones do.
+    for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) approvalAnswered(`theirs::c${i}`, "u2");
+    expect(wasApprovalAnswered("r::c1")).toBe(true);
+    for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) approvalAnswered(`mine::c${i}`, "u1");
+    expect(wasApprovalAnswered("r::c1")).toBe(false);
+  });
+
+  it("a hold past its time to live gives its user the place back as it goes on record", () => {
+    const takes = Array.from({ length: MAX_ANSWERS_PER_USER }, (_, i) => takeApproval(`old::c${i}`, "u1").take!);
+    expect(takes.every((take) => take !== null)).toBe(true);
+    vi.advanceTimersByTime(RUN_REGISTRY_TTL_MS + 1);
+
+    // A new take is given, and the hold it made room from is on record.
+    expect(takeApproval("r::next", "u1").take).not.toBeNull();
+    expect(takeApproval("old::c0", "u1")).toEqual({ take: null, why: "on-record" });
+  });
+
+  it("the reset drops every take", () => {
+    takeApproval("r::c1", "u1");
+    resetRunRegistry();
+    expect(takeApproval("r::c1", "u1").take).not.toBeNull();
+  });
+
+  it("an answer given no take is told why: it is on record, or a request holds it", () => {
+    approvalAnswered("r::on-record", "u1");
+    expect(takeApproval("r::on-record", "u1")).toEqual({ take: null, why: "on-record" });
+
+    const holder = takeApproval("r::held", "u1").take!;
+    expect(takeApproval("r::held", "u1")).toEqual({ take: null, why: "held" });
+    // Kept by its holder, it is on record from then on.
+    holder.keep();
+    expect(takeApproval("r::held", "u1")).toEqual({ take: null, why: "on-record" });
+  });
+
+  /** As many users, each holding as many answers as a user may, as fill
+   * the room for takes. */
+  const USERS_TO_FILL = MAX_HELD_ANSWERS / MAX_ANSWERS_PER_USER;
+  /** Takes as many answers for one user as a user may hold. */
+  const fill = (userId: string, run = "full") =>
+    Array.from({ length: MAX_ANSWERS_PER_USER }, (_, i) => takeApproval(`${run}-${userId}::c${i}`, userId).take!);
+
+  it("the room for takes is filled by as many users at their own bound as the quotient of the two bounds, and by no fewer than a thousand", () => {
+    expect(Number.isInteger(USERS_TO_FILL)).toBe(true);
+    expect(USERS_TO_FILL).toBeGreaterThanOrEqual(1000);
+
+    // One user fewer than that leaves a whole bound for another user.
+    for (let user = 0; user < USERS_TO_FILL - 1; user++) fill(`u${user}`);
+    expect(fill("u-last").every((take) => take !== null)).toBe(true);
+    expect(takeApproval("r::one-more", "u-late")).toEqual({ take: null, why: "full" });
+  });
+
+  it("with as many takes held as are ever held at once, an answer is given none and told so, and it stays free", () => {
+    const takes = Array.from({ length: USERS_TO_FILL }, (_, user) => fill(`u${user}`)).flat();
+    expect(takes.every((take) => take !== null)).toBe(true);
+
+    expect(takeApproval("r::one-more", "u-late")).toEqual({ take: null, why: "full" });
+    // Nothing holds it and nothing marked it: it reads as not yet answered.
+    expect(wasApprovalAnswered("r::one-more")).toBe(false);
+    // A place given back is a place for it.
+    takes[0]!.giveBack();
+    expect(takeApproval("r::one-more", "u-late").take).not.toBeNull();
+  });
+
+  it("a user holding as many answers as a user may is given no further take and told so, while another user still is", () => {
+    const takes = fill("u1");
+    expect(takes.every((take) => take !== null)).toBe(true);
+
+    expect(takeApproval("r::one-more", "u1")).toEqual({ take: null, why: "user-full" });
+    // Nothing holds it and nothing marked it: it reads as not yet answered.
+    expect(wasApprovalAnswered("r::one-more")).toBe(false);
+    // Another user is given a take, on that answer or any other.
+    expect(takeApproval("r::theirs", "u2").take).not.toBeNull();
+    expect(takeApproval("r::one-more", "u2").take).not.toBeNull();
+  });
+
+  it("a user's bound is the number of answers one request may carry", () => {
+    expect(fill("u1").filter((take) => take !== null)).toHaveLength(MAX_APPROVAL_ANSWERS);
+    expect(takeApproval("r::one-more", "u1").take).toBeNull();
+  });
+
+  it("a give-back frees the user's place, and so does a keep", () => {
+    const takes = fill("u1");
+    takes[0]!.giveBack();
+    const next = takeApproval("r::after-give-back", "u1").take;
+    expect(next).not.toBeNull();
+    expect(takeApproval("r::still-full", "u1")).toEqual({ take: null, why: "user-full" });
+
+    takes[1]!.keep();
+    expect(takeApproval("r::after-keep", "u1").take).not.toBeNull();
+    expect(takeApproval("r::still-full", "u1")).toEqual({ take: null, why: "user-full" });
+  });
+
+  it("a user at their bound takes no room from another user: every other user is still given a full bound", () => {
+    fill("u0");
+    for (let i = 0; i < 10; i++) expect(takeApproval(`more::c${i}`, "u0").take).toBeNull();
+    for (let user = 1; user < USERS_TO_FILL; user++) {
+      expect(fill(`u${user}`).every((take) => take !== null), `u${user}`).toBe(true);
+    }
+  });
+
+  /* The count of a user's holds follows the holds themselves. However a hold
+   * ends, it stops counting against its user, and the user is given a full
+   * bound again and no more than that. */
+  for (const [ending, end] of [
+    ["kept", (takes: ApprovalTake[]) => takes.forEach((take) => take.keep())],
+    ["given back", (takes: ApprovalTake[]) => takes.forEach((take) => take.giveBack())],
+    ["left to end with the time to live", () => vi.advanceTimersByTime(RUN_REGISTRY_TTL_MS + 1)],
+    ["dropped by the reset", () => resetRunRegistry()],
+  ] as const) {
+    it(`holds that were ${ending} no longer count against their user`, () => {
+      end(fill("u1", "first"));
+      expect(fill("u1", "second").every((take) => take !== null)).toBe(true);
+      expect(takeApproval("r::one-more", "u1")).toEqual({ take: null, why: "user-full" });
+    });
+  }
+
+  it("of a user's holds, the ones past their time to live make room and the others still count", () => {
+    const half = MAX_ANSWERS_PER_USER / 2;
+    for (let i = 0; i < half; i++) takeApproval(`older::c${i}`, "u1");
+    vi.advanceTimersByTime(RUN_REGISTRY_TTL_MS - 1000);
+    for (let i = 0; i < half; i++) takeApproval(`newer::c${i}`, "u1");
+    expect(takeApproval("r::one-more", "u1")).toEqual({ take: null, why: "user-full" });
+    vi.advanceTimersByTime(2000);
+
+    for (let i = 0; i < half; i++) expect(takeApproval(`next::c${i}`, "u1").take, String(i)).not.toBeNull();
+    expect(takeApproval("r::one-more", "u1")).toEqual({ take: null, why: "user-full" });
+    for (let i = 0; i < half; i++) expect(takeApproval(`newer::c${i}`, "u2"), String(i)).toEqual({ take: null, why: "held" });
+    // The ones past their time are on record.
+    for (let i = 0; i < half; i++) expect(takeApproval(`older::c${i}`, "u2"), String(i)).toEqual({ take: null, why: "on-record" });
+  });
+
+  it("holds that ended with the time to live make room for every user once the room for takes is full", () => {
+    for (let user = 0; user < USERS_TO_FILL; user++) fill(`u${user}`);
+    expect(takeApproval("r::one-more", "u-late")).toEqual({ take: null, why: "full" });
+    vi.advanceTimersByTime(RUN_REGISTRY_TTL_MS + 1);
+
+    // A user who held none is given a take, and each user who held a full
+    // bound is given a full bound again.
+    expect(takeApproval("r::one-more", "u-late").take).not.toBeNull();
+    for (let user = 0; user < USERS_TO_FILL - 1; user++) {
+      expect(fill(`u${user}`, "again").every((take) => take !== null), `u${user}`).toBe(true);
+    }
   });
 });
