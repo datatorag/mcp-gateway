@@ -14,6 +14,7 @@ import {
   runStep,
   skillOfRun,
   stopRequested,
+  takeApproval,
   wasApprovalAnswered,
 } from "./run-registry";
 
@@ -293,5 +294,107 @@ describe("approval answers already handed to the runtime", () => {
     // Forty full shares are more than the record holds.
     expect(wasApprovalAnswered("first::c1")).toBe(false);
     for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) expect(wasApprovalAnswered(`run-39::call-${i}`), String(i)).toBe(true);
+  });
+});
+
+/* An approval answer is taken by the first request that carries it. The
+ * request keeps it once the runtime has been handed the request, or gives it
+ * back when the runtime never was. */
+describe("taking an approval answer", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetRunRegistry();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is given to the first that asks, and to no other while it is held", () => {
+    expect(wasApprovalAnswered("r::c1")).toBe(false);
+    const first = takeApproval("r::c1");
+    expect(first).not.toBeNull();
+    expect(takeApproval("r::c1")).toBeNull();
+    expect(takeApproval("r::c1")).toBeNull();
+    // It reads as answered to every other reader, and only it does.
+    expect(wasApprovalAnswered("r::c1")).toBe(true);
+    expect(wasApprovalAnswered("r::c2")).toBe(false);
+    expect(takeApproval("r::c2")).not.toBeNull();
+  });
+
+  it("kept, it is answered from then on, in the share of the user whose answer it is", () => {
+    const take = takeApproval("r::c1")!;
+    take.keep("u1");
+    expect(wasApprovalAnswered("r::c1")).toBe(true);
+    expect(takeApproval("r::c1")).toBeNull();
+    // It is one of that user's answers: their newer ones make room from it.
+    for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) approvalAnswered(`later::c${i}`, "u1");
+    expect(wasApprovalAnswered("r::c1")).toBe(false);
+  });
+
+  it("given back, it is free: the next that asks is given it", () => {
+    const first = takeApproval("r::c1")!;
+    first.giveBack();
+    expect(wasApprovalAnswered("r::c1")).toBe(false);
+    expect(takeApproval("r::c1")).not.toBeNull();
+  });
+
+  it("a take that was given back never ends the take another then made", () => {
+    const first = takeApproval("r::c1")!;
+    first.giveBack();
+    const second = takeApproval("r::c1")!;
+
+    // The first request's take is over: neither of its ends touches the second's.
+    first.giveBack();
+    expect(takeApproval("r::c1")).toBeNull();
+    first.keep("u-first");
+    expect(takeApproval("r::c1")).toBeNull();
+    // The second still holds it, and still decides: given back, it is free.
+    second.giveBack();
+    expect(wasApprovalAnswered("r::c1")).toBe(false);
+  });
+
+  it("a take that was kept is not given back afterwards", () => {
+    const take = takeApproval("r::c1")!;
+    take.keep("u1");
+    take.giveBack();
+    expect(wasApprovalAnswered("r::c1")).toBe(true);
+  });
+
+  it("an answer already marked is given to nobody", () => {
+    approvalAnswered("r::c1", "u1");
+    expect(takeApproval("r::c1")).toBeNull();
+  });
+
+  it("marking an answer another request holds leaves it to that request", () => {
+    const take = takeApproval("r::c1")!;
+    // A request that carries the answer and did not take it marks what it carried.
+    approvalAnswered("r::c1", "u1");
+    // The holder still decides: given back, the answer is free again.
+    take.giveBack();
+    expect(wasApprovalAnswered("r::c1")).toBe(false);
+    expect(takeApproval("r::c1")).not.toBeNull();
+  });
+
+  it("holding a take makes room from no one's share", () => {
+    for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) approvalAnswered(`held::c${i}`, "u1");
+    const takes = Array.from({ length: MAX_ANSWERS_PER_USER }, (_, i) => takeApproval(`new::c${i}`)!);
+    for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) expect(wasApprovalAnswered(`held::c${i}`), String(i)).toBe(true);
+    // Kept, they are the user's newest, and the older ones make room.
+    for (const take of takes) take.keep("u1");
+    for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) expect(wasApprovalAnswered(`new::c${i}`), String(i)).toBe(true);
+    expect(wasApprovalAnswered("held::c0")).toBe(false);
+  });
+
+  it("a take neither kept nor given back ends with the record's time to live", () => {
+    takeApproval("r::c1");
+    vi.advanceTimersByTime(RUN_REGISTRY_TTL_MS + 1);
+    expect(wasApprovalAnswered("r::c1")).toBe(false);
+    expect(takeApproval("r::c1")).not.toBeNull();
+  });
+
+  it("the reset drops every take", () => {
+    takeApproval("r::c1");
+    resetRunRegistry();
+    expect(takeApproval("r::c1")).not.toBeNull();
   });
 });

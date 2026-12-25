@@ -165,9 +165,77 @@ function forgetAnswer(key: string | undefined): void {
   if (own?.size === 0) answeredByUser.delete(entry.userId);
 }
 
-/** Marks an approval id as answered, for the user whose answer it is. */
-export function approvalAnswered(approvalId: string, userId: string): void {
+/** Answers a request has taken and has not yet handed to the runtime or
+ * given back, by key: the take that holds each, and when it was made. Kept
+ * apart from the record above, so a take makes room from no one's share. A
+ * request holds its takes only from the take to the moment the runtime
+ * accepts or fails the request, so this stays small; it holds no more than
+ * the record tracks, and a take lives no longer than a record does. */
+const held = new Map<string, { take: symbol; at: number }>();
+
+/** Whether a request holds a take on this key now. */
+function isHeld(key: string): boolean {
+  const hold = held.get(key);
+  if (!hold) return false;
+  if (Date.now() - hold.at > RUN_REGISTRY_TTL_MS) {
+    held.delete(key);
+    return false;
+  }
+  return true;
+}
+
+/** One request's take of one approval answer. Each of the two ends it, and
+ * does something only while this take still holds the answer: once it is
+ * kept, or given back and taken by another request, both do nothing. So a
+ * request never keeps or gives back what another holds. */
+export interface ApprovalTake {
+  /** The runtime was handed the request: the answer is marked as answered,
+   * for the user whose answer it is. */
+  keep(userId: string): void;
+  /** The runtime was never handed the request: the answer is free again,
+   * and counts the next time it is posted. */
+  giveBack(): void;
+}
+
+/**
+ * Takes an approval answer for the first request that carries it.
+ *
+ * The check and the take are one step, with nothing between them: of any
+ * number of requests carrying the same answer, one is handed the take, and
+ * every other is handed null, as it is for an answer handed on before. So an
+ * answer is acted on by one request.
+ *
+ * The request that took it either hands it to the runtime and keeps it, or
+ * never reaches the runtime and gives it back.
+ *
+ * With as many takes held as the record tracks, no more are given: the
+ * answer reads as taken, nothing is marked, and it counts when it is posted
+ * again.
+ */
+export function takeApproval(approvalId: string): ApprovalTake | null {
+  if (wasApprovalAnswered(approvalId)) return null;
+  if (held.size >= MAX_TRACKED_THREADS) {
+    for (const key of [...held.keys()]) isHeld(key);
+    if (held.size >= MAX_TRACKED_THREADS) return null;
+  }
   const key = approvalKey(approvalId);
+  const take = Symbol("take");
+  held.set(key, { take, at: Date.now() });
+  /** Ends this take, and says whether it was still the one holding. */
+  const end = () => held.get(key)?.take === take && held.delete(key);
+  return {
+    keep(userId) {
+      if (end()) mark(key, userId);
+    },
+    giveBack() {
+      end();
+    },
+  };
+}
+
+/** Puts a key in the record as its user's newest answer, making room from
+ * that user's own oldest when their share is full. */
+function mark(key: string, userId: string): void {
   forgetAnswer(key);
   const own = answeredByUser.get(userId) ?? new Set<string>();
   if (own.size >= MAX_ANSWERS_PER_USER) forgetAnswer(own.values().next().value);
@@ -176,8 +244,20 @@ export function approvalAnswered(approvalId: string, userId: string): void {
   answeredByUser.set(userId, own.add(key));
 }
 
+/** Marks an approval id as answered, for the user whose answer it is. One a
+ * request holds a take on is left to that request, which keeps it or gives
+ * it back. */
+export function approvalAnswered(approvalId: string, userId: string): void {
+  const key = approvalKey(approvalId);
+  if (isHeld(key)) return;
+  mark(key, userId);
+}
+
+/** Whether an approval id was marked as answered, or is taken by a request
+ * that has not yet handed it on or given it back. */
 export function wasApprovalAnswered(approvalId: string): boolean {
   const key = approvalKey(approvalId);
+  if (isHeld(key)) return true;
   const entry = answered.get(key);
   if (!entry) return false;
   if (Date.now() - entry.at > RUN_REGISTRY_TTL_MS) {
@@ -221,4 +301,5 @@ export function resetRunRegistry(): void {
   stops.clear();
   answered.clear();
   answeredByUser.clear();
+  held.clear();
 }

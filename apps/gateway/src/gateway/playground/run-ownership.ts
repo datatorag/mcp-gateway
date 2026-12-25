@@ -258,8 +258,9 @@ export function answersToResume(messages: unknown, trigger: string): ApprovalAns
  * The messages come back as they were when there is nothing to take out,
  * and also when every answer was handed on before: something must be left
  * for the runtime to act on, or it would read the request as a new turn
- * rather than as an answer. Nothing is added and no answer is changed, so
- * what the runtime acts on is never more than the request carried.
+ * rather than as an answer. The chat route answers such a request itself
+ * and hands the runtime nothing. Nothing is added and no answer is changed,
+ * so what the runtime acts on is never more than the request carried.
  */
 export function withoutHandedOnAnswers(
   messages: unknown[],

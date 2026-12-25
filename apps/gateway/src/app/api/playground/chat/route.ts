@@ -25,6 +25,7 @@ import {
   mintRunId, ownsRunId, withoutHandedOnAnswers, type ApprovalAnswer,
 } from "@/gateway/playground/run-ownership";
 import {
+  NO_NEW_ANSWER_ERROR,
   RUN_ID_HEADER,
   RUNS_CAP_HEADER,
   RUNS_REMAINING_HEADER,
@@ -54,7 +55,7 @@ import { runReasoningTokensUsed, runUsage } from "@/mastra/run-token-budget";
 import { recordRunUsage } from "@/gateway/usage/run-usage";
 import { costUsd } from "@/gateway/usage/model-prices";
 import {
-  approvalAnswered, runEnded, runStarted, runStep, skillOfRun, wasApprovalAnswered, type RunLimit,
+  approvalAnswered, runEnded, runStarted, runStep, skillOfRun, takeApproval, wasApprovalAnswered, type ApprovalTake, type RunLimit,
 } from "@/gateway/playground/run-registry";
 import { MAX_CHAT_MESSAGES, readChatBody } from "./read-body";
 
@@ -515,18 +516,16 @@ function sayingDeclined(source: ReadableStream<UIMessageChunk>, declined: readon
 /**
  * The tool calls the user approved in this request, by call id.
  *
- * From the answers the request carries, which have passed the ownership
- * gate: one that says yes (exactly `true`), on a part that names the same
- * call its approval id names, and that has not been handed to the runtime
- * by an earlier request. An approval counts once: the tools take a call's
- * id out of this set as they dispatch it.
+ * From the answers this request took: ones it carries, which have passed
+ * the ownership gate, and which no other request took first. Of those, one
+ * that says yes (exactly `true`), on a part that names the same call its
+ * approval id names. An approval counts once: the tools take a call's id
+ * out of this set as they dispatch it.
  */
-function approvedCallsIn(answers: readonly ApprovalAnswer[]): Set<string> {
+function approvedCallsIn(taken: readonly ApprovalAnswer[]): Set<string> {
   const approved = new Set<string>();
-  for (const answer of answers) {
-    if (answer.approved && answer.toolCallId !== null && !wasApprovalAnswered(answer.approvalId)) {
-      approved.add(answer.toolCallId);
-    }
+  for (const answer of taken) {
+    if (answer.approved && answer.toolCallId !== null) approved.add(answer.toolCallId);
   }
   return approved;
 }
@@ -703,6 +702,16 @@ export const POST = withRoute(async (userId, request) => {
   const skillRun = seededSkill ?? resumed?.skill ?? null;
   const skillSlug = seededSlug ?? resumed?.slug ?? null;
 
+  /* A REQUEST WHOSE EVERY ANSWER IS TAKEN. A request that answers a card,
+   * and whose every answer another request took first, approves nothing, and
+   * the run those answers name is the other request's to resume. It hands the
+   * runtime nothing and is answered here. It starts no run, claims none, and
+   * is not read as a new turn. For an answer leg nothing from here to the
+   * take below waits or returns, so what is read here is what the take
+   * finds. */
+  const alreadyAnswered = () => NextResponse.json({ error: NO_NEW_ANSWER_ERROR }, { status: 409 });
+  if (isApprovalLeg && answers.every((answer) => wasApprovalAnswered(answer.approvalId))) return alreadyAnswered();
+
   // Quota headers ride on the streaming response; an approval leg claims
   // nothing and so reports nothing, leaving the client's notion of the quota
   // untouched rather than resetting it.
@@ -850,6 +859,37 @@ export const POST = withRoute(async (userId, request) => {
       model: env.PLAYGROUND_MODEL,
     };
   };
+  /* THE ANSWERS THIS REQUEST TAKES. An approval answer is taken by the first
+   * request that carries it: the record checks and marks it in one step, so
+   * of any number of requests carrying the same answer, one acts on it. Yes
+   * and no are taken alike. What this request took is decided here, once,
+   * and everything below reads that one decision: the calls it approves and
+   * the answers the runtime is handed.
+   *
+   * Only the check right after it stands between this and the block that
+   * hands the request to the runtime, and that check returns with nothing
+   * taken. If the block throws, the runtime was never handed the request,
+   * and the answers this request took are given back there, so they count
+   * the next time they are posted. Giving back touches only what this
+   * request still holds. Once the runtime has been handed the request the
+   * answers are kept, whatever becomes of the resume. */
+  const taken: ApprovalAnswer[] = [];
+  /** This request's takes, by approval id. */
+  const takes = new Map<string, ApprovalTake>();
+  for (const answer of answers) {
+    const take = takeApproval(answer.approvalId);
+    if (take === null) continue;
+    taken.push(answer);
+    takes.set(answer.approvalId, take);
+  }
+  /** Whether an answer in this request was taken by another one first. */
+  const takenBefore = (approvalId: string) =>
+    !takes.has(approvalId) && answers.some((answer) => answer.approvalId === approvalId);
+  // A request with no answer left to take was answered above, and nothing
+  // waited between that and the take. So this is met only when the record
+  // gave this request no take at all. Nothing was taken, and there is
+  // nothing to give back.
+  if (isApprovalLeg && taken.length === 0) return alreadyAnswered();
   try {
     // Per-request identity, and identity only (SCRUM-188): the agent is an
     // in-process client of our own MCP, which resolves tokens, accounts and
@@ -882,10 +922,10 @@ export const POST = withRoute(async (userId, request) => {
     // The calls the user approved in this request, for every leg that answers
     // a card, a skill run's included. The tools run a call that asks for
     // approval only when its id is here, so this is built from the answers
-    // that passed the ownership gate above and from nothing else in the
-    // body. A turn that answers nothing keeps the empty set it was built
-    // with, and approves none.
-    if (isApprovalLeg) requestContext.set(APPROVED_CALLS_KEY, approvedCallsIn(answers));
+    // that passed the ownership gate above and that this request took, and
+    // from nothing else in the body. A turn that answers nothing keeps the
+    // empty set it was built with, and approves none.
+    if (isApprovalLeg) requestContext.set(APPROVED_CALLS_KEY, approvedCallsIn(taken));
     // And the calls the user said no to. The tools never run one of those,
     // whatever a tool's own approval question answers when the run resumes.
     if (isApprovalLeg) requestContext.set(DECLINED_CALLS_KEY, declinedCallsIn(answers));
@@ -934,7 +974,7 @@ export const POST = withRoute(async (userId, request) => {
         // An answer an earlier request already handed on is not handed on
         // again beside a new one: it approves nothing, and the runtime
         // would wait on it before acting on the new one.
-        messages: withoutHandedOnAnswers(runMessages, trigger, wasApprovalAnswered) as never,
+        messages: withoutHandedOnAnswers(runMessages, trigger, takenBefore) as never,
         trigger,
         // `requestContext` belongs in `params`, not in `defaultOptions`. The
         // handler spreads these options into the resume leg it starts when it
@@ -982,6 +1022,9 @@ export const POST = withRoute(async (userId, request) => {
     // Failed before a single chunk existed — refund, since the claim landed
     // but no work happened.
     refundIfWasted();
+    // The runtime was never handed this request, so the answers it took are
+    // given back: they count the next time they are posted.
+    for (const take of takes.values()) take.giveBack();
     return NextResponse.json(
       { error: logAndGenericError("[playground] turn failed", err) },
       { status: 500 }
@@ -1007,8 +1050,13 @@ export const POST = withRoute(async (userId, request) => {
   // newest: the record is also what tells the next request which answers
   // were handed on before, and a request carries no more answers than a
   // share holds, so the record knows every answer the page still carries.
+  // An answer this request took is kept here. One it did not take is marked
+  // again only when no other request still holds it: that request keeps it
+  // or gives it back.
   for (const answer of answers) {
-    if (answer.toolCallId !== null) approvalAnswered(answer.approvalId, userId);
+    const take = takes.get(answer.approvalId);
+    if (take) take.keep(userId);
+    else if (answer.toolCallId !== null) approvalAnswered(answer.approvalId, userId);
   }
 
   // The keepalive wraps OUTSIDE the instrumented stream, so a keepalive never
