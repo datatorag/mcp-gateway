@@ -454,13 +454,15 @@ async function skillRunTurn(messages: unknown[], slug: unknown, viewer: string):
  * it did carry would be the browser's word. The answers have already passed
  * the ownership gate, and the thread is the session user's own.
  *
- * The runtime resumes every answer in the request with the one context the
- * route hands it, so the leg is a skill run's only when every answer the
- * runtime will act on is for the one run this thread's record names as a
- * skill run. That is every such answer, one handed on by an earlier request
- * included: the runtime tries each of them again. Anything else, a second
- * run in the request or a record that is gone, is the ordinary gated leg. A
- * request that answers two of the user's runs is not refused; it is ordinary.
+ * The runtime resumes with the one context the route hands it, so the leg
+ * is a skill run's only when every answer in the request, as it was posted,
+ * is for the one run this thread's record names as a skill run. That is
+ * every answer the runtime could act on, one handed on by an earlier request
+ * included. The runtime is handed fewer (`withoutHandedOnAnswers` takes out
+ * the ones it was handed before), and the leg is still read from them all,
+ * as the ownership gate reads them. Anything else, a second run in the
+ * request or a record that is gone, is the ordinary gated leg. A request
+ * that answers two of the user's runs is not refused; it is ordinary.
  *
  * It reads the answers and keeps nothing: which calls they approve, and that
  * they have been handed on, is the route's own to say, once, for every leg.

@@ -2229,6 +2229,46 @@ describe("a watched skill run and its approval answer", () => {
     expectSkillLeg(runId, ["call-2"]);
   });
 
+  /* A skill run's step can hold several cards, answered one after another.
+   * The runtime is handed the answer that is new and not the ones it was
+   * handed before. Everything the route itself decides is read from the
+   * request as it was posted: whose leg it is, what is approved, and what
+   * is declined. */
+  it("the runtime's copy of a skill leg leaves out the answers handed on before, and the leg is still read from them all", async () => {
+    const runId = await startSkillRun("conv-1");
+    const yes = answered(runId, "call-1");
+    const no = answered(runId, "call-2", false);
+    await drain(await POST(post({ messages: answerTurn(skillTurn(), yes), id: "conv-1" })));
+    await drain(await POST(post({ messages: answerTurn(skillTurn(), yes, no), id: "conv-1" })));
+    expectSkillLeg(runId, []);
+
+    const posted = answerTurn(skillTurn(), yes, no, answered(runId, "call-3"));
+    await drain(await POST(post({ messages: posted, id: "conv-1" })));
+    const handed = lastParams().messages as Array<{ role: string; parts: Array<{ toolCallId?: string; state?: string }> }>;
+    expect(handed.filter((m) => m.role === "assistant").flatMap((m) => m.parts.map((part) => [part.toolCallId, part.state]))).toEqual([
+      ["call-1", "input-available"],
+      ["call-2", "input-available"],
+      ["call-3", "approval-responded"],
+    ]);
+    // Still the skill run's leg, with only the new yes approved, and the
+    // earlier no still a no for the tools.
+    expectSkillLeg(runId, ["call-3"]);
+    expect(context().get(DECLINED_CALLS_KEY)).toEqual(new Set(["call-2"]));
+  });
+
+  it("a card of another run beside a skill run's answers gives the ordinary leg, though the runtime is not handed the old ones", async () => {
+    const skillRunId = await startSkillRun("conv-1");
+    const old = answered(skillRunId, "call-1");
+    await drain(await POST(post({ messages: answerTurn(skillTurn(), old), id: "conv-1" })));
+    const ordinaryRunId = await start({ messages: USER_TURN, id: "conv-2" });
+
+    // The skill run's answer was handed on before, so the runtime is handed
+    // only the ordinary run's. The leg is read from both, and two runs in
+    // one request are the ordinary leg.
+    await drain(await POST(post({ messages: answerTurn(skillTurn(), old, answered(ordinaryRunId, "call-9")), id: "conv-1" })));
+    expectOrdinaryLeg(["call-9"]);
+  });
+
   /* The tools take their policy from the request alone, so the route leaves
    * no policy key without a value, on any kind of request. */
   it("no policy key is ever left unset, whatever kind of request it is", async () => {
