@@ -14,7 +14,9 @@ import { GWS_RUN_READ_METHODS } from "./gws-run-read-methods";
  *   reaches nobody else only when every address in every target field is one
  *   of the user's own, and every condition of the entry holds.
  * - `always`: the call reaches other people whatever its arguments say, or
- *   who it reaches is not in its arguments.
+ *   who it reaches is not in its arguments. An entry may name the arguments
+ *   that say what the call acts on (`shows`), and one fixed line (`note`),
+ *   for the approval card.
  *
  * A write tool with no entry is not known here, and a caller treats it as
  * `always`. Reads have no entry: nobody asks about a read.
@@ -70,7 +72,29 @@ export type OwnAddressRule = {
   readonly inert: readonly string[];
 };
 
-export type OutwardRule = { readonly kind: "own-work" } | { readonly kind: "always" } | OwnAddressRule;
+type AlwaysRule = {
+  readonly kind: "always";
+  /** The arguments that say what the call acts on, when the approval is
+   * about that and not about who is reached. The approval card shows each
+   * whole. They decide nothing here: the call needs a person either way. */
+  readonly shows?: readonly string[];
+  /** One fixed line the approval card shows for the tool, after the
+   * arguments and whatever they hold: something true of the call that its
+   * arguments cannot say. Text only, a constant, never built from a call. */
+  readonly note?: string;
+};
+
+/**
+ * What the approval card says on every delete for good. The arguments do
+ * not say whether the id names a folder, and the card is shown before
+ * anything asks Drive, so the line covers the case that matters. Worded to
+ * what Drive does: a deleted folder takes with it the items in it that the
+ * account owns, and leaves an item someone else owns.
+ */
+export const DELETE_FOLDER_NOTE =
+  "If this is a folder, everything in it that you own is deleted with it. Anything in it that someone else owns is not deleted.";
+
+export type OutwardRule = { readonly kind: "own-work" } | AlwaysRule | OwnAddressRule;
 
 const OWN_WORK: OutwardRule = { kind: "own-work" };
 const ALWAYS: OutwardRule = { kind: "always" };
@@ -201,6 +225,8 @@ export const OUTWARD_RULES: Readonly<Record<string, OutwardRule>> = {
   "gws-mcp__docs_write": OWN_WORK,
   "gws-mcp__drive_copy_file": OWN_WORK,
   "gws-mcp__drive_create_folder": OWN_WORK,
+  // It cannot be undone, and it ends access for everyone the file was shared with.
+  "gws-mcp__drive_delete_trashed_file": { kind: "always", shows: ["file_id", "expected_name"], note: DELETE_FOLDER_NOTE },
   "gws-mcp__drive_move_file": OWN_WORK,
   "gws-mcp__drive_rename_file": OWN_WORK,
   "gws-mcp__drive_share_file": { kind: "own-address", targets: [required({ field: "email", shape: "address" })], inert: ["file_id", "role", "message", "notify"] },

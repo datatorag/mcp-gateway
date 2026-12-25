@@ -16,6 +16,7 @@ import { GWS_RUN_READ_METHODS } from "./gws-run-read-methods";
 import { REGISTRY_CLASSIFICATION } from "./playground/registry-snapshot";
 import { classifyWrite } from "./playground/tools";
 import {
+  DELETE_FOLDER_NOTE,
   OUTWARD_RULES,
   addressesNamed,
   outwardRuleFor,
@@ -94,6 +95,7 @@ describe("the classes, tool by tool", () => {
       "gws-mcp__calendar_delete_event",
       "gws-mcp__calendar_respond_to_event",
       "gws-mcp__calendar_update_event",
+      "gws-mcp__drive_delete_trashed_file",
       "gws-mcp__gmail_send_draft",
       "notion-mcp__notion_create_comment",
       "notion-mcp__notion_update_comment",
@@ -135,6 +137,18 @@ describe("the classes, tool by tool", () => {
 
   it("deleting an issue always needs a person: it is gone for everyone who could see it", () => {
     expect(outwardRuleFor("atlassian-mcp__jira_delete_issue")).toEqual({ kind: "always" });
+  });
+
+  it("deleting a trashed file for good always needs a person: it cannot be undone, whatever its arguments say", () => {
+    expect(outwardRuleFor("gws-mcp__drive_delete_trashed_file")).toEqual({
+      kind: "always",
+      shows: ["file_id", "expected_name"],
+      note: DELETE_FOLDER_NOTE,
+    });
+    // The card's fixed line names no argument: the arguments do not say whether the id is a folder's.
+    expect(DELETE_FOLDER_NOTE).toMatch(/^If this is a folder, /);
+    // Moving a file to the Trash can be taken back, and stays the user's own work.
+    expect(outwardRuleFor("gws-mcp__drive_trash_file")).toEqual({ kind: "own-work" });
   });
 
   it("a new contact is the user's own work unless it is put on a list", () => {
@@ -190,6 +204,23 @@ describe("every argument an own-address entry reads is one the plugin serves, in
     "address-array": (p) => p.type === "array" && p.items?.type === "string",
     "email-objects": (p) => p.type === "array" && p.items?.type === "object" && p.items.properties?.email?.type === "string",
   };
+
+  /* An `always` entry may name arguments for the approval card to show
+   * whole. Each is one the plugin serves, or the card would show nothing. */
+  it("every argument an always entry shows is one the plugin serves, each once", () => {
+    const showing = Object.entries(OUTWARD_RULES).flatMap(([name, rule]) =>
+      rule.kind === "always" && rule.shows !== undefined ? [[name, rule.shows] as const] : []
+    );
+    expect(showing.map(([name]) => name)).toEqual(["gws-mcp__drive_delete_trashed_file"]);
+    for (const [name, shows] of showing) {
+      const properties = Object.keys(served.get(name)!.inputSchema.properties);
+      expect(shows.length, name).toBeGreaterThan(0);
+      expect(new Set(shows).size, `${name} lists an argument twice`).toBe(shows.length);
+      expect(shows.filter((field) => !properties.includes(field)), name).toEqual([]);
+    }
+    // The delete for good shows everything it takes: both arguments say which file.
+    expect([...showing[0]![1]].sort()).toEqual(Object.keys(served.get("gws-mcp__drive_delete_trashed_file")!.inputSchema.properties).sort());
+  });
 
   it.each(namesOf("own-address"))("%s reads each target in the shape the schema declares", (name) => {
     const properties = served.get(name)!.inputSchema.properties;

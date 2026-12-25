@@ -13,12 +13,22 @@ import { outwardRuleFor } from "@/gateway/outward-targets";
  *
  * A tool whose reach is not in its arguments adds nothing: one that always
  * reaches other people, one that is the user's own work, and one with no
- * rule.
+ * rule. The exception is a tool that always needs a person and whose rule
+ * names the arguments that say what it acts on (`shows`): those are shown
+ * whole, in the rule's order, because the approval is about them. Deleting
+ * a file or folder for good shows the item's id and the name the caller
+ * expects. Such a rule may also carry one fixed line (`note`), shown last
+ * under the label `note` whatever the arguments are: the delete's says what
+ * a folder takes with it, because no argument says whether the id is a
+ * folder's and nothing asks Drive before the card is shown.
  *
  * Pure, and text only: a value is handed on as a string for the card to show
- * as text. The label is the argument's own name.
+ * as text. The label is the argument's own name, or `note` for a fixed line.
  */
 export type RecipientLine = { field: string; value: string };
+
+/** The label a rule's fixed line is shown under. */
+const NOTE_LABEL = "note";
 
 /** One value as text, whole. A string is itself; anything else is written
  * as it was given. */
@@ -41,14 +51,21 @@ function fieldText(value: unknown): string | null {
 
 export function recipientLines(toolName: string, input: unknown): RecipientLine[] {
   const rule = outwardRuleFor(toolName);
-  if (rule?.kind !== "own-address") return [];
-  if (typeof input !== "object" || input === null || Array.isArray(input)) return [];
-  const fields = [...rule.targets.map((target) => target.field), ...(rule.when ?? []).flatMap((condition) => condition.reads)];
+  const fields =
+    rule?.kind === "own-address"
+      ? [...rule.targets.map((target) => target.field), ...(rule.when ?? []).flatMap((condition) => condition.reads)]
+      : rule?.kind === "always"
+        ? (rule.shows ?? [])
+        : [];
   const lines: RecipientLine[] = [];
-  for (const field of fields) {
-    if (!Object.hasOwn(input, field)) continue;
-    const value = fieldText((input as Record<string, unknown>)[field]);
-    if (value !== null) lines.push({ field, value });
+  if (typeof input === "object" && input !== null && !Array.isArray(input)) {
+    for (const field of fields) {
+      if (!Object.hasOwn(input, field)) continue;
+      const value = fieldText((input as Record<string, unknown>)[field]);
+      if (value !== null) lines.push({ field, value });
+    }
   }
+  // The rule's fixed line, last, and whatever the arguments are.
+  if (rule?.kind === "always" && rule.note !== undefined) lines.push({ field: NOTE_LABEL, value: rule.note });
   return lines;
 }

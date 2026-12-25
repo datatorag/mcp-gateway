@@ -111,6 +111,10 @@ import { dr10DriveSearchCut } from "./dr10-drive-search-cut";
 import { dr11DriveSearchAccount } from "./dr11-drive-search-account";
 import { dr12WorkbookBudget } from "./dr12-workbook-budget";
 import { dr13WorkbookTabs } from "./dr13-workbook-tabs";
+import { dr14DeleteNeedsTrash } from "./dr14-delete-needs-trash";
+import { dr15DeleteNeedsName } from "./dr15-delete-needs-name";
+import { dr16DeleteForGood } from "./dr16-delete-for-good";
+import { dr17DeleteFolderForGood } from "./dr17-delete-folder-for-good";
 import { dc1DocsCoverage } from "./dc1-docs-coverage";
 import { dc2DocsTabs } from "./dc2-docs-tabs";
 import { dc3DocsSections } from "./dc3-docs-sections";
@@ -353,6 +357,10 @@ export const CASES: TestCase[] = [
   dr11DriveSearchAccount,
   dr12WorkbookBudget,
   dr13WorkbookTabs,
+  dr14DeleteNeedsTrash,
+  dr15DeleteNeedsName,
+  dr16DeleteForGood,
+  dr17DeleteFolderForGood,
   dc1DocsCoverage,
   dc2DocsTabs,
   dc3DocsSections,

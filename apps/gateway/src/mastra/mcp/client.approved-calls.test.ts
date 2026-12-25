@@ -572,3 +572,39 @@ describe("what the check leaves alone", () => {
     expect(tools[PER_CALL]!.providerOptions).toBeDefined();
   });
 });
+
+/* Deleting a file from the Trash for good cannot be undone. Nothing in the
+ * approval path remembers a yes: an approval is the id of one call, taken
+ * out as that call is dispatched, so each delete needs its own. */
+describe("deleting a trashed file for good is approved one call at a time", () => {
+  const DELETE = "gws-mcp__drive_delete_trashed_file";
+
+  it("asks on every call, and a yes to one delete approves no later one, in the same request or the next", async () => {
+    const { tools, callTool, onRefused } = build([READ, DELETE]);
+    // Every call asks: a plain yes, with no per-call rule that could wave one through.
+    expect(tools[DELETE]!.requireApproval).toBe(true);
+
+    const first = { file_id: "fake-file-id-one", expected_name: "Fixture one.txt" };
+    const second = { file_id: "fake-file-id-two", expected_name: "Fixture two.txt" };
+    const approved = new Set(["call-1"]);
+    const requestContext = new RequestContext();
+    requestContext.set(APPROVED_CALLS_KEY, approved);
+
+    expect(await tools[DELETE]!.execute(first, { toolCallId: "call-1", requestContext })).toBe(OK);
+    // The approval is spent: nothing is left for another call to use.
+    expect(approved.size).toBe(0);
+    // Another file, the same file again, and the same call id again are each refused.
+    expect(await tools[DELETE]!.execute(second, { toolCallId: "call-2", requestContext })).toEqual(REFUSAL);
+    expect(await tools[DELETE]!.execute(first, { toolCallId: "call-3", requestContext })).toEqual(REFUSAL);
+    expect(await tools[DELETE]!.execute(first, { toolCallId: "call-1", requestContext })).toEqual(REFUSAL);
+    // A later request starts with no approval, and nothing but a call's own id gives one.
+    expect(await tools[DELETE]!.execute(second, call("call-4"))).toEqual(REFUSAL);
+    for (const broad of [true, "*", new Set([DELETE]), new Set(["*"]), new Set(["drive_delete_trashed_file"]), { [DELETE]: true }]) {
+      expect(await tools[DELETE]!.execute(second, call("call-5", broad))).toEqual(REFUSAL);
+    }
+
+    expect(callTool.mock.calls).toEqual([[DELETE, first]]);
+    expect(onRefused.mock.calls.every(([name]) => name === DELETE)).toBe(true);
+    expect(onRefused).toHaveBeenCalledTimes(10);
+  });
+});

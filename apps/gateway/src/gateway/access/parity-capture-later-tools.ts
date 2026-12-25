@@ -24,7 +24,7 @@ import { REGISTRY_CLASSIFICATION } from "../playground/registry-snapshot";
  * still compared with the rules before the access view by
  * `access-parity.test.ts`, which seeds every snapshot tool.
  */
-export const REGISTRY_TOOLS_ADDED_LATER: readonly string[] = [];
+export const REGISTRY_TOOLS_ADDED_LATER: readonly string[] = ["gws-mcp__drive_delete_trashed_file"];
 
 /** The registry snapshot as the captured world has it: every entry but the
  * tools added later, in the snapshot's own order. */

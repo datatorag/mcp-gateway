@@ -226,6 +226,94 @@ const THREAD_MOVING_TOOLS = new Set(["gmail_trash_thread", "gmail_untrash_thread
  * inbox, so a run may share only with a configured mailbox, and silently. */
 const SHARING_TOOLS = new Set(["drive_share_file"]);
 
+/** Drive's delete for good, which cannot be taken back, and which the
+ * plugin sends only for a file or folder that was itself moved to the
+ * Trash. A Google tool with no rule here passes, so this one is named:
+ * without a rule a case could delete any trashed item the account may
+ * delete. A run may delete for good only a file or folder it made itself,
+ * which it knows by the id that item's create answered with, never by its
+ * name, and only under an `expected_name` that carries the smoke prefix and
+ * the run's stamp. Whether the item is in the Trash is the plugin's check
+ * and is left to it, so a case can show the plugin refusing one that is not.
+ *
+ * WHAT IT CANNOT SEE: a folder takes with it what the account owns in it,
+ * and this rule reads the folder's id, not its contents. A file moved into
+ * a folder the run made would go with that folder. No case moves anything
+ * into such a folder; nothing here would stop one that did. */
+const DRIVE_PERMANENT_DELETE = "drive_delete_trashed_file";
+
+/** Every argument `drive_delete_trashed_file` takes, by name. One outside
+ * the list is refused. `account` is the one the runner injects. A test holds
+ * the list equal to what the plugin serves. */
+export const DRIVE_DELETE_ARGUMENTS: readonly string[] = ["file_id", "expected_name", "account"];
+
+/** Ids of the Drive files and folders this run created, as each create answered with them. */
+export type DriveCreated = Set<string>;
+
+export function newDriveCreated(): DriveCreated {
+  return new Set();
+}
+
+/** What a Drive delete for good may reach. Absent refuses every one. */
+export type DriveScope = { created: DriveCreated };
+
+/** A Drive file id as Google issues one: no slash, no space, no scheme, so
+ * a link is never read as an id. */
+const DRIVE_FILE_ID = /^[A-Za-z0-9_-]{10,200}$/;
+
+/** Where each Drive create puts the new item's id in its answer: a file by
+ * upload or copy, and a folder, which the delete takes with what the
+ * account owns in it. */
+const DRIVE_CREATED_ID: Readonly<Record<string, (answer: Record<string, unknown>) => unknown>> = {
+  "gws-mcp__drive_upload_file": (answer) => (answer.file as { id?: unknown } | null | undefined)?.id,
+  "gws-mcp__drive_copy_file": (answer) => answer.id,
+  "gws-mcp__drive_create_folder": (answer) => answer.id,
+};
+
+/**
+ * Record the id a Drive create answered with, so a later delete for good in
+ * the run may reach that file. Never throws: a create the guard cannot read
+ * is a file the run cannot delete for good, which stays in the Trash.
+ */
+export function recordDriveCreated(created: DriveCreated, tool: string, text: string): void {
+  if (!Object.hasOwn(DRIVE_CREATED_ID, tool)) return;
+  try {
+    const answer: unknown = JSON.parse(text);
+    if (typeof answer !== "object" || answer === null) return;
+    const id = DRIVE_CREATED_ID[tool](answer as Record<string, unknown>);
+    if (typeof id === "string" && DRIVE_FILE_ID.test(id)) created.add(id);
+  } catch {
+    // Not a file; nothing to record.
+  }
+}
+
+function checkDriveDelete(args: Record<string, unknown>, scope: DriveScope | undefined, runStamp: string): SendCheck {
+  const name = DRIVE_PERMANENT_DELETE;
+  const unknown = Object.keys(args).find((key) => !DRIVE_DELETE_ARGUMENTS.includes(key));
+  if (unknown !== undefined) {
+    return { ok: false, reason: `send refused: ${name} carries ${unknown}, which the guard has no rule for` };
+  }
+  // The id checked is the id sent, character for character.
+  const id = args.file_id;
+  if (typeof id !== "string" || !DRIVE_FILE_ID.test(id)) {
+    return { ok: false, reason: `send refused: ${name} must name the file by its bare id` };
+  }
+  if (!scope?.created.has(id)) {
+    return {
+      ok: false,
+      reason: `send refused: ${name} may delete for good only a file or folder this run created, known by the id its create answered with`,
+    };
+  }
+  const expected = args.expected_name;
+  if (typeof expected !== "string" || runStamp === "" || !expected.includes(SUBJECT_PREFIX) || !expected.includes(runStamp)) {
+    return {
+      ok: false,
+      reason: `send refused: ${name} needs an expected_name that carries ${SUBJECT_PREFIX} and this run's stamp`,
+    };
+  }
+  return { ok: true };
+}
+
 function toolPrefix(tool: string): string {
   const i = tool.indexOf("__");
   return i === -1 ? "" : tool.slice(0, i);
@@ -743,6 +831,8 @@ export async function checkSend(
     /** What a calendar update, delete or attachment may reach (SCRUM-531).
      * Absent refuses every update and delete. */
     calendar?: CalendarScope;
+    /** What a Drive delete for good may reach. Absent refuses every one. */
+    drive?: DriveScope;
   }
 ): Promise<SendCheck> {
   const name = toolSuffix(tool);
@@ -774,9 +864,12 @@ export async function checkSend(
     MAILBOX_MOVING_TOOLS.has(name) ||
     THREAD_MOVING_TOOLS.has(name) ||
     SHARING_TOOLS.has(name) ||
+    name === DRIVE_PERMANENT_DELETE ||
     CALENDAR_NOTIFYING_TOOLS.has(name);
 
   if (!needsGuard) return { ok: true };
+
+  if (name === DRIVE_PERMANENT_DELETE) return checkDriveDelete(args, opts.drive, opts.runStamp ?? "");
 
   /* THE DEDICATED TRASH TOOLS GET THE RULE THE RAW CALL ALREADY HAD
    * (SCRUM-419). `gws_run` may trash only an id the helper has just
