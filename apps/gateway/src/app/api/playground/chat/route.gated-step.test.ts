@@ -855,12 +855,11 @@ describe("an approval carried by several requests at once", () => {
   });
 });
 
-/* A request holds the answer it took until its response has ended. While
- * the call that answer approved is still running, the answer is outside the
- * user's share of the record, so no number of newer answers makes room from
- * it, and it is given to no other request. */
-describe("an answer whose call is still running", () => {
-  it("posted again after as many newer answers of the same user as a share holds, it is given to no request and runs nothing more", async () => {
+/* A request holds the answer it took until its response has ended. A held
+ * answer is outside every user's share of the record, and is given to no
+ * other request. */
+describe("an answer held by a response that is still open", () => {
+  it("an answer whose call is still running is given to no other request", async () => {
     let release!: () => void;
     const running = new Promise<void>((resolve) => {
       release = resolve;
@@ -869,14 +868,12 @@ describe("an answer whose call is still running", () => {
     await page.say("create a document");
     expect(page.cards()).toEqual(["call-1"]);
 
-    // The person approves. The call reaches the tool and stays running.
     const answering = page.answer("call-1", true);
     await vi.waitFor(() => expect(executed).toEqual([ran("first")]));
     const card = (page.chat.messages[1]!.parts as Part[]).find((part) => part.toolCallId === "call-1")!;
     expect(card.state).toBe("approval-responded");
     for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) approvalAnswered(`another-run::call-${i}`, USER);
 
-    // The conversation as the page holds it, posted by hand while the call runs.
     const again = await POST(
       new NextRequest("http://localhost/api/playground/chat", {
         method: "POST",
@@ -890,7 +887,6 @@ describe("an answer whose call is still running", () => {
       release();
     }
     await answering;
-    // The call ran once, its result reached the page, and the answer went on.
     expect(executed).toEqual([ran("first")]);
     expect(refused).toEqual([]);
     expect(prompts).toHaveLength(2);
