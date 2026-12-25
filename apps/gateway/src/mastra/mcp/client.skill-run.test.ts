@@ -53,6 +53,7 @@ import {
   HELD_FOR_APPROVAL_MESSAGE,
   HELD_FOR_APPROVAL_META_KEY,
   NEVER_IN_SKILL_RUN_MESSAGE,
+  RAW_CALL_NEVER_MESSAGE,
   heldForApprovalResult,
 } from "@/gateway/held-for-approval";
 import type { CallRecord } from "@/gateway/skills/call-record";
@@ -961,7 +962,7 @@ const rawArgs = ({ service, key }: { service: string; key: string }) => ({
 describe("a skill run never makes a raw call that destroys for good", () => {
   const RAW = "gws-mcp__gws_run";
   const NEVER_TAKEN = {
-    content: [{ type: "text", text: NEVER_IN_SKILL_RUN_MESSAGE }],
+    content: [{ type: "text", text: RAW_CALL_NEVER_MESSAGE }],
     isError: true,
     _meta: { [HELD_FOR_APPROVAL_META_KEY]: true, [HELD_AS_NEVER_META_KEY]: true },
   };

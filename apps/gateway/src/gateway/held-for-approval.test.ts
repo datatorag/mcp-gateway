@@ -5,6 +5,7 @@ import {
   HELD_FOR_APPROVAL_MESSAGE,
   HELD_FOR_APPROVAL_META_KEY,
   NEVER_IN_SKILL_RUN_MESSAGE,
+  RAW_CALL_NEVER_MESSAGE,
   heldAsNever,
   heldBackMessageFor,
   heldCallsNote,
@@ -104,8 +105,8 @@ describe("the refusal a step a skill run never takes gets", () => {
       ["tasks", "tasklists", "delete"],
     ]) {
       const args = { service, resource, method };
-      expect(heldBackMessageFor(RAW, args), `${service} ${resource}.${method}`).toBe(NEVER_IN_SKILL_RUN_MESSAGE);
-      expect(heldForApprovalResult(RAW, args).content).toEqual([{ type: "text", text: NEVER_IN_SKILL_RUN_MESSAGE }]);
+      expect(heldBackMessageFor(RAW, args), `${service} ${resource}.${method}`).toBe(RAW_CALL_NEVER_MESSAGE);
+      expect(heldForApprovalResult(RAW, args).content).toEqual([{ type: "text", text: RAW_CALL_NEVER_MESSAGE }]);
     }
     // Any other raw call that is held is held as a call that may reach someone, an allowed method among them.
     for (const args of [
@@ -119,10 +120,28 @@ describe("the refusal a step a skill run never takes gets", () => {
     }
   });
 
-  it("one helper knows all three sentences as held-back words, and nothing else", () => {
+  /* The raw call held by this rule has its own sentence. The one for a
+   * `never` tool says "or do it another way", which would also turn the
+   * agent away from a tool that may take the step in a skill run. This one
+   * closes the raw call only, and names no other way. */
+  it("the raw call's sentence is its own fixed one: it closes the raw call, names no other tool, and promises no card", () => {
+    expect(RAW_CALL_NEVER_MESSAGE).toBe(
+      "Not done. In a skill run the raw Google call does not take this step. Nothing was sent or changed. Do not retry it, and do not use the raw call for it another way; tell the user what was held back and that they can do it from an ordinary conversation."
+    );
+    expect(RAW_CALL_NEVER_MESSAGE).not.toMatch(/reach someone|approv|card/i);
+    // No tool is named, and no method: an underscore or a dotted name would be one.
+    expect(RAW_CALL_NEVER_MESSAGE).not.toMatch(/_|[a-z]\.[a-z]|instead|dedicated|another tool/i);
+    expect(RAW_CALL_NEVER_MESSAGE).not.toBe(NEVER_IN_SKILL_RUN_MESSAGE);
+    // A tool the table classes never keeps the sentence it had.
+    expect(heldBackMessageFor(DELETE, { service: "drive", resource: "files", method: "delete" })).toBe(NEVER_IN_SKILL_RUN_MESSAGE);
+  });
+
+  it("one helper knows all four sentences as held-back words, and nothing else", () => {
     expect(saysHeldBack(HELD_FOR_APPROVAL_MESSAGE)).toBe(true);
     expect(saysHeldBack(NEVER_IN_SKILL_RUN_MESSAGE)).toBe(true);
+    expect(saysHeldBack(RAW_CALL_NEVER_MESSAGE)).toBe(true);
     expect(saysHeldBack(APPROVAL_NOT_MATCHED_MESSAGE)).toBe(true);
+    expect(saysHeldBack(JSON.stringify(heldForApprovalResult("gws-mcp__gws_run", { service: "tasks", resource: "tasks", method: "delete" })))).toBe(true);
     expect(saysHeldBack(JSON.stringify(heldForApprovalResult(DELETE)))).toBe(true);
     expect(saysHeldBack(JSON.stringify(heldForApprovalResult(SEND)))).toBe(true);
     expect(saysHeldBack(JSON.stringify(unmatchedApprovalResult()))).toBe(true);
@@ -158,6 +177,12 @@ describe("the refusal a step gets when its leg is not a skill run's and nothing 
     for (const name of ["gws-mcp__drive_delete_trashed_file", "gws-mcp__gmail_send", "echo"]) {
       expect(heldBackMessageFor(name), name).not.toBe(APPROVAL_NOT_MATCHED_MESSAGE);
     }
+    // Nor the answer a raw call's arguments pick.
+    expect(heldBackMessageFor("gws-mcp__gws_run", { service: "gmail", resource: "users.messages", method: "delete" })).toBe(RAW_CALL_NEVER_MESSAGE);
+  });
+
+  it("carries no key that says a skill run's rule held it: this is no skill run", () => {
+    expect(heldAsNever(unmatchedApprovalResult())).toBe(false);
   });
 });
 

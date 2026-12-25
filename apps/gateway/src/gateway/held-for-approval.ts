@@ -13,7 +13,7 @@
  * plugin or a vendor can write any sentence.
  */
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { neverInSkillRun } from "./outward-targets";
+import { neverInSkillRun, neverInSkillRunBy } from "./outward-targets";
 
 /** What the model is told. A draft, kept in this one place. */
 export const HELD_FOR_APPROVAL_MESSAGE =
@@ -33,33 +33,52 @@ const NEVER_REASON = "A skill run does not take this step.";
 export const NEVER_IN_SKILL_RUN_MESSAGE = `Not done. ${NEVER_REASON} Nothing was sent or changed. Do not retry it or do it another way; tell the user what was held back and that they can do it from an ordinary conversation.`;
 
 /**
- * What the model is told when the same step is held on a leg that is not a
- * skill run's: an answer leg that nothing on record says resumes an ordinary
- * conversation. The person may have approved the card in one, so neither
- * sentence above is true of them: this is not a skill run, and an ordinary
- * conversation is where they are. Every such step is a delete, so it says
- * nothing was deleted, and that asking again brings a new card. A draft,
- * like the sentences above.
+ * What the model is told, in a skill run, for a raw Google call held
+ * because its method destroys for good (`neverInSkillRunBy` answers
+ * `raw-call`). The sentence above ends "or do it another way", which would
+ * also turn the agent away from a tool that may take the step in a skill
+ * run. This one closes the raw call for the step, in any spelling or
+ * method, and says nothing of any other way. A draft, like the sentences
+ * above.
+ */
+export const RAW_CALL_NEVER_MESSAGE =
+  "Not done. In a skill run the raw Google call does not take this step. Nothing was sent or changed. Do not retry it, and do not use the raw call for it another way; tell the user what was held back and that they can do it from an ordinary conversation.";
+
+/**
+ * What the model is told when the same step, a tool's or the raw call's, is
+ * held on a leg that is not a skill run's: an answer leg that nothing on
+ * record says resumes an ordinary conversation. The person may have approved
+ * the card in one, so none of the sentences above is true of them: this is
+ * not a skill run, and an ordinary conversation is where they are. Every
+ * such step destroys something for good, so it says nothing was deleted,
+ * and that asking again brings a new card. A draft, like the sentences
+ * above.
  */
 export const APPROVAL_NOT_MATCHED_MESSAGE =
   "Not done, and nothing was deleted. This approval could not be matched to the conversation it was given in. Do not try another way; tell the user that nothing was deleted and that they can ask again and approve the new card.";
 
 /** The sentence a skill run's held call of this tool is answered with. */
 export function heldBackMessageFor(toolName: string, args?: unknown): string {
-  return neverInSkillRun(toolName, args) ? NEVER_IN_SKILL_RUN_MESSAGE : HELD_FOR_APPROVAL_MESSAGE;
+  const never = neverInSkillRunBy(toolName, args);
+  if (never === "raw-call") return RAW_CALL_NEVER_MESSAGE;
+  return never === "table" ? NEVER_IN_SKILL_RUN_MESSAGE : HELD_FOR_APPROVAL_MESSAGE;
 }
+
+/** Every held-back sentence there is. */
+const HELD_BACK_SENTENCES: readonly string[] = [
+  HELD_FOR_APPROVAL_MESSAGE,
+  NEVER_IN_SKILL_RUN_MESSAGE,
+  RAW_CALL_NEVER_MESSAGE,
+  APPROVAL_NOT_MATCHED_MESSAGE,
+];
 
 /**
  * Whether a text holds one of the held-back sentences. The one place that
- * knows there are three. The gateway itself reads the mark below and never
- * the words; this is for whatever shows or checks the words.
+ * knows how many there are. The gateway itself reads the mark below and
+ * never the words; this is for whatever shows or checks the words.
  */
 export function saysHeldBack(text: string): boolean {
-  return (
-    text.includes(HELD_FOR_APPROVAL_MESSAGE) ||
-    text.includes(NEVER_IN_SKILL_RUN_MESSAGE) ||
-    text.includes(APPROVAL_NOT_MATCHED_MESSAGE)
-  );
+  return HELD_BACK_SENTENCES.some((sentence) => text.includes(sentence));
 }
 
 /**
