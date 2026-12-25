@@ -293,6 +293,11 @@ function setup(script: Call[][], rule: Rule = "the page's") {
       await chat.sendMessage({ text: skillRunMessage(skill) }, { body: { skill: SLUG, skillTrigger: "manual" } });
       await settle();
     },
+    /** The person types a message of their own: an ordinary turn, no skill. */
+    async say(text: string) {
+      await chat.sendMessage({ text });
+      await settle();
+    },
     /** The calls whose card is waiting for an answer. */
     cards: () => toolParts().filter((part) => part.state === "approval-requested").map((part) => part.toolCallId),
     /** Each call in the last message and the state the page holds it in. */
@@ -515,5 +520,70 @@ describe("a watched skill run: a delete for good beside a write of the person's 
     expect(page.text()).toBe("words 2");
     expect(posts).toHaveLength(1);
     expectSkillLegs(1, toolLists);
+  });
+
+  /* A resumed run. The route knows a resumed leg is a skill run's only from
+   * its own record of the run, and without one the leg is the ordinary one,
+   * which has every tool. So the ordinary leg takes the delete only when
+   * the record says the run it resumes is an ordinary one. */
+  describe("a run that is resumed", () => {
+    it("an ordinary run's delete, approved on its own card while the record stands, runs once", async () => {
+      const { page, posts, ran } = setup([[{ id: "call-1", tool: DELETE, args: GONE }]]);
+      await page.say("Delete that file for good.");
+
+      // An ordinary conversation asks, with a card.
+      expect(page.cards()).toEqual(["call-1"]);
+      expect(ran()).toEqual([]);
+
+      await page.answer("call-1", true);
+      expect(ran()).toEqual([["drive_delete_trashed_file", GONE]]);
+      expect(saysHeldBack(page.output("call-1"))).toBe(false);
+      expect(page.text()).toBe("words 2");
+      expect(posts).toHaveLength(2);
+    });
+
+    it("the same answer after the run's record is gone is held back: nothing says the run was an ordinary one", async () => {
+      const { page, ran } = setup([[{ id: "call-1", tool: DELETE, args: GONE }]]);
+      await page.say("Delete that file for good.");
+      expect(page.cards()).toEqual(["call-1"]);
+
+      resetRunRegistry();
+      await page.answer("call-1", true);
+
+      expect(ran()).toEqual([]);
+      expect(page.output("call-1")).toContain(NEVER_IN_SKILL_RUN_MESSAGE);
+      for (const value of Object.values(GONE)) expect(page.output("call-1")).not.toContain(value);
+      expect(page.cards()).toEqual([]);
+    });
+
+    it("a skill run waiting on a send's card, answered after its record is gone, does not get to delete in a later step", async () => {
+      const { page, ran } = setup([[send("call-1", TO_ANA)], [{ id: "call-2", tool: DELETE, args: GONE }]]);
+      await page.runSkill();
+      expect(page.cards()).toEqual(["call-1"]);
+
+      // The record that says this is a skill run is gone, so the answer's
+      // leg is the ordinary one.
+      resetRunRegistry();
+      await page.answer("call-1", true);
+
+      // The approved send goes out. The delete, in the step after it, is
+      // held back with no card: the run it belongs to is not known to be an
+      // ordinary one.
+      expect(ran()).toEqual([["gmail_send", TO_ANA]]);
+      expect(page.cards()).toEqual([]);
+      expect(page.output("call-2")).toContain(NEVER_IN_SKILL_RUN_MESSAGE);
+      expect(page.text()).toBe("words 3");
+    });
+
+    it("the same skill run with its record standing holds the delete as a skill run does", async () => {
+      const { page, ran } = setup([[send("call-1", TO_ANA)], [{ id: "call-2", tool: DELETE, args: GONE }]]);
+      await page.runSkill();
+      await page.answer("call-1", true);
+
+      expect(ran()).toEqual([["gmail_send", TO_ANA]]);
+      expect(page.cards()).toEqual([]);
+      expect(page.output("call-2")).toContain(NEVER_IN_SKILL_RUN_MESSAGE);
+      expect(trackSkillCallHeld.mock.calls).toEqual([[USER, { tool: DELETE, skill: SLUG }]]);
+    });
   });
 });

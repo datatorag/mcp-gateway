@@ -26,6 +26,7 @@ import {
   APPROVED_CALLS_KEY,
   buildPluginRequestContext,
   DECLINED_CALLS_KEY,
+  NEVER_STEPS_ALLOWED_KEY,
   POLICY_CONTEXT_DEFAULTS,
   SKILL_BUILTIN_COUNT_KEY,
   SKILL_RUN_ATTENDED_KEY,
@@ -215,6 +216,8 @@ describe("every policy key has a value from the start", () => {
     expect(context.get(APPROVED_CALLS_KEY)).toEqual(new Set());
     expect(context.get(DECLINED_CALLS_KEY)).toEqual(new Set());
     expect(context.get(SKILL_RUN_CALLS_KEY)).toBeNull();
+    // The safe side: a step a skill run never takes is held unless a request says otherwise.
+    expect(context.get(NEVER_STEPS_ALLOWED_KEY)).toBe(false);
   });
 
   it("gives each context sets of its own: one request's approvals are never another's", () => {

@@ -18,7 +18,7 @@ import { InMemoryStore } from "@mastra/core/storage";
 import { Memory } from "@mastra/memory";
 import { handleChatStream } from "@mastra/ai-sdk";
 import { MockLanguageModelV3 } from "ai/test";
-import { APPROVED_CALLS_KEY, DECLINED_CALLS_KEY, UNAPPROVED_CALL_MESSAGE, approvedCallsOnly, wrapMcpTools } from "./client";
+import { APPROVED_CALLS_KEY, DECLINED_CALLS_KEY, NEVER_STEPS_ALLOWED_KEY, UNAPPROVED_CALL_MESSAGE, approvedCallsOnly, wrapMcpTools } from "./client";
 
 const WRITE = "gws-mcp__docs_create";
 const UNKNOWN = "gws-mcp__totally_new_tool";
@@ -35,12 +35,13 @@ type Guarded = {
   execute: (input: unknown, ctx?: unknown) => Promise<unknown>;
 };
 
-function build(names: string[] = [READ, WRITE, UNKNOWN, PER_CALL]) {
+function build(names: string[] = [READ, WRITE, UNKNOWN, PER_CALL], opts?: Parameters<typeof wrapMcpTools>[2]) {
   const callTool = vi.fn(async (_name: string, _args: Record<string, unknown>) => OK);
   const onRefused = vi.fn();
   const wrapped = wrapMcpTools(
     names.map((name) => ({ name, description: name, inputSchema: { type: "object", properties: {} } })),
-    callTool
+    callTool,
+    opts
   );
   const tools = approvedCallsOnly(wrapped, onRefused) as unknown as Record<string, Guarded>;
   return { tools, wrapped: wrapped as unknown as Record<string, Guarded>, callTool, onRefused };
@@ -580,7 +581,8 @@ describe("deleting a trashed file for good is approved one call at a time", () =
   const DELETE = "gws-mcp__drive_delete_trashed_file";
 
   it("asks on every call, and a yes to one delete approves no later one, in the same request or the next", async () => {
-    const { tools, callTool, onRefused } = build([READ, DELETE]);
+    // An ordinary conversation's leg, which the route says may take this step.
+    const { tools, callTool, onRefused } = build([READ, DELETE], { neverStepsAllowed: true });
     // Every call asks: a plain yes, with no per-call rule that could wave one through.
     expect(tools[DELETE]!.requireApproval).toBe(true);
 
@@ -589,6 +591,8 @@ describe("deleting a trashed file for good is approved one call at a time", () =
     const approved = new Set(["call-1"]);
     const requestContext = new RequestContext();
     requestContext.set(APPROVED_CALLS_KEY, approved);
+    // The route's word that this leg is an ordinary conversation's.
+    requestContext.set(NEVER_STEPS_ALLOWED_KEY, true);
 
     expect(await tools[DELETE]!.execute(first, { toolCallId: "call-1", requestContext })).toBe(OK);
     // The approval is spent: nothing is left for another call to use.

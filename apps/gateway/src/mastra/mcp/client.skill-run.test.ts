@@ -32,6 +32,7 @@ import { MockLanguageModelV3 } from "ai/test";
 import {
   APPROVED_CALLS_KEY,
   approvedCallsOnly,
+  NEVER_STEPS_ALLOWED_KEY,
   requireApprovalFor,
   SKILL_RUN_CALLS_KEY,
   UNAPPROVED_CALL_MESSAGE,
@@ -773,8 +774,48 @@ describe("a skill run never deletes for good", () => {
     expect(tools[SEND]).not.toBe(wrapped[SEND]);
   });
 
+  /* A leg that is not a skill run's takes the step only when it is told it
+   * may: an ordinary conversation's fresh turn, or an answer leg whose every
+   * resumed run is on record as ordinary. A resumed run nothing vouches for
+   * may be a skill run whose rename and trash showed no card. */
+  it.each([
+    ["was told nothing", undefined],
+    ["was told nothing about this", {}],
+    ["was told no", { neverStepsAllowed: false }],
+    ["was told something that is not yes", { neverStepsAllowed: "true" as unknown as boolean }],
+  ] as Array<[string, Options]>)("a leg that is not a skill run's and %s holds it back, with no card", async (_label, opts) => {
+    const { tools: wrapped, callTool } = wrap([DELETE, RENAME], opts);
+    expect(wrapped[DELETE]!.requireApproval).toBe(false);
+    const onUnapproved = vi.fn();
+    const tools = approvedCallsOnly(wrapped as never, onUnapproved) as unknown as Record<string, Wrapped>;
+
+    // Even for a call an answer names as approved.
+    const approved = new Set(["call-1"]);
+    const requestContext = new RequestContext();
+    requestContext.set(APPROVED_CALLS_KEY, approved);
+    const result = await tools[DELETE]!.execute(ARGS, { toolCallId: "call-1", requestContext });
+
+    expect(result).toEqual(NEVER_TAKEN);
+    expect(callTool).not.toHaveBeenCalled();
+    expect([...approved]).toEqual(["call-1"]);
+    expect(onUnapproved).not.toHaveBeenCalled();
+    // Every other write on that leg asks and runs as it always did.
+    expect(wrapped[RENAME]!.requireApproval).toBe(true);
+    requestContext.set(APPROVED_CALLS_KEY, new Set(["call-2"]));
+    expect(await tools[RENAME]!.execute({ file_id: "fake-file-id", name: "n" }, { toolCallId: "call-2", requestContext })).toBe(OK);
+  });
+
+  it("a skill run holds it back even when it is told the leg may take the step", async () => {
+    for (const opts of [{ skillRun: true, own: OWN, neverStepsAllowed: true }, { skillRun: true, asksPerson: true, own: OWN, neverStepsAllowed: true }] as Options[]) {
+      const { tools, callTool } = wrap([DELETE], opts);
+      expect(tools[DELETE]!.requireApproval).toBe(false);
+      expect(await tools[DELETE]!.execute(ARGS)).toEqual(NEVER_TAKEN);
+      expect(callTool).not.toHaveBeenCalled();
+    }
+  });
+
   it("an ordinary conversation still asks about it, and runs it once approved", async () => {
-    const { tools: wrapped, callTool } = wrap([DELETE]);
+    const { tools: wrapped, callTool } = wrap([DELETE], { neverStepsAllowed: true });
     expect(wrapped[DELETE]!.requireApproval).toBe(true);
     const onUnapproved = vi.fn();
     const tools = approvedCallsOnly(wrapped as never, onUnapproved) as unknown as Record<string, Wrapped>;
@@ -784,7 +825,25 @@ describe("a skill run never deletes for good", () => {
 
     const requestContext = new RequestContext();
     requestContext.set(APPROVED_CALLS_KEY, new Set(["call-2"]));
+    requestContext.set(NEVER_STEPS_ALLOWED_KEY, true);
     expect(await tools[DELETE]!.execute(ARGS, { toolCallId: "call-2", requestContext })).toBe(OK);
     expect(callTool.mock.calls).toEqual([[DELETE, ARGS]]);
+  });
+
+  /* A call that waited for its card is run by the tool its own leg was
+   * handed, on the request that answers it. What that request may do is its
+   * own: the context the call is run with decides, not the leg that asked. */
+  it("a call that asked on a leg that may is held when the leg that answers it may not", async () => {
+    const { tools: wrapped, callTool } = wrap([DELETE], { neverStepsAllowed: true });
+    expect(wrapped[DELETE]!.requireApproval).toBe(true);
+    const tools = approvedCallsOnly(wrapped as never, vi.fn()) as unknown as Record<string, Wrapped>;
+
+    for (const said of [false, undefined, null, "true"]) {
+      const requestContext = new RequestContext();
+      requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+      if (said !== undefined) requestContext.set(NEVER_STEPS_ALLOWED_KEY, said);
+      expect(await tools[DELETE]!.execute(ARGS, { toolCallId: "call-1", requestContext }), String(said)).toEqual(NEVER_TAKEN);
+    }
+    expect(callTool).not.toHaveBeenCalled();
   });
 });
