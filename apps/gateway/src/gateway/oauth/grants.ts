@@ -1,13 +1,11 @@
 import { and, eq, gt, isNull } from "drizzle-orm";
-import type { Database } from "@datatorag-mcp/db";
+import type { Database, Tx } from "@datatorag-mcp/db";
 import { oauthAccessTokens, oauthAuthorizationCodes, oauthConsents, oauthRefreshTokens } from "@datatorag-mcp/db";
 import { WEB_SESSION_CLIENT_ID } from "@/lib/web-session";
 import { inSpace, PERSONAL_SPACE, type Space } from "../access/space";
 import { dropConnectLinksQuietly } from "../connect-links";
 import { dropLinksForUser } from "../file-download";
 import { closeLiveSessionsForUser } from "../mcp-session";
-
-type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 /**
  * Revoke every live access token for one grant, scoped to (userId, clientId)
