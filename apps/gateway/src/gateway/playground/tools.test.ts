@@ -240,7 +240,7 @@ describe("executeUserTool", () => {
   it("throws a 400 ToolCallError when the server slug is unknown", async () => {
     const limit = vi.fn().mockResolvedValue([]);
     const where = vi.fn(() => ({ limit }));
-    const from = vi.fn(() => ({ where }));
+    const from = vi.fn(() => ({ leftJoin: () => ({ where }) }));
     const select = vi.fn(() => ({ from }));
     const db = mockDb({ select });
 
@@ -257,7 +257,7 @@ describe("executeUserTool", () => {
       .fn()
       .mockResolvedValue([{ id: "srv-1", containerPort: 3000, githubRepoUrl: null }]);
     const where = vi.fn(() => ({ limit }));
-    const from = vi.fn(() => ({ where }));
+    const from = vi.fn(() => ({ leftJoin: () => ({ where }) }));
     const select = vi.fn(() => ({ from }));
     const db = mockDb({ select });
 
@@ -274,7 +274,7 @@ describe("executeUserTool", () => {
       .fn()
       .mockResolvedValue([{ id: "srv-1", containerPort: 3000, githubRepoUrl: null }]);
     const where = vi.fn(() => ({ limit }));
-    const from = vi.fn(() => ({ where }));
+    const from = vi.fn(() => ({ leftJoin: () => ({ where }) }));
     const select = vi.fn(() => ({ from }));
     const db = mockDb({ select });
     vi.mocked(getServiceToken).mockResolvedValue(null);
@@ -293,7 +293,7 @@ describe("executeUserTool", () => {
       .fn()
       .mockResolvedValue([{ id: "srv-1", containerPort: 3000, githubRepoUrl: null }]);
     const where = vi.fn(() => ({ limit }));
-    const from = vi.fn(() => ({ where }));
+    const from = vi.fn(() => ({ leftJoin: () => ({ where }) }));
     const select = vi.fn(() => ({ from }));
     const db = mockDb({ select });
     vi.mocked(getServiceToken).mockResolvedValue("tok-123");
@@ -321,7 +321,7 @@ describe("executeUserTool", () => {
       .fn()
       .mockResolvedValue([{ id: "srv-1", containerPort: 3000, githubRepoUrl: null }]);
     const where = vi.fn(() => ({ limit }));
-    const from = vi.fn(() => ({ where }));
+    const from = vi.fn(() => ({ leftJoin: () => ({ where }) }));
     const select = vi.fn(() => ({ from }));
     const db = mockDb({ select });
     vi.mocked(getServiceToken).mockResolvedValue("tok-123");

@@ -115,14 +115,19 @@ export async function readCapped(
   return { body: Buffer.concat(chunks, size) };
 }
 
-/** Text as a file name part: no control characters, none of the characters
- * a file system refuses, whitespace collapsed. Line breaks and tabs (a
+/** Characters that reorder the text around them when shown. In a file name
+ * they make one extension read as another, and they are never part of one. */
+const DIRECTION_MARKS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** Text as a file name part: no control characters, no direction marks, none
+ * of the characters a file system refuses, whitespace collapsed. Line breaks and tabs (a
  * folded header) count as whitespace, so they become one space rather than
  * joining two words. Empty when nothing usable is left. */
 export function sanitiseNamePart(text: string | undefined): string {
   return (text ?? "")
     .replace(/\s+/g, " ")
     .replace(/\p{Cc}/gu, "")
+    .replace(DIRECTION_MARKS, "")
     .replace(/[\\/:*?"<>|]/g, "")
     .replace(/\s+/g, " ")
     .trim();

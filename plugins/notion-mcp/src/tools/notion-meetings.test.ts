@@ -528,5 +528,104 @@ describe("a part the note does not have yet", () => {
   });
 });
 
+/* An answer over the size limit of one answer (response.ts). max_body_chars
+ * holds the text of every note, the newest included, so text alone never
+ * reaches that limit. What can is the same text as JSON: a control character
+ * is written six characters long, and a to-do is written a second time as an
+ * action item. Then the newest notes that fit are kept and the answer says
+ * the rest were left out. The text is a stub's. */
+describe("an answer over the size limit", () => {
+  const paragraph = (text: string) => ({
+    object: "block",
+    id: "cccccccc-0000-4000-8000-000000000001",
+    type: "paragraph",
+    has_children: false,
+    paragraph: { rich_text: [{ type: "text", plain_text: text }] },
+  });
+  const OVER = "This answer was over the size limit of one answer (900,000 characters)";
+
+  it("keeps the newest notes that fit, and says the oldest were left out and how they are read", async () => {
+    const heavy = children(paragraph("\u0001".repeat(100_000)));
+    fakeFetch([ok(QUERY_ANSWER), ok(heavy), ok(children()), ok(heavy), ok(children())]);
+    const res = await handleMeetingNotes(client(), MEETING_NOTES_TOOL, { max_body_chars: 200_000 });
+    expect(res.content[0].text.length).toBeLessThanOrEqual(900_000);
+    const out = JSON.parse(res.content[0].text);
+    expect(Object.keys(out)).toEqual(["results", "has_more", "next_cursor", "size_cut"]);
+    expect(out.results).toHaveLength(1);
+    expect(out.results[0]).toMatchObject({ title: "Sprint planning", summary: "\u0001".repeat(100_000) });
+    expect(out.has_more).toBe(true);
+    expect(out.next_cursor).toBeNull();
+    expect(out.size_cut).toEqual({
+      results_left_out: 1,
+      note: `${OVER}, so the last 1 of 2 results were left out. The notes left out are the oldest of those matched; a narrower date range (since and until) or a title reads them.`,
+    });
+  });
+
+  const one = { ...QUERY_ANSWER, results: [QUERY_ANSWER.results[0]] };
+
+  it("a newest note far longer than the limit is held to max_body_chars by the notes' own budget, and the size limit is not reached", async () => {
+    const giant = children(paragraph("x".repeat(1_000_000)));
+    fakeFetch([ok(one), ok(children()), ok(children()), ok(giant)]);
+    const res = await handleMeetingNotes(client(), MEETING_NOTES_TOOL, { include_transcript: true });
+    expect(res.content[0].text.length).toBeLessThan(200_000);
+    const out = JSON.parse(res.content[0].text);
+    expect(out).not.toHaveProperty("size_cut");
+    expect(out.has_more).toBe(false);
+    expect(out.results).toHaveLength(1);
+    expect(out.results[0].transcript).toBe("x".repeat(100_000));
+    expect(out.results[0].cut.parts).toEqual(["transcript"]);
+    expect(out.results[0].cut.reason).toMatch(/held to max_body_chars \(100,000\)/);
+  });
+
+  it("a newest note inside max_body_chars that is over the limit as JSON leaves an empty list, and names what makes it smaller", async () => {
+    // 160,000 characters of text, inside the budget, and six times that as JSON.
+    const heavy = children(paragraph("\u0001".repeat(160_000)));
+    fakeFetch([ok(one), ok(children()), ok(children()), ok(heavy)]);
+    const withTranscript = await call({ include_transcript: true, max_body_chars: 200_000 });
+    expect(withTranscript.results).toEqual([]);
+    expect(withTranscript.has_more).toBe(true);
+    expect(withTranscript.next_cursor).toBeNull();
+    expect(withTranscript.size_cut).toEqual({
+      results_left_out: 1,
+      note: `${OVER}, so its one result was left out. The newest note alone is over the limit as JSON, though its text is inside max_body_chars (200,000). A smaller max_body_chars holds its text to less. A call without include_transcript leaves its transcript out.`,
+    });
+
+    fakeFetch([ok(one), ok(heavy), ok(children())]);
+    const without = await call({ max_body_chars: 200_000 });
+    expect(without.results).toEqual([]);
+    expect(without.size_cut.note).toBe(
+      `${OVER}, so its one result was left out. The newest note alone is over the limit as JSON, though its text is inside max_body_chars (200,000). A smaller max_body_chars holds its text to less.`
+    );
+
+    // The call the note names: the budget cuts the note's text, and the
+    // answer is whole and says the note was cut. The notes part is not asked for.
+    const f = fakeFetch([ok(one), ok(heavy)]);
+    const smaller = await call({ max_body_chars: 100_000 });
+    expect(smaller).not.toHaveProperty("size_cut");
+    expect(smaller.results).toHaveLength(1);
+    expect(smaller.results[0].summary).toBe("\u0001".repeat(100_000));
+    expect(smaller.results[0].cut.parts).toEqual(["summary", "notes"]);
+    expect(f.pending()).toBe(0);
+  });
+
+  it("at the default max_body_chars, a note of thousands of short to-dos is over the limit as JSON, since each is written again as an action item", async () => {
+    const toDo = { object: "block", id: "cccccccc-0000-4000-8000-000000000002", type: "to_do", has_children: false, to_do: { rich_text: [{ type: "text", plain_text: "a" }], checked: false } };
+    const toDos = { results: Array.from({ length: 13_000 }, () => toDo), has_more: false, next_cursor: null };
+    fakeFetch([ok(one), ok(toDos)]);
+    const out = await call({});
+    expect(out.results).toEqual([]);
+    expect(out.size_cut).toEqual({
+      results_left_out: 1,
+      note: `${OVER}, so its one result was left out. The newest note alone is over the limit as JSON, though its text is inside max_body_chars (100,000). A smaller max_body_chars holds its text to less.`,
+    });
+
+    fakeFetch([ok(one), ok(toDos)]);
+    const smaller = await call({ max_body_chars: 50_000 });
+    expect(smaller).not.toHaveProperty("size_cut");
+    expect(smaller.results[0].action_items).toHaveLength(6_250);
+    expect(smaller.results[0].cut.parts).toEqual(["summary", "notes"]);
+  });
+});
+
 // The ids are used only through the fixture's answers.
 void [SUMMARY_NEW, NOTES_NEW, SUMMARY_OLD, NOTES_OLD];

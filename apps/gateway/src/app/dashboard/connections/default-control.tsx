@@ -119,7 +119,7 @@ export function SetDefaultControl({
       >
         {SET_DEFAULT_CANCEL_LABEL}
       </Button>
-      {error && <span className="text-warning">{error}</span>}
+      {error && <span role="alert" className="text-warning-foreground">{error}</span>}
     </div>
   );
 }

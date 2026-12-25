@@ -1,14 +1,37 @@
 import type { GwsClient } from "../gws-client.js";
 import { CREATE, MUTATE, READ, ToolDef } from "./annotations.js";
+import { pageSize } from "./page-size.js";
 import { jsonResponse, deleteResponse } from "./response.js";
+
+/** The most Google returns in one page. */
+const TASKLISTS_PAGE_MAX = 1000;
+const TASKS_PAGE_MAX = 100;
+
+const PAGE_TOKEN = {
+  type: "string",
+  description: "The nextPageToken of an earlier answer. Returns the page after it; the other arguments are the same as in that call.",
+};
+
+/** The paging arguments as Google takes them; nothing for a call with none. */
+const paging = (args: Record<string, unknown>, max: number) => ({
+  ...(args.page_token ? { pageToken: args.page_token } : {}),
+  ...(args.max_results ? { maxResults: pageSize(args.max_results, max, max) } : {}),
+});
 
 export const tasksTools: ToolDef[] = [
   {
     name: "tasks_list",
-    description: "List all task lists for the authenticated user.",
+    description:
+      "List the task lists of the authenticated user. nextPageToken in the answer means there are more, and page_token reads them.",
     inputSchema: {
       type: "object",
-      properties: {},
+      properties: {
+        max_results: {
+          type: "number",
+          description: `Maximum number of task lists to return in one page (default and most: ${TASKLISTS_PAGE_MAX})`,
+        },
+        page_token: PAGE_TOKEN,
+      },
     },
     annotations: READ("List task lists"),
   },
@@ -31,7 +54,7 @@ export const tasksTools: ToolDef[] = [
   {
     name: "tasks_list_tasks",
     description:
-      "List tasks in a specific task list. Returns task titles, statuses, due dates, and notes.",
+      "List tasks in a specific task list. Returns task titles, statuses, due dates, and notes, one page at a time: nextPageToken in the answer means there are more, and page_token reads them.",
     inputSchema: {
       type: "object",
       properties: {
@@ -48,6 +71,11 @@ export const tasksTools: ToolDef[] = [
           type: "boolean",
           description: "Include hidden/deleted tasks (default: false)",
         },
+        max_results: {
+          type: "number",
+          description: `Maximum number of tasks to return in one page (default: 20, at most ${TASKS_PAGE_MAX})`,
+        },
+        page_token: PAGE_TOKEN,
       },
       required: ["tasklist_id"],
     },
@@ -174,7 +202,7 @@ export async function handleTasks(
 ) {
   switch (toolName) {
     case "tasks_list": {
-      const result = await client.api("tasks", "tasklists", "list", {});
+      const result = await client.api("tasks", "tasklists", "list", { params: paging(args, TASKLISTS_PAGE_MAX) });
       return jsonResponse(result.data);
     }
 
@@ -207,6 +235,7 @@ export async function handleTasks(
       if (args.show_hidden === true) {
         params.showHidden = true;
       }
+      Object.assign(params, paging(args, TASKS_PAGE_MAX));
       const result = await client.api("tasks", "tasks", "list", { params });
       return jsonResponse(result.data);
     }
@@ -221,6 +250,10 @@ export async function handleTasks(
         throw new Error("Provide either title (one task) or tasks (several)");
       }
       if (single) {
+        // As a batch does: the API stores a blank title as an untitled task.
+        if ((args.title as string).trim() === "") {
+          throw new Error("tasks_create: title must not be blank. Nothing was created.");
+        }
         const body: Record<string, unknown> = {
           title: args.title as string,
         };

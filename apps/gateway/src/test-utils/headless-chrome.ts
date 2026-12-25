@@ -45,8 +45,8 @@ export interface Chrome {
 export async function launchChrome(executable: string): Promise<Chrome> {
   const profile = mkdtempSync(path.join(tmpdir(), "dtr-chrome-"));
   // The protocol over a pipe, not a port: Chrome reads commands on fd 3 and
-  // writes replies on fd 4, each a JSON message ended by a NUL byte. Node 20,
-  // which CI runs, has no global WebSocket.
+  // writes replies on fd 4, each a JSON message ended by a NUL byte. So
+  // no port is opened and no WebSocket client is needed.
   const child: ChildProcess = spawn(
     executable,
     [

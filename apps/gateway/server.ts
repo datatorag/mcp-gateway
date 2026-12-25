@@ -197,6 +197,7 @@ async function main() {
     createAuthRouter(db, {
       googleClientId: env.GOOGLE_CLIENT_ID,
       googleClientSecret: env.GOOGLE_CLIENT_SECRET,
+      salt: env.LEADS_IP_SALT,
       gwsClientId: env.GOOGLE_GWS_CLIENT_ID,
       gwsClientSecret: env.GOOGLE_GWS_CLIENT_SECRET,
       atlassianClientId: env.ATLASSIAN_CLIENT_ID,

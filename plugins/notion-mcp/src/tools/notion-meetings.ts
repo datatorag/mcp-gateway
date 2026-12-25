@@ -2,7 +2,7 @@ import { ConnectorFaultError } from "../error-meta.js";
 import { NotionApiError, type NotionClient } from "../notion-client.js";
 import { notionId } from "../notion-id.js";
 import { READ, type ToolDef } from "./annotations.js";
-import { jsonResponse } from "./response.js";
+import { jsonResponse, type SizeCut } from "./response.js";
 
 /* SCRUM-501: Notion AI meeting notes, listed by date with their summary and
  * notes, and the transcript only when asked.
@@ -547,6 +547,18 @@ export async function handleMeetingNotes(client: NotionClient, _name: string, ar
     results.push(note);
   }
 
+  // max_body_chars holds the text of every note, so text alone stays far
+  // under the size limit of one answer. The same text as JSON can still pass
+  // it: escapes are longer than what they stand for, and a to-do is written
+  // again as an action item. Then the notes that fit are kept. They are the
+  // newest, so the notes left out are the oldest; when not even the newest
+  // fits, a smaller max_body_chars is what shortens it.
+  const sizeCut: SizeCut = {
+    list: (kept) =>
+      kept > 0
+        ? "The notes left out are the oldest of those matched; a narrower date range (since and until) or a title reads them."
+        : `The newest note alone is over the limit as JSON, though its text is inside ${limit}. A smaller max_body_chars holds its text to less.${withTranscript ? " A call without include_transcript leaves its transcript out." : ""}`,
+  };
   return jsonResponse({
     results,
     has_more: isObj(res) && res.has_more === true,
@@ -564,5 +576,5 @@ export async function handleMeetingNotes(client: NotionClient, _name: string, ar
     ...(results.length === 0
       ? { note: "No meeting notes matched. A note comes back only when the connection can read it: one on a private page needs that page shared with the DataToRAG connection." }
       : {}),
-  });
+  }, sizeCut);
 }

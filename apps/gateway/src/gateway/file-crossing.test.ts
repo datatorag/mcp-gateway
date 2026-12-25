@@ -283,8 +283,8 @@ describe("the happy path", () => {
     });
     await h.run();
     expect(h.resolveToken).toHaveBeenCalledTimes(1);
-    expect(h.resolveToken).toHaveBeenCalledWith("google-workspace", "other@example.com", "gws-mcp__gmail_export_message");
-    expect(h.resolvePluginUrl).toHaveBeenCalledWith("gws-mcp");
+    expect(h.resolveToken).toHaveBeenCalledWith("google-workspace", "other@example.com", "gws-mcp__gmail_read");
+    expect(h.resolvePluginUrl).toHaveBeenCalledWith("gws-mcp", "gws-mcp__gmail_read");
     // The account chose the token here; the plugin gets the type and the
     // fields that type declares, and nothing else the caller added.
     expect(JSON.parse(h.calls[0].init.body as string).ref).toEqual({ type: "gmail_message", message_id: "m1" });
@@ -299,7 +299,7 @@ describe("the happy path", () => {
     });
     expect(await h.run()).toEqual(RECEIPT);
     expect(h.resolveToken).toHaveBeenCalledWith("google-workspace", "other@example.com", "gws-mcp__gmail_read");
-    expect(h.resolvePluginUrl).toHaveBeenCalledWith("gws-mcp");
+    expect(h.resolvePluginUrl).toHaveBeenCalledWith("gws-mcp", "gws-mcp__gmail_read");
     // The attachment id a caller copied out of a read is never forwarded:
     // it would not match the next read anyway.
     expect(JSON.parse(h.calls[0].init.body as string)).toEqual({

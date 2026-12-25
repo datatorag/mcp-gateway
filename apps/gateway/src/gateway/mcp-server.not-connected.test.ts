@@ -152,6 +152,20 @@ describe("a not-connected refusal on the MCP surface", () => {
     });
   }
 
+  it("records no account when none resolved, only answers with the one asked for", async () => {
+    resolveServiceToken.mockResolvedValue(null);
+    const client = await connectedClient();
+    const result = await client.callTool({
+      name: "gws-mcp__drive_search",
+      arguments: { query: "q", account: "the one for my doctor" },
+    });
+    expect(textOf(result)).toContain("the one for my doctor");
+    expect(trackToolCall).toHaveBeenCalledTimes(1);
+    const [, props] = trackToolCall.mock.calls[0];
+    expect(props.accountEmail).toBeUndefined();
+    expect(JSON.stringify(props)).not.toContain("my doctor");
+  });
+
   it("still says where to connect when no link could be issued", async () => {
     resolveServiceToken.mockResolvedValue(null);
     issueConnectLink.mockRejectedValue(new Error("db down"));

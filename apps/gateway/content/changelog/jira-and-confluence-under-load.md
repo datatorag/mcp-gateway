@@ -1,6 +1,6 @@
 ---
 title: "Jira and Confluence calls hold up better on busy sites"
-date: "2026-12-23"
+date: "2026-12-24"
 tags: ["jira", "confluence", "atlassian-mcp"]
 ---
 

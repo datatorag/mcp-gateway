@@ -2,7 +2,7 @@ import { CURSOR_WORDS, NotionApiError, type NotionClient } from "../notion-clien
 import { notionId, viewId } from "../notion-id.js";
 import { decodeProperties, pageTitle, plainText, userName } from "../properties.js";
 import { READ, type ToolDef } from "./annotations.js";
-import { jsonResponse } from "./response.js";
+import { jsonResponse, type SizeCut } from "./response.js";
 
 /* The six read tools of stage 1 (SCRUM-366). Each one shapes Notion's answer
  * down to what a reader uses: properties as plain values, titles as strings,
@@ -170,6 +170,30 @@ export const notionTools: ToolDef[] = [
   },
 ];
 
+/** The order the query argument's description states for a search with no
+ * query: the most recently edited at the top. Notion's reference for
+ * `POST /v1/search` states no default order, so the handler asks for this
+ * one, on every page: the reference's pagination rule is to keep the same
+ * sort between requests. A search with a query sends no sort, because the
+ * description states no order for one and Notion's own order applies. */
+const NEWEST_EDIT_FIRST = { direction: "descending", timestamp: "last_edited_time" };
+
+/* What an answer over the size limit of one answer does (response.ts). A
+ * list keeps the results that fit; Notion's cursor would skip the ones left
+ * out, so the way to them is the same call with a page size that fits, whose
+ * own cursor continues after what it returns. */
+const smallerPage = (kept: number): string =>
+  kept > 0
+    ? `The same call with page_size ${kept} fits in one answer, and its next_cursor continues after the results it returns.`
+    : "The first result alone is over the limit, so no page_size brings the answer under it.";
+const PAGED: SizeCut = { list: smallerPage };
+const PAGED_ROWS: SizeCut = { list: (kept) => `${smallerPage(kept)} The properties argument keeps fewer properties in each row.` };
+/** A page keeps the opening of its markdown, with `truncated` true. */
+const PAGE_MARKDOWN: SizeCut = {
+  text: "markdown",
+  rest: "notion_get_page has no argument that reads the rest of a page's markdown.",
+};
+
 /** A page size argument as a number Notion accepts, or the default. */
 function pageSize(value: unknown, dflt: number): number {
   if (value === undefined || value === null) return dflt;
@@ -332,6 +356,7 @@ export async function handleNotion(client: NotionClient, name: string, args: Rec
     case "notion_search": {
       const body: Obj = { page_size: pageSize(args.page_size, 20) };
       if (typeof args.query === "string" && args.query !== "") body.query = args.query;
+      else body.sort = NEWEST_EDIT_FIRST;
       if (args.object !== undefined) {
         if (args.object !== "page" && args.object !== "data_source") {
           throw new Error('object takes "page" or "data_source".');
@@ -341,7 +366,7 @@ export async function handleNotion(client: NotionClient, name: string, args: Rec
       const start = cursor(args.cursor);
       if (start) body.start_cursor = start;
       const res = await client.post("/v1/search", body);
-      return jsonResponse(listResult(res, list(isObj(res) ? res.results : undefined).map(searchResult)));
+      return jsonResponse(listResult(res, list(isObj(res) ? res.results : undefined).map(searchResult)), PAGED);
     }
 
     case "notion_get_page": {
@@ -363,7 +388,7 @@ export async function handleNotion(client: NotionClient, name: string, args: Rec
         out.truncated = md.truncated === true;
         out.unknown_block_ids = list(md.unknown_block_ids);
       }
-      return jsonResponse(out);
+      return jsonResponse(out, PAGE_MARKDOWN);
     }
 
     case "notion_get_database": {
@@ -395,7 +420,7 @@ export async function handleNotion(client: NotionClient, name: string, args: Rec
       const byView = args.view_id !== undefined && args.view_id !== null;
       const byDataSource = args.data_source_id !== undefined && args.data_source_id !== null;
       if (byView === byDataSource) throw new Error("Set exactly one of data_source_id or view_id.");
-      if (byView) return jsonResponse(await queryView(client, args));
+      if (byView) return jsonResponse(await queryView(client, args), PAGED);
       const id = notionId(args.data_source_id, "data_source_id");
       const keep = stringList(args.properties, "properties");
       const body: Obj = { page_size: pageSize(args.page_size, 25) };
@@ -410,7 +435,7 @@ export async function handleNotion(client: NotionClient, name: string, args: Rec
       const start = cursor(args.cursor);
       if (start) body.start_cursor = start;
       const res = await client.post(`/v1/data_sources/${id}/query`, body);
-      return jsonResponse(listResult(res, list(isObj(res) ? res.results : undefined).map((r) => rowResult(r, keep))));
+      return jsonResponse(listResult(res, list(isObj(res) ? res.results : undefined).map((r) => rowResult(r, keep))), PAGED_ROWS);
     }
 
     case "notion_get_comments": {
@@ -420,7 +445,7 @@ export async function handleNotion(client: NotionClient, name: string, args: Rec
         page_size: pageSize(args.page_size, 50),
         start_cursor: cursor(args.cursor),
       });
-      return jsonResponse(listResult(res, list(isObj(res) ? res.results : undefined).map(commentResult)));
+      return jsonResponse(listResult(res, list(isObj(res) ? res.results : undefined).map(commentResult)), PAGED);
     }
 
     case "notion_list_users": {
@@ -433,7 +458,7 @@ export async function handleNotion(client: NotionClient, name: string, args: Rec
         page_size: pageSize(args.page_size, 50),
         start_cursor: cursor(args.cursor),
       });
-      return jsonResponse(listResult(res, list(isObj(res) ? res.results : undefined).map(userResult)));
+      return jsonResponse(listResult(res, list(isObj(res) ? res.results : undefined).map(userResult)), PAGED);
     }
 
     default:

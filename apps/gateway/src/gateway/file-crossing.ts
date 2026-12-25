@@ -41,11 +41,13 @@ export const FILE_CONSUMING_TOOLS: Readonly<Record<string, { fileArg: string }>>
 };
 
 /** Reference types: the plugin that can answer the bytes, the service whose
- * token that takes, the fields a reference of the type must carry, and a tool
- * of the same family whose scope the read needs (the scope pre-check judges
- * by tool name). That tool, on that plugin, is also the source's read tool
- * (`sourceReadTool`): a caller whose access view switches it off is answered
- * as if the source were not connected. */
+ * token that takes, the fields a reference of the type must carry, and the
+ * tool that reads the same content, whose scope the read needs (the scope
+ * pre-check judges by tool name). That tool, on that plugin, is also the
+ * source's read tool (`sourceReadTool`): a caller whose access view switches
+ * it off is answered as if the source were not connected, and the registry's
+ * switch on it stops the file for everyone. So it must be a real tool: a
+ * name with no registry row cannot be switched off. */
 export const FILE_REFERENCE_TYPES: Readonly<
   Record<
     string,
@@ -58,11 +60,13 @@ export const FILE_REFERENCE_TYPES: Readonly<
     }
   >
 > = {
+  /** The original message, attachments included. `gmail_read` reads the same
+   * message, so switching that tool off stops this too. */
   gmail_message: {
     plugin: "gws-mcp",
     service: "google-workspace",
     requiredStrings: ["message_id"],
-    scopeTool: "gmail_export_message",
+    scopeTool: "gmail_read",
     describes: "a Gmail message",
   },
   /** One attachment of a message, by its PART id (SCRUM-395). Gmail issues
@@ -216,8 +220,9 @@ export type CrossFileOptions = {
    * than one account, a failed refresh), or `SOURCE_ACCESS_OFF` when the
    * caller's access view switches the read tool off. */
   resolveToken: (service: string, account: string | undefined, readTool: string) => Promise<SourceToken>;
-  /** The MCP URL of an installed plugin by slug, or null. */
-  resolvePluginUrl: (pluginSlug: string) => Promise<string | null>;
+  /** The MCP URL of the plugin that holds the file, by slug, or null when the
+   * plugin is not active or the source's read tool is switched off. */
+  resolvePluginUrl: (pluginSlug: string, readTool: string) => Promise<string | null>;
   surface: Surface;
   /** Absolute connections page URL, for the refusals that name a fix. */
   connectionsUrl: string;
@@ -453,7 +458,7 @@ async function resolveSource(
     };
   }
 
-  const sourceMcpUrl = await opts.resolvePluginUrl(refType.plugin);
+  const sourceMcpUrl = await opts.resolvePluginUrl(refType.plugin, sourceReadTool(ref.type));
   if (!sourceMcpUrl) {
     return {
       ok: false,

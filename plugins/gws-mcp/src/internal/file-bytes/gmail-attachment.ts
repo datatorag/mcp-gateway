@@ -72,16 +72,12 @@ const MAX_EXTENSION = 16;
 const MAX_FILENAME_INPUT = 1000;
 export const MAX_MIME_TYPE = 255;
 
-/** Characters that reorder the text around them when shown. In a file name
- * they make one extension read as another, and they are never part of one. */
-const DIRECTION_MARKS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-
 /** The sender's file name, at most MAX_NAME_LENGTH long with its extension
  * kept whole. The name is the user's own, so nothing is added to it. A part
  * with no usable name is `attachment-<part id>` plus an extension when the
  * type has a well known one. */
 export function attachmentName(filename: string | undefined, partId: string, mimeType: string | undefined): string {
-  const clean = sanitiseNamePart((filename ?? "").slice(0, MAX_FILENAME_INPUT).replace(DIRECTION_MARKS, ""));
+  const clean = sanitiseNamePart((filename ?? "").slice(0, MAX_FILENAME_INPUT));
   // Only dots is not a name: it is a directory to whatever stores the file.
   if (!clean || /^\.+$/.test(clean)) {
     const type = (mimeType ?? "").toLowerCase();
