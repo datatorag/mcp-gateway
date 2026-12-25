@@ -1,5 +1,6 @@
 import { parseAddressList } from "./address-list";
 import { GWS_RUN_READ_METHODS } from "./gws-run-read-methods";
+import { GWS_RUN_NAME, gwsRunDeletesForGood } from "./gws-run-held-methods";
 
 /**
  * Which tool calls reach someone other than the user.
@@ -7,14 +8,20 @@ import { GWS_RUN_READ_METHODS } from "./gws-run-read-methods";
  * One table, one entry per write tool. An entry is keyed by the name the
  * gateway lists the tool under, `<plugin slug>__<tool>`, so two plugins that
  * each have a tool of the same name never share an entry. Each entry is one
- * of three kinds:
+ * of four kinds:
  *
  * - `own-work`: the call changes the user's own things and sends nothing.
  * - `own-address`: the call reaches the people its arguments name. It
  *   reaches nobody else only when every address in every target field is one
  *   of the user's own, and every condition of the entry holds.
  * - `always`: the call reaches other people whatever its arguments say, or
- *   who it reaches is not in its arguments.
+ *   who it reaches is not in its arguments. An entry may name the arguments
+ *   that say what the call acts on (`shows`), and one fixed line (`note`),
+ *   for the approval card.
+ * - `never`: a skill run does not make the call at all. It is held back
+ *   whether or not a person is watching the run, and no approval lets it
+ *   through. An ordinary conversation asks about it as it asks about any
+ *   write, and its card may carry the same `shows` and `note`.
  *
  * A write tool with no entry is not known here, and a caller treats it as
  * `always`. Reads have no entry: nobody asks about a read.
@@ -70,7 +77,39 @@ export type OwnAddressRule = {
   readonly inert: readonly string[];
 };
 
-export type OutwardRule = { readonly kind: "own-work" } | { readonly kind: "always" } | OwnAddressRule;
+/** What an entry may add to the approval card of an ordinary conversation.
+ * It decides nothing about a skill run. */
+type CardLines = {
+  /** The arguments that say what the call acts on, when the approval is
+   * about that and not about who is reached. The approval card shows each
+   * whole. */
+  readonly shows?: readonly string[];
+  /** One fixed line the approval card shows for the tool, after the
+   * arguments and whatever they hold: something true of the call that its
+   * arguments cannot say. Text only, a constant, never built from a call. */
+  readonly note?: string;
+};
+
+type AlwaysRule = { readonly kind: "always" } & CardLines;
+
+/** A call a skill run does not make at all, whoever is watching and
+ * whatever was approved. An ordinary conversation asks about it, with the
+ * card lines the entry names. */
+type NeverRule = { readonly kind: "never" } & CardLines;
+
+/**
+ * What the approval card says on every delete for good. The arguments do
+ * not say whether the id names a folder, and the card is shown before
+ * anything asks Drive, so the line covers the case that matters. It warns
+ * of more, never less: a folder goes with what is inside it. The one thing
+ * said to stay is said only of a folder outside a shared drive, where Drive
+ * leaves an item someone else owns; in a shared drive nothing is said to
+ * stay.
+ */
+export const DELETE_FOLDER_NOTE =
+  "If this is a folder, what is inside it is deleted with it. Outside a shared drive, items in it that someone else owns are not deleted.";
+
+export type OutwardRule = { readonly kind: "own-work" } | AlwaysRule | NeverRule | OwnAddressRule;
 
 const OWN_WORK: OutwardRule = { kind: "own-work" };
 const ALWAYS: OutwardRule = { kind: "always" };
@@ -201,6 +240,8 @@ export const OUTWARD_RULES: Readonly<Record<string, OutwardRule>> = {
   "gws-mcp__docs_write": OWN_WORK,
   "gws-mcp__drive_copy_file": OWN_WORK,
   "gws-mcp__drive_create_folder": OWN_WORK,
+  // It cannot be undone, and in a skill run the rename and the trash before it show no card, so the name on its card would be no person's confirmation.
+  "gws-mcp__drive_delete_trashed_file": { kind: "never", shows: ["file_id", "expected_name"], note: DELETE_FOLDER_NOTE },
   "gws-mcp__drive_move_file": OWN_WORK,
   "gws-mcp__drive_rename_file": OWN_WORK,
   "gws-mcp__drive_share_file": { kind: "own-address", targets: [required({ field: "email", shape: "address" })], inert: ["file_id", "role", "message", "notify"] },
@@ -275,6 +316,22 @@ export const OUTWARD_RULES: Readonly<Record<string, OutwardRule>> = {
  * for a read, and for a write nobody has classed. */
 export function outwardRuleFor(namespacedName: string): OutwardRule | undefined {
   return Object.hasOwn(OUTWARD_RULES, namespacedName) ? OUTWARD_RULES[namespacedName] : undefined;
+}
+
+/**
+ * Whether a call is one no skill run makes. The one reading of that kind,
+ * for the skill-run gate and for the words a held call is answered with.
+ *
+ * A tool the table classes `never` is one whatever its arguments. The raw
+ * Google call is one only when its arguments name a method that deletes a
+ * Drive file, folder, or shared drive for good
+ * (`GWS_RUN_DELETES_FOR_GOOD`): it would do what the `never` tool does,
+ * with none of that tool's checks. With no arguments given, only the table
+ * is read.
+ */
+export function neverInSkillRun(namespacedName: string, args?: unknown): boolean {
+  if (outwardRuleFor(namespacedName)?.kind === "never") return true;
+  return namespacedName === GWS_RUN_NAME && gwsRunDeletesForGood(args);
 }
 
 /**

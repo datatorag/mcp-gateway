@@ -270,6 +270,12 @@ export const EVENTS = {
    * conversation never produces one: a write waits on its card and runs
    * after the user's yes. */
   PLAYGROUND_CALL_UNAPPROVED: "playground_call_unapproved",
+  /** On a leg that is not a skill run's, the agent's tools held back a step
+   * a skill run never takes, because nothing on record says the run being
+   * resumed is an ordinary conversation. The person may have approved its
+   * card, so it is not the event above. Carries `tool`, the name the tool is
+   * listed under, and nothing of the call. */
+  PLAYGROUND_CALL_HELD: "playground_call_held",
   PLAYGROUND_FEEDBACK: "playground_feedback",
   /** The agent offered a connection: its in-thread connect ask reached a
    * decision point (SCRUM-112). NOT an impression of any control, despite the

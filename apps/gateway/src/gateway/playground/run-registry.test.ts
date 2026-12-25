@@ -15,6 +15,7 @@ import {
   runStarted,
   runStatus,
   runStep,
+  kindOfRun,
   skillOfRun,
   stopRequested,
   takeApproval,
@@ -172,6 +173,56 @@ describe("the skill a run was started with", () => {
     runStarted("t1", { runId: "r1", skill: "morning-brief", cap: 60 });
     resetRunRegistry();
     expect(skillOfRun("t1", "r1")).toBeNull();
+  });
+});
+
+/* `skillOfRun` answers null for an ordinary run and for a run it has no
+ * record of, which a caller that must not guess cannot tell apart. This
+ * answers one of three, and "ordinary" only from a record that says so. */
+describe("what kind of run a record says a run is", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetRunRegistry();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is skill for a skill run and ordinary for an ordinary one, each from its own record", () => {
+    runStarted("t1", { runId: "r1", skill: "morning-brief", cap: 60 });
+    runStarted("t2", { runId: "r2", skill: null, cap: 12 });
+    expect(kindOfRun("t1", "r1")).toBe("skill");
+    expect(kindOfRun("t2", "r2")).toBe("ordinary");
+    // And it stays so after the run steps, stops for an approval, and ends.
+    runStep("t2");
+    runEnded("t2", { state: "completed" });
+    expect(kindOfRun("t2", "r2")).toBe("ordinary");
+  });
+
+  it("is unknown, never ordinary, for a run the thread's record does not name", () => {
+    runStarted("t1", { runId: "r1", skill: null, cap: 12 });
+    expect(kindOfRun("t1", "r-other")).toBe("unknown");
+    expect(kindOfRun("t2", "r1")).toBe("unknown");
+    expect(kindOfRun("t-none", "r1")).toBe("unknown");
+    // A later run on the thread replaces the record: the earlier run is unknown.
+    runStarted("t1", { runId: "r2", skill: "morning-brief", cap: 60 });
+    expect(kindOfRun("t1", "r1")).toBe("unknown");
+    expect(kindOfRun("t1", "r2")).toBe("skill");
+  });
+
+  it("is unknown once the record has expired or the process has forgotten it", () => {
+    runStarted("t1", { runId: "r1", skill: null, cap: 12 });
+    vi.advanceTimersByTime(RUN_REGISTRY_TTL_MS + 1);
+    expect(kindOfRun("t1", "r1")).toBe("unknown");
+    runStarted("t1", { runId: "r1", skill: null, cap: 12 });
+    resetRunRegistry();
+    expect(kindOfRun("t1", "r1")).toBe("unknown");
+  });
+
+  it("leaves what skillOfRun answers as it was", () => {
+    runStarted("t1", { runId: "r1", skill: null, cap: 12 });
+    expect(skillOfRun("t1", "r1")).toBeNull();
+    expect(skillOfRun("t1", "r-other")).toBeNull();
   });
 });
 

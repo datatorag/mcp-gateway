@@ -12,6 +12,7 @@ import { tools, type Database } from "@datatorag-mcp/db";
 const captured: { where?: SQL; order?: unknown } = {};
 
 import { isPublicServerSlug, publicRead, publicServerTools, publicToolCount } from "./public-tools";
+import { RESTRICTED_PLUGIN_TOOL_NAMES } from "@/gateway/access/restricted-tools";
 
 const render = (cond: SQL | undefined) => new PgDialect().sqlToQuery(cond!);
 
@@ -46,6 +47,20 @@ describe("public reads of the tools table (SCRUM-419)", () => {
     await publicServerTools(capturingDb([]), "srv-1");
     expectUnlisted(captured.where);
     expect(render(captured.where).params).toContain("srv-1");
+  });
+
+  it("both reads leave out every tool the restricted plugin tool table names, a staff-only one included", async () => {
+    expect(RESTRICTED_PLUGIN_TOOL_NAMES).toContain("gws-mcp__drive_delete_trashed_file");
+    await publicToolCount(capturingDb([{ count: 76 }]));
+    const count = render(captured.where).params;
+    await publicServerTools(capturingDb([]), "srv-1");
+    const list = render(captured.where).params;
+    for (const name of RESTRICTED_PLUGIN_TOOL_NAMES) {
+      expect(count, name).toContain(name);
+      expect(list, name).toContain(name);
+    }
+    // By name, so the plugin's other tools stay.
+    expect(count).not.toContain("gws-mcp__drive_trash_file");
   });
 });
 

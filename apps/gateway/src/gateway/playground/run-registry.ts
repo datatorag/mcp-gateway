@@ -117,6 +117,23 @@ export function skillOfRun(threadId: string, runId: string): string | null {
   return record && record.runId === runId ? record.skill : null;
 }
 
+/** What this process's record says a run is. */
+export type RunKind = "skill" | "ordinary" | "unknown";
+
+/**
+ * Whether a run is a skill run, an ordinary one, or one this process cannot
+ * say. `skillOfRun` answers null for the last two alike; a caller that must
+ * not treat a run it knows nothing of as ordinary asks this. "ordinary" is
+ * said only from a record that names this run on this thread and holds no
+ * skill. With no such record (a restart, an expired record, a later run on
+ * the thread) the answer is "unknown".
+ */
+export function kindOfRun(threadId: string, runId: string): RunKind {
+  const record = live(threadId);
+  if (!record || record.runId !== runId) return "unknown";
+  return record.skill === null ? "ordinary" : "skill";
+}
+
 /* -------------------------------------------------------------------------- */
 /* Approval answers already handed to the runtime                              */
 /* -------------------------------------------------------------------------- */

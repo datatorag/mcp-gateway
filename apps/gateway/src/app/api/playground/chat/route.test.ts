@@ -138,6 +138,7 @@ import { MAX_APPROVAL_ANSWERS, MAX_APPROVAL_ID_LENGTH, MAX_NEW_APPROVAL_ANSWERS,
 import {
   APPROVED_CALLS_KEY,
   DECLINED_CALLS_KEY,
+  NEVER_STEPS_ALLOWED_KEY,
   POLICY_CONTEXT_DEFAULTS,
   SKILL_RUN_ATTENDED_KEY,
   SKILL_RUN_CONTEXT_KEY,
@@ -3210,6 +3211,65 @@ describe("a watched skill run and its approval answer", () => {
     // The leg is counted against the skill run all the same: it is the run
     // the new answer names.
     expect(context().get(RUN_ID_CONTEXT_KEY)).toBe(skillRunId);
+  });
+
+  /* A step a skill run never takes. A resumed leg is a skill run's only when
+   * the record says so, and the ordinary leg it falls back to has every
+   * tool. So the ordinary leg takes such a step only when the record says,
+   * positively, that every run being resumed is an ordinary one. */
+  describe("whether a leg may take a step a skill run never takes", () => {
+    const may = () => context().get(NEVER_STEPS_ALLOWED_KEY);
+
+    it("a fresh ordinary turn may, and so may the answer to its own card while its record stands", async () => {
+      const runId = await start({ messages: USER_TURN, id: "conv-2" });
+      expect(may()).toBe(true);
+      await drain(await POST(post({ messages: answerTurn(USER_TURN, answered(runId, "call-2")), id: "conv-2" })));
+      expectOrdinaryLeg(["call-2"]);
+      expect(may()).toBe(true);
+    });
+
+    it("a skill run's turn and its answer leg may not", async () => {
+      const runId = await startSkillRun("conv-1");
+      expect(may()).toBe(false);
+      await drain(await POST(post({ messages: answerTurn(skillTurn(), answered(runId, "call-1")), id: "conv-1" })));
+      expectSkillLeg(runId, ["call-1"]);
+      expect(may()).toBe(false);
+    });
+
+    it("a skill run answered after its record is gone is the ordinary leg, and may not", async () => {
+      const runId = await startSkillRun("conv-1");
+      resetRunRegistry();
+      await drain(await POST(post({ messages: answerTurn(skillTurn(), answered(runId, "call-1")), id: "conv-1" })));
+      expectOrdinaryLeg(["call-1"]);
+      expect(may()).toBe(false);
+    });
+
+    it("an ordinary run answered after its record is gone may not: nothing says it is ordinary", async () => {
+      const runId = await start({ messages: USER_TURN, id: "conv-2" });
+      resetRunRegistry();
+      await drain(await POST(post({ messages: answerTurn(USER_TURN, answered(runId, "call-2")), id: "conv-2" })));
+      expectOrdinaryLeg(["call-2"]);
+      expect(may()).toBe(false);
+    });
+
+    it("a run answered after a later run took the thread's record may not", async () => {
+      const runId = await start({ messages: USER_TURN, id: "conv-2" });
+      await start({ messages: USER_TURN, id: "conv-2" });
+      await drain(await POST(post({ messages: answerTurn(USER_TURN, answered(runId, "call-2")), id: "conv-2" })));
+      expect(may()).toBe(false);
+    });
+
+    it("two runs answered in one request, one of them a skill run, is the ordinary leg, and may not", async () => {
+      const skillRunId = await startSkillRun("conv-3");
+      const ordinaryRunId = await start({ messages: USER_TURN, id: "conv-4" });
+      const two = answerTurn(skillTurn(), answered(skillRunId, "call-3"), answered(ordinaryRunId, "call-4"));
+      await drain(await POST(post({ messages: two, id: "conv-3" })));
+      expectOrdinaryLeg(["call-3", "call-4"]);
+      expect(may()).toBe(false);
+      // The same answered on the ordinary run's own thread.
+      await drain(await POST(post({ messages: answerTurn(USER_TURN, answered(ordinaryRunId, "call-6"), answered(skillRunId, "call-7")), id: "conv-4" })));
+      expect(may()).toBe(false);
+    });
   });
 
   /* The tools take their policy from the request alone, so the route leaves

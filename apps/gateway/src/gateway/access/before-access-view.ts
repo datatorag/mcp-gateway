@@ -26,9 +26,15 @@
  * a change to any of them changes a captured answer and fails that test.
  *
  * Do not edit these rules to follow a change in the product: a difference
- * between them and today's code is what both readers exist to find. One
- * exception is made here, and documented where it is made: the connected set
- * is read in the personal space only (`listConnectedServiceIds`).
+ * between them and today's code is what both readers exist to find. Two
+ * exceptions are made here, each documented where it is made: the connected
+ * set is read in the personal space only (`listConnectedServiceIds`), and a
+ * plugin tool added since and named in `staff-plugin-tools-added-later.ts`
+ * is read as staff only (`laterStaffToolHiddenFrom`).
+ *
+ * This module does not load, and so the zero-diff command does not run, when
+ * a name on that list is not restricted to staff alone in today's restricted
+ * plugin tool table.
  */
 
 import { and, eq, isNull } from "drizzle-orm";
@@ -41,8 +47,9 @@ import { supersededPlugin, vendorConnectors } from "../upstream-tools";
 import { resolveUserEmail } from "../user-email";
 import { timed, type PhaseTimings } from "../mcp-timings";
 import type { UserToolRow, VendorRows } from "../user-tools";
-import { GWS_RUN_TOOL } from "./restricted-tools";
+import { GWS_RUN_TOOL, RESTRICTED_PLUGIN_TOOLS } from "./restricted-tools";
 import { BUILT_IN_TOOLS, CONNECTABLE_SERVICES } from "./before-access-view-shapes";
+import { STAFF_PLUGIN_TOOLS_ADDED_LATER, declaredStaffOnly } from "./staff-plugin-tools-added-later";
 
 export type BeforeBuiltins = typeof BUILT_IN_TOOLS;
 
@@ -168,6 +175,7 @@ export async function listUserToolRows(
     const requiredService = PLUGIN_SERVICE_MAP[t.serverSlug];
     if (requiredService && !connectedServices.has(requiredService)) continue;
     if (await gwsRunHiddenFrom(db, userId, t.namespacedName, reads)) continue;
+    if (await laterStaffToolHiddenFrom(db, userId, t.namespacedName)) continue;
     result.push({
       namespacedName: t.namespacedName,
       description: t.description ?? "",
@@ -257,6 +265,41 @@ async function gwsRunHiddenFrom(db: Database, userId: string, namespacedName: st
   return !gwsRunAllowedFor(await (reads.email ?? resolveUserEmail)(db, userId), reads.allowlist);
 }
 
+/** A name on `STAFF_PLUGIN_TOOLS_ADDED_LATER` is not restricted to staff
+ * alone in today's restricted plugin tool table. The class name is all the
+ * zero-diff command prints of it. */
+export class LaterStaffPluginToolNotRestricted extends Error {
+  override name = "LaterStaffPluginToolNotRestricted";
+}
+
+// These rules read a name on the list as staff only. A name left there for
+// a tool today's table does not restrict to staff alone would show as a
+// difference only once the tool has a registry row, and only for a user it
+// is listed to. So the module does not load, whatever the database holds,
+// and the zero-diff command gives no verdict.
+const notStaffOnly = STAFF_PLUGIN_TOOLS_ADDED_LATER.filter((name) => !declaredStaffOnly(RESTRICTED_PLUGIN_TOOLS.get(name)));
+if (notStaffOnly.length > 0) {
+  throw new LaterStaffPluginToolNotRestricted(
+    `${notStaffOnly.join(", ")}: on STAFF_PLUGIN_TOOLS_ADDED_LATER and not restricted to staff alone in RESTRICTED_PLUGIN_TOOLS. ` +
+      "A tool is released by taking its line out of the table and its name out of the list in one change."
+  );
+}
+
+/**
+ * The second exception in this file to "do not edit these rules": a plugin
+ * tool added since and served to staff only
+ * (`staff-plugin-tools-added-later.ts`, which says why and what a name there
+ * lets pass). The code these rules copy restricted no plugin tool to staff,
+ * so the rule is written here: a tool named there is unknown to a user who
+ * is not staff, in the listing and at the gate. The role is read by these
+ * rules themselves, not taken from the view under comparison, and a failed
+ * read fails the decision.
+ */
+async function laterStaffToolHiddenFrom(db: Database, userId: string, namespacedName: string): Promise<boolean> {
+  if (!STAFF_PLUGIN_TOOLS_ADDED_LATER.includes(namespacedName)) return false;
+  return !(await isAdmin(db, userId));
+}
+
 /**
  * The one approved change, fixed: the server slugs whose tools became
  * unknown to every user who is not staff when the access view shipped. The
@@ -270,10 +313,15 @@ export const APPROVED_HIDDEN_SLUGS: ReadonlySet<string> = new Set(["brevo-mcp", 
  * nor a refusal: it went on to the allowance. */
 export const GATE_PASSED = "passed the access gate";
 export const BUILTIN_RUNS = "built-in runs";
+/** What the gate gave for a tool hidden from this caller: a staff plugin
+ * tool added later, for a user who is not staff. Each reader puts it in the
+ * words today's dispatch answers a hidden tool with. */
+export const GATE_HIDDEN = "hidden from this caller";
 
 /** The access gate of a call, in the dispatch's order then: a built-in the
  * user may call runs, gws_run is refused to an account not on its list, and
- * every other name passes on to the allowance. */
+ * every other name passes on to the allowance. A staff plugin tool added
+ * later is hidden from a user who is not staff (`laterStaffToolHiddenFrom`). */
 export async function gateOutcome(
   db: Database,
   userId: string,
@@ -283,5 +331,6 @@ export async function gateOutcome(
 ): Promise<string> {
   if (await findVisibleBuiltin(db, userId, name, entries)) return BUILTIN_RUNS;
   if (await gwsRunHiddenFrom(db, userId, name, reads)) return GWS_RUN_REFUSAL;
+  if (await laterStaffToolHiddenFrom(db, userId, name)) return GATE_HIDDEN;
   return GATE_PASSED;
 }

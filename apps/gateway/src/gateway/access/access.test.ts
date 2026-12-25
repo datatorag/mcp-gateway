@@ -20,6 +20,7 @@ import { CONNECTABLE_SERVICES } from "@/app/dashboard/connections/service-regist
 
 const db = {} as Database;
 const USER = "user-1";
+const DELETE_TOOL = "gws-mcp__drive_delete_trashed_file";
 const builtins = [
   { definition: { name: "echo" } },
   { definition: { name: "tests_run" }, visibility: "restricted" as const, entitledTo: ["staff" as const] },
@@ -137,6 +138,36 @@ describe("entitlements", () => {
   it("declares gws_run restricted to the environment allowlist, in the plugin tool table", () => {
     expect(RESTRICTED_PLUGIN_TOOLS.get(GWS_RUN_TOOL)).toEqual({ visibility: "restricted", entitledTo: ["env_allowlist"] });
     expect(RESTRICTED_PLUGIN_TOOLS.get("constructor")).toBeUndefined();
+  });
+
+  it("declares the delete for good of a trashed Drive item restricted to staff, and nothing else in the table", () => {
+    expect(RESTRICTED_PLUGIN_TOOLS.get(DELETE_TOOL)).toEqual({ visibility: "restricted", entitledTo: ["staff"] });
+    expect([...RESTRICTED_PLUGIN_TOOLS.keys()]).toEqual([GWS_RUN_TOOL, DELETE_TOOL]);
+  });
+
+  it("resolves that tool by the role alone: off for a user who is not staff, though on the raw call's list", async () => {
+    process.env.GWS_RUN_ALLOWED_ACCOUNTS = "listed@example.com";
+    expect(await accessFor(db, USER).tool(DELETE_TOOL)).toEqual({ state: "off" });
+    expect(resolveUserEmail).not.toHaveBeenCalled();
+    expect(isAdmin).toHaveBeenCalledTimes(1);
+    isAdmin.mockResolvedValue(true);
+    expect(await accessFor(db, USER).tool(DELETE_TOOL)).toEqual({ state: "allowed" });
+    // Its neighbors on the same plugin are everyone's, and read nothing.
+    isAdmin.mockClear();
+    expect(await accessFor(db, USER).tool("gws-mcp__drive_trash_file")).toEqual({ state: "allowed" });
+    expect(isAdmin).not.toHaveBeenCalled();
+  });
+
+  it("lets a failed role read fail that tool's decision", async () => {
+    isAdmin.mockRejectedValue(new Error("db down"));
+    await expect(accessFor(db, USER).tool(DELETE_TOOL)).rejects.toThrow("db down");
+  });
+
+  it("leaves the raw call to its allowlist: staff who are not on the list do not get it", async () => {
+    isAdmin.mockResolvedValue(true);
+    expect(await accessFor(db, USER).tool(GWS_RUN_TOOL)).toEqual({ state: "off" });
+    process.env.GWS_RUN_ALLOWED_ACCOUNTS = "listed@example.com";
+    expect(await accessFor(db, USER).tool(GWS_RUN_TOOL)).toEqual({ state: "allowed" });
   });
 
   it("resolves a staff-only built-in by the role alone, never the allowlist", async () => {

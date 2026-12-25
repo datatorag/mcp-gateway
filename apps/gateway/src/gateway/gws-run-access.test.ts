@@ -15,7 +15,7 @@ import {
   publiclyListedTool,
 } from "./gws-run-access";
 import { accessFor } from "./access/access";
-import { GWS_RUN_TOOL } from "./access/restricted-tools";
+import { GWS_RUN_TOOL, RESTRICTED_PLUGIN_TOOLS, RESTRICTED_PLUGIN_TOOL_NAMES } from "./access/restricted-tools";
 
 const db = {} as Database;
 
@@ -93,11 +93,25 @@ describe("gws_run allowlist", () => {
     expect(GWS_RUN_REFUSAL).not.toMatch(/@|allow/i);
   });
 
-  it("the public filter excludes gws_run by its namespaced name", () => {
+  it("the public filter excludes every restricted plugin tool by its namespaced name, gws_run first", () => {
     const { sql, params } = new PgDialect().sqlToQuery(publiclyListedTool());
-    expect(sql).toMatch(/"namespaced_name" not in \(\$1\)/);
-    // $1 is gws_run; what follows is the admin-only plugins' prefixes
-    // (SCRUM-454), pinned in public-tools.test.ts.
+    // One placeholder per name in the restricted plugin tool table, in its
+    // order; what follows is the admin-only plugins' prefixes, pinned in
+    // public-tools.test.ts.
+    const placeholders = RESTRICTED_PLUGIN_TOOL_NAMES.map((_, i) => `\\$${i + 1}`).join(", ");
+    expect(sql).toMatch(new RegExp(`"namespaced_name" not in \\(${placeholders}\\)`));
+    expect(params.slice(0, RESTRICTED_PLUGIN_TOOL_NAMES.length)).toEqual([...RESTRICTED_PLUGIN_TOOL_NAMES]);
     expect(params[0]).toBe(GWS_RUN_TOOL);
+  });
+
+  it("the public filter is built from the table: a tool restricted there is left out, and no other", () => {
+    const { params } = new PgDialect().sqlToQuery(publiclyListedTool());
+    expect(RESTRICTED_PLUGIN_TOOL_NAMES).toEqual([...RESTRICTED_PLUGIN_TOOLS.keys()]);
+    expect(params).toContain("gws-mcp__drive_delete_trashed_file");
+    expect(params).not.toContain("gws-mcp__drive_trash_file");
+  });
+
+  it("the raw call's own entry is its allowlist, whatever else the table holds", () => {
+    expect(RESTRICTED_PLUGIN_TOOLS.get(GWS_RUN_TOOL)).toEqual({ visibility: "restricted", entitledTo: ["env_allowlist"] });
   });
 });

@@ -103,6 +103,9 @@ export const REGISTRY_CLASSIFICATION: ReadonlyArray<readonly [string, "read" | "
   ["gws-mcp__docs_write", "write"],
   ["gws-mcp__drive_copy_file", "write"],
   ["gws-mcp__drive_create_folder", "write"],
+  // Deletes a file or folder in the Trash for good; it cannot be undone. A write by the
+  // `delete` verb, which no allowlist entry can lower.
+  ["gws-mcp__drive_delete_trashed_file", "write"],
   ["gws-mcp__drive_get_file", "read"],
   // Removes the file from the folder it was in.
   ["gws-mcp__drive_get_file_permissions", "read"],

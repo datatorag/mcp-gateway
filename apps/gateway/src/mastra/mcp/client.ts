@@ -11,17 +11,17 @@ import { classifyWrite } from "@/gateway/playground/tools";
 import { hasUpstreamCallRule, upstreamCallMayChangeData } from "@/gateway/upstream-tools";
 import { capToolOutput } from "@/gateway/playground/cap";
 import { callRecordOf, type CallRecord } from "@/gateway/skills/call-record";
-import { heldForApprovalResult, withoutHeldForApprovalMark } from "@/gateway/held-for-approval";
+import { heldForApprovalResult, unmatchedApprovalResult, withoutHeldForApprovalMark } from "@/gateway/held-for-approval";
 import { listConnectedAccounts } from "@/gateway/connected-accounts";
 import { resolveUserEmail } from "@/gateway/user-email";
-import { trackSkillCallHeld, trackUnapprovedCall } from "@/gateway/track";
+import { trackPlaygroundCallHeld, trackSkillCallHeld, trackUnapprovedCall } from "@/gateway/track";
 import { EPHEMERAL_CACHE_OPTIONS } from "@/mastra/agents/datatorag";
 import { getDb } from "@/lib/db";
 import { getEnv } from "@datatorag-mcp/config";
 import type { Database } from "@datatorag-mcp/db";
 import { buildIntrospectionTools } from "@/mastra/tools/introspection";
 import { offeredServiceIdsFor } from "@/gateway/service-launch";
-import { ownAddresses, skillRunApproval, skillRunApprovalCardOn, skillRunNeedsPerson } from "./skill-run-gate";
+import { ownAddresses, skillRunApproval, skillRunApprovalCardOn, skillRunNeedsPerson, skillRunNeverRuns } from "./skill-run-gate";
 import { skillRunIntrospection, skillRunTools } from "./skill-run-tools";
 
 /**
@@ -94,6 +94,16 @@ export const APPROVED_CALLS_KEY = "approvedCalls";
  * whose id is here. It starts empty. */
 export const DECLINED_CALLS_KEY = "declinedCalls";
 
+/** Request-context key set to `true` when this leg may take a step a skill
+ * run never takes (a tool the table classes `never`). Only the dashboard
+ * chat route sets it, and only for an ordinary conversation: on a fresh
+ * turn, and on an answer leg when its own record says every run being
+ * resumed is an ordinary one. It starts false, so a leg the route could not
+ * vouch for (a resumed run with no record, or one of them a skill run) and
+ * every request built anywhere else holds such a step back. Anything but
+ * `true` holds it back. */
+export const NEVER_STEPS_ALLOWED_KEY = "neverStepsAllowed";
+
 /** The part of the runtime's tool-execution context the wrapper reads. The
  * call's id is `toolCallId` for a tool handed over as a plain object, and
  * `agent.toolCallId` for one built with the runtime's own tool helper. */
@@ -142,6 +152,8 @@ export const POLICY_CONTEXT_DEFAULTS: Readonly<Record<string, () => unknown>> = 
   [DECLINED_CALLS_KEY]: () => new Set<string>(),
   /** Nothing keeps a record of each call. */
   [SKILL_RUN_CALLS_KEY]: () => null,
+  /** A step a skill run never takes is not taken on this leg. */
+  [NEVER_STEPS_ALLOWED_KEY]: () => false,
 };
 
 /** Builds the per-request identity the tool resolver reads from.
@@ -241,27 +253,46 @@ export function wrapMcpTools(
      * run. Left out, it is the empty set: every send is refused, and the
      * user's own work still runs. */
     own?: ReadonlySet<string>;
-    /** Told the listed name of each call a skill run held back, and nothing
-     * of the call. A throw from it never reaches the call. */
+    /** Told the listed name of each call that was held back, in a skill run
+     * or on a leg that may not take a step a skill run never takes, and
+     * nothing of the call. A throw from it never reaches the call. */
     onHeld?: (toolName: string) => void;
+    /** This leg, which is not a skill run's, may take a step a skill run
+     * never takes: an ordinary conversation's fresh turn, or an answer leg
+     * whose every resumed run is on record as ordinary. Left out, or
+     * anything but `true`, such a step is held back, as in a skill run: the
+     * run being resumed may be a skill run nobody can vouch against. */
+    neverStepsAllowed?: boolean;
   }
 ): ToolsInput {
   const skillRun = Boolean(opts?.skillRun);
+  const neverStepsAllowed = !skillRun && opts?.neverStepsAllowed === true;
   const approvalFor = skillRun ? skillRunApproval : requireApprovalFor;
   const own = opts?.own ?? NO_ADDRESSES;
   // A skill run either asks the person or refuses by rule, never both.
   const asksPerson = skillRun && opts?.asksPerson === true;
   const resolved: ToolsInput = {};
   for (const def of defs) {
+    // A call a skill run never makes, by the tool's name alone. It asks for
+    // no approval in any skill run, so no answer can stand for one, and
+    // `execute` below holds it back whether the run asks or not. The same
+    // on a leg that is not a skill run's and was not told it may take such
+    // a step: a resumed run nothing on record says is an ordinary one.
+    const never = !neverStepsAllowed && skillRunNeverRuns(def.name);
     resolved[def.name] = {
       description: def.description ?? "",
       inputSchema: jsonSchema(def.inputSchema as JSONSchema7),
       // Per call, on the call's own arguments, when the run asks: the same
       // decision, with the same name and addresses, that a run which does
       // not ask refuses on in `execute` below.
-      requireApproval: asksPerson
-        ? (input: unknown) => skillRunNeedsPerson(def.name, input ?? {}, own)
-        : approvalOf(def.name, approvalFor),
+      requireApproval: never
+        ? // Held back whatever is answered, so nothing asks.
+          false
+        : asksPerson
+          ? // A call the run never makes asks nothing either: the raw call
+            // is one by its arguments, so that is read per call, first.
+            (input: unknown) => !skillRunNeverRuns(def.name, input ?? {}) && skillRunNeedsPerson(def.name, input ?? {}, own)
+          : approvalOf(def.name, approvalFor),
       // The result is returned as the MCP server shaped it — including its
       // worded scope refusals and error rewrites — capped for context size.
       // No metering, no rewriting, no account handling here: the server did
@@ -279,6 +310,34 @@ export function wrapMcpTools(
         const record = (result: unknown) => {
           if (records && ctx?.toolCallId) records.set(ctx.toolCallId, callRecordOf(def.name, args, result));
         };
+        // The held-back answer, in the held tool's own words: a step a skill
+        // run never takes says so, and a call that would reach someone else
+        // says that. A leg that is not a skill run's is not told it is one:
+        // the person may have approved this call's card in an ordinary
+        // conversation, and the answer says the approval could not be
+        // matched. The tool is never called.
+        const heldBack = () => {
+          const refusal = skillRun ? heldForApprovalResult(def.name, args) : unmatchedApprovalResult();
+          record(refusal);
+          try {
+            opts?.onHeld?.(def.name);
+          } catch {
+            // Whoever listens must not be able to change the answer.
+          }
+          return capToolOutput(refusal);
+        };
+        // A step a skill run never takes, on a leg that may not take it: a
+        // skill run's, or a resumed run's that nothing on record says is an
+        // ordinary one. Held here, where no approval is read. A call that
+        // waited for an answer is run by the tool its own leg was handed,
+        // so what this leg may do is read from the context the call is run
+        // with, the resuming request's, and not from what the tool was
+        // wrapped with. With no context, what it was wrapped with decides.
+        const context = ctx?.requestContext;
+        const mayNow = !skillRun && (context ? context.get(NEVER_STEPS_ALLOWED_KEY) === true : neverStepsAllowed);
+        // Read with the call's arguments: the raw Google call is such a step
+        // only when they name a method that deletes for good.
+        if (!mayNow && skillRunNeverRuns(def.name, args)) return heldBack();
         if (skillRun) {
           // In a run that does not ask, a call that reaches anyone other
           // than the user does not go out on the run's own say: the tool is
@@ -286,16 +345,7 @@ export function wrapMcpTools(
           // recorded like any other result. A run that asks refuses nothing
           // here: its calls are held to the person's answers by
           // `approvedCallsOnly`, around this.
-          if (!asksPerson && skillRunNeedsPerson(def.name, args, own)) {
-            const refusal = heldForApprovalResult();
-            record(refusal);
-            try {
-              opts?.onHeld?.(def.name);
-            } catch {
-              // Whoever listens must not be able to change the answer.
-            }
-            return capToolOutput(refusal);
-          }
+          if (!asksPerson && skillRunNeedsPerson(def.name, args, own)) return heldBack();
           // Only the refusal above carries the held mark: it is taken out of
           // whatever a tool answered, so no plugin or vendor can set it.
           const result = withoutHeldForApprovalMark(await callTool(def.name, args));
@@ -528,7 +578,14 @@ export async function resolveUserPluginTools({
           own: await skillRunOwnAddresses(db, userId),
           onHeld: (tool) => void trackSkillCallHeld(userId, { tool, skill: skillSlug }),
         }
-      : { skillRun }
+      : // Not a skill run: whether this leg may take a step a skill run
+        // never takes is the route's to say, and only `true` says yes. A
+        // step held on a leg that may not is told under its own event.
+        {
+          skillRun,
+          neverStepsAllowed: requestContext.get(NEVER_STEPS_ALLOWED_KEY) === true,
+          onHeld: (tool) => void trackPlaygroundCallHeld(userId, tool),
+        }
   );
 
   // Introspection tools are OURS, not a plugin's: UI actions on this user's
