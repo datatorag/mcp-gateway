@@ -100,12 +100,14 @@ type NeverRule = { readonly kind: "never" } & CardLines;
 /**
  * What the approval card says on every delete for good. The arguments do
  * not say whether the id names a folder, and the card is shown before
- * anything asks Drive, so the line covers the case that matters. Worded to
- * what Drive does: a deleted folder takes with it the items in it that the
- * account owns, and leaves an item someone else owns.
+ * anything asks Drive, so the line covers the case that matters. It warns
+ * of more, never less: a folder goes with what is inside it. The one thing
+ * said to stay is said only of a folder outside a shared drive, where Drive
+ * leaves an item someone else owns; in a shared drive nothing is said to
+ * stay.
  */
 export const DELETE_FOLDER_NOTE =
-  "If this is a folder, everything in it that you own is deleted with it. Anything in it that someone else owns is not deleted.";
+  "If this is a folder, what is inside it is deleted with it. Outside a shared drive, items in it that someone else owns are not deleted.";
 
 export type OutwardRule = { readonly kind: "own-work" } | AlwaysRule | NeverRule | OwnAddressRule;
 

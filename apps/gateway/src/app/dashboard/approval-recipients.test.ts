@@ -233,10 +233,13 @@ describe("who an approval card says a call reaches", () => {
     const DELETE = "gws-mcp__drive_delete_trashed_file";
     const NOTE = { field: "note", value: DELETE_FOLDER_NOTE };
 
-    it("the fixed line says what a folder takes with it, and no more than Drive does", () => {
+    it("the fixed line says a folder goes with what is inside it, and limits what is left behind to outside a shared drive", () => {
       expect(DELETE_FOLDER_NOTE).toBe(
-        "If this is a folder, everything in it that you own is deleted with it. Anything in it that someone else owns is not deleted."
+        "If this is a folder, what is inside it is deleted with it. Outside a shared drive, items in it that someone else owns are not deleted."
       );
+      // The only thing said to survive is said of one place, never of every folder.
+      const [, survives] = DELETE_FOLDER_NOTE.split(". ");
+      expect(survives).toMatch(/^Outside a shared drive, /);
     });
 
     it("shows the item's id and the name the caller expects, each whole, in the rule's order, then the fixed line", () => {
