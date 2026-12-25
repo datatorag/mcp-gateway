@@ -663,20 +663,25 @@ export const POST = withRoute(async (userId, request) => {
   // over, as much as the new ones. One that carries more did not come from
   // the page, and every answer in it is refused, before any of them is
   // checked, before the record of answers handed on is read, and before the
-  // run they name is looked up. An id longer than any this process issues is
-  // not one of ours either, and is refused the same way, before it is
-  // hashed, compared, or kept.
-  const refused =
-    approvals.length > MAX_APPROVAL_ANSWERS
-      ? approvals
-      : approvals.filter(
-          (target) => target.approvalId.length > MAX_APPROVAL_ID_LENGTH || !ownsRunId(userId, target.runId)
-        );
-  if (refused.length > 0) {
+  // run they name is looked up. The caller is answered exactly as for an
+  // approval that is not theirs; only the log line says which it was.
+  const refuse = () => NextResponse.json({ error: "approval_not_found" }, { status: 403 });
+  if (approvals.length > MAX_APPROVAL_ANSWERS) {
     console.warn(
-      `[playground] rejected ${refused.length} approval(s) not owned by the session user`
+      `[playground] rejected a request carrying ${approvals.length} approval answers, over the limit of ${MAX_APPROVAL_ANSWERS}`
     );
-    return NextResponse.json({ error: "approval_not_found" }, { status: 403 });
+    return refuse();
+  }
+  // An id longer than any this process issues is not one of ours either, and
+  // is refused the same way, before it is hashed, compared, or kept.
+  const foreign = approvals.filter(
+    (target) => target.approvalId.length > MAX_APPROVAL_ID_LENGTH || !ownsRunId(userId, target.runId)
+  );
+  if (foreign.length > 0) {
+    console.warn(
+      `[playground] rejected ${foreign.length} approval(s) not owned by the session user`
+    );
+    return refuse();
   }
 
   // The answers the runtime will act on: the ones it tries to resume a

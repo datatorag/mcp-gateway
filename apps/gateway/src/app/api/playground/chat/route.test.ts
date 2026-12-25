@@ -2530,28 +2530,35 @@ describe("the number of approval answers one request may carry", () => {
     expect(approvedCalls()).toEqual(new Set());
   });
 
-  it("is refused with the status, the body, and the log line of an approval that is not the user's", async () => {
+  it("is answered byte for byte as an approval that is not the user's is, and logged as what it was", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const runId = mintRunId(SENDER);
     const refusals = () => warn.mock.calls.map((args) => String(args[0])).filter((line) => line.includes("rejected"));
+    /** Everything of a response a caller can read. */
+    const read = async (response: Response) => ({
+      status: response.status,
+      headers: [...response.headers.entries()].sort(),
+      body: Buffer.from(await response.arrayBuffer()).toString("hex"),
+    });
 
-    const overlong = await POST(post({ messages: endingOn([answered(runId, "c".repeat(MAX_APPROVAL_ID_LENGTH))]) }));
-    const foreign = await POST(post({ messages: endingOn([answered(mintRunId("someone-else"), "call-1")]) }));
-    const tooMany = await POST(post({ messages: endingOn(cards(runId, MAX_APPROVAL_ANSWERS + 1)) }));
+    const overlong = await read(await POST(post({ messages: endingOn([answered(runId, "c".repeat(MAX_APPROVAL_ID_LENGTH))]) })));
+    const foreign = await read(await POST(post({ messages: endingOn([answered(mintRunId("someone-else"), "call-1")]) })));
+    const tooMany = await read(await POST(post({ messages: endingOn(cards(runId, MAX_APPROVAL_ANSWERS + 1)) })));
 
+    // The same response: status, headers, and every byte of the body.
     expect(tooMany.status).toBe(403);
-    expect([overlong.status, foreign.status]).toEqual([tooMany.status, tooMany.status]);
-    const body = await tooMany.text();
-    expect(body).toBe(JSON.stringify({ error: "approval_not_found" }));
-    expect([await overlong.text(), await foreign.text()]).toEqual([body, body]);
-    expect(tooMany.headers.get("content-type")).toBe(overlong.headers.get("content-type"));
+    expect(Buffer.from(tooMany.body, "hex").toString("utf8")).toBe(JSON.stringify({ error: "approval_not_found" }));
+    expect(tooMany).toEqual(foreign);
+    expect(tooMany).toEqual(overlong);
 
-    // One line each, the same line: only the number of answers refused differs.
-    const [first, second, third] = refusals();
-    expect(refusals()).toHaveLength(3);
-    expect(second).toBe(first);
-    expect(third).toBe(first!.replace(" 1 ", ` ${MAX_APPROVAL_ANSWERS + 1} `));
-    expect(third).not.toBe(first);
+    // One log line each. An approval that is not the user's says so, with
+    // how many; a request over the limit says that, with both numbers.
+    expect(refusals()).toEqual([
+      "[playground] rejected 1 approval(s) not owned by the session user",
+      "[playground] rejected 1 approval(s) not owned by the session user",
+      `[playground] rejected a request carrying ${MAX_APPROVAL_ANSWERS + 1} approval answers, over the limit of ${MAX_APPROVAL_ANSWERS}`,
+    ]);
+    expect(MAX_APPROVAL_ANSWERS).toBe(64);
     warn.mockRestore();
   });
 
