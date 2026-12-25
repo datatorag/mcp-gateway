@@ -2080,6 +2080,55 @@ describe("the approvals a request hands the tools", () => {
     });
   });
 
+  /* The run an answer leg belongs to: where its usage is written, and the
+   * run the page's Stop names. */
+  describe("the run an answer leg is counted against", () => {
+    // A user of this block's own, for the limiter.
+    const ANSWERER = "user-answering-runs";
+    beforeEach(() => {
+      getSessionUserId.mockResolvedValue(ANSWERER);
+    });
+    const runOf = async (messages: unknown[]) => {
+      const response = await POST(post({ messages }));
+      await drain(response);
+      return {
+        context: (lastParams().requestContext as { get: (k: string) => unknown }).get(RUN_ID_CONTEXT_KEY),
+        header: response.headers.get(RUN_ID_HEADER),
+      };
+    };
+    const laterTurn = (...parts: unknown[]) => [
+      { id: "u2", role: "user", parts: [{ type: "text", text: "and now?" }] },
+      { id: "a2", role: "assistant", parts },
+    ];
+
+    it("is the run the taken answer names, not the run of an older answer that sits first", async () => {
+      const older = mintRunId(ANSWERER);
+      const newer = mintRunId(ANSWERER);
+      const old = answered(older, "call-1");
+      expect(await runOf(answerTurn(old))).toEqual({ context: older, header: older });
+
+      // The old card is still answered on its earlier message, and a new
+      // run in the same conversation stops for a card of its own.
+      const both = [...answerTurn(old), ...laterTurn(answered(newer, "call-2"))];
+      expect(await runOf(both)).toEqual({ context: newer, header: newer });
+    });
+
+    it("is the first taken answer's run when the request takes several", async () => {
+      const first = mintRunId(ANSWERER);
+      const second = mintRunId(ANSWERER);
+      expect(await runOf(answerTurn(answered(first, "call-1"), answered(second, "call-2")))).toEqual({ context: first, header: first });
+    });
+
+    it("is not the run of an answer another request holds, though it sits first", async () => {
+      const older = mintRunId(ANSWERER);
+      const newer = mintRunId(ANSWERER);
+      const elsewhere = answered(older, "call-1");
+      const holder = takeApproval(elsewhere.approval.id, ANSWERER).take!;
+      expect(await runOf(answerTurn(elsewhere, answered(newer, "call-2")))).toEqual({ context: newer, header: newer });
+      holder.giveBack();
+    });
+  });
+
   /* An approval answer is taken by the first request that carries it. The
    * request holds it, and keeps it once the runtime was handed the request
    * and the response has ended, and gives it back when the runtime never

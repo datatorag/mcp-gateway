@@ -954,7 +954,11 @@ export const POST = withRoute(async (userId, request) => {
     // the id comes off the approval that was just verified rather than being
     // minted again — otherwise a run that paused for approval would report as
     // two runs and halve its own token total.
-    usageRunId = isApprovalLeg ? (resumed?.runId ?? answers[0]?.runId) : mintRunId(userId);
+    // The run is the one the first answer this request took names. An
+    // answered card can sit earlier in the conversation and name an older
+    // run, which this request does not resume. An answer leg has taken an
+    // answer by here: one that took none was answered above.
+    usageRunId = isApprovalLeg ? (resumed?.runId ?? taken[0]?.runId) : mintRunId(userId);
     if (usageRunId) requestContext.set(RUN_ID_CONTEXT_KEY, usageRunId);
     // Told to the client so its Stop can name this run (SCRUM-258).
     if (usageRunId) quotaHeaders[RUN_ID_HEADER] = usageRunId;
