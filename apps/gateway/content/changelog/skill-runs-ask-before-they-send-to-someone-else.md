@@ -1,6 +1,6 @@
 ---
 title: "A skill run asks before it sends to someone else"
-date: "2026-12-24"
+date: "2026-12-25"
 tags: ["skills", "agent"]
 ---
 
