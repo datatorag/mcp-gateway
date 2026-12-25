@@ -1901,6 +1901,94 @@ describe("the approvals a request hands the tools", () => {
     await send({ messages: history });
     expect(declinedCalls()).toEqual(new Set());
   });
+
+  /* A step can hold several calls that each need a yes. The runtime asks
+   * about them one after another and sends no result for the first until
+   * the step is over, so the first card's answer comes back with the
+   * second's. */
+  describe("the answers a request hands the runtime", () => {
+    const handedParts = () =>
+      (lastParams().messages as Array<{ role: string; parts: Array<{ toolCallId?: string; state?: string }> }>)
+        .filter((message) => message.role === "assistant")
+        .flatMap((message) => message.parts.map((part) => [part.toolCallId, part.state]));
+
+    it("one already handed on is not handed on again beside a new one", async () => {
+      const runId = mintRunId(OWNER);
+      const first = answerTurn(answered(runId, "call-1"));
+      await send({ messages: first });
+      expect(lastParams().messages).toEqual(first);
+
+      const both = answerTurn(answered(runId, "call-1"), answered(runId, "call-2"));
+      await send({ messages: both });
+      expect(handedParts()).toEqual([
+        ["call-1", "input-available"],
+        ["call-2", "approval-responded"],
+      ]);
+      expect(approvedCalls()).toEqual(new Set(["call-2"]));
+    });
+
+    it("a declined one is taken out the same way", async () => {
+      const runId = mintRunId(OWNER);
+      await send({ messages: answerTurn(answered(runId, "call-1", false)) });
+      await send({ messages: answerTurn(answered(runId, "call-1", false), answered(runId, "call-2")) });
+      expect(handedParts()).toEqual([
+        ["call-1", "input-available"],
+        ["call-2", "approval-responded"],
+      ]);
+    });
+
+    it("when every answer was handed on before, the request goes on as it came: it is still an answer, and it approves nothing", async () => {
+      const runId = mintRunId(OWNER);
+      const both = answerTurn(answered(runId, "call-1"), answered(runId, "call-2"));
+      await send({ messages: both });
+      claimAgentRun.mockClear();
+      await send({ messages: both });
+      expect(lastParams().messages).toEqual(both);
+      expect(approvedCalls()).toEqual(new Set());
+      // Not a fresh turn: no run is claimed and none is named.
+      expect(claimAgentRun).not.toHaveBeenCalled();
+      expect(lastParams().runId).toBeUndefined();
+    });
+
+    it("nothing else about the request changes: the same run, the same count, the same thread", async () => {
+      const runId = mintRunId(OWNER);
+      await send({ messages: answerTurn(answered(runId, "call-1")), id: "conv-step" });
+      const thread = lastParams().memory;
+      claimAgentRun.mockClear();
+      await send({ messages: answerTurn(answered(runId, "call-1"), answered(runId, "call-2")), id: "conv-step" });
+      expect(claimAgentRun).not.toHaveBeenCalled();
+      expect(lastParams().runId).toBeUndefined();
+      expect(lastParams().memory).toEqual(thread);
+    });
+  });
+
+  describe("a call the person declined is said back to the page", () => {
+    const types = (chunks: Array<Record<string, unknown>>) => chunks.map((chunk) => (chunk.type === "tool-output-denied" ? `denied ${String(chunk.toolCallId)}` : chunk.type));
+
+    it("after the opening chunk, once for each declined call on the last message", async () => {
+      const runId = mintRunId(OWNER);
+      const chunks = await send({ messages: answerTurn(answered(runId, "call-1", false), answered(runId, "call-2"), answered(runId, "call-3", false)) });
+      expect(types(chunks)).toEqual(["start", "denied call-1", "denied call-3", "finish"]);
+    });
+
+    it("ahead of whatever the response opens with, when that is not the opening chunk", async () => {
+      handleChatStream.mockImplementation(async () => chunkStream([{ type: "error", errorText: "no" }]));
+      const chunks = await send({ messages: answerTurn(answered(mintRunId(OWNER), "call-1", false)) });
+      expect(types(chunks)).toEqual(["denied call-1", "error"]);
+    });
+
+    it("nothing is said for an approved call, a fresh turn, or a declined card on an earlier message", async () => {
+      const runId = mintRunId(OWNER);
+      expect(types(await send({ messages: answerTurn(answered(runId, "call-1")) }))).toEqual(["start", "finish"]);
+      expect(types(await send({ messages: USER_TURN }))).toEqual(["start", "finish"]);
+      const earlier = [
+        ...answerTurn(answered(runId, "call-2", false)),
+        { id: "u2", role: "user", parts: [{ type: "text", text: "and now?" }] },
+        { id: "a2", role: "assistant", parts: [answered(runId, "call-3")] },
+      ];
+      expect(types(await send({ messages: earlier }))).toEqual(["start", "finish"]);
+    });
+  });
 });
 
 /* A skill run a person started is one they are watching, and the route says
@@ -2107,9 +2195,10 @@ describe("a watched skill run and its approval answer", () => {
     expectSkillLeg(first, []);
 
     // Continue starts a new run of the same skill in the same conversation.
-    // The declined card is still on the page, so it is posted again, and the
-    // runtime will try it again. Two runs in one request: the ordinary leg,
-    // though both are runs of the same skill and the first was handed on.
+    // The declined card is still on the page, so it is posted again. The
+    // leg is read from the request as it was posted. Two runs in one
+    // request: the ordinary leg, though both are runs of the same skill and
+    // the first was handed on.
     const again = [
       ...answerTurn(skillTurn(), declined),
       { id: "u2", role: "user", parts: [{ type: "text", text: skillContinueMessage(SLUG) }] },
@@ -2120,8 +2209,14 @@ describe("a watched skill run and its approval answer", () => {
     const messages = [...again, { id: "a2", role: "assistant", parts: [answered(second, "call-2")] }];
     await drain(await POST(post({ messages, id: "conv-1" })));
     expectOrdinaryLeg(["call-2"]);
-    // The request is not refused, and the new answer still approves its call.
-    expect(lastParams().messages).toEqual(messages);
+    // The request is not refused, and the new answer still approves its
+    // call. The runtime is handed the new answer, and not the one it was
+    // handed before.
+    const handed = lastParams().messages as Array<{ role: string; parts: Array<{ toolCallId?: string; state?: string }> }>;
+    expect(handed.filter((m) => m.role === "assistant").flatMap((m) => m.parts.map((part) => [part.toolCallId, part.state]))).toEqual([
+      ["call-1", "input-available"],
+      ["call-2", "approval-responded"],
+    ]);
   });
 
   it("several answers for the one skill run, old and new, are still that run's leg", async () => {
@@ -2132,6 +2227,46 @@ describe("a watched skill run and its approval answer", () => {
     const messages = answerTurn(skillTurn(), declined, answered(runId, "call-2"));
     await drain(await POST(post({ messages, id: "conv-1" })));
     expectSkillLeg(runId, ["call-2"]);
+  });
+
+  /* A skill run's step can hold several cards, answered one after another.
+   * The runtime is handed the answer that is new and not the ones it was
+   * handed before. Everything the route itself decides is read from the
+   * request as it was posted: whose leg it is, what is approved, and what
+   * is declined. */
+  it("the runtime's copy of a skill leg leaves out the answers handed on before, and the leg is still read from them all", async () => {
+    const runId = await startSkillRun("conv-1");
+    const yes = answered(runId, "call-1");
+    const no = answered(runId, "call-2", false);
+    await drain(await POST(post({ messages: answerTurn(skillTurn(), yes), id: "conv-1" })));
+    await drain(await POST(post({ messages: answerTurn(skillTurn(), yes, no), id: "conv-1" })));
+    expectSkillLeg(runId, []);
+
+    const posted = answerTurn(skillTurn(), yes, no, answered(runId, "call-3"));
+    await drain(await POST(post({ messages: posted, id: "conv-1" })));
+    const handed = lastParams().messages as Array<{ role: string; parts: Array<{ toolCallId?: string; state?: string }> }>;
+    expect(handed.filter((m) => m.role === "assistant").flatMap((m) => m.parts.map((part) => [part.toolCallId, part.state]))).toEqual([
+      ["call-1", "input-available"],
+      ["call-2", "input-available"],
+      ["call-3", "approval-responded"],
+    ]);
+    // Still the skill run's leg, with only the new yes approved, and the
+    // earlier no still a no for the tools.
+    expectSkillLeg(runId, ["call-3"]);
+    expect(context().get(DECLINED_CALLS_KEY)).toEqual(new Set(["call-2"]));
+  });
+
+  it("a card of another run beside a skill run's answers gives the ordinary leg, though the runtime is not handed the old ones", async () => {
+    const skillRunId = await startSkillRun("conv-1");
+    const old = answered(skillRunId, "call-1");
+    await drain(await POST(post({ messages: answerTurn(skillTurn(), old), id: "conv-1" })));
+    const ordinaryRunId = await start({ messages: USER_TURN, id: "conv-2" });
+
+    // The skill run's answer was handed on before, so the runtime is handed
+    // only the ordinary run's. The leg is read from both, and two runs in
+    // one request are the ordinary leg.
+    await drain(await POST(post({ messages: answerTurn(skillTurn(), old, answered(ordinaryRunId, "call-9")), id: "conv-1" })));
+    expectOrdinaryLeg(["call-9"]);
   });
 
   /* The tools take their policy from the request alone, so the route leaves

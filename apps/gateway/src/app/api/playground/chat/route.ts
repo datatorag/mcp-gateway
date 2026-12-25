@@ -21,7 +21,8 @@ import { accessFor, usableAccounts } from "@/gateway/access/access";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import { CHAT_RUN_TIMEOUT_MS, SKILL_RUN_TIMEOUT_MS } from "@/mastra/run-timeout";
 import {
-  answersToResume, deriveThreadId, findApprovalAnswers, MAX_APPROVAL_ID_LENGTH, mintRunId, ownsRunId, type ApprovalAnswer,
+  answersToResume, declinedOnLastMessage, deriveThreadId, findApprovalAnswers, MAX_APPROVAL_ID_LENGTH, mintRunId, ownsRunId,
+  withoutHandedOnAnswers, type ApprovalAnswer,
 } from "@/gateway/playground/run-ownership";
 import {
   RUN_ID_HEADER,
@@ -453,13 +454,15 @@ async function skillRunTurn(messages: unknown[], slug: unknown, viewer: string):
  * it did carry would be the browser's word. The answers have already passed
  * the ownership gate, and the thread is the session user's own.
  *
- * The runtime resumes every answer in the request with the one context the
- * route hands it, so the leg is a skill run's only when every answer the
- * runtime will act on is for the one run this thread's record names as a
- * skill run. That is every such answer, one handed on by an earlier request
- * included: the runtime tries each of them again. Anything else, a second
- * run in the request or a record that is gone, is the ordinary gated leg. A
- * request that answers two of the user's runs is not refused; it is ordinary.
+ * The runtime resumes with the one context the route hands it, so the leg
+ * is a skill run's only when every answer in the request, as it was posted,
+ * is for the one run this thread's record names as a skill run. That is
+ * every answer the runtime could act on, one handed on by an earlier request
+ * included. The runtime is handed fewer (`withoutHandedOnAnswers` takes out
+ * the ones it was handed before), and the leg is still read from them all,
+ * as the ownership gate reads them. Anything else, a second run in the
+ * request or a record that is gone, is the ordinary gated leg. A request
+ * that answers two of the user's runs is not refused; it is ordinary.
  *
  * It reads the answers and keeps nothing: which calls they approve, and that
  * they have been handed on, is the route's own to say, once, for every leg.
@@ -478,6 +481,35 @@ async function resumedSkillRun(
   const skill = await getSkillBySlug(slug, viewer);
   if (!skill) return null;
   return { skill, slug, runId };
+}
+
+/**
+ * The stream, with the calls the person declined said to the page.
+ *
+ * One `tool-output-denied` chunk for each, right after the response's
+ * opening chunk, so the page's chat runtime moves that call's card from
+ * answered to declined (`declinedOnLastMessage` says why the route has to).
+ * A declined call is never dispatched, whatever the rest of the response
+ * goes on to do, so saying it first is always true. With nothing declined
+ * the stream is handed back untouched.
+ */
+function sayingDeclined(source: ReadableStream<UIMessageChunk>, declined: readonly string[]): ReadableStream<UIMessageChunk> {
+  if (declined.length === 0) return source;
+  const chunks = declined.map((toolCallId) => ({ type: "tool-output-denied", toolCallId }) as UIMessageChunk);
+  let said = false;
+  return source.pipeThrough(
+    new TransformStream<UIMessageChunk, UIMessageChunk>({
+      transform(chunk, controller) {
+        if (said) return controller.enqueue(chunk);
+        said = true;
+        // After the opening chunk when there is one, since that is what
+        // names the message the page applies the rest to.
+        if (chunk.type === "start") controller.enqueue(chunk);
+        for (const denied of chunks) controller.enqueue(denied);
+        if (chunk.type !== "start") controller.enqueue(chunk);
+      },
+    })
+  );
 }
 
 /**
@@ -884,7 +916,10 @@ export const POST = withRoute(async (userId, request) => {
       // keepalive still covers the gap before the first chunk.
       sendReasoning: true,
       params: {
-        messages: runMessages as never,
+        // An answer an earlier request already handed on is not handed on
+        // again beside a new one: it approves nothing, and the runtime
+        // would wait on it before acting on the new one.
+        messages: withoutHandedOnAnswers(runMessages, trigger, wasApprovalAnswered) as never,
         trigger,
         // `requestContext` belongs in `params`, not in `defaultOptions`. The
         // handler spreads these options into the resume leg it starts when it
@@ -960,7 +995,7 @@ export const POST = withRoute(async (userId, request) => {
   // reaches the refund gate as delivered content (SCRUM-254).
   return createUIMessageStreamResponse({
     headers: quotaHeaders,
-    stream: withKeepalive(instrumentStream(
+    stream: withKeepalive(sayingDeclined(instrumentStream(
       stream,
       {
       onDelivered: () => { delivered = true; },
@@ -1031,6 +1066,6 @@ export const POST = withRoute(async (userId, request) => {
       },
       },
       { skill: skillSlug, stepCap }
-    )),
+    ), declinedOnLastMessage(messages, trigger))),
   });
 });
