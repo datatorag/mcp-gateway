@@ -1053,6 +1053,66 @@ describe("a conversation opened again after a no", () => {
   });
 });
 
+/* A new message answers nothing, whatever answered cards the conversation
+ * still carries on its earlier messages. The runtime is handed no answer of
+ * theirs: it reads no waiting run, no call runs, and the turn goes on
+ * without waiting on any of them. */
+describe("a new message in a conversation that holds many answered cards", () => {
+  const HOLDER = "user-many-old-cards";
+  /** More answered cards than a request that answers a card may carry. */
+  const CARDS = 200;
+
+  it("hands the runtime no answer: no waiting run is read, and nothing runs", async () => {
+    const { page, executed, refused, prompts, storage } = setup([[write("call-1", "first")]], "the page's", undefined, HOLDER);
+    // A run of the person's own, stopped on a card: answers that name it
+    // are theirs.
+    await page.say("create a document");
+    expect(page.cards()).toEqual(["call-1"]);
+
+    // The conversation as a page can come to hold it: the waiting card
+    // answered yes, with many more answered cards beside it on that earlier
+    // message, each naming a call of the same run.
+    const held = JSON.parse(JSON.stringify(page.chat.messages)) as Message[];
+    const card = held[1]!.parts.find((part) => part.toolCallId === "call-1")!;
+    const approvalId = card.approval!.id;
+    const runId = approvalId.slice(0, approvalId.lastIndexOf("::"));
+    card.state = "approval-responded";
+    card.approval = { id: approvalId, approved: true };
+    for (let i = 0; i < CARDS; i++) {
+      held[1]!.parts.push({ type: `tool-${WRITE}`, toolCallId: `old-${i}`, state: "approval-responded", approval: { id: `${runId}::old-${i}`, approved: true } });
+    }
+    const answers = held[1]!.parts.filter((part) => part.state === "approval-responded");
+    expect(answers).toHaveLength(CARDS + 1);
+
+    // The control: posted as it stands, it is an answer, and is refused for
+    // the count of its answers.
+    expect((await postByHand(page.chat.id, held)).status).toBe(403);
+
+    // The person's new message after them.
+    const withNewMessage = [...held, { id: "u-new", role: "user", parts: [{ type: "text", text: "are you there?" }] }];
+    const waiting = await waitingRuns(storage);
+    const reads = await countResumeReads(storage);
+    claimAgentRun.mockClear();
+    const response = await postByHand(page.chat.id, withNewMessage);
+
+    // A fresh turn, counted as one, that went on to its closing words.
+    expect(response.status).toBe(200);
+    expect(claimAgentRun).toHaveBeenCalledTimes(1);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]![prompts[1]!.length - 1]).toBe("user text: are you there?");
+    expect(response.chunks.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.delta).join("")).toBe("words 2");
+    expect(response.chunks.some((chunk) => chunk.type === "error")).toBe(false);
+    // The runtime was handed no answer: it read no waiting run, no call
+    // reached the tools, and the run that was waiting still is.
+    expect(reads.count).toBe(0);
+    expect(executed).toEqual([]);
+    expect(refused).toEqual([]);
+    expect(await waitingRuns(storage)).toBe(waiting);
+    // No answer of it was taken or kept.
+    for (const part of answers) expect(wasApprovalAnswered(part.approval!.id), part.toolCallId).toBe(false);
+  });
+});
+
 /* A user has at most so many requests that answer a card in flight at once.
  * A person answers one card at a time in a conversation, so the bound is
  * met only across conversations open side by side. */
