@@ -878,14 +878,15 @@ export const POST = withRoute(async (userId, request) => {
    * was handed on by an earlier request, and this request may mark it again
    * as the user's newest. One another request holds, or one given no take
    * for want of room, was handed on by nobody: this request leaves it
-   * exactly as it found it. */
+   * exactly as it found it. Room is bounded for each user and over all of
+   * them, and a user at their bound takes none from anyone else. */
   const taken: ApprovalAnswer[] = [];
   /** This request's takes, by approval id. */
   const takes = new Map<string, ApprovalTake>();
   /** The answers this request carries that an earlier one handed on. */
   const handedOnBefore: ApprovalAnswer[] = [];
   for (const answer of answers) {
-    const outcome = takeApproval(answer.approvalId);
+    const outcome = takeApproval(answer.approvalId, userId);
     if (outcome.take === null) {
       if (outcome.why === "on-record") handedOnBefore.push(answer);
       continue;
@@ -1065,7 +1066,7 @@ export const POST = withRoute(async (userId, request) => {
   // only an answer the record already held is marked again. One another
   // request holds is that request's to keep or give back, and one given no
   // take for want of room was handed on by nobody.
-  for (const take of takes.values()) take.keep(userId);
+  for (const take of takes.values()) take.keep();
   for (const answer of handedOnBefore) approvalAnswered(answer.approvalId, userId);
 
   // The keepalive wraps OUTSIDE the instrumented stream, so a keepalive never

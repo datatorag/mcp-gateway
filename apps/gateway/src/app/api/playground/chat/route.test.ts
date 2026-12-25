@@ -2172,8 +2172,12 @@ describe("the approvals a request hands the tools", () => {
     it("an answer given no take for want of room is left free: it is not on record, and the next request to carry it approves its call once", async () => {
       const runId = mintRunId(OWNER);
       const [first, second] = [answered(runId, "call-1"), answered(runId, "call-2")];
-      // Takes held elsewhere leave room for one more.
-      const elsewhere = Array.from({ length: MAX_HELD_ANSWERS - 1 }, (_, i) => takeApproval(`elsewhere::call-${i}`).take!);
+      // Takes held by other users leave room for one more.
+      const elsewhere = Array.from(
+        { length: MAX_HELD_ANSWERS - 1 },
+        (_, i) => takeApproval(`elsewhere::call-${i}`, `user-elsewhere-${Math.floor(i / MAX_APPROVAL_ANSWERS)}`).take!
+      );
+      expect(elsewhere.every((take) => take !== null)).toBe(true);
       handleChatStream.mockClear();
       await send({ messages: answerTurn(first, second) });
       expect(approvedIn(0)).toEqual(new Set(["call-1"]));
@@ -2184,6 +2188,29 @@ describe("the approvals a request hands the tools", () => {
       await send({ messages: answerTurn(first, second) });
       expect(approvedCalls()).toEqual(new Set(["call-2"]));
       expect(await statusOf(answerTurn(first, second))).toBe(409);
+    });
+
+    it("a user holding as many answers as a user may is given no more: the request takes nothing and its answer stays free, while another user's request goes on", async () => {
+      const mine = answered(mintRunId(OWNER), "call-1");
+      // The user's own requests hold as many answers as a user may.
+      const own = Array.from({ length: MAX_APPROVAL_ANSWERS }, (_, i) => takeApproval(`own::call-${i}`, OWNER).take!);
+      expect(own.every((take) => take !== null)).toBe(true);
+      handleChatStream.mockClear();
+      const refused = await POST(post({ messages: answerTurn(mine) }));
+      expect(refused.status).toBe(409);
+      expect(handleChatStream).not.toHaveBeenCalled();
+      expect(wasApprovalAnswered(mine.approval.id)).toBe(false);
+
+      // Another user is given theirs.
+      getSessionUserId.mockResolvedValue("user-beside");
+      await send({ messages: answerTurn(answered(mintRunId("user-beside"), "call-9")) });
+      expect(approvedCalls()).toEqual(new Set(["call-9"]));
+
+      // With a place free again, the user's answer is taken and approves its call.
+      getSessionUserId.mockResolvedValue(OWNER);
+      own[0]!.giveBack();
+      await send({ messages: answerTurn(mine) });
+      expect(approvedCalls()).toEqual(new Set(["call-1"]));
     });
 
     it("the caller leaving before the runtime is reached changes nothing: the request is handed on, and the answer is kept", async () => {
