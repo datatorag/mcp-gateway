@@ -56,6 +56,9 @@ vi.mock("@/mastra", async (importOriginal) => ({
 /** The most answers one request may carry. The real number everywhere but in
  * the tests that set a small one, so that a real step reaches it. */
 const answerBound = vi.hoisted(() => ({ value: undefined as number | undefined }));
+/** The most answers one request may carry that the record has not seen,
+ * held the same way. */
+const newAnswerBound = vi.hoisted(() => ({ value: undefined as number | undefined }));
 vi.mock("@/gateway/playground/run-ownership", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/gateway/playground/run-ownership")>();
   return {
@@ -63,13 +66,18 @@ vi.mock("@/gateway/playground/run-ownership", async (importOriginal) => {
     get MAX_APPROVAL_ANSWERS() {
       return answerBound.value ?? real.MAX_APPROVAL_ANSWERS;
     },
+    get MAX_NEW_APPROVAL_ANSWERS() {
+      return newAnswerBound.value ?? real.MAX_NEW_APPROVAL_ANSWERS;
+    },
   };
 });
 
 import { approvedCallsOnly, wrapMcpTools } from "@/mastra/mcp/client";
 import { RUN_ID_HEADER, THREAD_ID_HEADER, TOO_MANY_ANSWERS_ERROR } from "@/gateway/playground/quota-headers";
 import { replayThread } from "@/gateway/playground/replay";
-import { approvalAnswered, MAX_ANSWERS_PER_USER, resetRunRegistry, wasApprovalAnswered } from "@/gateway/playground/run-registry";
+import {
+  approvalAnswered, MAX_ANSWERS_PER_USER, MAX_ANSWER_REQUESTS_IN_FLIGHT, resetRunRegistry, wasApprovalAnswered,
+} from "@/gateway/playground/run-registry";
 import { approvalAnswerSender } from "@/app/dashboard/approval-answers";
 import { POST } from "./route";
 
@@ -113,8 +121,11 @@ function promptShape(prompt: unknown): string[] {
  *
  * `work` is what a call does once it has reached the tool, before it
  * answers: nothing, unless a test keeps a call running.
+ *
+ * `user` is the person signed in: a describe with many requests of its own
+ * names one of its own, since requests are limited for each user.
  */
-function setup(script: Array<Call[] | null>, rule: Rule = "the page's", work: () => Promise<void> = async () => {}) {
+function setup(script: Array<Call[] | null>, rule: Rule = "the page's", work: () => Promise<void> = async () => {}, user: string = USER) {
   const executed: Array<{ tool: string; args: Record<string, unknown> }> = [];
   const refused: string[] = [];
   const prompts: string[][] = [];
@@ -166,7 +177,7 @@ function setup(script: Array<Call[] | null>, rule: Rule = "the page's", work: ()
     memory: new Memory({ storage, options: { lastMessages: 20 } }),
   });
   getMastra.mockReturnValue(new Mastra({ storage, agents: { "datatorag-playground": agent }, logger: false }));
-  getSessionUserId.mockResolvedValue(USER);
+  getSessionUserId.mockResolvedValue(user);
 
   /** Every request any page made, in order. */
   const posts: Array<{ body: { messages: Message[]; trigger?: string }; status: number; runId: string | null; threadId: string | null; chunks: Chunk[] }> = [];
@@ -178,11 +189,17 @@ function setup(script: Array<Call[] | null>, rule: Rule = "the page's", work: ()
    */
   function openPage(pageRule: Rule, seed?: { id: string; messages: Message[] }) {
     let inFlight = 0;
+    /** How many of the page's next posts never reach the server. */
+    let toLose = 0;
     const transport = new DefaultChatTransport({
       api: "http://localhost/api/playground/chat",
       fetch: (async (url: string, init: { body: string }) => {
         inFlight += 1;
         try {
+          if (toLose > 0) {
+            toLose -= 1;
+            throw new TypeError("the request did not arrive");
+          }
           const res = await POST(new NextRequest(url, { method: "POST", headers: { "content-type": "application/json" }, body: init.body }));
           const text = await res.text();
           posts.push({
@@ -248,6 +265,25 @@ function setup(script: Array<Call[] | null>, rule: Rule = "the page's", work: ()
         await chat.addToolApprovalResponse({ id: card.approval.id, approved });
         await settle();
       },
+      /** The person presses Approve the moment the page takes a press on
+       * the call's card: the card shows and no response is streaming. The
+       * page is not left to come to rest first. */
+      async approveAsSoonAsShown(toolCallId: string) {
+        const deadline = Date.now() + 20_000;
+        const waiting = () =>
+          chat.status === "submitted" || chat.status === "streaming"
+            ? undefined
+            : toolParts().find((part) => part.toolCallId === toolCallId && part.state === "approval-requested");
+        while (!waiting() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 1));
+        const card = waiting();
+        if (!card?.approval) throw new Error(`no card showed for ${toolCallId}`);
+        sender.given(card.approval.id);
+        void chat.addToolApprovalResponse({ id: card.approval.id, approved: true });
+      },
+      /** The page's next posts, this many, never reach the server. */
+      losePosts(count: number) {
+        toLose = count;
+      },
     };
   }
 
@@ -257,7 +293,7 @@ function setup(script: Array<Call[] | null>, rule: Rule = "the page's", work: ()
     const memory = (await storage.getStore("memory")) as unknown as {
       listMessages: (args: object) => Promise<{ messages: Array<{ id: string; role: string; content: unknown }> }>;
     };
-    const { messages } = await memory.listMessages({ threadId, resourceId: USER, perPage: false });
+    const { messages } = await memory.listMessages({ threadId, resourceId: user, perPage: false });
     return replayThread(messages) as Message[];
   }
 
@@ -897,5 +933,326 @@ describe("an answer held by a response that is still open", () => {
     expect(page.text()).toBe("words 2");
     // Its response over, the answer is on record.
     expect(wasApprovalAnswered(card.approval!.id)).toBe(true);
+  });
+});
+
+/** How many stored runs are waiting on an answer. */
+async function waitingRuns(storage: InMemoryStore): Promise<number> {
+  const workflows = (await storage.getStore("workflows")) as unknown as { listWorkflowRuns: (args: object) => Promise<{ runs: unknown[] }> };
+  return (await workflows.listWorkflowRuns({ status: "suspended" })).runs.length;
+}
+
+/** Counts, from now on, the times the runtime reads a waiting run from the
+ * store: what it does first with an answer it is handed. */
+async function countResumeReads(storage: InMemoryStore) {
+  const workflows = (await storage.getStore("workflows")) as unknown as { loadWorkflowSnapshot: (args: unknown) => Promise<unknown> };
+  const read = workflows.loadWorkflowSnapshot.bind(workflows);
+  const reads = { count: 0 };
+  workflows.loadWorkflowSnapshot = async (args: unknown) => {
+    reads.count += 1;
+    return read(args);
+  };
+  return reads;
+}
+
+/** Posts a conversation by hand, as a request the page itself would not
+ * make, and reads the whole response. */
+async function postByHand(id: string, messages: unknown[]) {
+  const response = await POST(
+    new NextRequest("http://localhost/api/playground/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id, messages, trigger: "submit-message" }),
+    })
+  );
+  const text = await response.text();
+  const chunks = text
+    .split("\n")
+    .filter((line) => line.startsWith("data: ") && !line.includes("[DONE]"))
+    .map((line) => JSON.parse(line.slice(6)) as Chunk);
+  return { status: response.status, chunks };
+}
+
+type Posted = ReturnType<typeof setup>["posts"][number];
+/** The calls a request carried an answer for, in order. */
+const answersIn = (post: Posted) =>
+  post.body.messages.flatMap((message) => message.parts).filter((part) => part.state === "approval-responded").map((part) => part.toolCallId);
+const byTitle = (calls: Array<{ args: Record<string, unknown> }>) => calls.map((call) => String(call.args.title)).sort();
+
+describe("an answer taken before, posted again alone", () => {
+  it("is answered by the route: the runtime reads no waiting run for it, nothing runs, and the run stays waiting", async () => {
+    const { page, executed, refused, prompts, storage } = setup([TWO]);
+    await page.say("create two documents");
+    await page.answer("call-1", true);
+    expect(page.cards()).toEqual(["call-2"]);
+    const waiting = await waitingRuns(storage);
+    expect(waiting).toBeGreaterThan(0);
+    const reads = await countResumeReads(storage);
+
+    // The conversation as the page holds it: the first card answered, the
+    // second still waiting.
+    const again = await postByHand(page.chat.id, JSON.parse(JSON.stringify(page.chat.messages)));
+    expect(again.status).toBe(409);
+    expect(again.chunks).toEqual([]);
+    expect(reads.count).toBe(0);
+    expect(executed).toEqual([ran("first")]);
+    expect(refused).toEqual([]);
+    expect(prompts).toHaveLength(1);
+    expect(await waitingRuns(storage)).toBe(waiting);
+
+    // The run is where it was: the second card is answered, and its call
+    // runs once.
+    await page.answer("call-2", true);
+    expect(executed).toEqual([ran("first"), ran("second")]);
+    expect(page.text()).toBe("words 2");
+  });
+});
+
+describe("a request built by hand around answers the page already gave", () => {
+  it("an old yes beside a new no, with the no written as something other than no: nothing more runs", async () => {
+    const { page, executed } = setup([TWO]);
+    await page.say("create two documents");
+    await page.answer("call-1", true);
+    expect(executed).toEqual([ran("first")]);
+    expect(page.cards()).toEqual(["call-2"]);
+
+    // The page's own messages, with the second card answered by hand: the
+    // answer is neither true nor false.
+    const held = JSON.parse(JSON.stringify(page.chat.messages)) as Message[];
+    for (const part of held[1]!.parts) {
+      if (part.toolCallId !== "call-2") continue;
+      part.state = "approval-responded";
+      (part.approval as { approved?: unknown }).approved = "yes";
+    }
+    const response = await postByHand(page.chat.id, held);
+
+    expect(response.status).toBe(200);
+    // Only exactly true approves. The first call does not run again, and
+    // the second does not run at all.
+    expect(executed).toEqual([ran("first")]);
+  });
+});
+
+describe("a conversation opened again after a no", () => {
+  it("holds no card and no answer for the declined call, and posts nothing", async () => {
+    const { page, openPage, storedThread, posts, executed } = setup([[write("call-1", "first")]]);
+    await page.say("create a document");
+    await page.answer("call-1", false);
+    expect(page.calls()).toEqual({ "call-1": "output-denied" });
+
+    const stored = await storedThread(posts[0]!.threadId!);
+    const declined = stored.flatMap((message) => message.parts).find((part) => part.toolCallId === "call-1");
+    // The stored call is not waiting and not answered: nothing on the
+    // reopened page can be pressed, and nothing can be posted for it.
+    expect(declined?.state).not.toBe("approval-requested");
+    expect(declined?.state).not.toBe("approval-responded");
+    const reopened = openPage("the page's", { id: page.chat.id, messages: stored });
+    await reopened.settle();
+    expect(posts).toHaveLength(2);
+    expect(executed).toEqual([]);
+  });
+});
+
+/* A user has at most so many requests that answer a card in flight at once.
+ * A person answers one card at a time in a conversation, so the bound is
+ * met only across conversations open side by side. */
+describe("the answer requests one person has in flight", () => {
+  const BUSY = "user-answers-in-flight";
+
+  it("two conversations of one person, each answered at the same moment: both answers are taken, and each call runs once", async () => {
+    const { page, openPage, posts, executed, refused } = setup([[write("call-1", "first")], [write("call-2", "second")]], "the page's", undefined, BUSY);
+    const other = openPage("the page's");
+    await page.say("create a document");
+    await other.say("create another");
+    expect(page.cards()).toEqual(["call-1"]);
+    expect(other.cards()).toEqual(["call-2"]);
+
+    await Promise.all([page.answer("call-1", true), other.answer("call-2", true)]);
+
+    expect(posts.map((post) => post.status)).toEqual([200, 200, 200, 200]);
+    expect(byTitle(executed)).toEqual(["first", "second"]);
+    expect(refused).toEqual([]);
+    expect(page.calls()).toEqual({ "call-1": "output-available" });
+    expect(other.calls()).toEqual({ "call-2": "output-available" });
+  });
+
+  it("an answer given while as many requests as the bound are still in flight is refused at once and is not spent: given again, its call runs once", async () => {
+    let release!: () => void;
+    const running = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // One conversation more than a person has places, each with one card.
+    const calls = Array.from({ length: MAX_ANSWER_REQUESTS_IN_FLIGHT + 1 }, (_, i) => write(`call-${i + 1}`, `title-${i + 1}`));
+    const { page, openPage, posts, executed, refused } = setup(calls.map((call) => [call]), "the page's", () => running, BUSY);
+    const pages = [page, ...calls.slice(1).map(() => openPage("the page's"))];
+    for (const each of pages) await each.say("create a document");
+    expect(pages.map((each) => each.cards())).toEqual(calls.map((call) => [call.id]));
+
+    // As many answers as a person has places, each with its call still running.
+    const earlier = pages.slice(0, -1).map((each, i) => each.answer(calls[i]!.id, true));
+    await vi.waitFor(() => expect(executed).toHaveLength(MAX_ANSWER_REQUESTS_IN_FLIGHT));
+
+    // The person answers the last card while those are still out.
+    const last = pages[pages.length - 1]!;
+    const lastCall = calls[calls.length - 1]!;
+    try {
+      await last.answer(lastCall.id, true);
+      expect(posts[posts.length - 1]!.status).toBe(429);
+      expect(executed).toHaveLength(MAX_ANSWER_REQUESTS_IN_FLIGHT);
+      const lastCard = (last.chat.messages[1]!.parts as Part[]).find((part) => part.toolCallId === lastCall.id)!;
+      expect(wasApprovalAnswered(lastCard.approval!.id)).toBe(false);
+    } finally {
+      release();
+    }
+
+    // The others end, and the same answer is given again: its call runs once.
+    await Promise.all(earlier);
+    const again = await postByHand(last.chat.id, JSON.parse(JSON.stringify(last.chat.messages)));
+    expect(again.status).toBe(200);
+    expect(byTitle(executed)).toEqual(calls.map((call) => String(call.args.title)).sort());
+    expect(refused).toEqual([]);
+  });
+});
+
+/* The page posts each answer when it is given, so a request from it gives
+ * one answer the record has not seen. It gives more only when an earlier
+ * post never arrived: that answer is still on the page, and rides with the
+ * next one. */
+describe("the answers in one request that the record has not seen", () => {
+  const GIVER = "user-new-answers";
+
+  it("three cards answered as fast as the page takes them: one such answer a request, each call runs once, and none is refused", async () => {
+    const three = [write("call-1", "first"), write("call-2", "second"), write("call-3", "third")];
+    const { page, posts, executed, refused } = setup([three], "the page's", undefined, GIVER);
+    await page.say("create three documents");
+    for (const call of three) await page.approveAsSoonAsShown(call.id);
+    await page.settle();
+
+    expect(posts.map((post) => post.status)).toEqual([200, 200, 200, 200]);
+    expect(posts.map(answersIn)).toEqual([[], ["call-1"], ["call-1", "call-2"], ["call-1", "call-2", "call-3"]]);
+    expect(executed).toEqual([ran("first"), ran("second"), ran("third")]);
+    expect(refused).toEqual([]);
+    expect(page.calls()).toEqual({ "call-1": "output-available", "call-2": "output-available", "call-3": "output-available" });
+    expect(page.text()).toBe("words 2");
+  });
+
+  it("an answer whose post never arrived rides with the next card's answer: two such answers, and each call runs once", async () => {
+    const { page, posts, executed, refused } = setup([[write("call-1", "first")], [write("call-2", "second")]], "the page's", undefined, GIVER);
+    await page.say("create a document");
+    page.losePosts(1);
+    await page.answer("call-1", true);
+    // The server took nothing, and the page shows an error on that answer.
+    expect(posts).toHaveLength(1);
+    expect(executed).toEqual([]);
+    expect(page.chat.status).toBe("error");
+    const first = (page.chat.messages[1]!.parts as Part[]).find((part) => part.toolCallId === "call-1")!;
+    expect(wasApprovalAnswered(first.approval!.id)).toBe(false);
+
+    // The person goes on, and answers the card of the next turn.
+    await page.say("another please");
+    expect(page.cards()).toEqual(["call-2"]);
+    expect(executed).toEqual([]);
+    await page.answer("call-2", true);
+
+    const last = posts[posts.length - 1]!;
+    expect(last.status).toBe(200);
+    expect(answersIn(last)).toEqual(["call-1", "call-2"]);
+    expect(byTitle(executed)).toEqual(["first", "second"]);
+    expect(refused).toEqual([]);
+    expect(wasApprovalAnswered(first.approval!.id)).toBe(true);
+  });
+});
+
+/* A request carries at most so many answers the record has not seen
+ * (`MAX_NEW_APPROVAL_ANSWERS`). The bound is set small here, so that a real
+ * conversation reaches it. */
+describe("the number of answers in one request that the record has not seen", () => {
+  const BOUND = 3;
+  const GIVER = "user-new-answer-bound";
+  beforeEach(() => {
+    newAnswerBound.value = BOUND;
+  });
+  afterEach(() => {
+    newAnswerBound.value = undefined;
+  });
+  const title = (n: number) => `title-${n}`;
+
+  /** A conversation in which the post of each of the first `lost` answers
+   * never arrived. After each, the person sent a new message, which brought
+   * the next card. The last card is waiting. */
+  async function afterLostPosts(lost: number) {
+    const world = setup(Array.from({ length: lost + 1 }, (_, i) => [write(`call-${i + 1}`, title(i + 1))]), "the page's", undefined, GIVER);
+    await world.page.say("create a document");
+    for (let i = 1; i <= lost; i++) {
+      world.page.losePosts(1);
+      await world.page.answer(`call-${i}`, true);
+      await world.page.say("another please");
+    }
+    expect(world.page.cards()).toEqual([`call-${lost + 1}`]);
+    expect(world.executed).toEqual([]);
+    return world;
+  }
+
+  it("as many as the bound, after posts that never arrived: the request goes on, and each call runs once", async () => {
+    const { page, posts, executed, refused } = await afterLostPosts(BOUND - 1);
+    await page.answer(`call-${BOUND}`, true);
+
+    const last = posts[posts.length - 1]!;
+    expect(last.status).toBe(200);
+    expect(answersIn(last)).toHaveLength(BOUND);
+    expect(byTitle(executed)).toEqual(Array.from({ length: BOUND }, (_, i) => title(i + 1)));
+    expect(refused).toEqual([]);
+  });
+
+  it("one more than the bound is refused for the count: nothing runs or is kept, and the conversation stays open to the person", async () => {
+    const { page, openPage, storedThread, posts, executed } = await afterLostPosts(BOUND);
+    await page.answer(`call-${BOUND + 1}`, true);
+
+    const refusal = posts[posts.length - 1]!;
+    expect(refusal.status).toBe(403);
+    expect(answersIn(refusal)).toHaveLength(BOUND + 1);
+    expect(executed).toEqual([]);
+    for (const part of page.chat.messages.flatMap((message) => message.parts as Part[])) {
+      if (part.approval) expect(wasApprovalAnswered(part.approval.id), part.toolCallId).toBe(false);
+    }
+
+    // Opened again, the conversation holds no answered card, posts nothing,
+    // and a new message in it goes on.
+    const reopened = openPage("the page's", { id: page.chat.id, messages: await storedThread(posts[0]!.threadId!) });
+    await reopened.settle();
+    expect(posts[posts.length - 1]).toBe(refusal);
+    await reopened.say("go on");
+    expect(posts[posts.length - 1]!.status).toBe(200);
+    expect(answersIn(posts[posts.length - 1]!)).toEqual([]);
+    expect(executed).toEqual([]);
+  });
+
+  it("answers the record no longer holds read as not seen: within the bound each call still runs once, and past it the request is refused for the count", async () => {
+    const calls = Array.from({ length: BOUND + 1 }, (_, i) => write(`call-${i + 1}`, title(i + 1)));
+    const { page, posts, executed, refused } = setup([calls], "the page's", undefined, GIVER);
+    const forgetAll = () => {
+      for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) approvalAnswered(`another-run::call-${i}`, GIVER);
+    };
+    await page.say("create the documents");
+    for (const call of calls.slice(0, BOUND - 1)) await page.answer(call.id, true);
+    const ranSoFar = calls.slice(0, BOUND - 1).map((call) => ran(String(call.args.title)));
+    expect(executed).toEqual(ranSoFar);
+
+    // The next answer rides with the earlier ones, none of which the record
+    // still holds: as many as the bound.
+    forgetAll();
+    await page.answer(`call-${BOUND}`, true);
+    expect(posts[posts.length - 1]!.status).toBe(200);
+    expect(answersIn(posts[posts.length - 1]!)).toHaveLength(BOUND);
+    expect(executed).toEqual([...ranSoFar, ran(title(BOUND))]);
+    expect(refused).toEqual([]);
+
+    // Out of the record again, the last answer makes one more than the bound.
+    forgetAll();
+    await page.answer(`call-${BOUND + 1}`, true);
+    expect(posts[posts.length - 1]!.status).toBe(403);
+    expect(answersIn(posts[posts.length - 1]!)).toHaveLength(BOUND + 1);
+    expect(executed).toEqual([...ranSoFar, ran(title(BOUND))]);
+    expect(refused).toEqual([]);
   });
 });
