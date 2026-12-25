@@ -1838,6 +1838,94 @@ describe("the approvals a request hands the tools", () => {
     await send({ messages: answerTurn(answered(mintRunId(OWNER), "call-1")), trigger: "regenerate-message" });
     expect(approvedCalls()).toBeUndefined();
   });
+
+  /* A step can hold several calls that each need a yes. The runtime asks
+   * about them one after another and sends no result for the first until
+   * the step is over, so the first card's answer comes back with the
+   * second's. */
+  describe("the answers a request hands the runtime", () => {
+    const handedParts = () =>
+      (lastParams().messages as Array<{ role: string; parts: Array<{ toolCallId?: string; state?: string }> }>)
+        .filter((message) => message.role === "assistant")
+        .flatMap((message) => message.parts.map((part) => [part.toolCallId, part.state]));
+
+    it("one already handed on is not handed on again beside a new one", async () => {
+      const runId = mintRunId(OWNER);
+      const first = answerTurn(answered(runId, "call-1"));
+      await send({ messages: first });
+      expect(lastParams().messages).toEqual(first);
+
+      const both = answerTurn(answered(runId, "call-1"), answered(runId, "call-2"));
+      await send({ messages: both });
+      expect(handedParts()).toEqual([
+        ["call-1", "input-available"],
+        ["call-2", "approval-responded"],
+      ]);
+      expect(approvedCalls()).toEqual(new Set(["call-2"]));
+    });
+
+    it("a declined one is taken out the same way", async () => {
+      const runId = mintRunId(OWNER);
+      await send({ messages: answerTurn(answered(runId, "call-1", false)) });
+      await send({ messages: answerTurn(answered(runId, "call-1", false), answered(runId, "call-2")) });
+      expect(handedParts()).toEqual([
+        ["call-1", "input-available"],
+        ["call-2", "approval-responded"],
+      ]);
+    });
+
+    it("when every answer was handed on before, the request goes on as it came: it is still an answer, and it approves nothing", async () => {
+      const runId = mintRunId(OWNER);
+      const both = answerTurn(answered(runId, "call-1"), answered(runId, "call-2"));
+      await send({ messages: both });
+      claimAgentRun.mockClear();
+      await send({ messages: both });
+      expect(lastParams().messages).toEqual(both);
+      expect(approvedCalls()).toEqual(new Set());
+      // Not a fresh turn: no run is claimed and none is named.
+      expect(claimAgentRun).not.toHaveBeenCalled();
+      expect(lastParams().runId).toBeUndefined();
+    });
+
+    it("nothing else about the request changes: the same run, the same count, the same thread", async () => {
+      const runId = mintRunId(OWNER);
+      await send({ messages: answerTurn(answered(runId, "call-1")), id: "conv-step" });
+      const thread = lastParams().memory;
+      claimAgentRun.mockClear();
+      await send({ messages: answerTurn(answered(runId, "call-1"), answered(runId, "call-2")), id: "conv-step" });
+      expect(claimAgentRun).not.toHaveBeenCalled();
+      expect(lastParams().runId).toBeUndefined();
+      expect(lastParams().memory).toEqual(thread);
+    });
+  });
+
+  describe("a call the person declined is said back to the page", () => {
+    const types = (chunks: Array<Record<string, unknown>>) => chunks.map((chunk) => (chunk.type === "tool-output-denied" ? `denied ${String(chunk.toolCallId)}` : chunk.type));
+
+    it("after the opening chunk, once for each declined call on the last message", async () => {
+      const runId = mintRunId(OWNER);
+      const chunks = await send({ messages: answerTurn(answered(runId, "call-1", false), answered(runId, "call-2"), answered(runId, "call-3", false)) });
+      expect(types(chunks)).toEqual(["start", "denied call-1", "denied call-3", "finish"]);
+    });
+
+    it("ahead of whatever the response opens with, when that is not the opening chunk", async () => {
+      handleChatStream.mockImplementation(async () => chunkStream([{ type: "error", errorText: "no" }]));
+      const chunks = await send({ messages: answerTurn(answered(mintRunId(OWNER), "call-1", false)) });
+      expect(types(chunks)).toEqual(["denied call-1", "error"]);
+    });
+
+    it("nothing is said for an approved call, a fresh turn, or a declined card on an earlier message", async () => {
+      const runId = mintRunId(OWNER);
+      expect(types(await send({ messages: answerTurn(answered(runId, "call-1")) }))).toEqual(["start", "finish"]);
+      expect(types(await send({ messages: USER_TURN }))).toEqual(["start", "finish"]);
+      const earlier = [
+        ...answerTurn(answered(runId, "call-2", false)),
+        { id: "u2", role: "user", parts: [{ type: "text", text: "and now?" }] },
+        { id: "a2", role: "assistant", parts: [answered(runId, "call-3")] },
+      ];
+      expect(types(await send({ messages: earlier }))).toEqual(["start", "finish"]);
+    });
+  });
 });
 
 /* A request claims no run only when it is the answer to a waiting call. One

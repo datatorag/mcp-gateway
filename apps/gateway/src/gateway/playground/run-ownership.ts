@@ -194,6 +194,69 @@ export function answersToResume(messages: unknown, trigger: string): ApprovalAns
   return findApprovalAnswers(messages).filter((answer) => answer.toolCallId !== null);
 }
 
+/**
+ * An answer leg's messages as the runtime should be handed them: the
+ * request's own, with each answer an earlier request already handed on put
+ * back to a call that has no answer.
+ *
+ * The runtime asks about a step's gated calls one after another, and sends
+ * no result for the first until the step is over. So the first card stays
+ * answered on the page, and its answer comes back with the answer to the
+ * second. The runtime would try it again, find its call no longer waiting,
+ * and wait for it to appear before moving on to the answer that is new. It
+ * approves nothing either way, since an answer counts once
+ * (`approvalAnswered` in the run registry); handing it on again only costs
+ * the person that wait, once for each such answer.
+ *
+ * The messages come back as they were when there is nothing to take out,
+ * and also when every answer was handed on before: something must be left
+ * for the runtime to act on, or it would read the request as a new turn
+ * rather than as an answer. Nothing is added and no answer is changed, so
+ * what the runtime acts on is never more than the request carried.
+ */
+export function withoutHandedOnAnswers(
+  messages: unknown[],
+  trigger: string,
+  handedOn: (approvalId: string) => boolean
+): unknown[] {
+  const answers = answersToResume(messages, trigger);
+  const again = answers.filter((answer) => handedOn(answer.approvalId)).length;
+  if (again === 0 || again === answers.length) return messages;
+  return messages.map((message) => {
+    const parts = (message as { parts?: unknown })?.parts;
+    if ((message as { role?: unknown })?.role !== "assistant" || !Array.isArray(parts)) return message;
+    return {
+      ...(message as object),
+      parts: parts.map((part) => {
+        const id = ((part as { approval?: { id?: unknown } } | null)?.approval ?? {}).id;
+        const answered = (part as { state?: unknown } | null)?.state === "approval-responded";
+        return answered && typeof id === "string" && handedOn(id) ? { ...(part as object), state: "input-available" } : part;
+      }),
+    };
+  });
+}
+
+/**
+ * The calls the person declined on the last message of an answer leg, by
+ * call id.
+ *
+ * The runtime tells the page nothing about a declined call: no result and
+ * no word that it was declined. The page would keep the card as answered,
+ * post that answer again with every later one, and post the call to the
+ * next turn with no result, where the model is then given a history that
+ * leaves the call out. So the route says it, with the chunk the page's chat
+ * runtime already understands, for the calls this names. Only the last
+ * message's: that is the message the page applies a chunk to.
+ */
+export function declinedOnLastMessage(messages: unknown[], trigger: string): string[] {
+  if (answersToResume(messages, trigger).length === 0) return [];
+  const declined: string[] = [];
+  for (const answer of findApprovalAnswers([messages[messages.length - 1]])) {
+    if (!answer.approved && answer.toolCallId !== null && !declined.includes(answer.toolCallId)) declined.push(answer.toolCallId);
+  }
+  return declined;
+}
+
 /** The conversation thread a client-supplied chat id maps to, for this user.
  *
  * Conversation ids are chosen by the browser, so on their own they are an

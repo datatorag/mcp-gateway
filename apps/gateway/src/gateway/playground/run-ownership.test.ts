@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { handleChatStream } from "@mastra/ai-sdk";
 import {
-  answersToResume, deriveThreadId, findApprovalAnswers, findApprovalTargets, MAX_APPROVAL_ID_LENGTH, mintRunId, ownsRunId,
+  answersToResume, declinedOnLastMessage, deriveThreadId, findApprovalAnswers, findApprovalTargets, MAX_APPROVAL_ID_LENGTH, mintRunId, ownsRunId,
+  withoutHandedOnAnswers,
 } from "./run-ownership";
 
 /** The primitives the approval gate is built out of.
@@ -276,6 +277,109 @@ describe("an answer leg is what the runtime resumes", () => {
     expect(await runtimeReading(messages)).toEqual({ does: "refuses" });
     expect(() => answersToResume(messages, "submit-message")).not.toThrow();
     expect(() => findApprovalAnswers(messages)).not.toThrow();
+  });
+
+  /* The route hands the runtime an answer leg's messages with the answers an
+   * earlier request already handed on taken out, when a new one is beside
+   * them. What the runtime then does is read here, on the runtime. */
+  describe("an answer already handed on is not handed on again beside a new one", () => {
+    const handedOn = (...ids: string[]) => (id: string) => ids.includes(id);
+    const SUBMIT = "submit-message";
+
+    it("the runtime is asked to resume only the call whose answer is new", async () => {
+      const messages = [USER, assistant(answer("r::c1"), answer("r::c2"))];
+      expect(await runtimeReading(messages)).toEqual({ does: "resumes", calls: ["r::c1", "r::c2"] });
+      const handed = withoutHandedOnAnswers(messages, SUBMIT, handedOn("r::c1"));
+      expect(await runtimeReading(handed)).toEqual({ does: "resumes", calls: ["r::c2"] });
+    });
+
+    it("an answer that says no is taken out the same way", async () => {
+      const messages = [USER, assistant(answer("r::c1", { approval: { id: "r::c1", approved: false } }), answer("r::c2"))];
+      expect(await runtimeReading(withoutHandedOnAnswers(messages, SUBMIT, handedOn("r::c1")))).toEqual({ does: "resumes", calls: ["r::c2"] });
+    });
+
+    it("one in an earlier message is taken out too", async () => {
+      const messages = [USER, assistant(answer("r1::c1")), { ...USER, id: "u2" }, { ...assistant(answer("r2::c2")), id: "a2" }];
+      expect(await runtimeReading(withoutHandedOnAnswers(messages, SUBMIT, handedOn("r1::c1")))).toEqual({ does: "resumes", calls: ["r2::c2"] });
+    });
+
+    it("with nothing handed on before, the messages are the request's own", () => {
+      const messages = [USER, assistant(answer("r::c1"), answer("r::c2"))];
+      expect(withoutHandedOnAnswers(messages, SUBMIT, handedOn())).toBe(messages);
+    });
+
+    it("with every answer handed on before, they are the request's own too: the request stays an answer, never a new turn", async () => {
+      const messages = [USER, assistant(answer("r::c1"), answer("r::c2"))];
+      const handed = withoutHandedOnAnswers(messages, SUBMIT, handedOn("r::c1", "r::c2"));
+      expect(handed).toBe(messages);
+      expect(await runtimeReading(handed)).toEqual({ does: "resumes", calls: ["r::c1", "r::c2"] });
+    });
+
+    it("a request that is not an answer leg is left alone", () => {
+      const fresh = [USER, assistant(answer("r::c1")), { ...USER, id: "u2" }];
+      expect(withoutHandedOnAnswers(fresh, SUBMIT, handedOn("r::c1"))).toBe(fresh);
+      const regenerate = [USER, assistant(answer("r::c1"), answer("r::c2"))];
+      expect(withoutHandedOnAnswers(regenerate, "regenerate-message", handedOn("r::c1"))).toBe(regenerate);
+    });
+
+    it("the request's own messages are not changed, and nothing but the answered state is", () => {
+      const first = answer("r::c1");
+      const second = answer("r::c2");
+      const messages = [USER, assistant(first, second, { type: "text", text: "ok" })];
+      const before = JSON.stringify(messages);
+      const handed = withoutHandedOnAnswers(messages, SUBMIT, handedOn("r::c1")) as Array<{ parts?: unknown[] }>;
+      expect(JSON.stringify(messages)).toBe(before);
+      expect(handed[0]).toBe(USER);
+      expect(handed[1]!.parts).toEqual([{ ...first, state: "input-available" }, second, { type: "text", text: "ok" }]);
+    });
+
+    /* Whatever was handed on before, the runtime does no more with what it
+     * is handed than it would with the request, and a request it would
+     * resume is never turned into one that starts a run. */
+    it.each(REQUESTS)("%s: taking answers out never adds a resume and never starts a run", async (_label, messages, trigger) => {
+      const original = await runtimeReading(messages, trigger);
+      const ids = [...new Set(findApprovalAnswers(messages).map((a) => a.approvalId))];
+      for (const before of [...ids.map((id) => [id]), ids]) {
+        const reading = await runtimeReading(withoutHandedOnAnswers(messages, trigger ?? SUBMIT, handedOn(...before)), trigger);
+        expect(reading.does, before.join(" ")).toBe(original.does);
+        if (reading.does === "resumes" && original.does === "resumes") {
+          for (const call of reading.calls) expect(original.calls).toContain(call);
+        }
+      }
+    });
+
+    it.each(UNREADABLE)("%s: is handed on as it came", async (_label, messages) => {
+      expect(() => withoutHandedOnAnswers(messages, SUBMIT, () => true)).not.toThrow();
+      expect(await runtimeReading(withoutHandedOnAnswers(messages, SUBMIT, handedOn("r::c1")))).toEqual({ does: "refuses" });
+    });
+  });
+
+  describe("the calls an answer leg declines on its last message", () => {
+    const no = (id: string, over: Record<string, unknown> = {}) => answer(id, { approval: { id, approved: false }, ...over });
+
+    it("names each declined call once, and no approved one", () => {
+      expect(declinedOnLastMessage([USER, assistant(no("r::c1"), answer("r::c2"), no("r::c3"), no("r::c3"))], "submit-message")).toEqual(["c1", "c3"]);
+      expect(declinedOnLastMessage([USER, assistant(answer("r::c1"))], "submit-message")).toEqual([]);
+    });
+
+    it("only an explicit yes is not a decline", () => {
+      for (const approved of ["yes", 1, null, undefined]) {
+        expect(declinedOnLastMessage([USER, assistant(answer("r::c1", { approval: { id: "r::c1", approved } }))], "submit-message")).toEqual(["c1"]);
+      }
+    });
+
+    it("reads the last message only: that is the one the page applies a chunk to", () => {
+      const messages = [USER, assistant(no("r1::c1")), { ...USER, id: "u2" }, { ...assistant(answer("r2::c2")), id: "a2" }];
+      expect(declinedOnLastMessage(messages, "submit-message")).toEqual([]);
+    });
+
+    it("names nothing on a request that is not an answer leg, and nothing the runtime does not act on", () => {
+      expect(declinedOnLastMessage([USER, assistant(no("r::c1")), { ...USER, id: "u2" }], "submit-message")).toEqual([]);
+      expect(declinedOnLastMessage([USER, assistant(no("r::c1"))], "regenerate-message")).toEqual([]);
+      expect(declinedOnLastMessage([USER, assistant(no("r::c1", { toolCallId: "c9" }), answer("r::c2"))], "submit-message")).toEqual([]);
+      expect(declinedOnLastMessage([USER, assistant(no("r::c1", { type: "text" }), answer("r::c2"))], "submit-message")).toEqual([]);
+      expect(declinedOnLastMessage([USER], "submit-message")).toEqual([]);
+    });
   });
 });
 
