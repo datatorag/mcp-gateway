@@ -1973,6 +1973,21 @@ describe("the approvals a request hands the tools", () => {
       expect(wasApprovalAnswered(`${runId}::call-2`)).toBe(true);
     });
 
+    it("an answer on a part that is no tool call's own, beside answers handed on before, changes nothing: still answered here", async () => {
+      const runId = mintRunId(OWNER);
+      const both = [answered(runId, "call-1"), answered(runId, "call-2")];
+      await send({ messages: answerTurn(...both) });
+      handleChatStream.mockClear();
+      claimAgentRun.mockClear();
+
+      // An answer the runtime acts on none of is no answer for a request to take.
+      const notActedOn = { ...answered(runId, "call-3"), type: "text", text: "sure" };
+      const again = await POST(post({ messages: answerTurn(...both, notActedOn) }));
+      expect(again.status).toBe(409);
+      expect(handleChatStream).not.toHaveBeenCalled();
+      expect(claimAgentRun).not.toHaveBeenCalled();
+    });
+
     it("answers handed on before, left in the history of a new message, are no answer leg: the turn goes on", async () => {
       const runId = mintRunId(OWNER);
       const both = answerTurn(answered(runId, "call-1"), answered(runId, "call-2"));
