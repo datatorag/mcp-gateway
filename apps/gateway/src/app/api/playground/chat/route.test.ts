@@ -3170,6 +3170,33 @@ describe("a watched skill run and its approval answer", () => {
     expectOrdinaryLeg(["call-9"]);
   });
 
+  /* It fails safe. An answered card left on an EARLIER message of the
+   * conversation, from an ordinary turn, is still an answer in every later
+   * request. A skill run started later in that conversation then has its
+   * answers read beside it, so they run as an ordinary conversation's:
+   * every write asks. */
+  it("an old answered card on an earlier message keeps a later skill run's answers on the ordinary leg", async () => {
+    // An ordinary turn stops for a card, which is answered and handed on.
+    const ordinaryRunId = await start({ messages: USER_TURN, id: "conv-1" });
+    const old = answered(ordinaryRunId, "call-old");
+    const earlier = [...USER_TURN, { id: "a1", role: "assistant", parts: [old] }];
+    await drain(await POST(post({ messages: earlier, id: "conv-1" })));
+
+    // The person then runs a skill in the same conversation.
+    const skill = readSkillFiles().find((s) => s.slug === SLUG)!;
+    const withSkill = [...earlier, { id: "u2", role: "user", parts: [{ type: "text", text: skillRunMessage(skill) }] }];
+    const skillRunId = await start({ messages: withSkill, id: "conv-1", skill: SLUG, skillTrigger: "manual" });
+    expect(context().get(SKILL_RUN_CONTEXT_KEY)).toBe(SLUG);
+
+    // Its card is answered. The old card rides along on its earlier message.
+    const messages = [...withSkill, { id: "a2", role: "assistant", parts: [answered(skillRunId, "call-new")] }];
+    await drain(await POST(post({ messages, id: "conv-1" })));
+    expectOrdinaryLeg(["call-new"]);
+    // The leg is counted against the skill run all the same: it is the run
+    // the new answer names.
+    expect(context().get(RUN_ID_CONTEXT_KEY)).toBe(skillRunId);
+  });
+
   /* The tools take their policy from the request alone, so the route leaves
    * no policy key without a value, on any kind of request. */
   it("no policy key is ever left unset, whatever kind of request it is", async () => {

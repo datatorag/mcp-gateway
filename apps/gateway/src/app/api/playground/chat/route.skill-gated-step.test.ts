@@ -274,6 +274,7 @@ function setup(script: Call[][], rule: Rule = "the page's") {
   const lastParts = (): Part[] => (chat.messages[chat.messages.length - 1]?.parts ?? []) as Part[];
   const toolParts = () => lastParts().filter((part) => part.type.startsWith("tool-"));
   const page = {
+    chat,
     /** The person starts the skill, as the page's Run does: the run message,
      * with the skill named beside it. */
     async runSkill() {
@@ -403,7 +404,60 @@ describe("a watched skill run with the approval card on: one step, several calls
       ["gmail_send", TO_ANA],
       ["docs_create", DOC],
     ]);
+    // The tools refused it, and said so: the refusal is on record, not only
+    // the absence of the call.
+    expect(trackUnapprovedCall).toHaveBeenCalledTimes(1);
+    expect(trackUnapprovedCall).toHaveBeenCalledWith(USER, SEND);
     expect(page.text()).toBe("words 2");
+  });
+
+  /* The control for the page's rule. Under the SDK's stock rule the first
+   * answer waits for every other call in the step, and the runtime does not
+   * ask about the next call until the first answer reaches it. */
+  it("under the SDK's stock rule the first answer is never posted, and nothing is sent", async () => {
+    const { page, posts, ran } = setup([STEP], "the SDK's");
+    await page.runSkill();
+    await page.answer("call-1", true);
+
+    expect(posts).toHaveLength(1);
+    expect(ran()).toEqual([]);
+    expect(page.calls()).toEqual({ "call-1": "approval-responded", "call-2": "input-available", "call-3": "input-available" });
+  });
+
+  it("a finished step's answer carried again by a later step's request: each send runs once, and nothing is refused", async () => {
+    const { page, ran } = setup([[send("call-1", TO_ANA)], [send("call-2", TO_BEN)]]);
+    await page.runSkill();
+    await page.answer("call-1", true);
+    expect(ran()).toEqual([["gmail_send", TO_ANA]]);
+    // The first step is over, and the next step waits on its own card.
+    expect(page.calls()).toEqual({ "call-1": "output-available", "call-2": "approval-requested" });
+
+    // The request the page would not make: the second card answered yes,
+    // with the first step's card put back as answered beside it.
+    const held = JSON.parse(JSON.stringify(page.chat.messages)) as Array<{ parts: Part[] }>;
+    for (const part of held[held.length - 1]!.parts) {
+      if (part.toolCallId === "call-1") part.state = "approval-responded";
+      if (part.toolCallId === "call-2") {
+        part.state = "approval-responded";
+        part.approval = { ...part.approval!, approved: true };
+      }
+    }
+    const response = await POST(
+      new NextRequest("http://localhost/api/playground/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: page.chat.id, messages: held, trigger: "submit-message" }),
+      })
+    );
+    await response.text();
+
+    expect(response.status).toBe(200);
+    expect(ran()).toEqual([
+      ["gmail_send", TO_ANA],
+      ["gmail_send", TO_BEN],
+    ]);
+    expect(trackUnapprovedCall).not.toHaveBeenCalled();
+    expect(trackSkillCallHeld).not.toHaveBeenCalled();
   });
 
   it("the first send declined and the second approved: only the second is sent", async () => {
@@ -419,6 +473,8 @@ describe("a watched skill run with the approval card on: one step, several calls
       ["gmail_send", TO_BEN],
     ]);
     expect(page.calls()).toEqual({ "call-1": "output-denied", "call-2": "output-available", "call-3": "output-available" });
+    // The answer goes on after the second answer, in this order too.
+    expect(page.text()).toBe("words 2");
     expectSkillLegs(3, toolLists);
   });
 
