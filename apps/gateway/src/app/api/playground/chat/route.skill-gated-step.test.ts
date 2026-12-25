@@ -106,7 +106,13 @@ vi.mock("@/gateway/user-tools", () => {
   });
   return {
     // The registry the gateway lists for this user: more than the skill names.
-    listUserToolRows: async () => [tool("gmail_search", "read"), tool("gmail_send", "send"), tool("docs_create", "write"), tool("gmail_forward", "send")],
+    listUserToolRows: async () => [
+      tool("gmail_search", "read"),
+      tool("gmail_send", "send"),
+      tool("docs_create", "write"),
+      tool("gmail_forward", "send"),
+      tool("drive_delete_trashed_file", "delete"),
+    ],
     buildPluginServerUrl: () => "http://127.0.0.1:40000/mcp",
     callPluginToolOnce: vi.fn(),
   };
@@ -137,10 +143,16 @@ vi.mock("@/mastra/mcp/skill-run-gate", async (importOriginal) => {
   return { ...actual, skillRunNeedsPerson: vi.fn(actual.skillRunNeedsPerson), skillRunApprovalCardOn: vi.fn(() => false) };
 });
 // One skill of the person's own, beside the real catalogue: it names a send,
-// a write to the person's own documents, and a read.
+// a write to the person's own documents, a read, and the delete for good,
+// which no skill run makes.
 vi.mock("@/lib/skills", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/skills")>();
-  const skill = { ...real.readSkillFiles()[0], slug: "send-and-file", title: "Send and file", tools: ["gmail_send", "docs_create", "gmail_search"] };
+  const skill = {
+    ...real.readSkillFiles()[0],
+    slug: "send-and-file",
+    title: "Send and file",
+    tools: ["gmail_send", "docs_create", "gmail_search", "drive_delete_trashed_file"],
+  };
   return { ...real, getSkillBySlug: async (slug: string, viewer: string | null) => (slug === "send-and-file" ? skill : real.getSkillBySlug(slug, viewer)) };
 });
 
@@ -457,6 +469,45 @@ describe("a watched skill run with the approval card off: the same step", () => 
     expect(page.output("call-3")).toContain(HELD_FOR_APPROVAL_MESSAGE);
     expect(page.output("call-2")).not.toContain(HELD_FOR_APPROVAL_MESSAGE);
     expect(trackSkillCallHeld).toHaveBeenCalledTimes(2);
+    // The answer goes on, in the one request.
+    expect(page.text()).toBe("words 2");
+    expect(posts).toHaveLength(1);
+    expectSkillLegs(1, toolLists);
+  });
+});
+
+/* A skill run never deletes for good. The steps before a delete, a rename or
+ * a move to the Trash, show no card in a skill run, so a card here would
+ * carry a name the run itself may have set. The call is held back with the
+ * approval card on as with it off, and nothing asks. */
+describe("a watched skill run: a delete for good beside a write of the person's own", () => {
+  const DELETE = "gws-mcp__drive_delete_trashed_file";
+  const GONE = { file_id: "fake-file-id-0123456789", expected_name: "Fixture plan to delete.txt" };
+  const STEP_WITH_DELETE = [
+    { id: "call-1", tool: DELETE, args: GONE },
+    { id: "call-2", tool: FILE, args: DOC },
+  ];
+
+  it.each([
+    ["on", true],
+    ["off", false],
+  ])("with the approval card %s: no card, the delete held back, the other call runs, and the answer goes on", async (_label, on) => {
+    cardOn.mockReturnValue(on);
+    const { page, posts, toolLists, ran } = setup([STEP_WITH_DELETE]);
+    await page.runSkill();
+
+    expect(page.cards()).toEqual([]);
+    expect(ran()).toEqual([["docs_create", DOC]]);
+    expect(page.calls()).toEqual({ "call-1": "output-available", "call-2": "output-available" });
+    expect(page.output("call-1")).toContain(HELD_FOR_APPROVAL_MESSAGE);
+    expect(page.output("call-2")).not.toContain(HELD_FOR_APPROVAL_MESSAGE);
+    // The held-back answer names no file, and the event carries the tool and the skill only.
+    for (const value of Object.values(GONE)) {
+      expect(page.output("call-1")).not.toContain(value);
+      expect(JSON.stringify(trackSkillCallHeld.mock.calls)).not.toContain(value);
+    }
+    expect(trackSkillCallHeld.mock.calls).toEqual([[USER, { tool: DELETE, skill: SLUG }]]);
+    expect(trackUnapprovedCall).not.toHaveBeenCalled();
     // The answer goes on, in the one request.
     expect(page.text()).toBe("words 2");
     expect(posts).toHaveLength(1);

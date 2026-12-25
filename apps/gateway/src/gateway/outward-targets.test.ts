@@ -95,7 +95,6 @@ describe("the classes, tool by tool", () => {
       "gws-mcp__calendar_delete_event",
       "gws-mcp__calendar_respond_to_event",
       "gws-mcp__calendar_update_event",
-      "gws-mcp__drive_delete_trashed_file",
       "gws-mcp__gmail_send_draft",
       "notion-mcp__notion_create_comment",
       "notion-mcp__notion_update_comment",
@@ -139,9 +138,18 @@ describe("the classes, tool by tool", () => {
     expect(outwardRuleFor("atlassian-mcp__jira_delete_issue")).toEqual({ kind: "always" });
   });
 
-  it("deleting a trashed file for good always needs a person: it cannot be undone, whatever its arguments say", () => {
+  it("one tool is never run by a skill run: the delete for good, which cannot be undone", () => {
+    expect(namesOf("never")).toEqual(["gws-mcp__drive_delete_trashed_file"]);
+  });
+
+  it("every entry is one of the four kinds", () => {
+    const kinds = new Set(Object.values(OUTWARD_RULES).map((rule) => rule.kind));
+    expect([...kinds].sort()).toEqual(["always", "never", "own-address", "own-work"]);
+  });
+
+  it("deleting a trashed item for good is never a skill run's to do, and keeps its lines for an ordinary conversation's card", () => {
     expect(outwardRuleFor("gws-mcp__drive_delete_trashed_file")).toEqual({
-      kind: "always",
+      kind: "never",
       shows: ["file_id", "expected_name"],
       note: DELETE_FOLDER_NOTE,
     });
@@ -205,11 +213,12 @@ describe("every argument an own-address entry reads is one the plugin serves, in
     "email-objects": (p) => p.type === "array" && p.items?.type === "object" && p.items.properties?.email?.type === "string",
   };
 
-  /* An `always` entry may name arguments for the approval card to show
-   * whole. Each is one the plugin serves, or the card would show nothing. */
-  it("every argument an always entry shows is one the plugin serves, each once", () => {
+  /* An `always` or a `never` entry may name arguments for the approval card
+   * to show whole. Each is one the plugin serves, or the card would show
+   * nothing. */
+  it("every argument an always or a never entry shows is one the plugin serves, each once", () => {
     const showing = Object.entries(OUTWARD_RULES).flatMap(([name, rule]) =>
-      rule.kind === "always" && rule.shows !== undefined ? [[name, rule.shows] as const] : []
+      (rule.kind === "always" || rule.kind === "never") && rule.shows !== undefined ? [[name, rule.shows] as const] : []
     );
     expect(showing.map(([name]) => name)).toEqual(["gws-mcp__drive_delete_trashed_file"]);
     for (const [name, shows] of showing) {

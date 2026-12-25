@@ -21,7 +21,7 @@ import { getEnv } from "@datatorag-mcp/config";
 import type { Database } from "@datatorag-mcp/db";
 import { buildIntrospectionTools } from "@/mastra/tools/introspection";
 import { offeredServiceIdsFor } from "@/gateway/service-launch";
-import { ownAddresses, skillRunApproval, skillRunApprovalCardOn, skillRunNeedsPerson } from "./skill-run-gate";
+import { ownAddresses, skillRunApproval, skillRunApprovalCardOn, skillRunNeedsPerson, skillRunNeverRuns } from "./skill-run-gate";
 import { skillRunIntrospection, skillRunTools } from "./skill-run-tools";
 
 /**
@@ -253,6 +253,10 @@ export function wrapMcpTools(
   const asksPerson = skillRun && opts?.asksPerson === true;
   const resolved: ToolsInput = {};
   for (const def of defs) {
+    // A call a skill run never makes, by the tool's name alone. It asks for
+    // no approval in any skill run, so no answer can stand for one, and
+    // `execute` below holds it back whether the run asks or not.
+    const never = skillRun && skillRunNeverRuns(def.name);
     resolved[def.name] = {
       description: def.description ?? "",
       inputSchema: jsonSchema(def.inputSchema as JSONSchema7),
@@ -260,7 +264,9 @@ export function wrapMcpTools(
       // decision, with the same name and addresses, that a run which does
       // not ask refuses on in `execute` below.
       requireApproval: asksPerson
-        ? (input: unknown) => skillRunNeedsPerson(def.name, input ?? {}, own)
+        ? never
+          ? false
+          : (input: unknown) => skillRunNeedsPerson(def.name, input ?? {}, own)
         : approvalOf(def.name, approvalFor),
       // The result is returned as the MCP server shaped it — including its
       // worded scope refusals and error rewrites — capped for context size.
@@ -285,8 +291,9 @@ export function wrapMcpTools(
           // never called, and the answer is the gateway's fixed refusal,
           // recorded like any other result. A run that asks refuses nothing
           // here: its calls are held to the person's answers by
-          // `approvedCallsOnly`, around this.
-          if (!asksPerson && skillRunNeedsPerson(def.name, args, own)) {
+          // `approvedCallsOnly`, around this. A call a skill run never makes
+          // is held back in both, here, where no approval is read.
+          if (never || (!asksPerson && skillRunNeedsPerson(def.name, args, own))) {
             const refusal = heldForApprovalResult();
             record(refusal);
             try {

@@ -277,11 +277,18 @@ describe("who an approval card says a call reaches", () => {
       expect(lines.filter((line) => line.field === "note")).toEqual([NOTE]);
     });
 
-    it("is the only tool that always needs a person and shows arguments or a fixed line: the others' reach is not in theirs", () => {
+    it("is the only tool whose rule shows arguments or a fixed line: the others' reach is not in theirs", () => {
       const showing = Object.entries(OUTWARD_RULES).filter(
-        ([, rule]) => rule.kind === "always" && (rule.shows !== undefined || rule.note !== undefined)
+        ([, rule]) => (rule.kind === "always" || rule.kind === "never") && (rule.shows !== undefined || rule.note !== undefined)
       );
       expect(showing.map(([name]) => name)).toEqual([DELETE]);
+      // A skill run never makes this call. An ordinary conversation asks about it, and its card keeps the three lines.
+      expect(OUTWARD_RULES[DELETE]!.kind).toBe("never");
+      expect(recipientLines(DELETE, { file_id: "fake-file-id", expected_name: "Fixture plan.txt" }).map((line) => line.field)).toEqual([
+        "file_id",
+        "expected_name",
+        "note",
+      ]);
       // Moving the same item to the Trash is the user's own work, and adds nothing.
       expect(recipientLines("gws-mcp__drive_trash_file", { file_id: "fake-file-id" })).toEqual([]);
     });

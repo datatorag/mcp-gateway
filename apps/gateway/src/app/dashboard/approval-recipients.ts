@@ -13,7 +13,8 @@ import { outwardRuleFor } from "@/gateway/outward-targets";
  *
  * A tool whose reach is not in its arguments adds nothing: one that always
  * reaches other people, one that is the user's own work, and one with no
- * rule. The exception is a tool that always needs a person and whose rule
+ * rule. The exception is a tool that always needs a person, or that a skill
+ * run never calls, and whose rule
  * names the arguments that say what it acts on (`shows`): those are shown
  * whole, in the rule's order, because the approval is about them. Deleting
  * a file or folder for good shows the item's id and the name the caller
@@ -54,7 +55,7 @@ export function recipientLines(toolName: string, input: unknown): RecipientLine[
   const fields =
     rule?.kind === "own-address"
       ? [...rule.targets.map((target) => target.field), ...(rule.when ?? []).flatMap((condition) => condition.reads)]
-      : rule?.kind === "always"
+      : rule?.kind === "always" || rule?.kind === "never"
         ? (rule.shows ?? [])
         : [];
   const lines: RecipientLine[] = [];
@@ -66,6 +67,6 @@ export function recipientLines(toolName: string, input: unknown): RecipientLine[
     }
   }
   // The rule's fixed line, last, and whatever the arguments are.
-  if (rule?.kind === "always" && rule.note !== undefined) lines.push({ field: NOTE_LABEL, value: rule.note });
+  if ((rule?.kind === "always" || rule?.kind === "never") && rule.note !== undefined) lines.push({ field: NOTE_LABEL, value: rule.note });
   return lines;
 }

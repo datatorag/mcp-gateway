@@ -7,7 +7,7 @@ import { GWS_RUN_READ_METHODS } from "./gws-run-read-methods";
  * One table, one entry per write tool. An entry is keyed by the name the
  * gateway lists the tool under, `<plugin slug>__<tool>`, so two plugins that
  * each have a tool of the same name never share an entry. Each entry is one
- * of three kinds:
+ * of four kinds:
  *
  * - `own-work`: the call changes the user's own things and sends nothing.
  * - `own-address`: the call reaches the people its arguments name. It
@@ -17,6 +17,10 @@ import { GWS_RUN_READ_METHODS } from "./gws-run-read-methods";
  *   who it reaches is not in its arguments. An entry may name the arguments
  *   that say what the call acts on (`shows`), and one fixed line (`note`),
  *   for the approval card.
+ * - `never`: a skill run does not make the call at all. It is held back
+ *   whether or not a person is watching the run, and no approval lets it
+ *   through. An ordinary conversation asks about it as it asks about any
+ *   write, and its card may carry the same `shows` and `note`.
  *
  * A write tool with no entry is not known here, and a caller treats it as
  * `always`. Reads have no entry: nobody asks about a read.
@@ -72,17 +76,25 @@ export type OwnAddressRule = {
   readonly inert: readonly string[];
 };
 
-type AlwaysRule = {
-  readonly kind: "always";
+/** What an entry may add to the approval card of an ordinary conversation.
+ * It decides nothing about a skill run. */
+type CardLines = {
   /** The arguments that say what the call acts on, when the approval is
    * about that and not about who is reached. The approval card shows each
-   * whole. They decide nothing here: the call needs a person either way. */
+   * whole. */
   readonly shows?: readonly string[];
   /** One fixed line the approval card shows for the tool, after the
    * arguments and whatever they hold: something true of the call that its
    * arguments cannot say. Text only, a constant, never built from a call. */
   readonly note?: string;
 };
+
+type AlwaysRule = { readonly kind: "always" } & CardLines;
+
+/** A call a skill run does not make at all, whoever is watching and
+ * whatever was approved. An ordinary conversation asks about it, with the
+ * card lines the entry names. */
+type NeverRule = { readonly kind: "never" } & CardLines;
 
 /**
  * What the approval card says on every delete for good. The arguments do
@@ -94,7 +106,7 @@ type AlwaysRule = {
 export const DELETE_FOLDER_NOTE =
   "If this is a folder, everything in it that you own is deleted with it. Anything in it that someone else owns is not deleted.";
 
-export type OutwardRule = { readonly kind: "own-work" } | AlwaysRule | OwnAddressRule;
+export type OutwardRule = { readonly kind: "own-work" } | AlwaysRule | NeverRule | OwnAddressRule;
 
 const OWN_WORK: OutwardRule = { kind: "own-work" };
 const ALWAYS: OutwardRule = { kind: "always" };
@@ -225,8 +237,8 @@ export const OUTWARD_RULES: Readonly<Record<string, OutwardRule>> = {
   "gws-mcp__docs_write": OWN_WORK,
   "gws-mcp__drive_copy_file": OWN_WORK,
   "gws-mcp__drive_create_folder": OWN_WORK,
-  // It cannot be undone, and it ends access for everyone the file was shared with.
-  "gws-mcp__drive_delete_trashed_file": { kind: "always", shows: ["file_id", "expected_name"], note: DELETE_FOLDER_NOTE },
+  // It cannot be undone, and in a skill run the rename and the trash before it show no card, so the name on its card would be no person's confirmation.
+  "gws-mcp__drive_delete_trashed_file": { kind: "never", shows: ["file_id", "expected_name"], note: DELETE_FOLDER_NOTE },
   "gws-mcp__drive_move_file": OWN_WORK,
   "gws-mcp__drive_rename_file": OWN_WORK,
   "gws-mcp__drive_share_file": { kind: "own-address", targets: [required({ field: "email", shape: "address" })], inert: ["file_id", "role", "message", "notify"] },
