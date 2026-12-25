@@ -11,10 +11,10 @@ import { classifyWrite } from "@/gateway/playground/tools";
 import { hasUpstreamCallRule, upstreamCallMayChangeData } from "@/gateway/upstream-tools";
 import { capToolOutput } from "@/gateway/playground/cap";
 import { callRecordOf, type CallRecord } from "@/gateway/skills/call-record";
-import { heldForApprovalResult, withoutHeldForApprovalMark } from "@/gateway/held-for-approval";
+import { heldForApprovalResult, unmatchedApprovalResult, withoutHeldForApprovalMark } from "@/gateway/held-for-approval";
 import { listConnectedAccounts } from "@/gateway/connected-accounts";
 import { resolveUserEmail } from "@/gateway/user-email";
-import { trackSkillCallHeld, trackUnapprovedCall } from "@/gateway/track";
+import { trackPlaygroundCallHeld, trackSkillCallHeld, trackUnapprovedCall } from "@/gateway/track";
 import { EPHEMERAL_CACHE_OPTIONS } from "@/mastra/agents/datatorag";
 import { getDb } from "@/lib/db";
 import { getEnv } from "@datatorag-mcp/config";
@@ -253,8 +253,9 @@ export function wrapMcpTools(
      * run. Left out, it is the empty set: every send is refused, and the
      * user's own work still runs. */
     own?: ReadonlySet<string>;
-    /** Told the listed name of each call a skill run held back, and nothing
-     * of the call. A throw from it never reaches the call. */
+    /** Told the listed name of each call that was held back, in a skill run
+     * or on a leg that may not take a step a skill run never takes, and
+     * nothing of the call. A throw from it never reaches the call. */
     onHeld?: (toolName: string) => void;
     /** This leg, which is not a skill run's, may take a step a skill run
      * never takes: an ordinary conversation's fresh turn, or an answer leg
@@ -311,9 +312,12 @@ export function wrapMcpTools(
         };
         // The held-back answer, in the held tool's own words: a step a skill
         // run never takes says so, and a call that would reach someone else
-        // says that. The tool is never called.
+        // says that. A leg that is not a skill run's is not told it is one:
+        // the person may have approved this call's card in an ordinary
+        // conversation, and the answer says the approval could not be
+        // matched. The tool is never called.
         const heldBack = () => {
-          const refusal = heldForApprovalResult(def.name, args);
+          const refusal = skillRun ? heldForApprovalResult(def.name, args) : unmatchedApprovalResult();
           record(refusal);
           try {
             opts?.onHeld?.(def.name);
@@ -575,8 +579,13 @@ export async function resolveUserPluginTools({
           onHeld: (tool) => void trackSkillCallHeld(userId, { tool, skill: skillSlug }),
         }
       : // Not a skill run: whether this leg may take a step a skill run
-        // never takes is the route's to say, and only `true` says yes.
-        { skillRun, neverStepsAllowed: requestContext.get(NEVER_STEPS_ALLOWED_KEY) === true }
+        // never takes is the route's to say, and only `true` says yes. A
+        // step held on a leg that may not is told under its own event.
+        {
+          skillRun,
+          neverStepsAllowed: requestContext.get(NEVER_STEPS_ALLOWED_KEY) === true,
+          onHeld: (tool) => void trackPlaygroundCallHeld(userId, tool),
+        }
   );
 
   // Introspection tools are OURS, not a plugin's: UI actions on this user's

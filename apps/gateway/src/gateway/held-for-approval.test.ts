@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  APPROVAL_NOT_MATCHED_MESSAGE,
   HELD_FOR_APPROVAL_MESSAGE,
   HELD_FOR_APPROVAL_META_KEY,
   NEVER_IN_SKILL_RUN_MESSAGE,
@@ -8,6 +9,7 @@ import {
   heldForApprovalResult,
   isHeldForApproval,
   saysHeldBack,
+  unmatchedApprovalResult,
   withoutHeldForApprovalMark,
 } from "./held-for-approval";
 
@@ -72,13 +74,44 @@ describe("the refusal a step a skill run never takes gets", () => {
     }
   });
 
-  it("one helper knows both sentences as held-back words, and nothing else", () => {
+  it("one helper knows all three sentences as held-back words, and nothing else", () => {
     expect(saysHeldBack(HELD_FOR_APPROVAL_MESSAGE)).toBe(true);
     expect(saysHeldBack(NEVER_IN_SKILL_RUN_MESSAGE)).toBe(true);
+    expect(saysHeldBack(APPROVAL_NOT_MATCHED_MESSAGE)).toBe(true);
     expect(saysHeldBack(JSON.stringify(heldForApprovalResult(DELETE)))).toBe(true);
     expect(saysHeldBack(JSON.stringify(heldForApprovalResult(SEND)))).toBe(true);
-    for (const text of ["", "Not sent.", "Not done.", "Error: drive_delete_trashed_file: nothing was deleted.", "ok"]) {
+    expect(saysHeldBack(JSON.stringify(unmatchedApprovalResult()))).toBe(true);
+    for (const text of ["", "Not sent.", "Not done.", "Not done, and nothing was deleted.", "Error: drive_delete_trashed_file: nothing was deleted.", "ok"]) {
       expect(saysHeldBack(text), text).toBe(false);
+    }
+  });
+});
+
+/* The same step, held on a leg that is not a skill run's: a person approved
+ * the card in an ordinary conversation, and nothing on record says so any
+ * more. The skill run's sentence would send them to where they already are. */
+describe("the refusal a step gets when its leg is not a skill run's and nothing vouches for it", () => {
+  it("is its own fixed sentence: nothing was deleted, and asking again works", () => {
+    expect(APPROVAL_NOT_MATCHED_MESSAGE).toBe(
+      "Not done, and nothing was deleted. This approval could not be matched to the conversation it was given in. Do not try another way; tell the user that nothing was deleted and that they can ask again and approve the new card."
+    );
+    // It names no skill run and does not send the person to another conversation.
+    expect(APPROVAL_NOT_MATCHED_MESSAGE).not.toMatch(/skill run|ordinary conversation|reach someone/i);
+  });
+
+  it("is that sentence, the error flag, and the same mark, and it takes nothing of a call", () => {
+    expect(unmatchedApprovalResult()).toEqual({
+      content: [{ type: "text", text: APPROVAL_NOT_MATCHED_MESSAGE }],
+      isError: true,
+      _meta: { [HELD_FOR_APPROVAL_META_KEY]: true },
+    });
+    expect(unmatchedApprovalResult).toHaveLength(0);
+    expect(isHeldForApproval(unmatchedApprovalResult())).toBe(true);
+  });
+
+  it("is never the answer a tool's name picks: a skill run's held step keeps its own sentence", () => {
+    for (const name of ["gws-mcp__drive_delete_trashed_file", "gws-mcp__gmail_send", "echo"]) {
+      expect(heldBackMessageFor(name), name).not.toBe(APPROVAL_NOT_MATCHED_MESSAGE);
     }
   });
 });

@@ -3,7 +3,9 @@
  * would reach someone other than the user (`skillRunNeedsPerson` in
  * `mastra/mcp/skill-run-gate.ts`), or one a skill run never makes
  * (`skillRunNeverRuns` there). The agent's tool wrapper answers with it
- * instead of calling the tool, so nothing is sent and nothing changes.
+ * instead of calling the tool, so nothing is sent and nothing changes. A
+ * leg that is not a skill run's gets its own answer when it is held from the
+ * second kind of call (`unmatchedApprovalResult`).
  *
  * It is a failed tool call in the shape every other one has: one text block
  * and the error flag. The sentence is fixed and carries nothing of the call.
@@ -30,18 +32,34 @@ const NEVER_REASON = "A skill run does not take this step.";
  */
 export const NEVER_IN_SKILL_RUN_MESSAGE = `Not done. ${NEVER_REASON} Nothing was sent or changed. Do not retry it or do it another way; tell the user what was held back and that they can do it from an ordinary conversation.`;
 
-/** The sentence a held call of this tool is answered with. */
+/**
+ * What the model is told when the same step is held on a leg that is not a
+ * skill run's: an answer leg that nothing on record says resumes an ordinary
+ * conversation. The person may have approved the card in one, so neither
+ * sentence above is true of them: this is not a skill run, and an ordinary
+ * conversation is where they are. Every such step is a delete, so it says
+ * nothing was deleted, and that asking again brings a new card. A draft,
+ * like the sentences above.
+ */
+export const APPROVAL_NOT_MATCHED_MESSAGE =
+  "Not done, and nothing was deleted. This approval could not be matched to the conversation it was given in. Do not try another way; tell the user that nothing was deleted and that they can ask again and approve the new card.";
+
+/** The sentence a skill run's held call of this tool is answered with. */
 export function heldBackMessageFor(toolName: string, args?: unknown): string {
   return neverInSkillRun(toolName, args) ? NEVER_IN_SKILL_RUN_MESSAGE : HELD_FOR_APPROVAL_MESSAGE;
 }
 
 /**
  * Whether a text holds one of the held-back sentences. The one place that
- * knows there are two. The gateway itself reads the mark below and never
+ * knows there are three. The gateway itself reads the mark below and never
  * the words; this is for whatever shows or checks the words.
  */
 export function saysHeldBack(text: string): boolean {
-  return text.includes(HELD_FOR_APPROVAL_MESSAGE) || text.includes(NEVER_IN_SKILL_RUN_MESSAGE);
+  return (
+    text.includes(HELD_FOR_APPROVAL_MESSAGE) ||
+    text.includes(NEVER_IN_SKILL_RUN_MESSAGE) ||
+    text.includes(APPROVAL_NOT_MATCHED_MESSAGE)
+  );
 }
 
 /**
@@ -62,6 +80,17 @@ type ToolResultLike = { _meta?: Record<string, unknown>; [key: string]: unknown 
 export function heldForApprovalResult(toolName?: string, args?: unknown): CallToolResult {
   return {
     content: [{ type: "text", text: toolName === undefined ? HELD_FOR_APPROVAL_MESSAGE : heldBackMessageFor(toolName, args) }],
+    isError: true,
+    _meta: { [HELD_FOR_APPROVAL_META_KEY]: true },
+  };
+}
+
+/** The refusal on a leg that is not a skill run's and that nothing vouches
+ * for: its own sentence (`APPROVAL_NOT_MATCHED_MESSAGE`), the error flag,
+ * and the same mark. It is given nothing of the call. */
+export function unmatchedApprovalResult(): CallToolResult {
+  return {
+    content: [{ type: "text", text: APPROVAL_NOT_MATCHED_MESSAGE }],
     isError: true,
     _meta: { [HELD_FOR_APPROVAL_META_KEY]: true },
   };

@@ -617,6 +617,23 @@ export async function trackUnapprovedCall(userId: string, tool: string): Promise
   }
 }
 
+/** On a leg that is not a skill run's, the agent's tools held back a step a
+ * skill run never takes: nothing on record says the run being resumed is an
+ * ordinary conversation. Under the user's id so it joins their other events;
+ * the tool's listed name, and nothing of the call. Reads nothing, so it adds
+ * no query to the tool call it is sent from. Never throws. */
+export async function trackPlaygroundCallHeld(userId: string, tool: string): Promise<void> {
+  try {
+    getPosthog()?.capture({
+      distinctId: userId,
+      event: EVENTS.PLAYGROUND_CALL_HELD,
+      properties: { tool },
+    });
+  } catch (err) {
+    console.warn(`[track] ${EVENTS.PLAYGROUND_CALL_HELD} failed:`, err instanceof Error ? err.message : err);
+  }
+}
+
 /**
  * Playground thumbs up/down feedback — PostHog capture for analytics plus a
  * Slack ping to #feedback so a human sees it right away. The Slack post is

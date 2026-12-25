@@ -55,6 +55,7 @@ vi.mock("@/gateway/usage/period", async (importOriginal) => ({
 vi.mock("@/gateway/usage/run-usage", () => ({ recordRunUsage: async () => {} }));
 const trackSkillCallHeld = vi.fn();
 const trackUnapprovedCall = vi.fn();
+const trackPlaygroundCallHeld = vi.fn();
 vi.mock("@/gateway/track", () => ({
   trackPlaygroundMessage: async () => {},
   trackPlaygroundToolCall: async () => {},
@@ -67,6 +68,7 @@ vi.mock("@/gateway/track", () => ({
   trackConnectCardShown: vi.fn(),
   trackSkillCallHeld: (...args: unknown[]) => trackSkillCallHeld(...args),
   trackUnapprovedCall: (...args: unknown[]) => trackUnapprovedCall(...args),
+  trackPlaygroundCallHeld: (...args: unknown[]) => trackPlaygroundCallHeld(...args),
 }));
 vi.mock("@/gateway/playground/threads", () => ({
   userOwnsThread: async () => true,
@@ -159,7 +161,7 @@ vi.mock("@/lib/skills", async (importOriginal) => {
 import { resolveUserPluginTools, SKILL_RUN_ATTENDED_KEY, SKILL_RUN_CONTEXT_KEY } from "@/mastra/mcp/client";
 import { skillRunApprovalCardOn, skillRunNeedsPerson } from "@/mastra/mcp/skill-run-gate";
 import { callPluginToolOnce } from "@/gateway/user-tools";
-import { HELD_FOR_APPROVAL_MESSAGE, NEVER_IN_SKILL_RUN_MESSAGE, saysHeldBack } from "@/gateway/held-for-approval";
+import { APPROVAL_NOT_MATCHED_MESSAGE, HELD_FOR_APPROVAL_MESSAGE, NEVER_IN_SKILL_RUN_MESSAGE, saysHeldBack } from "@/gateway/held-for-approval";
 import { getSkillBySlug, skillRunMessage } from "@/lib/skills";
 import { SKILL_RUN_EFFORT } from "@/gateway/billing/plans";
 import { SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
@@ -191,6 +193,7 @@ beforeEach(() => {
   cardOn.mockReturnValue(true);
   trackSkillCallHeld.mockClear();
   trackUnapprovedCall.mockClear();
+  trackPlaygroundCallHeld.mockClear();
   getSessionUserId.mockResolvedValue(USER);
 });
 afterEach(() => {
@@ -538,6 +541,7 @@ describe("a watched skill run: a delete for good beside a write of the person's 
       await page.answer("call-1", true);
       expect(ran()).toEqual([["drive_delete_trashed_file", GONE]]);
       expect(saysHeldBack(page.output("call-1"))).toBe(false);
+      expect(trackPlaygroundCallHeld).not.toHaveBeenCalled();
       expect(page.text()).toBe("words 2");
       expect(posts).toHaveLength(2);
     });
@@ -551,9 +555,26 @@ describe("a watched skill run: a delete for good beside a write of the person's 
       await page.answer("call-1", true);
 
       expect(ran()).toEqual([]);
-      expect(page.output("call-1")).toContain(NEVER_IN_SKILL_RUN_MESSAGE);
-      for (const value of Object.values(GONE)) expect(page.output("call-1")).not.toContain(value);
+      // The person is in an ordinary conversation, so the answer does not
+      // call this a skill run or send them to another conversation: the
+      // approval could not be matched, nothing was deleted, and asking
+      // again works.
+      expect(page.output("call-1")).toContain(APPROVAL_NOT_MATCHED_MESSAGE);
+      expect(page.output("call-1")).not.toContain(NEVER_IN_SKILL_RUN_MESSAGE);
+      expect(page.output("call-1")).not.toContain("skill run");
+      expect(saysHeldBack(page.output("call-1"))).toBe(true);
+      for (const value of Object.values(GONE)) {
+        expect(page.output("call-1")).not.toContain(value);
+        expect(JSON.stringify(trackPlaygroundCallHeld.mock.calls)).not.toContain(value);
+      }
+      // Told once, with the tool's listed name and nothing else, and not as
+      // a skill run's held call or a call nobody approved.
+      expect(trackPlaygroundCallHeld.mock.calls).toEqual([[USER, DELETE]]);
+      expect(trackSkillCallHeld).not.toHaveBeenCalled();
+      expect(trackUnapprovedCall).not.toHaveBeenCalled();
       expect(page.cards()).toEqual([]);
+      // The agent goes on to tell the person.
+      expect(page.text()).toBe("words 2");
     });
 
     it("a skill run waiting on a send's card, answered after its record is gone, does not get to delete in a later step", async () => {
@@ -568,10 +589,13 @@ describe("a watched skill run: a delete for good beside a write of the person's 
 
       // The approved send goes out. The delete, in the step after it, is
       // held back with no card: the run it belongs to is not known to be an
-      // ordinary one.
+      // ordinary one. Nothing says it is a skill run's either, so the answer
+      // is the one for a leg that is not a skill run's.
       expect(ran()).toEqual([["gmail_send", TO_ANA]]);
       expect(page.cards()).toEqual([]);
-      expect(page.output("call-2")).toContain(NEVER_IN_SKILL_RUN_MESSAGE);
+      expect(page.output("call-2")).toContain(APPROVAL_NOT_MATCHED_MESSAGE);
+      expect(trackPlaygroundCallHeld.mock.calls).toEqual([[USER, DELETE]]);
+      expect(trackSkillCallHeld).not.toHaveBeenCalled();
       expect(page.text()).toBe("words 3");
     });
 
