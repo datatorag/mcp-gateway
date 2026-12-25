@@ -237,10 +237,42 @@ const SHARING_TOOLS = new Set(["drive_share_file"]);
  * and is left to it, so a case can show the plugin refusing one that is not.
  *
  * WHAT IT CANNOT SEE: a folder takes with it what the account owns in it,
- * and this rule reads the folder's id, not its contents. A file moved into
- * a folder the run made would go with that folder. No case moves anything
- * into such a folder; nothing here would stop one that did. */
+ * and this rule reads the folder's id, not its contents. So the contents
+ * are held where they change: `checkDriveMove` lets into a folder the run
+ * made only what the run made. The tools that create inside a folder put
+ * the run's own work there. Something put into the folder by a person, or
+ * by anything outside the run, is still unseen. */
 const DRIVE_PERMANENT_DELETE = "drive_delete_trashed_file";
+
+/** The one Drive tool that puts an item that already exists into a folder.
+ * An upload, a copy, and a new folder each make something new inside their
+ * parent, which is then the run's own; a move brings in whatever its
+ * `file_id` names. */
+const DRIVE_MOVE = "drive_move_file";
+
+/**
+ * A move whose destination is a folder this run created takes only an item
+ * this run created. The run may delete that folder for good, and the delete
+ * takes what the account owns in it, so nothing else may ever sit there. A
+ * move to any other folder is outside this rule and passes as it did.
+ */
+function checkDriveMove(args: Record<string, unknown>, scope: DriveScope | undefined): SendCheck {
+  const created = scope?.created;
+  const folder = args.folder_id;
+  if (!created || typeof folder !== "string" || !created.has(folder.trim())) return { ok: true };
+  // The ids checked are the ids sent, character for character.
+  if (folder !== folder.trim()) {
+    return { ok: false, reason: `send refused: ${DRIVE_MOVE} must name a folder this run created by its bare id` };
+  }
+  const id = args.file_id;
+  if (typeof id !== "string" || !created.has(id)) {
+    return {
+      ok: false,
+      reason: `send refused: ${DRIVE_MOVE} may move into a folder this run created only a file or folder this run created, known by the id its create answered with`,
+    };
+  }
+  return { ok: true };
+}
 
 /** Every argument `drive_delete_trashed_file` takes, by name. One outside
  * the list is refused. `account` is the one the runner injects. A test holds
@@ -254,7 +286,8 @@ export function newDriveCreated(): DriveCreated {
   return new Set();
 }
 
-/** What a Drive delete for good may reach. Absent refuses every one. */
+/** What a Drive delete for good may reach, and which folders a move is held
+ * for. Absent refuses every delete for good, and holds no move. */
 export type DriveScope = { created: DriveCreated };
 
 /** A Drive file id as Google issues one: no slash, no space, no scheme, so
@@ -865,11 +898,13 @@ export async function checkSend(
     THREAD_MOVING_TOOLS.has(name) ||
     SHARING_TOOLS.has(name) ||
     name === DRIVE_PERMANENT_DELETE ||
+    name === DRIVE_MOVE ||
     CALENDAR_NOTIFYING_TOOLS.has(name);
 
   if (!needsGuard) return { ok: true };
 
   if (name === DRIVE_PERMANENT_DELETE) return checkDriveDelete(args, opts.drive, opts.runStamp ?? "");
+  if (name === DRIVE_MOVE) return checkDriveMove(args, opts.drive);
 
   /* THE DEDICATED TRASH TOOLS GET THE RULE THE RAW CALL ALREADY HAD
    * (SCRUM-419). `gws_run` may trash only an id the helper has just

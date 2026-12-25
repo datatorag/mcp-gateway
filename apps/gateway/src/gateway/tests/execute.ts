@@ -905,7 +905,7 @@ export function makeContextParts(opts: {
   const calendarCreated = opts.calendarCreated ?? newCalendarCreated();
   const driveCreated = opts.driveCreated ?? newDriveCreated();
 
-  const needs =(what: string) => {
+  const needs = (what: string) => {
     throw new Error(`ctx.gateway.${what}: this run has no database or plugin pool`);
   };
 

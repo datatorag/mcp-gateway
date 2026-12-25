@@ -175,6 +175,67 @@ describe("what the run created is recorded from each create's answer", () => {
   });
 });
 
+/* The delete's rule reads a folder's id, not what is in the folder, and a
+ * deleted folder takes with it what the account owns in it. So nothing that
+ * is not the run's own may be moved into a folder the run could delete. */
+describe("a move into a folder this run created takes only what the run created", () => {
+  const MOVE = "gws-mcp__drive_move_file";
+  const FIXTURE_FOLDER = "1FixtureFolderIdFixtureFolderId000";
+  const move = (args: Record<string, unknown>, drive: DriveCreated | null = created(OWN, FOLDER)) =>
+    checkSend(MOVE, args, {
+      readerEmail: READER,
+      senderEmail: SENDER,
+      lookups: lookups(),
+      runStamp: STAMP,
+      drive: drive === null ? undefined : { created: drive },
+    });
+  const REFUSED =
+    "send refused: drive_move_file may move into a folder this run created only a file or folder this run created, known by the id its create answered with";
+
+  it("refuses a fixture file moved into a folder the run created", async () => {
+    expect(await reason(move({ file_id: STANDING, folder_id: FOLDER }))).toBe(REFUSED);
+    // A fixture folder is held to the same rule as a fixture file.
+    expect(await reason(move({ file_id: FIXTURE_FOLDER, folder_id: FOLDER }))).toBe(REFUSED);
+  });
+
+  it("allows a file the run created to move into a folder the run created", async () => {
+    expect(await reason(move({ file_id: OWN, folder_id: FOLDER }))).toBe("ok");
+    expect(await reason(move({ file_id: OWN, folder_id: FOLDER, account: SENDER }))).toBe("ok");
+  });
+
+  it("leaves a move to a folder the run did not create as it was", async () => {
+    expect(await reason(move({ file_id: STANDING, folder_id: FIXTURE_FOLDER }))).toBe("ok");
+    expect(await reason(move({ file_id: OWN, folder_id: FIXTURE_FOLDER }))).toBe("ok");
+    // With no record of what the run created, no folder is the run's.
+    expect(await reason(move({ file_id: STANDING, folder_id: FOLDER }, created()))).toBe("ok");
+    expect(await reason(move({ file_id: STANDING, folder_id: FOLDER }, null))).toBe("ok");
+  });
+
+  it.each([
+    ["no id for the moved item", { folder_id: FOLDER }],
+    ["an id with space around it for the moved item", { file_id: ` ${OWN} `, folder_id: FOLDER }],
+    ["a moved item that is not text", { file_id: [OWN], folder_id: FOLDER }],
+    ["the run's folder named with space around its id", { file_id: OWN, folder_id: ` ${FOLDER} ` }],
+    ["the run's folder named with space around its id, and a fixture file", { file_id: STANDING, folder_id: `${FOLDER} ` }],
+  ])("refuses %s: the ids checked are the ids sent, character for character", async (_label, args) => {
+    expect(await reason(move(args))).toMatch(/^send refused: drive_move_file /);
+  });
+
+  it("the tools that create inside a folder keep no rule: what they put there is the run's own", async () => {
+    const opts = { readerEmail: READER, lookups: lookups(), runStamp: STAMP, drive: { created: created(OWN, FOLDER) } };
+    expect(await checkSend("gws-mcp__drive_upload_file", { file: { type: "content", name: NAME, base64: "eA==" }, folder_id: FOLDER }, opts)).toEqual({ ok: true });
+    expect(await checkSend("gws-mcp__drive_copy_file", { file_id: STANDING, name: NAME, parent_id: FOLDER }, opts)).toEqual({ ok: true });
+    expect(await checkSend("gws-mcp__drive_create_folder", { name: NAME, parent_id: FOLDER }, opts)).toEqual({ ok: true });
+  });
+
+  it("a move names its destination as the plugin serves it", async () => {
+    const REPO_ROOT = path.resolve(__dirname, "../../../../..");
+    const mod = await import(/* @vite-ignore */ pathToFileURL(path.join(REPO_ROOT, "plugins/gws-mcp/src/tools/drive.ts")).href);
+    const tool = (mod.driveTools as Array<{ name: string; inputSchema: { properties: Record<string, unknown> } }>).find((t) => t.name === "drive_move_file")!;
+    expect(Object.keys(tool.inputSchema.properties).sort()).toEqual(["file_id", "folder_id"]);
+  });
+});
+
 describe("through the runner's dispatch", () => {
   const fixtures = parseFixtureMap(JSON.stringify({ accounts: { sender: SENDER, reader: READER }, fixtures: { folder: "1FixtureFolderIdFixtureFolderId000" } }));
   const upload = { file: { type: "content", name: NAME, mime_type: "text/plain", base64: "eA==" }, folder_id: "1FixtureFolderIdFixtureFolderId000" };
@@ -217,6 +278,23 @@ describe("through the runner's dispatch", () => {
       parts.call(TOOL, { file_id: "1FixtureFolderIdFixtureFolderId000", expected_name: folderName }, { as: "sender" })
     ).rejects.toThrow(/send refused/);
     expect(callTool).toHaveBeenCalledTimes(2);
+  });
+
+  it("a fixture file cannot be moved into a folder the run made, and so cannot go with it", async () => {
+    const folderName = `[smoke] DR17 ${STAMP}`;
+    const { parts, callTool } = run({
+      "gws-mcp__drive_create_folder": { body: { id: FOLDER, name: folderName } },
+      "gws-mcp__drive_upload_file": { body: { file: { id: OWN, name: NAME } } },
+    });
+    await parts.call("gws-mcp__drive_create_folder", { name: folderName, parent_id: "1FixtureFolderIdFixtureFolderId000" }, { as: "sender" });
+    await expect(parts.call("gws-mcp__drive_move_file", { file_id: STANDING, folder_id: FOLDER }, { as: "sender" })).rejects.toThrow(
+      /send refused: drive_move_file may move into a folder this run created only/
+    );
+    expect(callTool).toHaveBeenCalledTimes(1);
+    // What the run uploaded may go in.
+    await parts.call("gws-mcp__drive_upload_file", upload, { as: "sender" });
+    await parts.call("gws-mcp__drive_move_file", { file_id: OWN, folder_id: FOLDER }, { as: "sender" });
+    expect(callTool).toHaveBeenCalledTimes(3);
   });
 
   it("an upload that failed names nothing the run may delete", async () => {
