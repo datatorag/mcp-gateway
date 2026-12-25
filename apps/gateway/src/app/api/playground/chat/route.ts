@@ -25,6 +25,7 @@ import {
   MAX_NEW_APPROVAL_ANSWERS, mintRunId, ownsRunId, withoutHandedOnAnswers, type ApprovalAnswer,
 } from "@/gateway/playground/run-ownership";
 import {
+  APPROVAL_ROOM_FULL_ERROR,
   NO_NEW_ANSWER_ERROR,
   TOO_MANY_ANSWERS_ERROR,
   TOO_MANY_ANSWER_REQUESTS_ERROR,
@@ -948,10 +949,13 @@ export const POST = withRoute(async (userId, request) => {
   const takes = new Map<string, ApprovalTake>();
   /** The answers this request carries that an earlier one handed on. */
   const handedOnBefore: ApprovalAnswer[] = [];
+  /** How many answers were given no take for want of room, by which bound. */
+  const noRoom = { "user-full": 0, full: 0 };
   for (const answer of answers) {
     const outcome = takeApproval(answer.approvalId, userId);
     if (outcome.take === null) {
       if (outcome.why === "on-record") handedOnBefore.push(answer);
+      else if (outcome.why !== "held") noRoom[outcome.why] += 1;
       continue;
     }
     taken.push(answer);
@@ -964,9 +968,19 @@ export const POST = withRoute(async (userId, request) => {
   // waited between that and the take. So this is met only when there was
   // no room for a take of any answer this request carries. Nothing was
   // taken, and there is nothing to give back but the place.
+  //
+  // No room is not an answer taken before: the answers are free, and the
+  // same request can take them once a hold has ended. So it is told to try
+  // again, and the line says which bound it met, in counts alone. A request
+  // that took some answers and was refused room for others is not met here:
+  // it goes on with what it took.
   if (isApprovalLeg && taken.length === 0) {
     place?.();
-    return alreadyAnswered();
+    if (noRoom["user-full"] + noRoom.full === 0) return alreadyAnswered();
+    console.warn(
+      `[playground] no room to take an approval answer: ${noRoom["user-full"]} of ${answers.length} refused at the user's bound, ${noRoom.full} at the bound over every user`
+    );
+    return NextResponse.json({ error: APPROVAL_ROOM_FULL_ERROR }, { status: 429 });
   }
   try {
     // The person's decision is reported by a request that took an answer, and

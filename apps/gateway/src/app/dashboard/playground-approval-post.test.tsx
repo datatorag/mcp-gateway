@@ -30,7 +30,9 @@ import type { UIMessageChunk } from "ai";
 import { Playground, RATE_LIMITED, TOO_MANY_ANSWERS, type PlaygroundHandle } from "./playground";
 import { GENERIC_ERROR, type PlaygroundMessage } from "./playground-presentation";
 import { agentCapTitle } from "./agent-cap-copy";
-import { NO_NEW_ANSWER_ERROR, TOO_MANY_ANSWERS_ERROR, TOO_MANY_ANSWER_REQUESTS_ERROR } from "@/gateway/playground/quota-headers";
+import {
+  APPROVAL_ROOM_FULL_ERROR, NO_NEW_ANSWER_ERROR, TOO_MANY_ANSWERS_ERROR, TOO_MANY_ANSWER_REQUESTS_ERROR,
+} from "@/gateway/playground/quota-headers";
 
 /** In the shape the server mints one — a credential, relayed byte for byte. */
 const APPROVAL_ID =
@@ -427,6 +429,10 @@ describe("an answer the server refuses", () => {
 
   it("because the person has too many answer requests in flight: the page says to wait and send it again", async () => {
     expect(await approveAndBeRefused({ status: 429, body: { error: TOO_MANY_ANSWER_REQUESTS_ERROR } })).toEqual(atRestShowing(RATE_LIMITED));
+  });
+
+  it("because there was no room to hold the answer: the page says to wait and send it again", async () => {
+    expect(await approveAndBeRefused({ status: 429, body: { error: APPROVAL_ROOM_FULL_ERROR } })).toEqual(atRestShowing(RATE_LIMITED));
   });
 
   it("for an approval that is not the person's: the general sentence", async () => {

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { NextRequest } from "next/server";
 import type { UIMessageChunk } from "ai";
 
@@ -147,7 +147,7 @@ import { RUN_ID_CONTEXT_KEY } from "@/mastra/llm-usage";
 import { readSkillFiles, runAccountsFrom, skillContinueMessage, skillRunMessage } from "@/lib/skills";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import {
-  NO_NEW_ANSWER_ERROR, RUN_ID_HEADER, THREAD_ID_HEADER, TOO_MANY_ANSWERS_ERROR, TOO_MANY_ANSWER_REQUESTS_ERROR,
+  APPROVAL_ROOM_FULL_ERROR, NO_NEW_ANSWER_ERROR, RUN_ID_HEADER, THREAD_ID_HEADER, TOO_MANY_ANSWERS_ERROR, TOO_MANY_ANSWER_REQUESTS_ERROR,
 } from "@/gateway/playground/quota-headers";
 import {
   MAX_ANSWER_REQUESTS_IN_FLIGHT, MAX_HELD_ANSWERS, RUN_REGISTRY_TTL_MS, answerRequestStarted, approvalAnswered, resetRunRegistry, runStatus, takeApproval, wasApprovalAnswered,
@@ -2246,7 +2246,8 @@ describe("the approvals a request hands the tools", () => {
       const own = Array.from({ length: MAX_APPROVAL_ANSWERS }, (_, i) => takeApproval(`own::call-${i}`, BUSY).take!);
       const fresh = answerTurn(answered(mintRunId(BUSY), "call-fresh"));
       for (let i = 0; i < MAX_ANSWER_REQUESTS_IN_FLIGHT + 1; i++) {
-        expect((await POST(post({ messages: fresh }))).status, String(i)).toBe(409);
+        // Refused for want of room to hold its answer, never for a place.
+        expect(await (await POST(post({ messages: fresh }))).json(), String(i)).toEqual({ error: APPROVAL_ROOM_FULL_ERROR });
       }
       // Every place is still free.
       for (const take of own) take.giveBack();
@@ -2260,6 +2261,112 @@ describe("the approvals a request hands the tools", () => {
       // And so does another person's answer.
       getSessionUserId.mockResolvedValue("user-answers-in-flight-too");
       expect((await POST(post({ messages: answerTurn(answered(mintRunId("user-answers-in-flight-too"), "call-1")) }))).status).toBe(200);
+    });
+  });
+
+  /* A request that takes no answer because there was no room to hold one is
+   * not a request whose answers were taken before. It is told to try again,
+   * and its answers stay free. */
+  describe("a request refused for want of room", () => {
+    // A user of this block's own, for the limiter.
+    const CROWDED = "user-no-room";
+    let warn: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => {
+      getSessionUserId.mockResolvedValue(CROWDED);
+      warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      for (const watched of [handleChatStream, trackPlaygroundConfirm, claimAgentRun]) watched.mockClear();
+    });
+    afterEach(() => {
+      warn.mockRestore();
+    });
+    const roomLines = () => warn.mock.calls.map((args: unknown[]) => String(args[0])).filter((line: string) => line.includes("no room"));
+    /** As many holds of the user's own as a user may have, less `spare`. */
+    const ownHolds = (spare = 0) =>
+      Array.from({ length: MAX_APPROVAL_ANSWERS - spare }, (_, i) => takeApproval(`own::call-${i}`, CROWDED).take!);
+    /** Whether the user's places in flight are all free, asked without keeping one. */
+    const everyPlaceFree = () => {
+      const places = Array.from({ length: MAX_ANSWER_REQUESTS_IN_FLIGHT }, () => answerRequestStarted(CROWDED));
+      for (const place of places) place?.();
+      return places.every((place) => place !== null);
+    };
+    async function expectNoRoom(messages: unknown[]) {
+      const response = await POST(post({ messages }));
+      expect(response.status).toBe(429);
+      expect(await response.json()).toEqual({ error: APPROVAL_ROOM_FULL_ERROR });
+      expect(response.headers.get(RUN_ID_HEADER)).toBeNull();
+      expect(handleChatStream).not.toHaveBeenCalled();
+      expect(trackPlaygroundConfirm).not.toHaveBeenCalled();
+      expect(claimAgentRun).not.toHaveBeenCalled();
+      expect(everyPlaceFree()).toBe(true);
+    }
+
+    it("a user at their bound: the request is told to try again, its answer stays free, and it is taken once a hold has ended", async () => {
+      const own = ownHolds();
+      const card = answered(mintRunId(CROWDED), "call-1");
+      await expectNoRoom(answerTurn(card));
+      expect(wasApprovalAnswered(card.approval.id)).toBe(false);
+      // One line, with the reason and the counts, and no id.
+      expect(roomLines()).toEqual(["[playground] no room to take an approval answer: 1 of 1 refused at the user's bound, 0 at the bound over every user"]);
+
+      own[0]!.giveBack();
+      await send({ messages: answerTurn(card) });
+      expect(approvedCalls()).toEqual(new Set(["call-1"]));
+    });
+
+    it("the room over every user full: the same answer, and the line says which bound", async () => {
+      const elsewhere = Array.from(
+        { length: MAX_HELD_ANSWERS },
+        (_, i) => takeApproval(`elsewhere::call-${i}`, `user-elsewhere-${Math.floor(i / MAX_APPROVAL_ANSWERS)}`).take!
+      );
+      const runId = mintRunId(CROWDED);
+      const [first, second] = [answered(runId, "call-1"), answered(runId, "call-2", false)];
+      await expectNoRoom(answerTurn(first, second));
+      expect(wasApprovalAnswered(first.approval.id)).toBe(false);
+      expect(wasApprovalAnswered(second.approval.id)).toBe(false);
+      expect(roomLines()).toEqual(["[playground] no room to take an approval answer: 0 of 2 refused at the user's bound, 2 at the bound over every user"]);
+
+      for (const take of elsewhere.slice(0, 2)) take.giveBack();
+      await send({ messages: answerTurn(first, second) });
+      expect(approvedCalls()).toEqual(new Set(["call-1"]));
+    });
+
+    it("some taken and some refused for room: the request goes on with what it took, and the rest stay free", async () => {
+      ownHolds(1);
+      const runId = mintRunId(CROWDED);
+      const [first, second] = [answered(runId, "call-1"), answered(runId, "call-2")];
+      const response = await POST(post({ messages: answerTurn(first, second) }));
+      await drain(response);
+
+      expect(response.status).toBe(200);
+      expect(approvedCalls()).toEqual(new Set(["call-1"]));
+      expect(wasApprovalAnswered(first.approval.id)).toBe(true);
+      expect(wasApprovalAnswered(second.approval.id)).toBe(false);
+      expect(roomLines()).toEqual([]);
+    });
+
+    it("answers taken before are still answered as taken before, with or without room", async () => {
+      const turn = answerTurn(answered(mintRunId(CROWDED), "call-1"));
+      await send({ messages: turn });
+      handleChatStream.mockClear();
+      ownHolds();
+
+      const again = await POST(post({ messages: turn }));
+      expect(again.status).toBe(409);
+      expect(await again.json()).toEqual({ error: NO_NEW_ANSWER_ERROR });
+      expect(handleChatStream).not.toHaveBeenCalled();
+      expect(roomLines()).toEqual([]);
+    });
+
+    it("an answer taken before beside one refused for room: nothing is taken, and the request is told to try again", async () => {
+      const runId = mintRunId(CROWDED);
+      const [old, fresh] = [answered(runId, "call-1"), answered(runId, "call-2")];
+      await send({ messages: answerTurn(old) });
+      for (const watched of [handleChatStream, trackPlaygroundConfirm]) watched.mockClear();
+      ownHolds();
+
+      await expectNoRoom(answerTurn(old, fresh));
+      expect(wasApprovalAnswered(fresh.approval.id)).toBe(false);
+      expect(roomLines()).toEqual(["[playground] no room to take an approval answer: 1 of 2 refused at the user's bound, 0 at the bound over every user"]);
     });
   });
 
@@ -2458,7 +2565,8 @@ describe("the approvals a request hands the tools", () => {
       expect(own.every((take) => take !== null)).toBe(true);
       handleChatStream.mockClear();
       const refused = await POST(post({ messages: answerTurn(mine) }));
-      expect(refused.status).toBe(409);
+      expect(refused.status).toBe(429);
+      expect(await refused.json()).toEqual({ error: APPROVAL_ROOM_FULL_ERROR });
       expect(handleChatStream).not.toHaveBeenCalled();
       expect(wasApprovalAnswered(mine.approval.id)).toBe(false);
 
@@ -2491,8 +2599,8 @@ describe("the approvals a request hands the tools", () => {
       // Its answer is new, and the user is given no take.
       const own = Array.from({ length: MAX_APPROVAL_ANSWERS }, (_, i) => takeApproval(`own::call-${i}`, OWNER).take!);
       const fresh = answered(runId, "call-3", false);
-      expect(await statusOf(answerTurn(fresh))).toBe(409);
-      expect(await statusOf(answerTurn(yes, no, fresh))).toBe(409);
+      expect(await statusOf(answerTurn(fresh))).toBe(429);
+      expect(await statusOf(answerTurn(yes, no, fresh))).toBe(429);
       expect(trackPlaygroundConfirm).not.toHaveBeenCalled();
 
       // Given a take, a request reports the answer it took, and not the ones
@@ -2629,7 +2737,7 @@ describe("the approvals a request hands the tools", () => {
       handleChatStream.mockResolvedValueOnce(open.stream);
       const response = await POST(post({ messages: answerTurn(card) }));
       // The open response holds the user's last place.
-      expect(await statusOf(answerTurn(next))).toBe(409);
+      expect(await statusOf(answerTurn(next))).toBe(429);
       expect(whereIs(next.approval.id)).toBe("user-full");
 
       open.finish();
