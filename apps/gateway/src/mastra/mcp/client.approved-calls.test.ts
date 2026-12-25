@@ -7,10 +7,13 @@
  * the chat route verified and put on the request context. A gated call that
  * was not approved in this request is refused, whatever the runtime decided.
  *
+ * And a gated call is dispatched at most once: the tool gate keeps a record
+ * of the calls it has dispatched and refuses one it has dispatched before.
+ *
  * Judged where the write gate is judged: at the `callTool` the wrapper was
  * given. If a name is in its calls, the call left the agent layer.
  */
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RequestContext } from "@mastra/core/request-context";
 import { Agent, type ToolsInput } from "@mastra/core/agent";
 import { Mastra } from "@mastra/core/mastra";
@@ -18,8 +21,17 @@ import { InMemoryStore } from "@mastra/core/storage";
 import { Memory } from "@mastra/memory";
 import { handleChatStream } from "@mastra/ai-sdk";
 import { MockLanguageModelV3 } from "ai/test";
-import { APPROVED_CALLS_KEY, DECLINED_CALLS_KEY, NEVER_STEPS_ALLOWED_KEY, UNAPPROVED_CALL_MESSAGE, approvedCallsOnly, wrapMcpTools } from "./client";
+import { APPROVAL_NOT_MATCHED_MESSAGE } from "@/gateway/held-for-approval";
+import {
+  MAX_DISPATCHED_CALLS, MAX_DISPATCHED_PER_USER, RUN_REGISTRY_TTL_MS, dispatchOnce, resetRunRegistry,
+} from "@/gateway/playground/run-registry";
+import {
+  APPROVED_CALL_RUNS_KEY, APPROVED_CALLS_KEY, DECLINED_CALLS_KEY, NEVER_STEPS_ALLOWED_KEY, UNAPPROVED_CALL_MESSAGE, USER_ID_CONTEXT_KEY,
+  approvedCallsOnly, wrapMcpTools,
+} from "./client";
 
+const USER = "user-1";
+const RUN = "run-1";
 const WRITE = "gws-mcp__docs_create";
 const UNKNOWN = "gws-mcp__totally_new_tool";
 const READ = "gws-mcp__docs_get";
@@ -47,13 +59,28 @@ function build(names: string[] = [READ, WRITE, UNKNOWN, PER_CALL], opts?: Parame
   return { tools, wrapped: wrapped as unknown as Record<string, Guarded>, callTool, onRefused };
 }
 
-/** The context of one tool call, as the runtime hands it to `execute`, on a
- * request whose context holds the given approvals (none when left out). */
-function call(toolCallId: string | null, approved?: unknown) {
+/** The context of one request, as the chat route builds it: the user it
+ * runs as and the approvals it holds (none when left out). A set of call
+ * ids is given the way the route gives one, with the run each call was
+ * approved under beside it. */
+function request(approved?: unknown, run: string = RUN, user: string = USER) {
   const requestContext = new RequestContext();
+  requestContext.set(USER_ID_CONTEXT_KEY, user);
   if (approved !== undefined) requestContext.set(APPROVED_CALLS_KEY, approved);
-  return { ...(toolCallId === null ? {} : { toolCallId }), requestContext };
+  if (approved instanceof Set) {
+    requestContext.set(APPROVED_CALL_RUNS_KEY, new Map([...approved].map((id) => [id, new Set([run])])));
+  }
+  return requestContext;
 }
+
+/** The context of one tool call, as the runtime hands it to `execute`, on
+ * such a request. */
+function call(toolCallId: string | null, approved?: unknown, run: string = RUN, user: string = USER) {
+  return { ...(toolCallId === null ? {} : { toolCallId }), requestContext: request(approved, run, user) };
+}
+
+// The record of dispatched calls is the process's: each test starts from none.
+beforeEach(() => resetRunRegistry());
 
 describe("a fresh turn approves nothing", () => {
   it("a gated call that was not approved in this request is refused, whatever the runtime decided", async () => {
@@ -122,8 +149,7 @@ describe("a call the user approved in this request", () => {
 
   it("is read from the context of a tool the runtime calls as its own kind, too", async () => {
     const { tools, callTool } = build();
-    const requestContext = new RequestContext();
-    requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+    const requestContext = request(new Set(["call-1"]));
     expect(await tools[WRITE]!.execute({}, { agent: { toolCallId: "call-1" }, requestContext })).toBe(OK);
     expect(await tools[WRITE]!.execute({}, { agent: { toolCallId: "call-2" }, requestContext })).toEqual(REFUSAL);
     expect(callTool).toHaveBeenCalledTimes(1);
@@ -153,8 +179,7 @@ describe("what approves nothing", () => {
 
   it("an approval is for one call: the next call of the same tool is refused", async () => {
     const { tools, callTool } = build();
-    const requestContext = new RequestContext();
-    requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+    const requestContext = request(new Set(["call-1"]));
     expect(await tools[WRITE]!.execute({ title: "a" }, { toolCallId: "call-1", requestContext })).toBe(OK);
     expect(await tools[WRITE]!.execute({ title: "b" }, { toolCallId: "call-2", requestContext })).toEqual(REFUSAL);
     expect(callTool.mock.calls).toEqual([[WRITE, { title: "a" }]]);
@@ -165,8 +190,7 @@ describe("one approval dispatches one call", () => {
   it("is used up by the call it dispatches: the same id a second time is refused", async () => {
     const { tools, callTool, onRefused } = build();
     const approved = new Set(["call-1", "call-2"]);
-    const requestContext = new RequestContext();
-    requestContext.set(APPROVED_CALLS_KEY, approved);
+    const requestContext = request(approved);
     const ctx = { toolCallId: "call-1", requestContext };
 
     expect(await tools[WRITE]!.execute({ title: "a" }, ctx)).toBe(OK);
@@ -200,8 +224,7 @@ describe("one approval dispatches one call", () => {
   it("is left alone by a call that needs none, and by a call that is refused", async () => {
     const { tools } = build();
     const approved = new Set(["call-1"]);
-    const requestContext = new RequestContext();
-    requestContext.set(APPROVED_CALLS_KEY, approved);
+    const requestContext = request(approved);
 
     // A read, and a per-call tool's harmless call, under the approved id.
     expect(await tools[READ]!.execute({}, { toolCallId: "call-1", requestContext })).toBe(OK);
@@ -239,8 +262,9 @@ describe("which tools are held", () => {
       expect(await tools.thing!.execute({}, call("call-1")), String(flag)).toEqual(REFUSAL);
       expect(execute, String(flag)).not.toHaveBeenCalled();
       expect(onRefused.mock.calls, String(flag)).toEqual([["thing"]]);
-      // And with the user's approval it runs.
-      expect(await tools.thing!.execute({}, call("call-1", new Set(["call-1"]))), String(flag)).toBe(OK);
+      // And with the user's approval it runs. Each flag's call is a call of
+      // its own run.
+      expect(await tools.thing!.execute({}, call("call-1", new Set(["call-1"]), `run-${JSON.stringify(flag)}`)), String(flag)).toBe(OK);
       // The flag the runtime reads is not changed.
       expect(tools.thing!.requireApproval).toBe(flag);
     }
@@ -353,8 +377,7 @@ describe("the refusal is always told, and telling never changes it", () => {
 describe("a call the user declined in this request", () => {
   /** The context of a call on a request that carries the given answers. */
   function answeredCall(toolCallId: string, answers: { approved?: unknown; declined?: unknown }) {
-    const requestContext = new RequestContext();
-    if (answers.approved !== undefined) requestContext.set(APPROVED_CALLS_KEY, answers.approved);
+    const requestContext = request(answers.approved);
     if (answers.declined !== undefined) requestContext.set(DECLINED_CALLS_KEY, answers.declined);
     return { toolCallId, requestContext };
   }
@@ -511,8 +534,7 @@ describe("a call the user declined in this request", () => {
 
       rule.asks = false;
       // The answer leg, as the route builds it: both sets on the context.
-      const requestContext = new RequestContext();
-      requestContext.set(APPROVED_CALLS_KEY, new Set(approved ? [CALL_ID] : []));
+      const requestContext = request(new Set(approved ? [CALL_ID] : []), "run-1");
       requestContext.set(DECLINED_CALLS_KEY, new Set(approved ? [] : [CALL_ID]));
       const messages = [
         ...OPENING,
@@ -543,6 +565,318 @@ describe("a call the user declined in this request", () => {
       expect(execute).toHaveBeenCalledTimes(1);
       expect(onRefused).not.toHaveBeenCalled();
     });
+  });
+});
+
+/* A gated call is dispatched at most once. The gate keeps a record of the
+ * calls it has dispatched, each one the run it belongs to and its id, and
+ * refuses a call it has dispatched before, whatever a later request
+ * approves. */
+describe("a gated call is dispatched at most once", () => {
+  /** A context that approves `call-1`, built a key at a time. */
+  function approving(user: unknown, runs: unknown) {
+    const requestContext = new RequestContext();
+    requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+    if (user !== undefined) requestContext.set(USER_ID_CONTEXT_KEY, user);
+    if (runs !== undefined) requestContext.set(APPROVED_CALL_RUNS_KEY, runs);
+    return { toolCallId: "call-1", requestContext };
+  }
+
+  it("approved again by a later request, the same call of the same run is refused: the tool is not called, and the refusal is told", async () => {
+    const { tools, callTool, onRefused } = build();
+    expect(await tools[WRITE]!.execute({ title: "a" }, call("call-1", new Set(["call-1"])))).toBe(OK);
+
+    // A later request, with an approval of its own for the same call.
+    expect(await tools[WRITE]!.execute({ title: "a" }, call("call-1", new Set(["call-1"])))).toEqual(REFUSAL);
+    // Under no other tool either, and not for a tool decided per call.
+    expect(await tools[UNKNOWN]!.execute({}, call("call-1", new Set(["call-1"])))).toEqual(REFUSAL);
+    expect(await tools[PER_CALL]!.execute({ command: "call project-get {}" }, call("call-1", new Set(["call-1"])))).toEqual(REFUSAL);
+    // The record is the gate's, not one tool set's: a later request is
+    // handed a set of its own.
+    const later = build();
+    expect(await later.tools[WRITE]!.execute({ title: "a" }, call("call-1", new Set(["call-1"])))).toEqual(REFUSAL);
+
+    expect(callTool.mock.calls).toEqual([[WRITE, { title: "a" }]]);
+    expect(onRefused.mock.calls).toEqual([[WRITE], [UNKNOWN], [PER_CALL]]);
+    expect(later.callTool).not.toHaveBeenCalled();
+    expect(later.onRefused.mock.calls).toEqual([[WRITE]]);
+  });
+
+  it("another call of the same run, and the same call id under another run, are each dispatched", async () => {
+    const { tools, callTool, onRefused } = build();
+
+    expect(await tools[WRITE]!.execute({ title: "a" }, call("call-1", new Set(["call-1"]), "run-1"))).toBe(OK);
+    expect(await tools[WRITE]!.execute({ title: "b" }, call("call-2", new Set(["call-2"]), "run-1"))).toBe(OK);
+    expect(await tools[WRITE]!.execute({ title: "c" }, call("call-1", new Set(["call-1"]), "run-2"))).toBe(OK);
+
+    expect(callTool.mock.calls).toEqual([[WRITE, { title: "a" }], [WRITE, { title: "b" }], [WRITE, { title: "c" }]]);
+    expect(onRefused).not.toHaveBeenCalled();
+  });
+
+  it("a call is on record from the moment it is dispatched, before its tool has answered", async () => {
+    let finish!: () => void;
+    const running = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const callTool = vi.fn(async () => {
+      await running;
+      return OK;
+    });
+    const tools = approvedCallsOnly(
+      wrapMcpTools([{ name: WRITE, inputSchema: { type: "object", properties: {} } }], callTool),
+      vi.fn()
+    ) as unknown as Record<string, Guarded>;
+
+    const first = tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])));
+    await vi.waitFor(() => expect(callTool).toHaveBeenCalledTimes(1));
+    try {
+      expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).toEqual(REFUSAL);
+    } finally {
+      finish();
+    }
+    expect(await first).toBe(OK);
+    expect(callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("a call whose tool then fails was dispatched all the same", async () => {
+    const callTool = vi.fn(async () => {
+      throw new Error("upstream failed");
+    });
+    const tools = approvedCallsOnly(
+      wrapMcpTools([{ name: WRITE, inputSchema: { type: "object", properties: {} } }], callTool),
+      vi.fn()
+    ) as unknown as Record<string, Guarded>;
+
+    await expect(tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).rejects.toThrow("upstream failed");
+    expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).toEqual(REFUSAL);
+    expect(callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("a refusal is no dispatch: a call refused for want of approval, or declined, is not on record", async () => {
+    const { tools, callTool } = build();
+    expect(await tools[WRITE]!.execute({}, call("call-1"))).toEqual(REFUSAL);
+    const declining = request(new Set(["call-2"]));
+    declining.set(DECLINED_CALLS_KEY, new Set(["call-2"]));
+    expect(await tools[WRITE]!.execute({}, { toolCallId: "call-2", requestContext: declining })).toEqual(REFUSAL);
+    expect(callTool).not.toHaveBeenCalled();
+
+    // Each is dispatched by a request that approves it.
+    expect(await tools[WRITE]!.execute({ title: "a" }, call("call-1", new Set(["call-1"])))).toBe(OK);
+    expect(await tools[WRITE]!.execute({ title: "b" }, call("call-2", new Set(["call-2"])))).toBe(OK);
+    expect(callTool).toHaveBeenCalledTimes(2);
+  });
+
+  it("a call that asks for no approval is not on record, and is never held to the record", async () => {
+    const { tools, callTool, onRefused } = build();
+    const describes = { command: "info project-get" };
+    for (let time = 0; time < 2; time++) {
+      expect(await tools[READ]!.execute({}, call("call-1", new Set(["call-1"])))).toBe(OK);
+      expect(await tools[PER_CALL]!.execute(describes, call("call-1", new Set(["call-1"])))).toBe(OK);
+    }
+    // And none of them stands in the record for a call that does ask.
+    expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).toBe(OK);
+
+    expect(callTool).toHaveBeenCalledTimes(5);
+    expect(onRefused).not.toHaveBeenCalled();
+  });
+
+  describe("an approved call the request does not identify is dispatched for nobody", () => {
+    const NOT_IDENTIFIED: Array<[string, unknown, unknown]> = [
+      ["no runs on the request", USER, undefined],
+      ["no run named for the call", USER, new Map()],
+      ["a run named for another call only", USER, new Map([["call-2", new Set([RUN])]])],
+      ["runs that are an object naming the call", USER, { "call-1": new Set([RUN]) }],
+      ["a run that is not in a set", USER, new Map([["call-1", RUN]])],
+      ["a run in a list", USER, new Map([["call-1", [RUN]]])],
+      ["an empty set of runs", USER, new Map([["call-1", new Set()]])],
+      ["a run that is empty", USER, new Map([["call-1", new Set([""])]])],
+      ["a run that is no text, beside one that is", USER, new Map([["call-1", new Set([RUN, 1])]])],
+      ["no user", undefined, new Map([["call-1", new Set([RUN])]])],
+      ["a user that is empty", "", new Map([["call-1", new Set([RUN])]])],
+      ["a user that is no text", 1, new Map([["call-1", new Set([RUN])]])],
+    ];
+    for (const [label, user, runs] of NOT_IDENTIFIED) {
+      it(label, async () => {
+        const { tools, callTool, onRefused } = build();
+        expect(await tools[WRITE]!.execute({ title: "draft" }, approving(user, runs))).toEqual(REFUSAL);
+        expect(callTool).not.toHaveBeenCalled();
+        expect(onRefused.mock.calls).toEqual([[WRITE]]);
+        // Nothing was put on record for it.
+        expect(await tools[WRITE]!.execute({ title: "draft" }, call("call-1", new Set(["call-1"])))).toBe(OK);
+      });
+    }
+  });
+
+  it("a call approved under more than one run in one request is on record under each of them", async () => {
+    const { tools, callTool } = build();
+    const under = (id: string, runs: string[]) => {
+      const requestContext = request(new Set([id]));
+      requestContext.set(APPROVED_CALL_RUNS_KEY, new Map([[id, new Set(runs)]]));
+      return { toolCallId: id, requestContext };
+    };
+
+    // The gate is told a call's id and the runs it was approved under, and
+    // not which of them it is dispatching.
+    expect(await tools[WRITE]!.execute({}, under("call-1", ["run-1", "run-2"]))).toBe(OK);
+    expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"]), "run-1"))).toEqual(REFUSAL);
+    expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"]), "run-2"))).toEqual(REFUSAL);
+
+    // One on record under any of the runs is refused, and nothing is then
+    // recorded under the others.
+    expect(await tools[WRITE]!.execute({}, call("call-2", new Set(["call-2"]), "run-2"))).toBe(OK);
+    expect(await tools[WRITE]!.execute({}, under("call-2", ["run-3", "run-2"]))).toEqual(REFUSAL);
+    expect(await tools[WRITE]!.execute({}, call("call-2", new Set(["call-2"]), "run-3"))).toBe(OK);
+    expect(callTool).toHaveBeenCalledTimes(3);
+  });
+
+  describe("the record is bounded by count, and room is made from a user's own oldest entry", () => {
+    function dispatcher() {
+      const { tools } = build([WRITE]);
+      return (id: string, user: string) => tools[WRITE]!.execute({}, call(id, new Set([id]), RUN, user));
+    }
+
+    it("a user at their share makes room from their own oldest dispatched call, and never from another user's", async () => {
+      const dispatch = dispatcher();
+      expect(await dispatch("another-user's", "user-a")).toBe(OK);
+      expect(await dispatch("oldest", "user-b")).toBe(OK);
+      for (let i = 1; i < MAX_DISPATCHED_PER_USER; i++) dispatchOnce("user-b", [RUN], `newer-${i}`);
+
+      // At their share, every one of the user's calls is on record.
+      expect(await dispatch("oldest", "user-b")).toEqual(REFUSAL);
+      expect(await dispatch("newer-1", "user-b")).toEqual(REFUSAL);
+      // One more makes room from that user's oldest.
+      expect(await dispatch("one-more", "user-b")).toBe(OK);
+      expect(await dispatch("newer-1", "user-b")).toEqual(REFUSAL);
+      expect(await dispatch("another-user's", "user-a")).toEqual(REFUSAL);
+      // The share holds the user's newest calls, so the room came from the oldest.
+      expect(await dispatch("oldest", "user-b")).toBe(OK);
+    });
+
+    it("when the whole record is full, a user with entries still makes room from their own oldest", async () => {
+      const dispatch = dispatcher();
+      // Another user's call is the oldest entry of the whole record.
+      expect(await dispatch("another-user's", "user-b")).toBe(OK);
+      expect(await dispatch("first", "user-a")).toBe(OK);
+      expect(await dispatch("second", "user-a")).toBe(OK);
+      // Other users fill the rest of the record, each inside their own share.
+      let entries = 3;
+      for (let user = 0; entries < MAX_DISPATCHED_CALLS; user++) {
+        for (let i = 0; i < MAX_DISPATCHED_PER_USER && entries < MAX_DISPATCHED_CALLS; i++, entries++) {
+          dispatchOnce(`user-${user}`, [RUN], `call-${user}-${i}`);
+        }
+      }
+
+      expect(await dispatch("third", "user-a")).toBe(OK);
+      // Every other user's entries are where they were, the oldest included.
+      expect(await dispatch("another-user's", "user-b")).toEqual(REFUSAL);
+      expect(dispatchOnce("user-0", [RUN], "call-0-0")).toBe(false);
+      expect(await dispatch("second", "user-a")).toEqual(REFUSAL);
+      // The room came from the user's own oldest.
+      expect(await dispatch("first", "user-a")).toBe(OK);
+    });
+  });
+
+  describe("an entry is kept for as long as an approval for its call can be verified, which is the life of the process", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("no length of time takes a dispatched call off the record", async () => {
+      vi.useFakeTimers();
+      const { tools, callTool, onRefused } = build();
+      expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).toBe(OK);
+
+      for (const later of [RUN_REGISTRY_TTL_MS + 1, 30 * 24 * 60 * 60 * 1000]) {
+        vi.advanceTimersByTime(later);
+        expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).toEqual(REFUSAL);
+      }
+      expect(callTool).toHaveBeenCalledTimes(1);
+      expect(onRefused.mock.calls).toEqual([[WRITE], [WRITE]]);
+    });
+
+    it("the record ends with the process, as the key that verifies an approval does", async () => {
+      const { tools, callTool } = build();
+      expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).toBe(OK);
+      // What a restart does to the process's memory.
+      resetRunRegistry();
+      expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).toBe(OK);
+      expect(callTool).toHaveBeenCalledTimes(2);
+    });
+  });
+});
+
+/* A step a skill run never takes is held back by its tool on a leg that may
+ * not take it, and the tool is never called. A call that is held back was
+ * not dispatched, so it is not put on the record of dispatched calls. A
+ * call that is on the record is refused as one all the same. */
+describe("a call its tool holds back is not a dispatched call", () => {
+  const TRASHED = "gws-mcp__drive_delete_trashed_file";
+  const item = { file_id: "fake-file-id-one", expected_name: "Fixture one.txt" };
+  type Leg = "may take the step" | "may not";
+
+  /** The tool as an ordinary conversation's leg is handed it: it asks for
+   * approval on every call, and is held to the approvals. */
+  function ordinary() {
+    const built = build([READ, TRASHED], { neverStepsAllowed: true });
+    expect(built.tools[TRASHED]!.requireApproval).toBe(true);
+    return built;
+  }
+  /** The context of the call on a request that approves it, on a leg the
+   * route says may take the step or may not. */
+  function approvedOn(leg: Leg, id: string = "call-1") {
+    const requestContext = request(new Set([id]));
+    requestContext.set(NEVER_STEPS_ALLOWED_KEY, leg === "may take the step");
+    return { toolCallId: id, requestContext };
+  }
+  const said = (result: unknown) => (result as { content: Array<{ text: string }> }).content[0]!.text;
+
+  it("held back, an approved call gets its tool's own answer, the tool is not called, and the call is not on the record", async () => {
+    const { tools, callTool, onRefused } = ordinary();
+
+    const held = await tools[TRASHED]!.execute(item, approvedOn("may not"));
+    expect(said(held)).toBe(APPROVAL_NOT_MATCHED_MESSAGE);
+    expect(callTool).not.toHaveBeenCalled();
+    // The hold is the tool's, and no refusal of the gate's.
+    expect(onRefused).not.toHaveBeenCalled();
+
+    // Not on the record: approved on a leg that may take the step, the call
+    // is dispatched, and then it is on the record.
+    expect(await tools[TRASHED]!.execute(item, approvedOn("may take the step"))).toBe(OK);
+    expect(callTool.mock.calls).toEqual([[TRASHED, item]]);
+    expect(await tools[TRASHED]!.execute(item, approvedOn("may take the step"))).toEqual(REFUSAL);
+    expect(callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("held back any number of times, it is still dispatched once when a leg may take it", async () => {
+    const { tools, callTool } = ordinary();
+    for (let time = 0; time < 3; time++) {
+      expect(said(await tools[TRASHED]!.execute(item, approvedOn("may not")))).toBe(APPROVAL_NOT_MATCHED_MESSAGE);
+    }
+    expect(callTool).not.toHaveBeenCalled();
+    expect(await tools[TRASHED]!.execute(item, approvedOn("may take the step"))).toBe(OK);
+    expect(callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("a call the gate has dispatched is refused as one on every leg, one that would hold it included", async () => {
+    const { tools, callTool, onRefused } = ordinary();
+    expect(await tools[TRASHED]!.execute(item, approvedOn("may take the step"))).toBe(OK);
+
+    expect(await tools[TRASHED]!.execute(item, approvedOn("may not"))).toEqual(REFUSAL);
+    expect(await tools[TRASHED]!.execute(item, approvedOn("may take the step"))).toEqual(REFUSAL);
+
+    expect(callTool).toHaveBeenCalledTimes(1);
+    expect(onRefused.mock.calls).toEqual([[TRASHED], [TRASHED]]);
+  });
+
+  it("a call this request did not approve is refused before its tool is asked anything, on either leg", async () => {
+    const { tools, callTool, onRefused } = ordinary();
+    for (const leg of ["may not", "may take the step"] as Leg[]) {
+      const requestContext = request();
+      requestContext.set(NEVER_STEPS_ALLOWED_KEY, leg === "may take the step");
+      expect(await tools[TRASHED]!.execute(item, { toolCallId: "call-1", requestContext }), leg).toEqual(REFUSAL);
+    }
+    expect(callTool).not.toHaveBeenCalled();
+    expect(onRefused.mock.calls).toEqual([[TRASHED], [TRASHED]]);
   });
 });
 
@@ -589,8 +923,8 @@ describe("deleting a trashed file for good is approved one call at a time", () =
     const first = { file_id: "fake-file-id-one", expected_name: "Fixture one.txt" };
     const second = { file_id: "fake-file-id-two", expected_name: "Fixture two.txt" };
     const approved = new Set(["call-1"]);
-    const requestContext = new RequestContext();
-    requestContext.set(APPROVED_CALLS_KEY, approved);
+    // As the route builds it: the approved call, and the run it was approved under.
+    const requestContext = request(approved);
     // The route's word that this leg is an ordinary conversation's.
     requestContext.set(NEVER_STEPS_ALLOWED_KEY, true);
 

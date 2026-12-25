@@ -8,6 +8,7 @@ import { NAMESPACE_SEPARATOR } from "@/gateway/plugin-manager";
 import { getSkillBySlug } from "@/lib/skills";
 import { ConnectionPool } from "@/gateway/pool";
 import { classifyWrite } from "@/gateway/playground/tools";
+import { dispatchedBefore, dispatchOnce } from "@/gateway/playground/run-registry";
 import { hasUpstreamCallRule, upstreamCallMayChangeData } from "@/gateway/upstream-tools";
 import { capToolOutput } from "@/gateway/playground/cap";
 import { callRecordOf, type CallRecord } from "@/gateway/skills/call-record";
@@ -88,6 +89,15 @@ export const SKILL_RUN_CALLS_KEY = "skillRunCalls";
  * it approves nothing. Anything that is not a set approves nothing either. */
 export const APPROVED_CALLS_KEY = "approvedCalls";
 
+/** Request-context key holding the runs each approved call was approved
+ * under in this request, a `Map<string, Set<string>>` from a call's id to
+ * run ids. The chat route sets it beside the approved calls, from the same
+ * answers: an approval names a run and a call of that run. The tools read
+ * it to know which call they are dispatching, so that each is dispatched at
+ * most once. It starts empty. A call with no run named here is dispatched
+ * for nobody, and anything that is not a map names none. */
+export const APPROVED_CALL_RUNS_KEY = "approvedCallRuns";
+
 /** Request-context key holding the ids of the tool calls the user declined
  * in this request, a `Set<string>`. The chat route sets it beside the
  * approved calls, from the same answers. The tools never dispatch a call
@@ -148,6 +158,8 @@ export const POLICY_CONTEXT_DEFAULTS: Readonly<Record<string, () => unknown>> = 
   [SKILL_RUN_ATTENDED_KEY]: () => false,
   /** No call was approved in this request. */
   [APPROVED_CALLS_KEY]: () => new Set<string>(),
+  /** No call was approved under any run in this request. */
+  [APPROVED_CALL_RUNS_KEY]: () => new Map<string, Set<string>>(),
   /** No call was declined in this request. */
   [DECLINED_CALLS_KEY]: () => new Set<string>(),
   /** Nothing keeps a record of each call. */
@@ -222,6 +234,13 @@ type McpToolDef = {
   inputSchema: Record<string, unknown>;
 };
 
+/** For each tool `wrapMcpTools` built, whether it will hold a call back
+ * instead of calling its tool, asked with the call's arguments and the
+ * context the call is run with. `approvedCallsOnly` asks it before it puts
+ * a call on the record of dispatched calls: a call that is held back was
+ * not dispatched. A tool that is not here holds nothing back. */
+const holdsBack = new WeakMap<object, (input: unknown, ctx?: ToolCallContext) => boolean>();
+
 /**
  * Wraps the MCP server's tool list into the agent runtime's tool shape.
  *
@@ -279,6 +298,23 @@ export function wrapMcpTools(
     // on a leg that is not a skill run's and was not told it may take such
     // a step: a resumed run nothing on record says is an ordinary one.
     const never = !neverStepsAllowed && skillRunNeverRuns(def.name);
+    // A step a skill run never takes, on a leg that may not take it: a
+    // skill run's, or a resumed run's that nothing on record says is an
+    // ordinary one. A call that waited for an answer is run by the tool its
+    // own leg was handed, so what this leg may do is read from the context
+    // the call is run with, the resuming request's, and not from what the
+    // tool was wrapped with. With no context, what it was wrapped with
+    // decides. Read with the call's arguments: the raw Google call is such
+    // a step only when they name a method that deletes for good.
+    const neverNow = (args: Record<string, unknown>, ctx?: ToolCallContext): boolean => {
+      const context = ctx?.requestContext;
+      const mayNow = !skillRun && (context ? context.get(NEVER_STEPS_ALLOWED_KEY) === true : neverStepsAllowed);
+      return !mayNow && skillRunNeverRuns(def.name, args);
+    };
+    // In a run that does not ask, a call that reaches anyone other than the
+    // user does not go out on the run's own say.
+    const waitsForNobody = (args: Record<string, unknown>): boolean =>
+      skillRun && !asksPerson && skillRunNeedsPerson(def.name, args, own);
     resolved[def.name] = {
       description: def.description ?? "",
       inputSchema: jsonSchema(def.inputSchema as JSONSchema7),
@@ -326,18 +362,9 @@ export function wrapMcpTools(
           }
           return capToolOutput(refusal);
         };
-        // A step a skill run never takes, on a leg that may not take it: a
-        // skill run's, or a resumed run's that nothing on record says is an
-        // ordinary one. Held here, where no approval is read. A call that
-        // waited for an answer is run by the tool its own leg was handed,
-        // so what this leg may do is read from the context the call is run
-        // with, the resuming request's, and not from what the tool was
-        // wrapped with. With no context, what it was wrapped with decides.
-        const context = ctx?.requestContext;
-        const mayNow = !skillRun && (context ? context.get(NEVER_STEPS_ALLOWED_KEY) === true : neverStepsAllowed);
-        // Read with the call's arguments: the raw Google call is such a step
-        // only when they name a method that deletes for good.
-        if (!mayNow && skillRunNeverRuns(def.name, args)) return heldBack();
+        // A step a skill run never takes, on a leg that may not take it
+        // (`neverNow` above). Held here, where no approval is read.
+        if (neverNow(args, ctx)) return heldBack();
         if (skillRun) {
           // In a run that does not ask, a call that reaches anyone other
           // than the user does not go out on the run's own say: the tool is
@@ -345,7 +372,7 @@ export function wrapMcpTools(
           // recorded like any other result. A run that asks refuses nothing
           // here: its calls are held to the person's answers by
           // `approvedCallsOnly`, around this.
-          if (!asksPerson && skillRunNeedsPerson(def.name, args, own)) return heldBack();
+          if (waitsForNobody(args)) return heldBack();
           // Only the refusal above carries the held mark: it is taken out of
           // whatever a tool answered, so no plugin or vendor can set it.
           const result = withoutHeldForApprovalMark(await callTool(def.name, args));
@@ -357,6 +384,12 @@ export function wrapMcpTools(
         return capToolOutput(result);
       },
     } as ToolsInput[string];
+    // The same two questions `execute` asks, for whoever holds this tool to
+    // approvals: a call it holds back is not one that is dispatched.
+    holdsBack.set(resolved[def.name] as object, (input, ctx) => {
+      const args = (input ?? {}) as Record<string, unknown>;
+      return neverNow(args, ctx) || waitsForNobody(args);
+    });
   }
   return applyPromptCacheBreakpoint(resolved);
 }
@@ -404,6 +437,38 @@ function takeApproval(ctx: ToolCallContext | undefined): boolean {
   return approved instanceof Set && typeof callId === "string" && callId !== "" && approved.delete(callId);
 }
 
+/** Puts this call on the record of dispatched calls, unless the gate has
+ * dispatched it before (`dispatchOnce` in the run registry). True when this
+ * is the call's first dispatch.
+ *
+ * A call is the run it belongs to and its id. The runtime hands a tool the
+ * id and not the run, so the run is the one this request approved the call
+ * under (`APPROVED_CALL_RUNS_KEY`), and the entry is kept in the share of
+ * the user the request runs as. A request that names no run for the call,
+ * or no user, identifies no call: nothing is recorded, and the answer is
+ * false. */
+function firstDispatch(ctx: ToolCallContext | undefined): boolean {
+  const userId = ctx?.requestContext?.get(USER_ID_CONTEXT_KEY);
+  const runs = ctx?.requestContext?.get(APPROVED_CALL_RUNS_KEY);
+  const callId = ctx?.toolCallId ?? ctx?.agent?.toolCallId;
+  if (typeof userId !== "string" || typeof callId !== "string" || !(runs instanceof Map)) return false;
+  const under: unknown = runs.get(callId);
+  return under instanceof Set && dispatchOnce(userId, under, callId);
+}
+
+/** Whether the gate has dispatched this call before, read from the same
+ * record and by the same run and id, with nothing recorded. Asked of a call
+ * its tool will hold back: such a call is not dispatched now, so it is not
+ * put on the record, and one that is there already is still refused as
+ * one. */
+function alreadyDispatched(ctx: ToolCallContext | undefined): boolean {
+  const runs = ctx?.requestContext?.get(APPROVED_CALL_RUNS_KEY);
+  const callId = ctx?.toolCallId ?? ctx?.agent?.toolCallId;
+  if (typeof callId !== "string" || !(runs instanceof Map)) return false;
+  const under: unknown = runs.get(callId);
+  return under instanceof Set && dispatchedBefore(under, callId);
+}
+
 /** Whether the user declined this call in this request: its id is one of
  * those the chat route read a no for. */
 function declinedInThisRequest(ctx: ToolCallContext | undefined): boolean {
@@ -433,6 +498,21 @@ function declinedInThisRequest(ctx: ToolCallContext | undefined): boolean {
  * `execute` once for a call in a request: its tool step runs each call once,
  * and the gateway turns on neither step retries nor background tasks.
  *
+ * A gated call is dispatched at most once. The gate keeps a record of the
+ * calls it has dispatched and refuses one it has dispatched before, whatever
+ * approval a later request holds for it. A call goes on the record as it is
+ * dispatched, before its tool is called, and stays there whatever the tool
+ * then answers. A call that is refused, and a call that needs no approval,
+ * is not put there.
+ *
+ * Nor is a call its tool holds back instead of running (`holdsBack`): a
+ * step a skill run never takes, on a leg that may not take it. Three things
+ * are asked of an approved call, in this order. Whether this request
+ * approved it. Whether the gate dispatched it before, which refuses it here
+ * whether or not its tool would hold it now. And whether its tool will hold
+ * it back, which sends it on to the tool's own answer with nothing
+ * recorded. Only a call that passes all three is recorded and dispatched.
+ *
  * A call the user declined in this request (`DECLINED_CALLS_KEY`) is refused
  * before anything else is asked. A per-call question is put again when a run
  * resumes, and a no must hold whatever it answers then.
@@ -452,6 +532,7 @@ export function approvedCallsOnly(tools: ToolsInput, onRefused: (toolName: strin
       held[name] = tool;
       continue;
     }
+    const willHold = holdsBack.get(tool as object);
     const needsApproval = async (input: unknown): Promise<boolean> => {
       if (typeof approval !== "function") return true;
       try {
@@ -463,7 +544,11 @@ export function approvedCallsOnly(tools: ToolsInput, onRefused: (toolName: strin
     held[name] = {
       ...tool,
       execute: async (input: unknown, ctx?: ToolCallContext) => {
-        if (declinedInThisRequest(ctx) || ((await needsApproval(input)) && !takeApproval(ctx))) {
+        // Read after the approval is taken, with nothing awaited from here
+        // to the tool: a call its tool holds back is only looked up, and any
+        // other is put on the record as it is dispatched.
+        const mayGoOn = () => (willHold?.(input, ctx) === true ? !alreadyDispatched(ctx) : firstDispatch(ctx));
+        if (declinedInThisRequest(ctx) || ((await needsApproval(input)) && !(takeApproval(ctx) && mayGoOn()))) {
           try {
             onRefused(name);
           } catch {

@@ -4,11 +4,15 @@ import { MAX_APPROVAL_ANSWERS, MAX_NEW_APPROVAL_ANSWERS } from "./run-ownership"
 import {
   MAX_ANSWERS_PER_USER,
   MAX_ANSWER_REQUESTS_IN_FLIGHT,
+  MAX_DISPATCHED_CALLS,
+  MAX_DISPATCHED_PER_USER,
   MAX_HELD_ANSWERS,
   RUN_REGISTRY_TTL_MS,
   answerRequestStarted,
   approvalAnswered,
   approvalKey,
+  dispatchedBefore,
+  dispatchOnce,
   requestStop,
   resetRunRegistry,
   runEnded,
@@ -659,5 +663,144 @@ describe("the answer requests a user has in flight", () => {
    * the three that ends it makes that refusal one a person can meet. */
   it("as many requests as a user has places, each taking as many answers as one may, stay under the user's own hold bound", () => {
     expect(MAX_ANSWER_REQUESTS_IN_FLIGHT * MAX_NEW_APPROVAL_ANSWERS).toBeLessThan(MAX_ANSWERS_PER_USER);
+  });
+});
+
+/* A call that is not being dispatched now is only looked up on the record
+ * of dispatched calls: the look records nothing. */
+describe("looking a call up on the record of dispatched calls", () => {
+  beforeEach(() => resetRunRegistry());
+
+  it("finds a call that was dispatched, by its run and its id, and no other", () => {
+    expect(dispatchedBefore(["run-1"], "call-1")).toBe(false);
+    dispatchOnce("u1", ["run-1"], "call-1");
+
+    expect(dispatchedBefore(["run-1"], "call-1")).toBe(true);
+    expect(dispatchedBefore(["run-1"], "call-2")).toBe(false);
+    expect(dispatchedBefore(["run-2"], "call-1")).toBe(false);
+    // Under any of the runs it is named under.
+    expect(dispatchedBefore(["run-2", "run-1"], "call-1")).toBe(true);
+  });
+
+  it("records nothing: a call that was only looked up is dispatched the first time it is asked for", () => {
+    expect(dispatchedBefore(["run-1"], "call-1")).toBe(false);
+    expect(dispatchedBefore(["run-1"], "call-1")).toBe(false);
+    dispatchOnce("u1", ["run-1"], "call-2");
+    expect(dispatchedBefore(["run-1"], "call-1")).toBe(false);
+    expect(dispatchedBefore(["run-1"], "call-2")).toBe(true);
+  });
+
+  it("a call with no id or no run, or with a run that is no run id, is on no record", () => {
+    dispatchOnce("u1", ["run-1"], "call-1");
+    expect(dispatchedBefore([], "call-1")).toBe(false);
+    expect(dispatchedBefore(["run-1"], "")).toBe(false);
+    expect(dispatchedBefore([""], "call-1")).toBe(false);
+    expect(dispatchedBefore(["run-1", 1], "call-1")).toBe(false);
+  });
+});
+
+/* A gated call is dispatched at most once: the tool gate keeps a record of
+ * the calls it has dispatched and refuses one it has dispatched before. This
+ * is that record. */
+describe("the gated calls the tool gate has dispatched", () => {
+  beforeEach(() => resetRunRegistry());
+
+  it("a call is recorded once: the first dispatch is told yes, and every later one no", () => {
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(true);
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(false);
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(false);
+  });
+
+  it("a call is its run and its id together", () => {
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(true);
+    expect(dispatchOnce("u1", ["run-1"], "call-2")).toBe(true);
+    expect(dispatchOnce("u1", ["run-2"], "call-1")).toBe(true);
+    // No other pair reads as the same call, however the two are split.
+    expect(dispatchOnce("u1", ["run"], "-1call-1")).toBe(true);
+    expect(dispatchOnce("u1", ['run-1","call'], "-1")).toBe(true);
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(false);
+  });
+
+  it("the user is whose share an entry takes, and no part of which call it is", () => {
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(true);
+    expect(dispatchOnce("u2", ["run-1"], "call-1")).toBe(false);
+  });
+
+  it("a call with no user, no id, or no run is no call: nothing is recorded for it", () => {
+    expect(dispatchOnce("", ["run-1"], "call-1")).toBe(false);
+    expect(dispatchOnce("u1", ["run-1"], "")).toBe(false);
+    expect(dispatchOnce("u1", [], "call-1")).toBe(false);
+    expect(dispatchOnce("u1", [""], "call-1")).toBe(false);
+    expect(dispatchOnce("u1", ["run-1", 1], "call-1")).toBe(false);
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(true);
+  });
+
+  it("a call named under several runs is on record if it is under any, and is recorded under each", () => {
+    expect(dispatchOnce("u1", ["run-1", "run-2"], "call-1")).toBe(true);
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(false);
+    expect(dispatchOnce("u1", ["run-2"], "call-1")).toBe(false);
+    // Refused under one, it is recorded under none.
+    expect(dispatchOnce("u1", ["run-3", "run-2"], "call-1")).toBe(false);
+    expect(dispatchOnce("u1", ["run-3"], "call-1")).toBe(true);
+  });
+
+  it("a user's share holds their newest entries: one more makes room from their own oldest, and from no other user's", () => {
+    expect(dispatchOnce("u2", ["run-1"], "theirs")).toBe(true);
+    for (let i = 0; i < MAX_DISPATCHED_PER_USER; i++) expect(dispatchOnce("u1", ["run-1"], `call-${i}`)).toBe(true);
+    expect(dispatchOnce("u1", ["run-1"], "call-0")).toBe(false);
+
+    expect(dispatchOnce("u1", ["run-1"], "one-more")).toBe(true);
+    expect(dispatchOnce("u2", ["run-1"], "theirs")).toBe(false);
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(false);
+    expect(dispatchOnce("u1", ["run-1"], "call-0")).toBe(true);
+  });
+
+  describe("when the record is full over every user", () => {
+    /** Fills the record: `first` users' entries are the oldest, in order. */
+    function fillAfter(first: Array<[user: string, callId: string]>) {
+      for (const [user, callId] of first) expect(dispatchOnce(user, ["run-1"], callId)).toBe(true);
+      let entries = first.length;
+      for (let user = 0; entries < MAX_DISPATCHED_CALLS; user++) {
+        for (let i = 0; i < MAX_DISPATCHED_PER_USER && entries < MAX_DISPATCHED_CALLS; i++, entries++) {
+          dispatchOnce(`filler-${user}`, ["run-1"], `call-${user}-${i}`);
+        }
+      }
+    }
+
+    it("a user with entries makes room from their own oldest, though another user's is older", () => {
+      fillAfter([["u2", "theirs"], ["u1", "first"], ["u1", "second"]]);
+
+      expect(dispatchOnce("u1", ["run-1"], "third")).toBe(true);
+      expect(dispatchOnce("u2", ["run-1"], "theirs")).toBe(false);
+      expect(dispatchOnce("u1", ["run-1"], "second")).toBe(false);
+      expect(dispatchOnce("u1", ["run-1"], "first")).toBe(true);
+    });
+
+    it("a user with no entry makes room from the record's oldest", () => {
+      fillAfter([["u2", "oldest"], ["u2", "next"]]);
+
+      expect(dispatchOnce("newcomer", ["run-1"], "call-1")).toBe(true);
+      expect(dispatchOnce("u2", ["run-1"], "next")).toBe(false);
+      expect(dispatchOnce("newcomer", ["run-1"], "call-1")).toBe(false);
+    });
+  });
+
+  it("an entry has no time to live: it is kept for as long as the process lives", () => {
+    vi.useFakeTimers();
+    try {
+      expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(true);
+      vi.advanceTimersByTime(RUN_REGISTRY_TTL_MS + 1);
+      expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(false);
+      vi.advanceTimersByTime(365 * 24 * 60 * 60 * 1000);
+      expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the reset clears the record", () => {
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(true);
+    resetRunRegistry();
+    expect(dispatchOnce("u1", ["run-1"], "call-1")).toBe(true);
   });
 });

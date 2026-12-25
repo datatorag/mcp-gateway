@@ -1527,3 +1527,76 @@ describe("the number of answers in one request that the record has not seen", ()
     expect(refused).toEqual([]);
   });
 });
+
+/* A gated call is dispatched at most once: the tool gate keeps a record of
+ * the calls it has dispatched and refuses one it has dispatched before. So a
+ * call runs once whatever the record of answers holds. */
+describe("an answer posted again once the record of answers no longer holds it", () => {
+  const letGo = () => {
+    for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) approvalAnswered(`another-run::call-${i}`, USER);
+  };
+  /** The approval id of the one answer a request carried. */
+  const answerIn = (post: Posted) =>
+    post.body.messages.flatMap((message) => message.parts).find((part) => part.state === "approval-responded")!.approval!.id;
+
+  it("for a call that ran: nothing runs a second time", async () => {
+    const { page, posts, executed, prompts } = setup([[write("call-1", "first")]]);
+    await page.say("create a document");
+    await page.answer("call-1", true);
+    expect(executed).toEqual([ran("first")]);
+    expect(page.text()).toBe("words 2");
+    // The request that gave the answer, to be posted again as it was.
+    const answer = posts[1]!;
+    expect(wasApprovalAnswered(answerIn(answer))).toBe(true);
+
+    letGo();
+    expect(wasApprovalAnswered(answerIn(answer))).toBe(false);
+    const again = await postByHand(page.chat.id, answer.body.messages);
+
+    expect(again.status).toBe(200);
+    expect(again.chunks.map((chunk) => chunk.type)).toEqual(["error"]);
+    expect(executed).toEqual([ran("first")]);
+    expect(prompts).toHaveLength(2);
+  });
+
+  it("for a call the gate has not dispatched, its answer's resume having failed before the step started: the call runs once on that answer, however late, and never again", async () => {
+    const { page, posts, executed, refused, prompts, storage } = setup([[write("call-1", "first")]]);
+    await page.say("create a document");
+    // The store fails the runtime's next read of a waiting run, once.
+    const workflows = (await storage.getStore("workflows")) as unknown as { loadWorkflowSnapshot: (args: unknown) => Promise<unknown> };
+    const read = workflows.loadWorkflowSnapshot.bind(workflows);
+    let failed = false;
+    workflows.loadWorkflowSnapshot = async (args: unknown) => {
+      if (failed) return read(args);
+      failed = true;
+      throw new Error("the store did not answer");
+    };
+    await page.answer("call-1", true);
+    const answer = posts[1]!;
+    expect(answer.chunks.map((chunk) => chunk.type)).toEqual(["error"]);
+    expect(executed).toEqual([]);
+    expect(wasApprovalAnswered(answerIn(answer))).toBe(true);
+
+    // The person said yes to this call, and the gate has not dispatched it:
+    // their answer, posted again, is honored once.
+    letGo();
+    expect(wasApprovalAnswered(answerIn(answer))).toBe(false);
+    const late = await postByHand(page.chat.id, answer.body.messages);
+    expect(late.status).toBe(200);
+    expect(late.chunks.map((chunk) => chunk.type)).toContain("tool-output-available");
+    expect(executed).toEqual([ran("first")]);
+    expect(refused).toEqual([]);
+    expect(prompts).toHaveLength(2);
+
+    // After it has run, no repost runs anything: neither while the record of
+    // answers holds the answer, nor once it no longer does.
+    expect((await postByHand(page.chat.id, answer.body.messages)).status).toBe(409);
+    for (let repost = 0; repost < 2; repost++) {
+      letGo();
+      expect(wasApprovalAnswered(answerIn(answer))).toBe(false);
+      expect((await postByHand(page.chat.id, answer.body.messages)).status).toBe(200);
+      expect(executed).toEqual([ran("first")]);
+    }
+    expect(prompts).toHaveLength(2);
+  });
+});
