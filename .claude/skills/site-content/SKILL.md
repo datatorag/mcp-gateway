@@ -346,8 +346,9 @@ order, which walks the collection only.
 `{{plan.free.calls}}` and the loader fills it before the markdown is rendered,
 from `docsValues()` in `src/lib/docs.ts`: `plan.free.calls`, `plan.free.runs`,
 `plan.pro.calls`, `plan.pro.runs` (all from `planLimits`, the function the
-pricing cards and the call gate read) and `run.steps.chat`, `run.steps.skill`
-(from `mastra/run-steps.ts`). `fillDocTokens(text, values, slug)` does the
+pricing cards and the call gate read) `run.steps.chat`, `run.steps.skill`
+(from `mastra/run-steps.ts`), and `team.size`, `team.invites.day`, `team.invites.address`,
+`team.invite.days` (from `gateway/organizations/limits.ts`). `fillDocTokens(text, values, slug)` does the
 replacing, on the body, the `description` and every FAQ question and answer
 (not the `title`). A token that is not in `docsValues()` THROWS, naming the
 page, so the page does not load and the build and the tests fail. To state a
@@ -361,7 +362,7 @@ amounts have no token on purpose: link `/pricing`. Docs only: blog, changelog
 and skills do not fill tokens.
 
 The general pages read in this `order`: getting-started 0, multiple-accounts 1,
-skills 2, usage 5, plans-and-limits 5.5, file-references 6, security 7. `order`
+skills 2, usage 5, plans-and-limits 5.5, teams 5.7, file-references 6, security 7. `order`
 is any number, so a page goes between two neighbors with a fraction rather than
 by renumbering them.
 

@@ -17,7 +17,6 @@ import { oauthAccessTokens, organizationInvites, users, type Database, type Orga
 import { getTestDb, isDockerAvailable, stopTestDb } from "../../test-utils/db";
 
 const capture = vi.hoisted(() => vi.fn());
-vi.mock("../../lib/brevo", () => ({ isInternalEmail: () => true }));
 vi.mock("../../lib/posthog-server", () => ({ getPosthog: () => ({ capture }), shutdownPosthog: vi.fn() }));
 
 const { cancelInvite, createTeam, inviteMember, acceptInvite, reinviteOwner } = await import("./invites");

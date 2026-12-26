@@ -90,14 +90,21 @@ describe.skipIf(!isDockerAvailable())("acceptance, through the real endpoint", (
     await stopTestDb();
   });
 
-  // Being in a team changes nothing here. The second pass comes after the
-  // first, with every user in one team, as its owner, an admin, or a member.
+  // Being in a team changes nothing here, and neither does having left one.
+  // The passes run in this order: first nobody is in a team, then everybody is
+  // in one, as its owner, an admin, or a member, then nobody is again.
   describe.each([
-    ["on their own", false],
-    ["in a team", true],
-  ])("a current user at /mcp, %s, gets the same initialize, tools/list, and tool calls as before", (_how, inTeam) => {
+    ["on their own", null],
+    ["in a team", "join"],
+    ["after leaving it", "leave"],
+  ] as const)("a current user at /mcp, %s, gets the same initialize, tools/list, and tool calls as before", (_how, change) => {
     beforeAll(async () => {
-      if (!inTeam) return;
+      if (change === null) return;
+      if (change === "leave") {
+        const left = await db.delete(organizationMembers).returning({ userId: organizationMembers.userId });
+        expect(left).toHaveLength(CAPTURE_FIXTURES.length);
+        return;
+      }
       const organizationId = await seedOrganization(db);
       const roles = ["owner", "admin", "member"] as const;
       await db.insert(organizationMembers).values(

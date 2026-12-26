@@ -6,7 +6,7 @@
 import type { OrganizationRole } from "@datatorag-mcp/db";
 import type { CreateTeamResult, InviteRefusal, reinviteOwner } from "./invites";
 import type { RemoveMemberResult } from "./store";
-import { MAX_INVITES_PER_DAY, MAX_TEAM_SIZE, MAX_TEAMS_OWNED } from "./limits";
+import { MAX_INVITES_PER_ADDRESS_PER_DAY, MAX_INVITES_PER_DAY, MAX_TEAM_SIZE, MAX_TEAMS_OWNED } from "./limits";
 
 type RefusalOf<T> = Extract<T, { refused: unknown }> extends { refused: infer R } ? R : never;
 export type TeamRefusal =
@@ -23,7 +23,6 @@ export const TEAM_REFUSALS: Record<TeamRefusal, { status: number; say: (address:
     say: () => "Use 1 to 60 characters: letters, numbers, spaces, and simple punctuation. Web addresses aren't allowed.",
   },
   bad_address: { status: 400, say: () => "Enter a full email address, like name@company.com." },
-  not_open: { status: 403, say: () => "Only internal addresses can be invited for now." },
   not_found: { status: 404, say: () => "Not found" },
   not_allowed: { status: 403, say: () => "Only the team's owner and admins can do that." },
   // Also what an admin gets for the owner's invitation, when there is no owner.
@@ -38,6 +37,11 @@ export const TEAM_REFUSALS: Record<TeamRefusal, { status: number; say: (address:
   too_many_invites: {
     status: 429,
     say: () => `This team has sent ${MAX_INVITES_PER_DAY} invites in the last 24 hours. Try again tomorrow.`,
+  },
+  address_limit: {
+    status: 429,
+    say: (address) =>
+      `An address can get ${MAX_INVITES_PER_ADDRESS_PER_DAY} invites in 24 hours, counting every team. Try ${address} again tomorrow.`,
   },
   too_many_teams: {
     status: 409,

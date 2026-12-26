@@ -17,7 +17,7 @@ export default function PrivacyPage() {
         <h1 className="font-display text-3xl font-bold tracking-tight sm:text-4xl">
           Privacy Policy
         </h1>
-        <p className="mt-2 text-sm text-gray-500">Last updated: December 1, 2026</p>
+        <p className="mt-2 text-sm text-gray-500">Last updated: December 25, 2026</p>
 
         <section className="mt-10 space-y-6 text-[15px] leading-relaxed">
           <h2 className="text-xl font-semibold">1. Information We Collect</h2>
@@ -47,9 +47,15 @@ export default function PrivacyPage() {
             address, is only counted. We do not store the values of the arguments or the response
             body in these records. When a call fails we store the error message the upstream service
             returned, as received and capped in length, so you can diagnose it. That message can
-            quote your own data, and the record is visible only to you. Before any error message
-            reaches our analytics provider it is redacted for emails, identifiers and quoted
-            content.
+            quote your own data, and the record is visible only to you. If you join a team, its
+            owner and admins can see how many tool calls and agent runs you make, and nothing else
+            from these records. Before any error message reaches our analytics provider it is
+            redacted for emails, identifiers and quoted content.
+          </p>
+          <p>
+            <strong>Team invites.</strong> If someone invites you to a team, we store your email
+            address to send the invite, and we delete the invite 90 days after it is accepted,
+            canceled, or expires.
           </p>
           <p>
             <strong>How you found us.</strong> We record the marketing channel, campaign

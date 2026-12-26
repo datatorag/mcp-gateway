@@ -13,6 +13,7 @@ import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import {
   agentRunUsage,
+  organizationInvites,
   organizationMembers,
   organizations,
   usageEvents,
@@ -27,13 +28,12 @@ const ORIGIN = "https://gw.example.test";
 const h = vi.hoisted(() => ({
   db: null as unknown,
   userId: null as string | null,
-  internal: true,
   send: vi.fn(),
   capture: vi.fn(),
 }));
 vi.mock("@/lib/db", () => ({ get db() { return h.db; } }));
 vi.mock("@/lib/session", () => ({ getSessionUserId: async () => h.userId }));
-vi.mock("@/lib/brevo", () => ({ isInternalEmail: () => h.internal, sendBrevoEmail: h.send }));
+vi.mock("@/lib/brevo", () => ({ sendBrevoEmail: h.send }));
 vi.mock("@/lib/posthog-server", () => ({ getPosthog: () => ({ capture: h.capture }) }));
 vi.mock("@/gateway/usage/rate-limit", async (orig) => ({
   ...(await orig<typeof import("@/gateway/usage/rate-limit")>()),
@@ -68,8 +68,9 @@ describe.skipIf(!isDockerAvailable())("the team routes", () => {
     await stopTestDb();
   });
 
-  beforeEach(() => {
-    h.internal = true;
+  beforeEach(async () => {
+    // The tests share addresses, and an address has a limit for the day.
+    await db.update(organizationInvites).set({ createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) });
     h.capture.mockReset();
     h.send.mockReset().mockResolvedValue(true);
   });
@@ -356,9 +357,13 @@ describe.skipIf(!isDockerAvailable())("the team routes", () => {
       expect(await seen(as(t.owner, { email: t.member.email }))).toEqual([409, "already_member", `${t.member.email} is already in this team.`]);
       expect(await seen(as(t.admin, { email: "tom@example.test", role: "admin" }))).toEqual([403, "owner_only", "Your role in this team doesn't allow that."]);
       expect(await seen(as(t.member, { email: "tom@example.test" }))).toEqual([403, "not_allowed", "Only the team's owner and admins can do that."]);
-      h.internal = false;
-      expect(await seen(as(t.owner, { email: "tom@example.test" }))).toEqual([403, "not_open", "Only internal addresses can be invited for now."]);
       expect(h.send).toHaveBeenCalledTimes(1); // the owner's own, from team()
+      const busy = `busy-${randomUUID()}@example.test`;
+      for (let i = 0; i < 3; i++) expect((await as(t.owner, { email: busy })).status).toBe(201);
+      expect(await seen(as(t.owner, { email: busy }))).toEqual([
+        429, "address_limit", `An address can get 3 invites in 24 hours, counting every team. Try ${busy} again tomorrow.`,
+      ]);
+      expect(h.send).toHaveBeenCalledTimes(4);
     });
   });
 
