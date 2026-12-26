@@ -49,6 +49,7 @@ export function normalizeToolResult(raw: unknown, records?: ReadonlyMap<string, 
     uses: record.uses,
     notConnected: record.mark,
     ...(record.heldForApproval ? { heldForApproval: true } : {}),
+    ...(record.heldAsNever ? { heldAsNever: true } : {}),
   };
 }
 
