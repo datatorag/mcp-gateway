@@ -158,6 +158,29 @@ describe.each([
     expect(before(actions[2], heroDemo())).toBe(true);
   });
 
+  it("starts sign-in from its links only for a visitor who is signed out: signed in, each of them opens the dashboard", () => {
+    const links = [...doc.querySelectorAll<HTMLAnchorElement>("a[href]")];
+    const startsSignIn = links.filter((a) => a.getAttribute("href")!.startsWith("/auth/"));
+    const toDashboard = links.filter((a) => a.getAttribute("href") === "/dashboard");
+    // The page rendered its links either way, so an empty list below is of these links.
+    expect(links.length).toBeGreaterThan(20);
+    const labels = (list: HTMLAnchorElement[]) => new Set(list.map((a) => a.textContent!.trim()));
+    if (userId === null) {
+      // The hero, each demo window's prompt link, the demo section's own link, and the closing section.
+      expect(labels(startsSignIn)).toEqual(
+        new Set(["Get Started", "Sign in to run your own prompt", "Try it on your own files.", "Start Free"])
+      );
+      expect(new Set(startsSignIn.map((a) => a.getAttribute("href")))).toEqual(new Set(["/auth/google"]));
+      expect(toDashboard).toEqual([]);
+    } else {
+      expect(startsSignIn).toEqual([]);
+      // The same places, each to the dashboard.
+      expect(labels(toDashboard)).toEqual(
+        new Set(["Get Started", "Open the Agent to run your own prompt", "Try it on your own files.", "Start Free"])
+      );
+    }
+  });
+
   it("points the first button at the block on this page, mounted once, where its clicks are counted as the home page's", () => {
     const first = doc.querySelector<HTMLAnchorElement>("[data-hero-actions] a")!;
     const target = doc.querySelector(first.getAttribute("href")!)!;

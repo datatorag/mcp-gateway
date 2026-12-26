@@ -788,7 +788,7 @@ export default async function HomePage() {
               style={{ animationDelay: "0.16s" }}
             >
               <a
-                href={signInHref()}
+                href={playgroundHref}
                 className="rounded-[var(--radius)] bg-primary px-6 py-3 text-sm font-medium text-primary-foreground transition-all hover:bg-primary/90"
               >
                 Start Free
