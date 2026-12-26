@@ -1,13 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { Router } from "express";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
-import { oauthAccessTokens, users } from "@datatorag-mcp/db";
+import { users } from "@datatorag-mcp/db";
 import { nonceMatches, OAUTH_STATE_TTL_MS, sameOriginRequest } from "./oauth/csrf";
 import { oneShotCookie, SESSION_COOKIE } from "@/lib/cookies";
-import { createWebSession, liveWebSessionUserId, WEB_SESSION_CLIENT_ID } from "../lib/web-session";
-import { inSpace, PERSONAL_SPACE } from "./access/space";
-import { liveTokenConditions } from "../lib/token-liveness";
+import { createWebSession, liveWebSessionUserId } from "../lib/web-session";
+import { DUP_ACK_COOKIE, DUP_ACK_PENDING_COOKIE, signOutBrowser } from "./end-web-session";
 import { signInHref, UNVERIFIED_EMAIL_ERROR } from "../lib/sign-in";
 import { stashAttribution, takeAttribution } from "./attribution";
 import { connectedElsewhere } from "./connected-accounts";
@@ -23,13 +22,9 @@ import {
 } from "./post-login-destination";
 import { CONNECT_ERROR_CONNECTED_ELSEWHERE, postConnectDestination } from "./post-connect-destination";
 import { mountConnectFlow, type ConnectFlowDeps } from "./connect/mount-connect-flow";
-import { GWS_CONNECT_HINT_COOKIE } from "./connectors/google/oauth";
 import { CONNECTOR_OAUTH } from "./connectors/connect-flows";
-import { hashToken } from "@datatorag-mcp/auth";
-import { dropLinksForUser } from "./file-download";
 import {
   CONNECT_LINK_COOKIE,
-  dropConnectLinksQuietly,
   spentConnectLink,
   type ConnectLink,
 } from "./connect-links";
@@ -118,8 +113,6 @@ export function createAuthRouter(
   // skips the duplicate check only when that value equals the nonce it just
   // matched. So the acknowledgement is bound to one connect, cannot be carried
   // by a link (no query parameter skips the check), and is spent either way.
-  const DUP_ACK_PENDING_COOKIE = "dtr_dup_ack_pending";
-  const DUP_ACK_COOKIE = "dtr_dup_ack";
   const oneShot = oneShotCookie(cookiesAreSecure);
 
   /** At a connect start, after its nonce is minted: arm the acknowledgement
@@ -304,45 +297,16 @@ export function createAuthRouter(
     res.redirect(303, start.pathname + start.search);
   });
 
-  /** End the dashboard session a cookie names, and answer whose it was. Only
-   * what the cookie can sign in (`liveWebSessionUserId`): an MCP client's
-   * token, a row of another space, or a session already ended is left alone. */
-  async function endWebSession(sessionToken: unknown): Promise<string | null> {
-    if (typeof sessionToken !== "string" || sessionToken === "") return null;
-    const [ended] = await db
-      .update(oauthAccessTokens)
-      .set({ revokedAt: new Date() })
-      .where(
-        and(
-          eq(oauthAccessTokens.tokenHash, hashToken(sessionToken)),
-          eq(oauthAccessTokens.clientId, WEB_SESSION_CLIENT_ID),
-          inSpace(oauthAccessTokens, PERSONAL_SPACE),
-          ...liveTokenConditions()
-        )
-      )
-      .returning({ userId: oauthAccessTokens.userId });
-    if (!ended?.userId) return null;
-    // Signing out takes the user's open download links with it (SCRUM-420),
-    // and its connect links (SCRUM-466).
-    dropLinksForUser(ended.userId);
-    await dropConnectLinksQuietly(db, ended.userId);
-    return ended.userId;
-  }
-
   router.post("/auth/connect/switch-account", async (req, res) => {
     if (!sameOrigin(req)) {
       res.status(403).end();
       return;
     }
-    const userId = await endWebSession(req.cookies?.[SESSION_COOKIE]);
+    const userId = await signOutBrowser(db, req, res);
     const provider = req.query.provider;
     if (userId && isDuplicateProvider(provider)) {
       await trackConnectDuplicate(db, userId, provider, "signed_in_other");
     }
-    res.clearCookie(SESSION_COOKIE, { path: "/" });
-    res.clearCookie(GWS_CONNECT_HINT_COOKIE, { path: "/" });
-    res.clearCookie(DUP_ACK_PENDING_COOKIE, { path: "/" });
-    res.clearCookie(DUP_ACK_COOKIE, { path: "/" });
     // Sign-in shows Google's account chooser, where the other login is picked.
     res.redirect(303, "/auth/google");
   });
@@ -504,16 +468,7 @@ export function createAuthRouter(
   // --- Logout ---
 
   router.post("/auth/logout", async (req, res) => {
-    await endWebSession(req.cookies?.[SESSION_COOKIE]);
-    res.clearCookie(SESSION_COOKIE, { path: "/" });
-    // The account a refused connect was tried with belongs to the person
-    // who is signing out; the next person at this browser must not find it
-    // preselected on Google's screen.
-    res.clearCookie(GWS_CONNECT_HINT_COOKIE, { path: "/" });
-    // A "connect it here anyway" marker belongs to this person too
-    // (SCRUM-363): the next person at this browser must meet the warning.
-    res.clearCookie(DUP_ACK_PENDING_COOKIE, { path: "/" });
-    res.clearCookie(DUP_ACK_COOKIE, { path: "/" });
+    await signOutBrowser(db, req, res);
     res.redirect("/");
   });
 

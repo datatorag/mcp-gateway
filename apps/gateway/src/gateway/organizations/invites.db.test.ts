@@ -34,15 +34,13 @@ const {
   INVITE_TTL_MS,
   inviteAddress,
   inviteMember,
-  MAX_INVITES_PER_DAY,
-  MAX_TEAM_SIZE,
-  MAX_TEAMS_OWNED,
   pendingInvitesOf,
   readInvite,
   reinviteOwner,
   sweepInvites,
 } = await import("./invites");
 const { removeMember, roleIn, rosterOf } = await import("./store");
+const { MAX_INVITES_PER_DAY, MAX_TEAM_SIZE, MAX_TEAMS_OWNED } = await import("./limits");
 
 const dockerAvailable = isDockerAvailable();
 
@@ -107,7 +105,7 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
     const staff = await login();
     const owner = await login();
     const { organizationId, invite } = await made({ creatorId: staff.id, ownerAddress: owner.email });
-    expect(await acceptInvite(db, { token: invite.token, userId: owner.id })).toEqual({ organizationId });
+    expect(await acceptInvite(db, { token: invite.token, userId: owner.id })).toMatchObject({ organizationId });
     return { organizationId, staff, owner };
   }
 
@@ -156,6 +154,8 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
       const owner = await login(address);
       expect(await acceptInvite(db, { token: result.invite.token, userId: owner.id })).toEqual({
         organizationId: result.organizationId,
+        role: "owner",
+        joined: true,
       });
       expect((await rosterOf(db, result.organizationId)).map((m) => [m.userId, m.role])).toEqual([[owner.id, "owner"]]);
     });
@@ -233,7 +233,7 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
       expect(again).toMatchObject({ name: "Fixture team", address: right.email });
       expect(await acceptInvite(db, { token: invite.token, userId: wrong.id })).toEqual({ refused: "gone" });
       expect(await rowOf(invite.id)).toMatchObject({ cancelledBy: colleague.id });
-      expect(await acceptInvite(db, { token: again.invite.token, userId: right.id })).toEqual({ organizationId });
+      expect(await acceptInvite(db, { token: again.invite.token, userId: right.id })).toMatchObject({ organizationId });
       expect(await roleIn(db, organizationId, right.id)).toBe("owner");
     });
 
@@ -264,7 +264,10 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
       };
 
       const accepted = await race(true);
-      expect(accepted.results).toEqual([{ organizationId: accepted.organizationId }, { refused: "has_owner" }]);
+      expect(accepted.results).toEqual([
+        { organizationId: accepted.organizationId, role: "owner", joined: true },
+        { refused: "has_owner" },
+      ]);
       expect(await ownersOf(accepted.organizationId)).toEqual([accepted.before.id]);
       expect(await pendingInvitesOf(db, accepted.organizationId)).toEqual([]);
 
@@ -286,7 +289,7 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
         const { organizationId, staff, admin } = await ownerless();
         const again = await reinviteOwner(db, { organizationId, actorId: staff.id, ownerAddress: admin.email });
         if ("refused" in again) throw new Error(again.refused);
-        expect(await acceptInvite(db, { token: again.invite.token, userId: admin.id })).toEqual({ organizationId });
+        expect(await acceptInvite(db, { token: again.invite.token, userId: admin.id })).toMatchObject({ organizationId });
         expect(await roleIn(db, organizationId, admin.id)).toBe("owner");
         expect(await rosterOf(db, organizationId)).toHaveLength(1);
         const events = await db
@@ -311,7 +314,9 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
           const results = acceptFirst
             ? await inOrder(organizationId, accept, remove)
             : await inOrder(organizationId, remove, accept);
-          expect(results).toEqual(acceptFirst ? [{ organizationId }, "owner_stays"] : ["removed", { organizationId }]);
+          // Removed first, they are new to it again.
+          const joined = { organizationId, role: "owner", joined: !acceptFirst };
+          expect(results).toEqual(acceptFirst ? [joined, "owner_stays"] : ["removed", joined]);
           expect(await ownersOf(organizationId)).toEqual([named.id]);
         }
       });
@@ -325,7 +330,7 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
         if ("refused" in again) throw new Error(again.refused);
         expect(await readInvite(db, other.token)).not.toBeNull();
         expect(await readInvite(db, asMember.token)).toBeNull();
-        expect(await acceptInvite(db, { token: again.invite.token, userId: next.id })).toEqual({ organizationId });
+        expect(await acceptInvite(db, { token: again.invite.token, userId: next.id })).toMatchObject({ organizationId });
         expect(await roleIn(db, organizationId, next.id)).toBe("owner");
       });
     });
@@ -380,7 +385,7 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
     const [lower, upper] = [await login(address), await login(address.toUpperCase())];
     const { token } = await invited({ organizationId, actorId: owner.id, address });
     const results = await Promise.all([lower, upper].map((who) => acceptInvite(db, { token, userId: who.id })));
-    expect(results).toContainEqual({ organizationId });
+    expect(results).toContainEqual({ organizationId, role: "member", joined: true });
     expect(results).toContainEqual({ refused: "gone" });
     const joined = (await rosterOf(db, organizationId)).filter((m) => m.userId !== owner.id);
     expect(joined).toHaveLength(1);
@@ -450,7 +455,7 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
       await expire(second.id);
       const third = await invited({ ...input, role: "admin" });
       expect((await pendingInvitesOf(db, organizationId)).map((i) => i.id)).toEqual([third.id]);
-      expect(await acceptInvite(db, { token: third.token, userId: person.id })).toEqual({ organizationId });
+      expect(await acceptInvite(db, { token: third.token, userId: person.id })).toMatchObject({ organizationId });
       expect(await roleIn(db, organizationId, person.id)).toBe("admin");
     });
 
@@ -559,7 +564,7 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
       const { token } = await invited({ organizationId, actorId: owner.id, address: person.email });
       expect(await acceptInvite(db, { token, userId: other.id })).toEqual({ refused: "other_address" });
       expect(await roleIn(db, organizationId, other.id)).toBeNull();
-      expect(await acceptInvite(db, { token, userId: person.id })).toEqual({ organizationId });
+      expect(await acceptInvite(db, { token, userId: person.id })).toMatchObject({ organizationId });
     });
 
     it("an unknown, malformed, expired, or cancelled link, and one of a deleted team, all read as gone", async () => {
@@ -613,7 +618,7 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
           expiresAt,
         });
       }
-      expect(await acceptInvite(db, { token, userId: person.id })).toEqual({ organizationId });
+      expect(await acceptInvite(db, { token, userId: person.id })).toMatchObject({ organizationId });
     });
 
     it("removing an admin cancels the open invitations they sent, and no others", async () => {
@@ -638,11 +643,11 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
       const person = await login();
       const { token } = await invited({ organizationId, actorId: admin.id, address: person.email });
       await removeMember(db, { organizationId, memberId: admin.id, actorId: admin.id });
-      expect(await acceptInvite(db, { token, userId: person.id })).toEqual({ organizationId });
+      expect(await acceptInvite(db, { token, userId: person.id })).toMatchObject({ organizationId });
       await removeMember(db, { organizationId, memberId: person.id, actorId: owner.id });
       expect(await acceptInvite(db, { token, userId: person.id })).toEqual({ refused: "gone" });
       const again = await invited({ organizationId, actorId: owner.id, address: person.email });
-      expect(await acceptInvite(db, { token: again.token, userId: person.id })).toEqual({ organizationId });
+      expect(await acceptInvite(db, { token: again.token, userId: person.id })).toMatchObject({ organizationId });
     });
   });
 

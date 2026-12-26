@@ -48,9 +48,9 @@ describe.each(["member", "admin", "owner"] as const)("the email to a new %s", (r
 });
 
 it("tells only the owner that they run the team", () => {
-  expect(inviteEmail({ ...input, role: "owner" }).text).toContain("to be its owner");
+  expect(inviteEmail({ ...input, role: "owner" }).text).toContain("to be the owner of the team");
   for (const role of ["admin", "member"] as const) {
-    expect(inviteEmail({ ...input, role }).text).not.toContain("its owner.");
+    expect(inviteEmail({ ...input, role }).text).not.toContain("to be the owner");
   }
 });
 
