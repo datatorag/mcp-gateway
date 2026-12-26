@@ -13,7 +13,7 @@
  * plugin or a vendor can write any sentence.
  */
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { neverInSkillRun } from "./outward-targets";
+import { neverInSkillRun, neverInSkillRunBy } from "./outward-targets";
 
 /** What the model is told. A draft, kept in this one place. */
 export const HELD_FOR_APPROVAL_MESSAGE =
@@ -33,33 +33,52 @@ const NEVER_REASON = "A skill run does not take this step.";
 export const NEVER_IN_SKILL_RUN_MESSAGE = `Not done. ${NEVER_REASON} Nothing was sent or changed. Do not retry it or do it another way; tell the user what was held back and that they can do it from an ordinary conversation.`;
 
 /**
- * What the model is told when the same step is held on a leg that is not a
- * skill run's: an answer leg that nothing on record says resumes an ordinary
- * conversation. The person may have approved the card in one, so neither
- * sentence above is true of them: this is not a skill run, and an ordinary
- * conversation is where they are. Every such step is a delete, so it says
- * nothing was deleted, and that asking again brings a new card. A draft,
- * like the sentences above.
+ * What the model is told, in a skill run, for a raw Google call held
+ * because its method destroys for good (`neverInSkillRunBy` answers
+ * `raw-call`). The sentence above ends "or do it another way", which would
+ * also turn the agent away from a tool that may take the step in a skill
+ * run. This one closes the raw call for the step, in any spelling or
+ * method, and says nothing of any other way. A draft, like the sentences
+ * above.
+ */
+export const RAW_CALL_NEVER_MESSAGE =
+  "Not done. In a skill run the raw Google call does not take this step. Nothing was sent or changed. Do not retry it, and do not use the raw call for it another way; tell the user what was held back and that they can do it from an ordinary conversation.";
+
+/**
+ * What the model is told when the same step, a tool's or the raw call's, is
+ * held on a leg that is not a skill run's: an answer leg that nothing on
+ * record says resumes an ordinary conversation. The person may have approved
+ * the card in one, so none of the sentences above is true of them: this is
+ * not a skill run, and an ordinary conversation is where they are. Every
+ * such step destroys something for good, so it says nothing was deleted,
+ * and that asking again brings a new card. A draft, like the sentences
+ * above.
  */
 export const APPROVAL_NOT_MATCHED_MESSAGE =
   "Not done, and nothing was deleted. This approval could not be matched to the conversation it was given in. Do not try another way; tell the user that nothing was deleted and that they can ask again and approve the new card.";
 
 /** The sentence a skill run's held call of this tool is answered with. */
 export function heldBackMessageFor(toolName: string, args?: unknown): string {
-  return neverInSkillRun(toolName, args) ? NEVER_IN_SKILL_RUN_MESSAGE : HELD_FOR_APPROVAL_MESSAGE;
+  const never = neverInSkillRunBy(toolName, args);
+  if (never === "raw-call") return RAW_CALL_NEVER_MESSAGE;
+  return never === "table" ? NEVER_IN_SKILL_RUN_MESSAGE : HELD_FOR_APPROVAL_MESSAGE;
 }
+
+/** Every held-back sentence there is. */
+const HELD_BACK_SENTENCES: readonly string[] = [
+  HELD_FOR_APPROVAL_MESSAGE,
+  NEVER_IN_SKILL_RUN_MESSAGE,
+  RAW_CALL_NEVER_MESSAGE,
+  APPROVAL_NOT_MATCHED_MESSAGE,
+];
 
 /**
  * Whether a text holds one of the held-back sentences. The one place that
- * knows there are three. The gateway itself reads the mark below and never
- * the words; this is for whatever shows or checks the words.
+ * knows how many there are. The gateway itself reads the mark below and
+ * never the words; this is for whatever shows or checks the words.
  */
 export function saysHeldBack(text: string): boolean {
-  return (
-    text.includes(HELD_FOR_APPROVAL_MESSAGE) ||
-    text.includes(NEVER_IN_SKILL_RUN_MESSAGE) ||
-    text.includes(APPROVAL_NOT_MATCHED_MESSAGE)
-  );
+  return HELD_BACK_SENTENCES.some((sentence) => text.includes(sentence));
 }
 
 /**
@@ -71,29 +90,50 @@ export function saysHeldBack(text: string): boolean {
  */
 export const HELD_FOR_APPROVAL_META_KEY = "datatorag.com/held-for-approval";
 
+/**
+ * Beside the mark, on a call held as a step a skill run never takes:
+ * `_meta[HELD_AS_NEVER_META_KEY]` = `true`. It says which rule held the
+ * call, so whatever reads a held call afterwards knows the reason without
+ * reading the tool's name: the raw Google call is one name for every method
+ * it can send. It means nothing without the mark, and it is taken out of a
+ * tool's own answer with the mark.
+ */
+export const HELD_AS_NEVER_META_KEY = "datatorag.com/held-as-never";
+
 type ToolResultLike = { _meta?: Record<string, unknown>; [key: string]: unknown };
 
 /** The refusal: the fixed sentence, the error flag, and the mark. The
  * sentence is the held tool's own (`heldBackMessageFor`); with no tool
  * named it is the one for a call that would reach someone else. The mark is
- * the same for both. */
+ * the same for both, and a step a skill run never takes carries the second
+ * key that says so. */
 export function heldForApprovalResult(toolName?: string, args?: unknown): CallToolResult {
+  const never = toolName !== undefined && neverInSkillRun(toolName, args);
   return {
     content: [{ type: "text", text: toolName === undefined ? HELD_FOR_APPROVAL_MESSAGE : heldBackMessageFor(toolName, args) }],
     isError: true,
-    _meta: { [HELD_FOR_APPROVAL_META_KEY]: true },
+    _meta: { [HELD_FOR_APPROVAL_META_KEY]: true, ...(never ? { [HELD_AS_NEVER_META_KEY]: true } : {}) },
   };
 }
 
 /** The refusal on a leg that is not a skill run's and that nothing vouches
  * for: its own sentence (`APPROVAL_NOT_MATCHED_MESSAGE`), the error flag,
- * and the same mark. It is given nothing of the call. */
+ * and the same mark. It is given nothing of the call, and it carries no
+ * second key: that key is for a skill run's history, and this is no skill
+ * run. */
 export function unmatchedApprovalResult(): CallToolResult {
   return {
     content: [{ type: "text", text: APPROVAL_NOT_MATCHED_MESSAGE }],
     isError: true,
     _meta: { [HELD_FOR_APPROVAL_META_KEY]: true },
   };
+}
+
+/** The own `_meta` of a result, when it has one. */
+function metaOf(result: unknown): Record<string, unknown> | null {
+  if (!result || typeof result !== "object" || !Object.hasOwn(result, "_meta")) return null;
+  const meta = (result as ToolResultLike)._meta;
+  return meta && typeof meta === "object" ? meta : null;
 }
 
 /** Whether a tool result carries the mark. An own key holding `true` only:
@@ -105,13 +145,21 @@ export function isHeldForApproval(result: unknown): boolean {
   return (meta as Record<string, unknown>)[HELD_FOR_APPROVAL_META_KEY] === true;
 }
 
-/** The result with any mark removed and every other `_meta` key kept: for a
- * result the gateway did not write. A result with no mark is handed back as
- * it is. */
+/** Whether a held call was held as a step a skill run never takes: the
+ * mark, and the second key as an own key holding `true`. */
+export function heldAsNever(result: unknown): boolean {
+  const meta = metaOf(result);
+  return meta !== null && isHeldForApproval(result) && Object.hasOwn(meta, HELD_AS_NEVER_META_KEY) && meta[HELD_AS_NEVER_META_KEY] === true;
+}
+
+/** The result with the mark and the key beside it removed and every other
+ * `_meta` key kept: for a result the gateway did not write. A result with
+ * neither is handed back as it is. */
 export function withoutHeldForApprovalMark<T>(result: T): T {
   const meta = (result as ToolResultLike | null)?._meta;
-  if (!meta || typeof meta !== "object" || !Object.hasOwn(meta, HELD_FOR_APPROVAL_META_KEY)) return result;
-  const { [HELD_FOR_APPROVAL_META_KEY]: _ours, ...rest } = meta;
+  if (!meta || typeof meta !== "object") return result;
+  if (!Object.hasOwn(meta, HELD_FOR_APPROVAL_META_KEY) && !Object.hasOwn(meta, HELD_AS_NEVER_META_KEY)) return result;
+  const { [HELD_FOR_APPROVAL_META_KEY]: _mark, [HELD_AS_NEVER_META_KEY]: _reason, ...rest } = meta;
   const { _meta: _all, ...others } = result as ToolResultLike;
   return (Object.keys(rest).length > 0 ? { ...others, _meta: rest } : others) as T;
 }
@@ -120,17 +168,16 @@ export function withoutHeldForApprovalMark<T>(result: T): T {
  * What a scheduled run's history row says about the calls that were held:
  * each tool by the name it is listed under, with a count when it was held
  * more than once. Null when nothing was held. Tool names only, never an
- * argument. Each tool is under its own reason: a call that would reach
- * someone else, and a step a skill run never takes. A draft, like the
- * sentences above.
+ * argument. Each call is under its own reason: `held` are the calls that
+ * would reach someone else, and `never` the steps a skill run never takes.
+ * Which is which is told to it, from what each held answer carried
+ * (`heldAsNever`), never read from a tool's name: the raw call is one name
+ * and can be held for either reason. A draft, like the sentences above.
  */
-export function heldCallsNote(held: Readonly<Record<string, number>>): string | null {
-  const named = (never: boolean) =>
-    Object.entries(held)
-      .filter(([name]) => neverInSkillRun(name) === never)
-      .map(([name, count]) => (count > 1 ? `${name} (${count})` : name));
-  const reaching = named(false);
-  const neverTaken = named(true);
+export function heldCallsNote(held: Readonly<Record<string, number>>, never: Readonly<Record<string, number>> = {}): string | null {
+  const named = (calls: Readonly<Record<string, number>>) => Object.entries(calls).map(([name, count]) => (count > 1 ? `${name} (${count})` : name));
+  const reaching = named(held);
+  const neverTaken = named(never);
   const parts: string[] = [];
   if (reaching.length > 0) parts.push(`Held back, because it would reach someone other than you: ${reaching.join(", ")}.`);
   if (neverTaken.length > 0) parts.push(`Held back: ${neverTaken.join(", ")}. ${NEVER_REASON}`);

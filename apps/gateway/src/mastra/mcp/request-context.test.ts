@@ -23,6 +23,7 @@ import { handleChatStream } from "@mastra/ai-sdk";
 import { MockLanguageModelV3 } from "ai/test";
 import * as client from "./client";
 import {
+  APPROVED_CALL_RUNS_KEY,
   APPROVED_CALLS_KEY,
   buildPluginRequestContext,
   DECLINED_CALLS_KEY,
@@ -214,6 +215,7 @@ describe("every policy key has a value from the start", () => {
     expect(context.get(SKILL_RUN_CONTEXT_KEY)).toBeNull();
     expect(context.get(SKILL_RUN_ATTENDED_KEY)).toBe(false);
     expect(context.get(APPROVED_CALLS_KEY)).toEqual(new Set());
+    expect(context.get(APPROVED_CALL_RUNS_KEY)).toEqual(new Map());
     expect(context.get(DECLINED_CALLS_KEY)).toEqual(new Set());
     expect(context.get(SKILL_RUN_CALLS_KEY)).toBeNull();
     // The safe side: a step a skill run never takes is held unless a request says otherwise.
@@ -228,6 +230,8 @@ describe("every policy key has a value from the start", () => {
     expect(two.get(APPROVED_CALLS_KEY)).toEqual(new Set());
     expect(two.get(DECLINED_CALLS_KEY)).toEqual(new Set());
     expect(two.get(APPROVED_CALLS_KEY)).not.toBe(one.get(APPROVED_CALLS_KEY));
+    (one.get(APPROVED_CALL_RUNS_KEY) as Map<string, Set<string>>).set("call-1", new Set(["run-1"]));
+    expect(two.get(APPROVED_CALL_RUNS_KEY)).toEqual(new Map());
   });
 
   it("no context key this module names is left out: each is the user, a policy key, or one that only reports", () => {

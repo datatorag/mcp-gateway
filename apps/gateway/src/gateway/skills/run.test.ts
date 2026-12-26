@@ -467,6 +467,23 @@ describe("runSchedule: a call held for approval", () => {
     });
   });
 
+  it("a raw call held as a step a skill run never takes is listed under that reason, beside one held as a write", async () => {
+    const RAW = "gws-mcp__gws_run";
+    const { d, store } = deps({
+      engine: vi.fn().mockResolvedValue({
+        text: "",
+        toolCalls: [{ ...held(RAW), heldAsNever: true }, held(RAW), held("gws-mcp__gmail_send"), { ...held("gws-mcp__drive_delete_trashed_file"), heldAsNever: true }],
+      }),
+    });
+    await runSchedule(schedule(), skill, d);
+    expect(store.runs[0]).toMatchObject({
+      status: "succeeded",
+      error:
+        "Held back, because it would reach someone other than you: gws-mcp__gws_run, gws-mcp__gmail_send. " +
+        "Held back: gws-mcp__gws_run, gws-mcp__drive_delete_trashed_file. A skill run does not take this step.",
+    });
+  });
+
   it("a run that failed after a held call keeps both in the row, and the email gives only the failure", async () => {
     const engine = vi.fn().mockImplementation(async () => {
       throw Object.assign(new Error("calendar timed out"), { toolCalls: [held("gws-mcp__gmail_send")] });

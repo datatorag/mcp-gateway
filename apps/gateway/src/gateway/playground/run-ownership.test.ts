@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { handleChatStream } from "@mastra/ai-sdk";
 import {
-  answersToResume, declinedOnLastMessage, deriveThreadId, findApprovalAnswers, findApprovalTargets, MAX_APPROVAL_ID_LENGTH, mintRunId, ownsRunId,
+  answersGivenNow, answersToResume, declinedOnLastMessage, deriveThreadId, findApprovalAnswers, findApprovalTargets, MAX_APPROVAL_ID_LENGTH, mintRunId, ownsRunId,
   withoutHandedOnAnswers,
 } from "./run-ownership";
 
@@ -351,6 +351,86 @@ describe("an answer leg is what the runtime resumes", () => {
     it.each(UNREADABLE)("%s: is handed on as it came", async (_label, messages) => {
       expect(() => withoutHandedOnAnswers(messages, SUBMIT, () => true)).not.toThrow();
       expect(await runtimeReading(withoutHandedOnAnswers(messages, SUBMIT, handedOn("r::c1")))).toEqual({ does: "refuses" });
+    });
+  });
+
+  /* The route takes, approves, and hands on only the answers on a request's
+   * last message. The runtime reads an answer wherever it sits, so the
+   * route's reading is held equal to the runtime's on the messages as the
+   * route hands them: with every answer that is not on the last message
+   * taken out. */
+  describe("a request answers the cards of its last message", () => {
+    const SUBMIT = "submit-message";
+    const U2 = { ...USER, id: "u2" };
+    const later = (...parts: unknown[]) => ({ id: "a2", role: "assistant", parts });
+    const no = (id: string) => answer(id, { approval: { id, approved: false } });
+    /** The calls a request answers, as the route reads them. */
+    const givenNow = (messages: unknown[], trigger?: string) => [
+      ...new Set(answersGivenNow(messages, trigger ?? SUBMIT).map((a) => `${a.runId}::${a.toolCallId}`)),
+    ];
+    /** The messages as the route hands them when it took every answer the
+     * request gives. */
+    const handed = (messages: unknown[], trigger?: string) => {
+      const now = answersGivenNow(messages, trigger ?? SUBMIT).map((a) => a.approvalId);
+      return withoutHandedOnAnswers(messages, trigger ?? SUBMIT, (id) => !now.includes(id));
+    };
+
+    const ACROSS_MESSAGES: Array<[string, unknown[], string[]]> = [
+      ["an answer on an earlier message beside one on the last", [USER, assistant(answer("r1::c1")), U2, later(answer("r2::c2"))], ["r2::c2"]],
+      ["an earlier answer that names the same run", [USER, assistant(answer("r::c1")), U2, later(answer("r::c2"))], ["r::c2"]],
+      ["an earlier answer that says no", [USER, assistant(no("r1::c1")), U2, later(answer("r2::c2"))], ["r2::c2"]],
+      ["several earlier answers on several messages", [USER, assistant(answer("r1::c1"), no("r1::c2")), U2, { ...later(answer("r2::c3")), id: "a1b" }, { ...USER, id: "u3" }, later(answer("r3::c4"))], ["r3::c4"]],
+      ["two answers on the last message and one earlier", [USER, assistant(answer("r1::c1")), U2, later(answer("r2::c2"), no("r2::c3"))], ["r2::c2", "r2::c3"]],
+      ["an earlier answer with no message of the person's between", [USER, assistant(answer("r1::c1")), later(answer("r2::c2"))], ["r2::c2"]],
+      ["the same answer on an earlier message and on the last", [USER, assistant(answer("r::c1")), U2, later(answer("r::c1"))], ["r::c1"]],
+    ];
+
+    it.each(ACROSS_MESSAGES)("%s: handed on, the runtime resumes the calls answered on the last message and no other", async (_label, messages, calls) => {
+      expect(givenNow(messages)).toEqual(calls);
+      expect(await runtimeReading(handed(messages))).toEqual({ does: "resumes", calls });
+    });
+
+    it("the control: as posted, the runtime's reader reads the answers on every message", async () => {
+      const [, messages] = ACROSS_MESSAGES[0]!;
+      expect(await runtimeReading(messages)).toEqual({ does: "resumes", calls: ["r1::c1", "r2::c2"] });
+    });
+
+    /** The requests of the table above that give an answer. */
+    const GIVING = REQUESTS.filter(([, messages, trigger]) => answersGivenNow(messages, trigger ?? SUBMIT).length > 0);
+
+    it.each(GIVING)("%s: what the route hands the runtime, the runtime reads as the route does", async (_label, messages, trigger) => {
+      expect(await runtimeReading(handed(messages, trigger), trigger)).toEqual({ does: "resumes", calls: givenNow(messages, trigger) });
+    });
+
+    it("the table holds requests that give an answer, and every one that gives none is no answer leg or answers only earlier messages", () => {
+      expect(GIVING.length).toBeGreaterThan(5);
+      for (const [label, messages, trigger] of REQUESTS.filter((request) => !GIVING.includes(request))) {
+        const last = (messages as unknown[])[(messages as unknown[]).length - 1];
+        expect(answersToResume([USER, last], trigger ?? SUBMIT), label).toEqual([]);
+      }
+    });
+
+    it("answers on earlier messages alone are an answer leg that gives nothing: the route hands the runtime nothing for it", async () => {
+      const messages = [USER, assistant(answer("r::c1")), later({ type: "text", text: "ok" })];
+      expect(await runtimeReading(messages)).toEqual({ does: "resumes", calls: ["r::c1"] });
+      expect(answersToResume(messages, SUBMIT)).toHaveLength(1);
+      expect(answersGivenNow(messages, SUBMIT)).toEqual([]);
+    });
+
+    it("gives nothing on a request that is not an answer leg, and nothing the runtime does not act on", () => {
+      expect(answersGivenNow([USER, assistant(answer("r::c1")), U2], SUBMIT)).toEqual([]);
+      expect(answersGivenNow([USER, assistant(answer("r::c1"))], "regenerate-message")).toEqual([]);
+      expect(givenNow([USER, assistant(answer("r::c1", { toolCallId: "c9" }), answer("r::c2"), answer("r::c3", { type: "text" }))])).toEqual(["r::c2"]);
+      for (const hostile of [null, undefined, "string", 7, {}, [], [null], [{ parts: null }], [[]]]) {
+        expect(answersGivenNow(hostile, SUBMIT)).toEqual([]);
+      }
+    });
+
+    it("is never more than the runtime would act on", () => {
+      for (const [label, messages, trigger] of [...REQUESTS, ...ACROSS_MESSAGES.map(([name, body]) => [name, body, undefined] as const)]) {
+        const acted = answersToResume(messages, trigger ?? SUBMIT).map((a) => a.approvalId);
+        for (const given of answersGivenNow(messages, trigger ?? SUBMIT)) expect(acted, label).toContain(given.approvalId);
+      }
     });
   });
 

@@ -1,6 +1,6 @@
 import { parseAddressList } from "./address-list";
 import { GWS_RUN_READ_METHODS } from "./gws-run-read-methods";
-import { GWS_RUN_NAME, gwsRunDeletesForGood } from "./gws-run-held-methods";
+import { GWS_RUN_NAME, gwsRunDestroysForGood } from "./gws-run-held-methods";
 
 /**
  * Which tool calls reach someone other than the user.
@@ -323,15 +323,24 @@ export function outwardRuleFor(namespacedName: string): OutwardRule | undefined 
  * for the skill-run gate and for the words a held call is answered with.
  *
  * A tool the table classes `never` is one whatever its arguments. The raw
- * Google call is one only when its arguments name a method that deletes a
- * Drive file, folder, or shared drive for good
- * (`GWS_RUN_DELETES_FOR_GOOD`): it would do what the `never` tool does,
- * with none of that tool's checks. With no arguments given, only the table
- * is read.
+ * Google call is one only when its arguments name a method that destroys
+ * something for good (`gwsRunDestroysForGood`, the name rule and its allow
+ * list in `gws-run-held-methods.ts`): it would run on one yes, with none of
+ * the checks a dedicated tool makes. With no arguments given, only the
+ * table is read.
  */
 export function neverInSkillRun(namespacedName: string, args?: unknown): boolean {
-  if (outwardRuleFor(namespacedName)?.kind === "never") return true;
-  return namespacedName === GWS_RUN_NAME && gwsRunDeletesForGood(args);
+  return neverInSkillRunBy(namespacedName, args) !== null;
+}
+
+/**
+ * Which rule makes a call one no skill run makes, or null when none does:
+ * `table` for a tool classed `never`, `raw-call` for the raw Google call
+ * naming a method that destroys for good.
+ */
+export function neverInSkillRunBy(namespacedName: string, args?: unknown): "table" | "raw-call" | null {
+  if (outwardRuleFor(namespacedName)?.kind === "never") return "table";
+  return namespacedName === GWS_RUN_NAME && gwsRunDestroysForGood(args) ? "raw-call" : null;
 }
 
 /**

@@ -46,6 +46,10 @@ export type EngineToolCall = {
    * than the user (`CallRecord.heldForApproval`). Left out, the call was not
    * held. Never read from the text. */
   heldForApproval?: boolean;
+  /** The held call was held as a step a skill run never takes
+   * (`CallRecord.heldAsNever`). Left out, a held call was held as one that
+   * would reach someone else. */
+  heldAsNever?: boolean;
 };
 
 export type EngineResult = { text: string; toolCalls: EngineToolCall[] };
@@ -123,13 +127,20 @@ export function countTools(calls: EngineToolCall[]): {
 /** The calls the gateway held back, by the name each tool is listed under,
  * in the order the run met them. A held call is an errored call to
  * `countTools`: counted, and never a delivery. */
-function heldCalls(calls: EngineToolCall[]): Record<string, number> {
-  const held: Record<string, number> = {};
+function heldCalls(calls: EngineToolCall[]): HeldCalls {
+  const held: HeldCalls = { reaching: {}, never: {} };
   for (const c of calls) {
-    if (c.heldForApproval === true) held[c.toolName] = (held[c.toolName] ?? 0) + 1;
+    if (c.heldForApproval !== true) continue;
+    // Under the reason the held answer carried, not the tool's name.
+    const under = c.heldAsNever === true ? held.never : held.reaching;
+    under[c.toolName] = (under[c.toolName] ?? 0) + 1;
   }
   return held;
 }
+
+/** The held calls of a run, each tool counted under the reason it was held
+ * for: it would reach someone else, or a skill run never takes the step. */
+type HeldCalls = { reaching: Record<string, number>; never: Record<string, number> };
 
 /** Whether any call in the run succeeded for the mark's service and access
  * (any service call, when the mark names no access). */
@@ -212,7 +223,7 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
   let access: string | null = null;
   let account: string | null = null;
   let gaps: AccessGap[] = [];
-  let held: Record<string, number> = {};
+  let held: HeldCalls = { reaching: {}, never: {} };
   let error: string | null = null;
   let resultText = "";
   let turnStarted = false;
@@ -276,7 +287,7 @@ export async function runSchedule(schedule: ScheduleRow, skill: Skill, deps: Run
   // The row says which tools were held back, before a failure's own message
   // so the cap cannot cut it off. The email above was given the failure's
   // message alone, so its words are the same with or without a held call.
-  const heldNote = heldCallsNote(held);
+  const heldNote = heldCallsNote(held.reaching, held.never);
   const rowError = heldNote ? capStoredErrorMessage(error ? `${heldNote} ${error}` : heldNote) : error;
 
   await deps.store.finishRun(runRowId, {

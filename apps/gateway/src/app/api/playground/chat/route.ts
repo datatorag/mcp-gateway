@@ -7,6 +7,7 @@ import { getEnv } from "@datatorag-mcp/config";
 import { getMastra, DATATORAG_AGENT_ID } from "@/mastra";
 import { RUN_ID_CONTEXT_KEY } from "@/mastra/llm-usage";
 import {
+  APPROVED_CALL_RUNS_KEY,
   APPROVED_CALLS_KEY,
   buildPluginRequestContext,
   DECLINED_CALLS_KEY,
@@ -22,11 +23,14 @@ import { accessFor, usableAccounts } from "@/gateway/access/access";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import { CHAT_RUN_TIMEOUT_MS, SKILL_RUN_TIMEOUT_MS } from "@/mastra/run-timeout";
 import {
-  answersToResume, declinedOnLastMessage, deriveThreadId, findApprovalAnswers, MAX_APPROVAL_ANSWERS, MAX_APPROVAL_ID_LENGTH,
-  mintRunId, ownsRunId, withoutHandedOnAnswers, type ApprovalAnswer,
+  answersGivenNow, answersToResume, declinedOnLastMessage, deriveThreadId, findApprovalAnswers, MAX_APPROVAL_ANSWERS, MAX_APPROVAL_ID_LENGTH,
+  MAX_NEW_APPROVAL_ANSWERS, mintRunId, ownsRunId, withoutHandedOnAnswers, type ApprovalAnswer,
 } from "@/gateway/playground/run-ownership";
 import {
+  APPROVAL_ROOM_FULL_ERROR,
   NO_NEW_ANSWER_ERROR,
+  TOO_MANY_ANSWERS_ERROR,
+  TOO_MANY_ANSWER_REQUESTS_ERROR,
   RUN_ID_HEADER,
   RUNS_CAP_HEADER,
   RUNS_REMAINING_HEADER,
@@ -56,7 +60,8 @@ import { runReasoningTokensUsed, runUsage } from "@/mastra/run-token-budget";
 import { recordRunUsage } from "@/gateway/usage/run-usage";
 import { costUsd } from "@/gateway/usage/model-prices";
 import {
-  approvalAnswered, kindOfRun, runEnded, runStarted, runStep, skillOfRun, takeApproval, wasApprovalAnswered, type ApprovalTake, type RunLimit,
+  answerRequestStarted, approvalAnswered, kindOfRun, runEnded, runStarted, runStep, skillOfRun, takeApproval, wasApprovalAnswered,
+  type ApprovalTake, type RunLimit,
 } from "@/gateway/playground/run-registry";
 import { MAX_CHAT_MESSAGES, readChatBody } from "./read-body";
 
@@ -479,9 +484,10 @@ async function skillRunTurn(messages: unknown[], slug: unknown, viewer: string):
  * is a skill run's only when every answer in the request, as it was posted,
  * is for the one run this thread's record names as a skill run. That is
  * every answer the runtime could act on, one handed on by an earlier request
- * included. The runtime is handed fewer (`withoutHandedOnAnswers` takes out
- * the ones it was handed before), and the leg is still read from them all,
- * as the ownership gate reads them. Anything else, a second run in the
+ * and one left on an earlier message included. The runtime is handed fewer
+ * (`withoutHandedOnAnswers` takes out the ones it was handed before and the
+ * ones on earlier messages), and the leg is still read from them all, as
+ * the ownership gate reads them. Anything else, a second run in the
  * request or a record that is gone, is the ordinary gated leg. A request
  * that answers two of the user's runs is not refused; it is ordinary.
  *
@@ -551,11 +557,33 @@ function approvedCallsIn(taken: readonly ApprovalAnswer[]): Set<string> {
 }
 
 /**
+ * The runs each approved call was approved under in this request, by call
+ * id.
+ *
+ * From the same answers as {@link approvedCallsIn}, for the same calls. An
+ * approval id is a run id and a call id, and the run id is one the
+ * ownership gate has passed as the user's own. The tools dispatch a call at
+ * most once, and a call is its run and its id, so they are told the run
+ * beside the call. A call id approved under two runs in one request names
+ * both.
+ */
+function approvedCallRunsIn(taken: readonly ApprovalAnswer[]): Map<string, Set<string>> {
+  const runs = new Map<string, Set<string>>();
+  for (const answer of taken) {
+    if (!answer.approved || answer.toolCallId === null) continue;
+    runs.set(answer.toolCallId, (runs.get(answer.toolCallId) ?? new Set<string>()).add(answer.runId));
+  }
+  return runs;
+}
+
+/**
  * The tool calls the user declined in this request, by call id.
  *
- * From the same answers: one that does not say yes, on a part that names the
- * same call its approval id names. A no stays a no, so an answer posted again
- * with a later one declines its call again.
+ * From every answer in the request that the runtime would act on, taken by
+ * this request or not, on its last message or an earlier one: one that does
+ * not say yes, on a part that names the same call its approval id names. A
+ * no stays a no, so an answer posted again with a later one declines its
+ * call again.
  */
 function declinedCallsIn(answers: readonly ApprovalAnswer[]): Set<string> {
   const declined = new Set<string>();
@@ -676,23 +704,44 @@ export const POST = withRoute(async (userId, request) => {
    * than being dropped from it. A partially honoured approval batch would be a
    * much harder thing to reason about later than a refusal. */
   const approvals = findApprovalAnswers(messages);
-  // A request carries at most MAX_APPROVAL_ANSWERS answers, yes and no alike,
-  // counted over the whole posted conversation: the ones an earlier request
-  // already handed on, which the page carries again until their step is
-  // over, as much as the new ones. One that carries more did not come from
-  // the page, and every answer in it is refused, before any of them is
-  // checked, before the record of answers handed on is read, and before the
-  // run they name is looked up. The caller is answered exactly as for an
-  // approval that is not theirs; only the log line says which it was.
-  const refuse = () => NextResponse.json({ error: "approval_not_found" }, { status: 403 });
-  if (approvals.length > MAX_APPROVAL_ANSWERS) {
+  // The answers the runtime will act on: the ones it tries to resume a
+  // waiting call for. None on any turn that is not an answer, whatever its
+  // history still carries.
+  const answers = answersToResume(messages, trigger);
+  // The answers this request gives: of those, the ones on its last message.
+  // They are the only ones it takes, approves a call from, and hands the
+  // runtime (`answersGivenNow` says why). An answered card on an earlier
+  // message is left from a run the person has moved past. It is still read
+  // with the rest wherever every answer is: for whose it is, for the count
+  // of all answers, for what kind of leg this is, and for a call it declines.
+  const givenNow = answersGivenNow(messages, trigger);
+  // A request that answers a card carries at most MAX_APPROVAL_ANSWERS
+  // answers, yes and no alike, counted over the whole posted conversation:
+  // the ones an earlier request already handed on, which the page carries
+  // again until their step is over, as much as the new ones. One that
+  // carries more is refused whole, before any answer in it is checked,
+  // before the record of answers handed on is read, and before the run they
+  // name is looked up.
+  //
+  // The count is taken of a request that answers a card. A new message from
+  // the person is a fresh turn, and the answered cards its history still
+  // carries are answers to nothing, so they are not counted and the turn
+  // goes on. The refusal says it is the count, which the sender already
+  // knows. It says nothing of whose the answers are, since none has been
+  // checked yet, and it is reached only for a conversation that is the
+  // sender's own.
+  const tooManyAnswers = () => NextResponse.json({ error: TOO_MANY_ANSWERS_ERROR }, { status: 403 });
+  if (answers.length > 0 && approvals.length > MAX_APPROVAL_ANSWERS) {
     console.warn(
       `[playground] rejected a request carrying ${approvals.length} approval answers, over the limit of ${MAX_APPROVAL_ANSWERS}`
     );
-    return refuse();
+    return tooManyAnswers();
   }
-  // An id longer than any this process issues is not one of ours either, and
-  // is refused the same way, before it is hashed, compared, or kept.
+  // An approval that is not the user's refuses the request, on a new message
+  // as much as on an answer. An id longer than any this process issues is
+  // not one of ours either, and is refused the same way, before it is
+  // hashed, compared, or kept.
+  const refuse = () => NextResponse.json({ error: "approval_not_found" }, { status: 403 });
   const foreign = approvals.filter(
     (target) => target.approvalId.length > MAX_APPROVAL_ID_LENGTH || !ownsRunId(userId, target.runId)
   );
@@ -703,10 +752,6 @@ export const POST = withRoute(async (userId, request) => {
     return refuse();
   }
 
-  // The answers the runtime will act on: the ones it tries to resume a
-  // waiting call for. None on any turn that is not an answer, whatever its
-  // history still carries.
-  const answers = answersToResume(messages, trigger);
   // An approval decision continues the turn the user already paid for, so it
   // claims nothing. It is one exactly when the runtime takes its resume path
   // (`answersToResume` is the runtime's own reading). Every other request
@@ -722,15 +767,38 @@ export const POST = withRoute(async (userId, request) => {
   const skillRun = seededSkill ?? resumed?.skill ?? null;
   const skillSlug = seededSlug ?? resumed?.slug ?? null;
 
-  /* A REQUEST WHOSE EVERY ANSWER IS TAKEN. A request that answers a card,
-   * and whose every answer another request took first, approves nothing, and
-   * the run those answers name is the other request's to resume. It hands the
-   * runtime nothing and is answered here. It starts no run, claims none, and
-   * is not read as a new turn. For an answer leg nothing from here to the
-   * take below waits or returns, so what is read here is what the take
-   * finds. */
+  /* A REQUEST WITH NO ANSWER LEFT TO TAKE. A request that answers a card,
+   * and whose every answer on its last message another request took first,
+   * approves nothing, and the run those answers name is the other request's
+   * to resume. So does one that ends on a message of the agent's with no
+   * answer on it, whatever answered cards sit on its earlier messages: it
+   * gives no answer. Either hands the runtime nothing and is answered here.
+   * It starts no run, claims none, takes no place among the user's answer
+   * requests in flight, and is not read as a new turn. For an answer leg
+   * nothing from here to the take below waits, so what is read here is what
+   * the take finds. */
   const alreadyAnswered = () => NextResponse.json({ error: NO_NEW_ANSWER_ERROR }, { status: 409 });
-  if (isApprovalLeg && answers.every((answer) => wasApprovalAnswered(answer.approvalId))) return alreadyAnswered();
+  /** The answers this request gives that no request has taken: neither on
+   * record nor held. A read of the record, which takes nothing. */
+  const notSeen = givenNow.filter((answer) => !wasApprovalAnswered(answer.approvalId));
+  if (isApprovalLeg && notSeen.length === 0) return alreadyAnswered();
+
+  /* AN ANSWER LEG GIVES FEW ANSWERS THE RECORD HAS NOT SEEN. The page posts
+   * each answer when it is given, so its request gives one, and more only
+   * when the record no longer holds answers of the step being answered. An
+   * answered card on an earlier message is not among them, however many
+   * there are: it is not taken. A request over MAX_NEW_APPROVAL_ANSWERS is
+   * refused whole, as one over the count of all answers is and with the
+   * same words. It is decided from the same read as the check above, with
+   * no wait between it and the take, so a request that goes on takes no
+   * more than this many, and one refused here has taken nothing, holds
+   * nothing, and has no place in flight. */
+  if (notSeen.length > MAX_NEW_APPROVAL_ANSWERS) {
+    console.warn(
+      `[playground] rejected a request giving ${notSeen.length} new approval answers, over the limit of ${MAX_NEW_APPROVAL_ANSWERS}`
+    );
+    return tooManyAnswers();
+  }
 
   // Quota headers ride on the streaming response; an approval leg claims
   // nothing and so reports nothing, leaving the client's notion of the quota
@@ -901,45 +969,83 @@ export const POST = withRoute(async (userId, request) => {
    * as the user's newest. One another request holds, or one given no take
    * for want of room, was handed on by nobody: this request leaves it
    * exactly as it found it. Room is bounded for each user and over all of
-   * them, and a user at their bound takes none from anyone else. */
+   * them, and a user at their bound takes none from anyone else.
+   *
+   * A PLACE IN FLIGHT COMES FIRST. A user has at most so many requests that
+   * answer a card in flight at once. One more is refused here, before any
+   * answer of it is taken, so nothing of it is held, counted, or handed on,
+   * and the same answer can be given again. The place is given up where the
+   * answers stop being this request's to hold: when it took none, when the
+   * runtime was never handed it, and when its response has ended or could
+   * not be made. */
+  const place = isApprovalLeg ? answerRequestStarted(userId) : null;
+  if (isApprovalLeg && place === null) {
+    return NextResponse.json({ error: TOO_MANY_ANSWER_REQUESTS_ERROR }, { status: 429 });
+  }
   const taken: ApprovalAnswer[] = [];
   /** This request's takes, by approval id. */
   const takes = new Map<string, ApprovalTake>();
   /** The answers this request carries that an earlier one handed on. */
   const handedOnBefore: ApprovalAnswer[] = [];
-  for (const answer of answers) {
+  /** How many answers were given no take for want of room, by which bound.
+   *
+   * The user's own bound is counted whether or not this route can meet it.
+   * A user's requests in flight (`MAX_ANSWER_REQUESTS_IN_FLIGHT`), each
+   * taking at most `MAX_NEW_APPROVAL_ANSWERS`, hold fewer answers together
+   * than one user may (`MAX_ANSWERS_PER_USER`), so no request through this
+   * route is refused at that bound while the three stand as they are. It is
+   * the record's own rule, and it is the one that holds whatever the other
+   * two become, so it is read and reported here. */
+  const noRoom = { "user-full": 0, full: 0 };
+  for (const answer of givenNow) {
     const outcome = takeApproval(answer.approvalId, userId);
     if (outcome.take === null) {
       if (outcome.why === "on-record") handedOnBefore.push(answer);
+      else if (outcome.why !== "held") noRoom[outcome.why] += 1;
       continue;
     }
     taken.push(answer);
     takes.set(answer.approvalId, outcome.take);
   }
-  /** Whether an answer in this request is one this request did not take. */
-  const takenBefore = (approvalId: string) =>
+  /** Whether an answer the runtime would act on is one this request did not
+   * take: one on the last message that another request took or that was
+   * given no take, and every one on an earlier message. None of them is
+   * handed to the runtime. */
+  const notTaken = (approvalId: string) =>
     !takes.has(approvalId) && answers.some((answer) => answer.approvalId === approvalId);
   // A request with no answer left to take was answered above, and nothing
   // waited between that and the take. So this is met only when there was
   // no room for a take of any answer this request carries. Nothing was
-  // taken, and there is nothing to give back.
-  if (isApprovalLeg && taken.length === 0) return alreadyAnswered();
+  // taken, and there is nothing to give back but the place.
+  //
+  // No room is not an answer taken before: the answers are free, and the
+  // same request can take them once a hold has ended. So it is told to try
+  // again, and the line says which bound it met, in counts alone. A request
+  // that took some answers and was refused room for others is not met here:
+  // it goes on with what it took.
+  if (isApprovalLeg && taken.length === 0) {
+    place?.();
+    if (noRoom["user-full"] + noRoom.full === 0) return alreadyAnswered();
+    console.warn(
+      `[playground] no room to take an approval answer: ${noRoom["user-full"]} of ${givenNow.length} refused at the user's bound, ${noRoom.full} at the bound over every user`
+    );
+    return NextResponse.json({ error: APPROVAL_ROOM_FULL_ERROR }, { status: 429 });
+  }
   try {
     // The person's decision is reported by a request that took an answer, and
     // by no other: one answered above reports nothing. It says what the
-    // request carries, every answer of it. Sent from inside this block, so
-    // nothing but the check above stands between the take and the block.
-    // The report is not waited for and its failure is its own: it cannot
-    // end this block. Anything that does end it before the runtime is
-    // handed the request gives the answers back below, as it must.
-    if (isApprovalLeg) {
-      void trackPlaygroundConfirm(
-        db,
-        userId,
-        answers.some((target) => target.approved) ? "approved" : "denied",
-        answers.length
-      );
-    }
+    // request took: one event for the cards it approves and one for the
+    // cards it declines, each with its own count. An answer the request
+    // carries and did not take is counted by the request that takes it.
+    // Sent from inside this block, so nothing but the check above stands
+    // between the take and the block. The report is not waited for and its
+    // failure is its own: it cannot end this block. Anything that does end
+    // it before the runtime is handed the request gives the answers back
+    // below, as it must.
+    const approvedCount = taken.filter((answer) => answer.approved).length;
+    const declinedCount = taken.length - approvedCount;
+    if (approvedCount > 0) void trackPlaygroundConfirm(db, userId, "approved", approvedCount);
+    if (declinedCount > 0) void trackPlaygroundConfirm(db, userId, "denied", declinedCount);
     // Per-request identity, and identity only (SCRUM-188): the agent is an
     // in-process client of our own MCP, which resolves tokens, accounts and
     // scope gates per call itself. The agent layer no longer loads or
@@ -956,7 +1062,11 @@ export const POST = withRoute(async (userId, request) => {
     // the id comes off the approval that was just verified rather than being
     // minted again — otherwise a run that paused for approval would report as
     // two runs and halve its own token total.
-    usageRunId = isApprovalLeg ? (resumed?.runId ?? answers[0]?.runId) : mintRunId(userId);
+    // The run is the one the first answer this request took names. An
+    // answered card can sit earlier in the conversation and name an older
+    // run, which this request does not resume. An answer leg has taken an
+    // answer by here: one that took none was answered above.
+    usageRunId = isApprovalLeg ? (resumed?.runId ?? taken[0]?.runId) : mintRunId(userId);
     if (usageRunId) requestContext.set(RUN_ID_CONTEXT_KEY, usageRunId);
     // Told to the client so its Stop can name this run (SCRUM-258).
     if (usageRunId) quotaHeaders[RUN_ID_HEADER] = usageRunId;
@@ -975,6 +1085,10 @@ export const POST = withRoute(async (userId, request) => {
     // from nothing else in the body. A turn that answers nothing keeps the
     // empty set it was built with, and approves none.
     if (isApprovalLeg) requestContext.set(APPROVED_CALLS_KEY, approvedCallsIn(taken));
+    // Beside them, the run each was approved under: the tools keep a record
+    // of the calls they have dispatched, by run and call, and dispatch each
+    // at most once.
+    if (isApprovalLeg) requestContext.set(APPROVED_CALL_RUNS_KEY, approvedCallRunsIn(taken));
     // And the calls the user said no to. The tools never run one of those,
     // whatever a tool's own approval question answers when the run resumes.
     if (isApprovalLeg) requestContext.set(DECLINED_CALLS_KEY, declinedCallsIn(answers));
@@ -982,8 +1096,10 @@ export const POST = withRoute(async (userId, request) => {
     // skill run's leg. On a fresh turn of an ordinary conversation, yes: the
     // step asks, as every write does there. On an answer leg, only when this
     // process's own record says every run the answers name is an ordinary
-    // one. A run with no record may be a skill run whose earlier steps
-    // showed no card, so it is held, as a skill run's would be.
+    // one. Every posted answer the runtime would act on is read for this,
+    // an earlier message's as much as the ones this request took. A run
+    // with no record may be a skill run whose earlier steps showed no card,
+    // so it is held, as a skill run's would be.
     requestContext.set(
       NEVER_STEPS_ALLOWED_KEY,
       !skillSlug && (!isApprovalLeg || answers.every((answer) => kindOfRun(threadForTurn, answer.runId) === "ordinary"))
@@ -1030,10 +1146,12 @@ export const POST = withRoute(async (userId, request) => {
       // keepalive still covers the gap before the first chunk.
       sendReasoning: true,
       params: {
-        // An answer an earlier request already handed on is not handed on
-        // again beside a new one: it approves nothing, and the runtime
-        // would wait on it before acting on the new one.
-        messages: withoutHandedOnAnswers(runMessages, trigger, takenBefore) as never,
+        // The runtime is handed the answers this request took, and no
+        // other. An answer an earlier request already handed on approves
+        // nothing, and the runtime would wait on it before acting on the
+        // new one. An answer on an earlier message is not one this request
+        // gives, and is not handed on.
+        messages: withoutHandedOnAnswers(runMessages, trigger, notTaken) as never,
         trigger,
         // `requestContext` belongs in `params`, not in `defaultOptions`. The
         // handler spreads these options into the resume leg it starts when it
@@ -1082,8 +1200,10 @@ export const POST = withRoute(async (userId, request) => {
     // but no work happened.
     refundIfWasted();
     // The runtime was never handed this request, so the answers it took are
-    // given back: they count the next time they are posted.
+    // given back: they count the next time they are posted. Its place in
+    // flight is given up with them.
     for (const take of takes.values()) take.giveBack();
+    place?.();
     return NextResponse.json(
       { error: logAndGenericError("[playground] turn failed", err) },
       { status: 500 }
@@ -1108,11 +1228,13 @@ export const POST = withRoute(async (userId, request) => {
   // no are both kept, and one carried again is kept again as the user's
   // newest: the record is also what tells the next request which answers
   // were handed on before, and a request carries no more answers than a
-  // share holds, so the record knows every answer the page still carries.
-  // Of the answers this request did not take, only one the record already
-  // held is marked again, here. One another request holds is that request's
-  // to keep or give back, and one given no take for want of room was handed
-  // on by nobody.
+  // share holds, so the record knows every answer of the step being
+  // answered that the page still carries. Of the answers on the last
+  // message this request did not take, only one the record already held is
+  // marked again, here. One another request holds is that request's to keep
+  // or give back, and one given no take for want of room was handed on by
+  // nobody. An answer on an earlier message is not marked at all: no
+  // request takes it, so the record has nothing to say of it.
   for (const answer of handedOnBefore) approvalAnswered(answer.approvalId, userId);
   /** Puts the answers this request took in the record. Called when this
    * request's response has ended: until then the request holds them. */
@@ -1122,7 +1244,7 @@ export const POST = withRoute(async (userId, request) => {
 
   // The keepalive wraps OUTSIDE the instrumented stream, so a keepalive never
   // reaches the refund gate as delivered content (SCRUM-254).
-  return createUIMessageStreamResponse({
+  const respond = () => createUIMessageStreamResponse({
     headers: quotaHeaders,
     stream: withKeepalive(sayingDeclined(instrumentStream(
       stream,
@@ -1186,9 +1308,11 @@ export const POST = withRoute(async (userId, request) => {
       // The response has ended: the runtime's stream is done, or it threw,
       // or something thrown while it was read ended the response, or the
       // caller left and the rest of it was read to its end. This is the one
-      // place that is learned, and every ending reaches it.
+      // place that is learned, and every ending reaches it. The answers go
+      // on record, and the place in flight is free again.
       onClosed: () => {
         keepTaken();
+        place?.();
         // The thread row exists by now, which is the whole reason the title
         // waits.
         if (!pendingTitle) return;
@@ -1203,4 +1327,17 @@ export const POST = withRoute(async (userId, request) => {
       { skill: skillSlug, stepCap }
     ), declinedOnLastMessage(messages, trigger))),
   });
+  // The runtime has the request from here, so nothing below gives an answer
+  // back. If the response cannot be made, there is no stream whose end would
+  // be learned, and the request ends here instead: what it took goes on
+  // record, as it would at the response's end, and its place in flight is
+  // free. Both are safe to do twice, so a response that was partly made and
+  // ends later changes nothing.
+  try {
+    return respond();
+  } catch (err) {
+    keepTaken();
+    place?.();
+    throw err;
+  }
 });

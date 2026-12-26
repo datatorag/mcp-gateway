@@ -144,26 +144,43 @@ describe("a call a skill run never makes", () => {
     }
   });
 
-  it("is also the raw Google call, when its arguments name a Drive method that deletes for good, and only then", () => {
+  it("is also the raw Google call, when its arguments name a method that destroys for good, in any service, and only then", () => {
     const RAW = "gws-mcp__gws_run";
-    for (const [resource, method] of [["files", "delete"], ["files", "emptyTrash"], ["drives", "delete"], ["teamdrives", "delete"]]) {
-      const args = { service: "drive", resource, method };
-      expect(skillRunNeverRuns(RAW, args), `${resource}.${method}`).toBe(true);
+    for (const [service, resource, method] of [
+      ["drive", "files", "delete"],
+      ["drive", "files", "emptyTrash"],
+      ["drive", "drives", "delete"],
+      ["drive", "revisions", "delete"],
+      ["drive", "comments", "delete"],
+      ["gmail", "users.messages", "delete"],
+      ["gmail", "users.messages", "batchDelete"],
+      ["gmail", "users.drafts", "delete"],
+      ["calendar", "events", "delete"],
+      ["calendar", "calendars", "clear"],
+      ["people", "people", "deleteContact"],
+      ["tasks", "tasks", "delete"],
+    ]) {
+      const args = { service, resource, method };
+      expect(skillRunNeverRuns(RAW, args), `${service} ${resource}.${method}`).toBe(true);
       // And it is no call the run makes on its own.
-      expect(needsPerson(RAW, args), `${resource}.${method}`).toBe(true);
+      expect(needsPerson(RAW, args), `${service} ${resource}.${method}`).toBe(true);
     }
     // By its name alone the raw call is not one: its arguments decide.
     expect(skillRunNeverRuns(RAW)).toBe(false);
     for (const args of [
       { service: "drive", resource: "files", method: "get" },
       { service: "drive", resource: "files", method: "update" },
+      { service: "gmail", resource: "users.messages", method: "trash" },
+      { service: "gmail", resource: "users.messages", method: "send" },
+      // Matched by name and let off: each ends access that can be given again, or clears what history still holds.
       { service: "drive", resource: "permissions", method: "delete" },
-      { service: "drive", resource: "comments", method: "delete" },
-      { service: "drive", resource: "revisions", method: "delete" },
-      { service: "gmail", resource: "users.messages", method: "delete" },
-      { service: "calendar", resource: "events", method: "delete" },
+      { service: "gmail", resource: "users.settings.delegates", method: "delete" },
+      { service: "calendar", resource: "acl", method: "delete" },
+      { service: "sheets", resource: "spreadsheets.values", method: "clear" },
     ]) {
       expect(skillRunNeverRuns(RAW, args), JSON.stringify(args)).toBe(false);
+      // Each still needs a person, as any raw call that is not a read does.
+      expect(needsPerson(RAW, args), JSON.stringify(args)).toBe(args.method !== "get");
     }
   });
 

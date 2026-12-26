@@ -160,9 +160,11 @@ const answeredByUser = new Map<string, Set<string>>();
 
 /** A user's share of the record: as many entries as one request may carry
  * answers. An answer marked again becomes its user's newest, so the share
- * always holds every answer of the user's latest request, yes and no alike.
- * Those are the answers their page still carries, and the ones the chat
- * route must know were handed on before. The share is the user's across all
+ * always holds every answer on the last message of the user's latest
+ * request, yes and no alike. Those are the answers of the step their page
+ * is answering, and the ones the chat route must know were handed on
+ * before. An answer on an earlier message is never taken, so it is never
+ * marked. The share is the user's across all
  * of their runs and conversations. */
 export const MAX_ANSWERS_PER_USER = MAX_APPROVAL_ANSWERS;
 
@@ -372,6 +374,179 @@ export function wasApprovalAnswered(approvalId: string): boolean {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Answer requests in flight                                                   */
+/* -------------------------------------------------------------------------- */
+
+/** How many requests that answer an approval card one user may have in
+ * flight at once. An answer continues a run that was already counted, so it
+ * claims nothing from the run allowance; this is its own bound.
+ *
+ * A place lasts the whole response to the answer: from the take until the
+ * run that the approved card let go on has ended its response. So the bound
+ * is the number of conversations of one user that can each be running after
+ * an approved card, and four of them can. A person answers one card at a
+ * time in a conversation, so one conversation holds one place.
+ *
+ * The count is this process's memory, so the bound is for each process: it
+ * is one bound for a user only while one process serves the route. */
+export const MAX_ANSWER_REQUESTS_IN_FLIGHT = 4;
+
+/** Each user's answer requests in flight: a place for each, and when it was
+ * taken. A user is here only while they hold a place. */
+const answering = new Map<string, Map<symbol, number>>();
+
+/**
+ * Takes one of the user's places for an answer request. Hands back the call
+ * that gives the place up, which is safe to make more than once, or null
+ * when every place is taken. A place held longer than any record here lives
+ * is treated as given up.
+ */
+export function answerRequestStarted(userId: string): (() => void) | null {
+  const now = Date.now();
+  const places = answering.get(userId) ?? new Map<symbol, number>();
+  for (const [place, takenAt] of places) {
+    if (now - takenAt > RUN_REGISTRY_TTL_MS) places.delete(place);
+  }
+  if (places.size >= MAX_ANSWER_REQUESTS_IN_FLIGHT) return null;
+  const place = Symbol("answer request");
+  places.set(place, now);
+  answering.set(userId, places);
+  return () => {
+    places.delete(place);
+    if (places.size === 0 && answering.get(userId) === places) answering.delete(userId);
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Gated calls the tool gate has dispatched                                    */
+/* -------------------------------------------------------------------------- */
+
+/** The gated calls the tool gate has dispatched, by key, each with the user
+ * it was dispatched for. A gated call is dispatched at most once: the gate
+ * writes a call here as it dispatches it, and refuses one it finds here
+ * (`approvedCallsOnly` in `mastra/mcp/client.ts`).
+ *
+ * A call is the run it belongs to and its id in that run. It is kept under
+ * a hash of the two, never the text: every entry is the same small size, so
+ * the count bound is also a bound on memory.
+ *
+ * An entry is written only for a call the user approved and the gate then
+ * dispatched, so every entry stands for a call that ran for its user. A
+ * call that is refused, declined, or asks for no approval writes nothing.
+ *
+ * An entry has no time to live. An approval can be verified for as long as
+ * this process lives (the key in `run-ownership.ts` is the process's own),
+ * so an entry is kept for as long, and the record ends with the process, as
+ * that key does.
+ *
+ * Bounded twice, by count. Each user has a share of
+ * {@link MAX_DISPATCHED_PER_USER} entries, and the record holds
+ * {@link MAX_DISPATCHED_CALLS} over every user. A user at either bound
+ * makes room from their own oldest entry. Only a user who has no entry
+ * makes room from the record's oldest, and only when the record is full. */
+const dispatched = new Map<string, string>();
+
+/** Each user's keys in {@link dispatched}, oldest first. */
+const dispatchedByUser = new Map<string, Set<string>>();
+
+/** A user's share of the record of dispatched calls. An entry is written
+ * for a card the person approved and a call that then ran, and a person approves one
+ * card at a time, at most {@link MAX_APPROVAL_ANSWERS} in a step. The share
+ * holds sixteen such steps, each at its most. It is the user's across all
+ * of their runs and conversations. */
+export const MAX_DISPATCHED_PER_USER = 1024;
+
+/** The room for dispatched calls over every user. Filling it takes the room
+ * divided by a user's share, no fewer than sixty-four users each at their
+ * own share. */
+export const MAX_DISPATCHED_CALLS = 65_536;
+
+/** The key a dispatched call is kept under: the SHA-256, in hex, of its run
+ * and its id together. The two are joined so that no other pair gives the
+ * same text. */
+function dispatchKey(runId: string, callId: string): string {
+  return createHash("sha256").update(JSON.stringify([runId, callId])).digest("hex");
+}
+
+/** Drops one entry from the record of dispatched calls and from its user's
+ * share. */
+function forgetDispatch(key: string | undefined): void {
+  const userId = key === undefined ? undefined : dispatched.get(key);
+  if (key === undefined || userId === undefined) return;
+  dispatched.delete(key);
+  const own = dispatchedByUser.get(userId);
+  own?.delete(key);
+  if (own?.size === 0) dispatchedByUser.delete(userId);
+}
+
+/**
+ * What {@link dispatchOnce} answers.
+ *
+ * - `recorded`: the call is on record from now, and may be dispatched.
+ * - `dispatched-before`: the call was on record already, and must not be
+ *   dispatched.
+ * - `unidentified`: nothing says which call it is. Nothing is recorded, and
+ *   the call must not be dispatched.
+ *
+ * Only the second says the call was dispatched.
+ */
+export type DispatchOutcome = "recorded" | "dispatched-before" | "unidentified";
+
+/**
+ * Records a gated call as dispatched for a user, unless it was dispatched
+ * before, and says which of the two it was.
+ *
+ * The check and the write are one step, with nothing between them: of any
+ * number of dispatches of the same call, one is told `recorded`.
+ *
+ * `runIds` are the runs the call was approved under. A request names one
+ * for a call. When it names more, the gate cannot tell which run's call it
+ * is dispatching, so the call is on record if it is under any of them, and
+ * is recorded under each. A call with no user, no id, or no run is no call
+ * that can be told from another: it is `unidentified`, whatever the record
+ * holds, and nothing is recorded.
+ */
+export function dispatchOnce(userId: string, runIds: Iterable<unknown>, callId: string): DispatchOutcome {
+  if (userId === "" || callId === "") return "unidentified";
+  const keys: string[] = [];
+  for (const runId of runIds) {
+    if (typeof runId !== "string" || runId === "") return "unidentified";
+    keys.push(dispatchKey(runId, callId));
+  }
+  if (keys.length === 0) return "unidentified";
+  if (keys.some((key) => dispatched.has(key))) return "dispatched-before";
+  for (const key of keys) {
+    const own = dispatchedByUser.get(userId) ?? new Set<string>();
+    const full = dispatched.size >= MAX_DISPATCHED_CALLS;
+    if (own.size >= MAX_DISPATCHED_PER_USER || (full && own.size > 0)) forgetDispatch(own.values().next().value);
+    else if (full) forgetDispatch(dispatched.keys().next().value);
+    dispatched.set(key, userId);
+    dispatchedByUser.set(userId, own.add(key));
+  }
+  return "recorded";
+}
+
+/**
+ * Whether a gated call is on the record of dispatched calls, under any of
+ * the runs it is named under. A read: nothing is recorded.
+ *
+ * It is for a call that is not being dispatched now, because its tool holds
+ * it back: such a call is not put on the record, and one that is there
+ * already is still told so. A call with no id or no run, or with a run that
+ * is no run id, is no call that can be told from another, and is on no
+ * record.
+ */
+export function dispatchedBefore(runIds: Iterable<unknown>, callId: string): boolean {
+  if (callId === "") return false;
+  let found = false;
+  for (const runId of runIds) {
+    if (typeof runId !== "string" || runId === "") return false;
+    found ||= dispatched.has(dispatchKey(runId, callId));
+  }
+  return found;
+}
+
+/* -------------------------------------------------------------------------- */
 /* The user's Stop (SCRUM-258)                                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -407,4 +582,7 @@ export function resetRunRegistry(): void {
   answeredByUser.clear();
   held.clear();
   heldByUser.clear();
+  answering.clear();
+  dispatched.clear();
+  dispatchedByUser.clear();
 }

@@ -5,7 +5,7 @@
       "entry": ["scripts/**/*.mjs", "docker/canary/*.mjs"]
     },
     "apps/gateway": {
-      "entry": ["scripts/*.ts"]
+      "entry": ["scripts/*.{ts,mts}"]
     },
     "plugins/gws-mcp": {
       "entry": ["src/index.ts", "scripts/*.mjs"]

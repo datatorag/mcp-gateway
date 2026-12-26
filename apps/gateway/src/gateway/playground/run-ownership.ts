@@ -44,6 +44,11 @@ import { safeStringEqual } from "@datatorag-mcp/auth";
  * configuration — otherwise an approval would only verify on the instance that
  * happened to serve the turn that minted it. Until then a shared secret would
  * be a liability with no benefit.
+ *
+ * The same holds for the record of answers handed on and for the answers a
+ * request holds (`run-registry.ts`). Both are this process's memory, and an
+ * answer counts once because one process reads and writes them. With more
+ * than one process they would have to be shared, as the key would.
  */
 const KEY = randomBytes(32);
 
@@ -159,18 +164,41 @@ export const MAX_APPROVAL_ID_LENGTH = 256;
  * WHY EVERY ANSWER IS COUNTED, and not only the ones given for the first
  * time. Which answers were handed on before is read from the record in
  * `run-registry.ts`, and that record gives each user sixty-four places. It
- * has to hold every answer a page still carries, or it could not tell the
- * route which ones to leave out of what the runtime is handed
- * ({@link withoutHandedOnAnswers}). So a request may carry no more than a
- * user's share holds. The one count also bounds what a request can approve,
+ * has to hold every answer of the step being answered that a page still
+ * carries, or it could not tell the route which ones to leave out of what
+ * the runtime is handed ({@link withoutHandedOnAnswers}). So a request may
+ * carry no more than a user's share holds. The one count also bounds what a request can approve,
  * what the runtime can be handed, and what the route reads, and it is taken
  * before the record is read at all.
  *
- * A request over this did not come from the page. The route refuses it
- * exactly as it refuses an approval for a run that is not the user's, before
- * it is used for anything.
+ * The count is taken of a request that answers a card: one the runtime
+ * would act on an answer of. A new message from the person answers nothing,
+ * whatever answered cards its history still carries, so it is not counted
+ * and a conversation holding many of them stays open to the person. A
+ * request over the count is refused before any answer in it is used for
+ * anything. The refusal names the count, which the sender already knows,
+ * and nothing about whose the answers are, since none has been checked.
  */
 export const MAX_APPROVAL_ANSWERS = 64;
+
+/**
+ * The most answers a request gives ({@link answersGivenNow}: the ones on its
+ * last message) that the record has not seen: ones no request has taken, on
+ * record or held. An answer on an earlier message is not counted, because
+ * it is not taken.
+ *
+ * The runtime asks about one card at a time and the page posts each answer
+ * when it is given, so a request from the page gives one answer the record
+ * has not seen. Its last message holds more only when the record no longer
+ * holds answers of the step being answered that the page still carries.
+ * Eight leaves room for several of those.
+ *
+ * A request over it is refused whole, as one over
+ * {@link MAX_APPROVAL_ANSWERS} is and with the same words, before any answer
+ * of it is taken. It is decided after the answers have passed the ownership
+ * check: the record is read only for answers that are the user's own.
+ */
+export const MAX_NEW_APPROVAL_ANSWERS = 8;
 
 /** One approval decision with the whole of what it names: the approval id as
  * the browser sent it, and the tool call it answers. `toolCallId` is the id's
@@ -234,6 +262,12 @@ export function findApprovalAnswers(messages: unknown): ApprovalAnswer[] {
  *
  * The ownership gate does not use this. It reads every answer in the
  * request, acted on or not, with {@link findApprovalAnswers}.
+ *
+ * This is what the runtime would do with the request as it was posted. The
+ * route hands it fewer answers than these: only the ones on the last
+ * message ({@link answersGivenNow}), and of those only the ones the request
+ * took. The same test holds that reading equal to the runtime's too, run on
+ * the messages as the route hands them.
  */
 export function answersToResume(messages: unknown, trigger: string): ApprovalAnswer[] {
   if (!Array.isArray(messages) || trigger === "regenerate-message") return [];
@@ -242,9 +276,47 @@ export function answersToResume(messages: unknown, trigger: string): ApprovalAns
 }
 
 /**
+ * The answers a request gives: of the answers the runtime would act on
+ * ({@link answersToResume}), the ones on the request's last message. Empty
+ * for a request that is not an answer leg.
+ *
+ * A REQUEST ANSWERS THE CARDS OF ITS LAST MESSAGE. The page posts an answer
+ * when the last message is the agent's and holds an answer given on that
+ * page (`approval-answers.ts`), so an answer being given is on the last
+ * message. An answered card on an earlier message is a leftover: its post
+ * never arrived, or its request was refused or failed, and the person has
+ * sent a new message since. That message ended the matter. The run the
+ * leftover names is one the person has moved past, and a later answer to
+ * another card is no word about it.
+ *
+ * So these are the only answers the chat route takes, approves a call from,
+ * and hands the runtime. An answer on an earlier message is not taken, is
+ * not counted among the answers the record has not seen, approves nothing,
+ * and is taken out of what the runtime is handed
+ * ({@link withoutHandedOnAnswers}), so the runtime neither resumes its call
+ * nor looks for it. To have that call run, the person asks for the action
+ * again and answers the new card.
+ *
+ * Every other reading of a request stays on all of its answers: whose they
+ * are, how many it carries, whether it is an answer leg at all, which run's
+ * policy the leg takes, and which calls it declines.
+ */
+export function answersGivenNow(messages: unknown, trigger: string): ApprovalAnswer[] {
+  if (!Array.isArray(messages) || answersToResume(messages, trigger).length === 0) return [];
+  return findApprovalAnswers([messages[messages.length - 1]]).filter((answer) => answer.toolCallId !== null);
+}
+
+/**
  * An answer leg's messages as the runtime should be handed them: the
- * request's own, with each answer an earlier request already handed on put
- * back to a call that has no answer.
+ * request's own, with each answer this request does not hand on put back to
+ * a call that has no answer. `handedOn` says which those are, by approval
+ * id. The chat route names two kinds: an answer an earlier request already
+ * handed on, and an answer that is not on the last message
+ * ({@link answersGivenNow}), which no request hands on.
+ *
+ * The runtime reads the answers on every message of a request, so an
+ * answer that is not handed on is put back as a call with no answer, which
+ * the runtime does not read.
  *
  * The runtime asks about a step's gated calls one after another, and sends
  * no result for the first until the step is over. So the first card stays
@@ -256,7 +328,7 @@ export function answersToResume(messages: unknown, trigger: string): ApprovalAns
  * the person that wait, once for each such answer.
  *
  * The messages come back as they were when there is nothing to take out,
- * and also when every answer was handed on before: something must be left
+ * and also when every answer would be taken out: something must be left
  * for the runtime to act on, or it would read the request as a new turn
  * rather than as an answer. The chat route answers such a request itself
  * and hands the runtime nothing. Nothing is added and no answer is changed,

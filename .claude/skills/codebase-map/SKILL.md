@@ -240,6 +240,7 @@ edit means the design-time check was skipped.
 | Session cookie → userId | `apps/gateway/src/lib/session.ts` |
 | Agent (Mastra): system prompt, prompt-cache markers, model resolution | `apps/gateway/src/mastra/agents/datatorag.ts` |
 | Agent step caps (chat and skill runs) | `apps/gateway/src/mastra/run-steps.ts` |
+| Who can write the text a read tool returns: one entry per read tool, held equal to `KNOWN_READ_TOOLS` by its test (data only) | `apps/gateway/src/gateway/text-sources.ts` |
 | Write classification (`classifyWrite`), and `executeUserTool`, the unmetered direct read the agent's empty-state suggestions make (never for a call a user asks for) | `apps/gateway/src/gateway/playground/tools.ts` |
 | The tool tester's call (`/api/playground/call`): an in-process client of `createToolTesterServer`, so the full CallTool dispatch with no tracking | `apps/gateway/src/gateway/playground/tool-tester.ts` |
 | Shared "which tools can this user see" policy + plugin URL + one-shot call | `apps/gateway/src/gateway/user-tools.ts` |
@@ -254,6 +255,7 @@ edit means the design-time check was skipped.
 | The MCP clients we give a connect step for and every config string (Claude Code command, Codex commands, Cursor JSON and deep link), each with its plan note and the client doc and date it was checked against: ONE list read by the "Add to your agent" block wherever it is mounted; marks in `public/icons/clients` via `ClientIcon` | `apps/gateway/src/lib/mcp-clients.ts`, `apps/gateway/src/components/add-to-agent.tsx`, `apps/gateway/src/components/client-icon.tsx` |
 | MCP setup, on the dashboard home since SCRUM-487 (client picker + config snippets, live status polling below; a `#<client id>` hash opens that client); `/dashboard/mcp-config` is a redirect to it | `apps/gateway/src/app/dashboard/dashboard-client.tsx` (`SetupSteps`), `apps/gateway/src/app/dashboard/connection-status.tsx`, `apps/gateway/src/app/dashboard/mcp-config/page.tsx` |
 | Setup status API (live non-"web" tokens only — not revoked/expired) | `apps/gateway/src/app/api/setup/status/route.ts` |
+| Untrusted-text test set: samples, stand-in Google and Atlassian accounts, and the agent baseline run by hand (see `gateway-dev`) | `apps/gateway/src/test-utils/untrusted-text/`, `apps/gateway/scripts/untrusted-text-baseline.mts` |
 | Testcontainers Postgres helper + `isDockerAvailable()` gate | `apps/gateway/src/test-utils/db.ts` |
 | Leads intake (zod, honeypot, IP hash, own limiters) | `apps/gateway/src/app/api/leads/route.ts`, `apps/gateway/src/gateway/leads/limiter.ts` |
 | Blog / changelog / docs parsers | `apps/gateway/src/lib/{blog,changelog,docs}.ts` |
