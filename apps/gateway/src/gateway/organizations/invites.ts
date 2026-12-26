@@ -137,6 +137,16 @@ export async function createTeam(
   });
 }
 
+/** Asked under the organization's lock, so the answer holds until its end. */
+async function hasOwner(tx: Tx, organizationId: string): Promise<boolean> {
+  const [owner] = await tx
+    .select({ userId: organizationMembers.userId })
+    .from(organizationMembers)
+    .where(and(eq(organizationMembers.organizationId, organizationId), eq(organizationMembers.role, "owner")))
+    .limit(1);
+  return owner !== undefined;
+}
+
 /** Names the owner again while a team has none, because nobody accepted yet or
  * because the owner's account is gone. The open owner invitation is cancelled,
  * so a link sent to a wrong address stops working, and so is any other open
@@ -156,12 +166,7 @@ export async function reinviteOwner(
   return db.transaction(async (tx) => {
     if (!(await lockOrganization(tx, organizationId))) return { refused: "not_found" as const };
     const ofThisTeam = eq(organizationInvites.organizationId, organizationId);
-    const [owner] = await tx
-      .select({ userId: organizationMembers.userId })
-      .from(organizationMembers)
-      .where(and(eq(organizationMembers.organizationId, organizationId), eq(organizationMembers.role, "owner")))
-      .limit(1);
-    if (owner) return { refused: "has_owner" as const };
+    if (await hasOwner(tx, organizationId)) return { refused: "has_owner" as const };
     if (await ownsTooMany(tx, address, organizationId)) return { refused: "too_many_teams" as const };
     await tx
       .update(organizationInvites)
@@ -368,6 +373,9 @@ export async function acceptInvite(
       .where(and(eq(users.id, userId), signInIs(invite.email)))
       .limit(1);
     if (!login) return { refused: "other_address" as const };
+    // No owner invitation is open once there is an owner. No database rule
+    // says so, so it is asked here before one could make a second.
+    if (invite.role === "owner" && (await hasOwner(tx, invite.organizationId))) return { refused: "gone" as const };
 
     await tx
       .update(organizationInvites)
@@ -376,7 +384,7 @@ export async function acceptInvite(
     const { organizationId, role, invitedBy } = invite;
     const added = await addMember(tx, { organizationId, userId, role, invitedBy, actorId: userId });
     // Somebody already in the team keeps their role, unless they were named
-    // its owner: an owner invitation is open only while there is none.
+    // its owner.
     if (!added && role === "owner") await makeOwner(tx, { organizationId, userId, actorId: userId });
     return { organizationId };
   });

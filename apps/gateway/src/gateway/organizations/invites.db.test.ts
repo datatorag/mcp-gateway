@@ -7,7 +7,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, asc, eq, sql } from "drizzle-orm";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { hashToken } from "@datatorag-mcp/auth";
 import {
   organizationInvites,
@@ -110,6 +110,23 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
     expect(await acceptInvite(db, { token: invite.token, userId: owner.id })).toEqual({ organizationId });
     return { organizationId, staff, owner };
   }
+
+  /** Runs two writers on one organization at the same moment, `first` ahead of
+   * `second` in the wait for its lock, and answers what each got. */
+  async function inOrder<A, B>(organizationId: string, first: () => Promise<A>, second: () => Promise<B>) {
+    let a!: Promise<A>;
+    let b!: Promise<B>;
+    await db.transaction(async (tx) => {
+      await tx.select().from(organizations).where(eq(organizations.id, organizationId)).for("update");
+      a = first();
+      await untilOneWaitsOn(db, tx);
+      b = second();
+    });
+    return Promise.all([a, b]);
+  }
+
+  const ownersOf = async (organizationId: string) =>
+    (await rosterOf(db, organizationId)).filter((m) => m.role === "owner").map((m) => m.userId);
 
   const rowOf = async (id: string) =>
     (await db.select().from(organizationInvites).where(eq(organizationInvites.id, id)))[0];
@@ -233,6 +250,30 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
       expect((await rowOf(invite.id)).cancelledAt).not.toBeNull();
     });
 
+    it("racing the old link's accept: whichever is first, one owner at most and no spare owner link", async () => {
+      const staff = await login();
+      const race = async (acceptFirst: boolean) => {
+        const [before, after] = [await login(), await login()];
+        const { organizationId, invite } = await made({ creatorId: staff.id, ownerAddress: before.email });
+        const accept = () => acceptInvite(db, { token: invite.token, userId: before.id });
+        const rename = () => reinviteOwner(db, { organizationId, actorId: staff.id, ownerAddress: after.email });
+        const results = acceptFirst
+          ? await inOrder(organizationId, accept, rename)
+          : await inOrder(organizationId, rename, accept);
+        return { organizationId, before, results };
+      };
+
+      const accepted = await race(true);
+      expect(accepted.results).toEqual([{ organizationId: accepted.organizationId }, { refused: "has_owner" }]);
+      expect(await ownersOf(accepted.organizationId)).toEqual([accepted.before.id]);
+      expect(await pendingInvitesOf(db, accepted.organizationId)).toEqual([]);
+
+      const renamed = await race(false);
+      expect(renamed.results).toEqual([expect.objectContaining({ invite: expect.anything() }), { refused: "gone" }]);
+      expect(await ownersOf(renamed.organizationId)).toEqual([]);
+      expect(await pendingInvitesOf(db, renamed.organizationId)).toHaveLength(1);
+    });
+
     describe("a team whose owner's account is gone", () => {
       async function ownerless() {
         const { organizationId, staff, owner } = await team();
@@ -257,6 +298,22 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
         expect(events).toEqual([
           expect.objectContaining({ action: "role_changed", fromRole: "admin", toRole: "owner", actorId: admin.id }),
         ]);
+      });
+
+      it("removing the member who was named, as they accept: they end as the owner either way", async () => {
+        for (const acceptFirst of [true, false]) {
+          const { organizationId, staff, admin } = await ownerless();
+          const named = await add(organizationId, "member");
+          const again = await reinviteOwner(db, { organizationId, actorId: staff.id, ownerAddress: named.email });
+          if ("refused" in again) throw new Error(again.refused);
+          const accept = () => acceptInvite(db, { token: again.invite.token, userId: named.id });
+          const remove = () => removeMember(db, { organizationId, memberId: named.id, actorId: admin.id });
+          const results = acceptFirst
+            ? await inOrder(organizationId, accept, remove)
+            : await inOrder(organizationId, remove, accept);
+          expect(results).toEqual(acceptFirst ? [{ organizationId }, "owner_stays"] : ["removed", { organizationId }]);
+          expect(await ownersOf(organizationId)).toEqual([named.id]);
+        }
       });
 
       it("keeps the invitations of everybody else, and replaces the new owner's own", async () => {
@@ -288,6 +345,48 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
       internal.is = () => false;
       expect(await reinvite(waiting.organizationId, newAddress())).toEqual({ refused: "not_open" });
       expect(await readInvite(db, waiting.invite.token)).not.toBeNull();
+    });
+  });
+
+  it("an owner's link is refused, and not spent, by a team that has an owner", async () => {
+    const { organizationId, staff, owner } = await team();
+    const member = await add(organizationId, "member");
+    const outsider = await login();
+    for (const person of [member, outsider]) {
+      // Nothing writes this row: it stands for a mistake elsewhere.
+      const token = randomBytes(32).toString("base64url");
+      const [{ id }] = await db
+        .insert(organizationInvites)
+        .values({
+          organizationId,
+          email: person.email,
+          role: "owner",
+          tokenHash: hashToken(token),
+          invitedBy: staff.id,
+          expiresAt: new Date(Date.now() + INVITE_TTL_MS),
+        })
+        .returning({ id: organizationInvites.id });
+      expect(await acceptInvite(db, { token, userId: person.id })).toEqual({ refused: "gone" });
+      expect((await rowOf(id)).acceptedAt).toBeNull();
+    }
+    expect(await ownersOf(organizationId)).toEqual([owner.id]);
+    expect(await roleIn(db, organizationId, member.id)).toBe("member");
+    expect(await roleIn(db, organizationId, outsider.id)).toBeNull();
+  });
+
+  it("two logins whose addresses differ only in case: either may use the link, and only one does", async () => {
+    const { organizationId, owner } = await team();
+    const address = newAddress();
+    const [lower, upper] = [await login(address), await login(address.toUpperCase())];
+    const { token } = await invited({ organizationId, actorId: owner.id, address });
+    const results = await Promise.all([lower, upper].map((who) => acceptInvite(db, { token, userId: who.id })));
+    expect(results).toContainEqual({ organizationId });
+    expect(results).toContainEqual({ refused: "gone" });
+    const joined = (await rosterOf(db, organizationId)).filter((m) => m.userId !== owner.id);
+    expect(joined).toHaveLength(1);
+    // The address is in the team now, whichever of the two it was.
+    expect(await inviteMember(db, { organizationId, actorId: owner.id, address, role: "member" })).toEqual({
+      refused: "already_member",
     });
   });
 
