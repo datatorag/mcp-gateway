@@ -28,7 +28,8 @@ import {
 } from "@datatorag-mcp/db";
 import { isInternalEmail } from "../../lib/brevo";
 import { MAX_INVITES_PER_DAY, MAX_TEAM_SIZE, MAX_TEAMS_OWNED } from "./limits";
-import { addMember, insertOrganization, lockOrganization, makeOwner, mayManage, roleIn, teamName } from "./store";
+import { mayManage } from "./rank";
+import { addMember, insertOrganization, lockOrganization, makeOwner, roleIn, teamName } from "./store";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const INVITE_TTL_MS = 7 * DAY_MS;
@@ -294,7 +295,13 @@ export async function cancelInvite(
   });
 }
 
-export type WaitingTeam = { id: string; name: string; address: string | null; expiresAt: Date | null };
+export type WaitingTeam = {
+  id: string;
+  name: string;
+  inviteId: string | null;
+  address: string | null;
+  expiresAt: Date | null;
+};
 
 /** Teams nobody owns yet, newest first, each with the owner invitation still
  * open. For whoever may create a team, which is the caller's question. */
@@ -303,6 +310,7 @@ export async function teamsWaitingForOwner(db: Database): Promise<WaitingTeam[]>
     .select({
       id: organizations.id,
       name: organizations.name,
+      inviteId: organizationInvites.id,
       address: organizationInvites.email,
       expiresAt: organizationInvites.expiresAt,
     })

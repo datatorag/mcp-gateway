@@ -34,7 +34,8 @@ export function standalonePage(title: string, body: string): string {
     padding: 24px;
   }
   main { max-width: 460px; width: 100%; }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 28px; }
+  /* anywhere: an email address or a team name can be longer than a phone is wide. */
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 28px; overflow-wrap: anywhere; }
   h1 { font-size: 18px; margin: 0 0 10px; }
   p { margin: 0 0 20px; color: var(--muted); }
   p:last-child { margin-bottom: 0; }

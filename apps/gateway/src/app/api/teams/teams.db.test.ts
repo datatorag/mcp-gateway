@@ -50,6 +50,7 @@ const invites = await import("./[id]/invites/route");
 const invite = await import("./[id]/invites/[inviteId]/route");
 const member = await import("./[id]/members/[userId]/route");
 const recent = await import("../usage/recent/route");
+const me = await import("../me/route");
 const { acceptInvite } = await import("@/gateway/organizations/invites");
 const { deliverInvite } = await import("@/gateway/organizations/send-invite");
 
@@ -219,6 +220,40 @@ describe.skipIf(!isDockerAvailable())("the team routes", () => {
     expect(view.json.teams[0].invites).toEqual([]);
   });
 
+  it("/api/me says teams are open to staff and to anyone in one, until they leave", async () => {
+    const t = await team();
+    const open = async (who: { id: string }) => (await call(who, me.GET, "GET")).json.user.seesTeams;
+    for (const role of ["staff", "owner", "admin", "member"] as const) expect(await open(t[role]), role).toBe(true);
+    expect(await open(t.stranger)).toBe(false);
+    await call(t.member, member.DELETE, "DELETE", { id: t.id, userId: t.member.id });
+    expect(await open(t.member)).toBe(false);
+  });
+
+  it("a person in two teams is sent both, each with what their role there may see", async () => {
+    const [mine, theirs] = [await team(), await team()];
+    await db.insert(organizationMembers).values({ organizationId: theirs.id, userId: mine.owner.id, role: "member" });
+    const view = (await call(mine.owner, teams.GET, "GET")).json;
+    const seen = Object.fromEntries(view.teams.map((x: { id: string }) => [x.id, x]));
+    expect(Object.keys(seen).sort()).toEqual([mine.id, theirs.id].sort());
+    expect(seen[mine.id]).toMatchObject({ role: "owner", invites: [] });
+    expect(seen[mine.id].members[0]).toHaveProperty("toolCalls");
+    expect(seen[theirs.id].role).toBe("member");
+    expect(seen[theirs.id]).not.toHaveProperty("invites");
+    for (const m of seen[theirs.id].members) expect(m).not.toHaveProperty("toolCalls");
+  });
+
+  it("staff in a team are its member there, and still see the teams that wait for an owner", async () => {
+    const t = await team();
+    await db.insert(organizationMembers).values({ organizationId: t.id, userId: t.staff.id, role: "member" });
+    const waiting = await call(t.staff, teams.POST, "POST", {}, { name: "Next", ownerEmail: "someone@example.test" });
+    const view = (await call(t.staff, teams.GET, "GET")).json;
+    expect(view).toMatchObject({ canCreate: true, teams: [{ id: t.id, role: "member" }] });
+    expect(view.teams[0]).not.toHaveProperty("invites");
+    expect(view.waiting.map((w: { id: string }) => w.id)).toContain(waiting.json.id);
+    const invited = await call(t.staff, invites.POST, "POST", { id: t.id }, { email: "tom@example.test" });
+    expect([invited.status, invited.json.code]).toEqual([403, "not_allowed"]);
+  });
+
   describe("creating a team", () => {
     it("is for staff, invites the owner, and leaves the creator out", async () => {
       const staff = await person({ role: "admin" });
@@ -229,6 +264,7 @@ describe.skipIf(!isDockerAvailable())("the team routes", () => {
         id: expect.any(String),
         address: owner.email,
         emailed: true,
+        inviteId: expect.any(String),
         url: expect.stringMatching(/^https:\/\/gw\.example\.test\/join\/[A-Za-z0-9_-]{43}$/),
       });
       expect(h.send).toHaveBeenCalledExactlyOnceWith(
@@ -237,7 +273,7 @@ describe.skipIf(!isDockerAvailable())("the team routes", () => {
       const view = await call(staff, teams.GET, "GET");
       expect(view.json).toMatchObject({ canCreate: true, teams: [] });
       expect(view.json.waiting).toContainEqual(
-        expect.objectContaining({ id: made.json.id, name: "Acme", address: owner.email })
+        expect.objectContaining({ id: made.json.id, name: "Acme", address: owner.email, inviteId: made.json.inviteId })
       );
     });
 

@@ -66,7 +66,7 @@ export const JOIN_COPY = {
     `This invite is for ${address}. You're signed in as ${current}. Sign in as ${address} to accept, or ask ${invitedBy ?? "the person who invited you"} to invite ${current}.`,
   otherCta: "Sign in with another account",
   goneTitle: "This invite link doesn't work anymore",
-  gone: "It may have expired, been cancelled, or already been used. Ask the person who invited you for a new one.",
+  gone: "It may have expired, been canceled, or already been used. Ask the person who invited you for a new one.",
   failedTitle: "Something went wrong",
   failed: "Try opening the link again.",
   goneJoined: "Already joined? Go to your dashboard.",

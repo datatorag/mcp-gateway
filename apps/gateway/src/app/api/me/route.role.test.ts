@@ -10,6 +10,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 const getSessionUserId = vi.fn().mockResolvedValue("user-1");
+const seesTeams = vi.fn(async (_db: unknown, _userId: string) => true);
+vi.mock("@/gateway/organizations/permissions", () => ({ seesTeams: (db: unknown, id: string) => seesTeams(db, id) }));
 vi.mock("@/lib/session", () => ({ getSessionUserId: () => getSessionUserId() }));
 
 const row = { id: "user-1", email: "a@example.com", name: null, avatarUrl: null, plan: "free", role: "admin" };
@@ -35,5 +37,20 @@ describe("GET /api/me", () => {
     // The projection is explicit, so asserting the column is asked for keeps
     // the answer from silently becoming undefined if the select is edited.
     expect(Object.keys(selected[0])).toContain("role");
+  });
+
+  it.each([true, false])("says whether teams are open to the caller: %s", async (open) => {
+    seesTeams.mockResolvedValueOnce(open);
+    const res = await GET(new Request("http://localhost/api/me") as never, undefined as never);
+    expect((await res.json()).user.seesTeams).toBe(open);
+    expect(seesTeams.mock.lastCall![1]).toBe("user-1");
+  });
+
+  it("still answers who the caller is when the teams cannot be read", async () => {
+    seesTeams.mockRejectedValueOnce(new Error("db down"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await GET(new Request("http://localhost/api/me") as never, undefined as never);
+    expect((await res.json()).user).toMatchObject({ id: "user-1", seesTeams: false });
+    logged.mockRestore();
   });
 });
