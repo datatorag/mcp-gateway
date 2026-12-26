@@ -14,7 +14,8 @@ import { TEXT_WRITERS, textWritersOf, type TextWriters } from "./text-sources";
 const namesOf = (writers: TextWriters) =>
   Object.entries(TEXT_WRITERS)
     .filter(([, value]) => value === writers)
-    .map(([name]) => name);
+    .map(([name]) => name)
+    .sort();
 
 describe("the table and the known read tools are the same set", () => {
   it("every known read tool has an entry, so a new one is classed before it ships", () => {
@@ -58,7 +59,6 @@ describe("the narrower classes, tool by tool", () => {
   it("only these return the words of people who were let in, and of nobody else", () => {
     expect(namesOf("shared")).toEqual([
       "atlassian-mcp__confluence_get_attachment",
-      "atlassian-mcp__confluence_get_comments",
       "atlassian-mcp__confluence_get_page",
       "atlassian-mcp__confluence_list_pages",
       "atlassian-mcp__confluence_search",
@@ -72,9 +72,7 @@ describe("the narrower classes, tool by tool", () => {
       "brevo-mcp__templates_get",
       "gws-mcp__calendar_list_calendars",
       "gws-mcp__contacts_directory_search",
-      "notion-mcp__notion_get_comments",
       "notion-mcp__notion_get_database",
-      "notion-mcp__notion_list_meeting_notes",
       "notion-mcp__notion_list_users",
       "posthog-mcp__posthog_dashboards_list",
       "posthog-mcp__posthog_insights_list",

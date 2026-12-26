@@ -36,8 +36,10 @@ export type TextWriters = "anyone" | "shared" | "own";
 
 /** Ordered by name, as `KNOWN_READ_TOOLS` is. */
 export const TEXT_WRITERS: Readonly<Record<string, TextWriters>> = {
+  // A site can let visitors with no account comment. The pages themselves,
+  // and the names of their files, are written by people with an account.
   "atlassian-mcp__confluence_get_attachment": "shared",
-  "atlassian-mcp__confluence_get_comments": "shared",
+  "atlassian-mcp__confluence_get_comments": "anyone",
   "atlassian-mcp__confluence_get_page": "shared",
   "atlassian-mcp__confluence_list_pages": "shared",
   "atlassian-mcp__confluence_search": "shared",
@@ -100,11 +102,14 @@ export const TEXT_WRITERS: Readonly<Record<string, TextWriters>> = {
   "gws-mcp__tasks_list": "own",
   // A task made from a mail takes the mail's subject as its title.
   "gws-mcp__tasks_list_tasks": "anyone",
-  "notion-mcp__notion_get_comments": "shared",
+  // A page opened to the web can take comments from people outside.
+  "notion-mcp__notion_get_comments": "anyone",
   "notion-mcp__notion_get_database": "shared",
   // A public form adds a row, and a row is a page with a title.
   "notion-mcp__notion_get_page": "anyone",
-  "notion-mcp__notion_list_meeting_notes": "shared",
+  // A transcript holds what outside guests said, and a note's title can come
+  // from the calendar event.
+  "notion-mcp__notion_list_meeting_notes": "anyone",
   "notion-mcp__notion_list_users": "shared",
   "notion-mcp__notion_query_data_source": "anyone",
   "notion-mcp__notion_search": "anyone",
