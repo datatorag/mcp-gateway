@@ -16,6 +16,7 @@ import {
   type OrganizationRole,
 } from "@datatorag-mcp/db";
 import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb } from "../../test-utils/db";
+import { untilOneWaitsOn } from "../../test-utils/lock-wait";
 import { seedConnection, seedOrganization } from "../../test-utils/seed-connection";
 
 // The codes the next creations are given; past the end, real ones.
@@ -133,6 +134,20 @@ describe.skipIf(!dockerAvailable)("the team store", () => {
     });
   });
 
+  it("two additions of one person at once leave one membership and one event", async () => {
+    const owner = await insertTestUser(db);
+    const joining = await insertTestUser(db);
+    const organizationId = await newTeam(owner);
+    const add = (role: OrganizationRole) =>
+      db.transaction((tx) =>
+        addMember(tx, { organizationId, userId: joining, role, invitedBy: owner, actorId: joining })
+      );
+    const results = await Promise.all([add("member"), add("admin"), add("member")]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect((await rosterOf(db, organizationId)).filter((m) => m.userId === joining)).toHaveLength(1);
+    expect((await eventsOf(organizationId)).filter((e) => e.member === joining)).toHaveLength(1);
+  });
+
   describe("reads", () => {
     it("the roster is everyone, in the order they joined", async () => {
       const { organizationId, people } = await fullTeam();
@@ -195,6 +210,20 @@ describe.skipIf(!dockerAvailable)("the team store", () => {
       }
     });
 
+    it("the owner of another team is a stranger here, and a deleted team has nobody to remove", async () => {
+      const { organizationId, people } = await fullTeam();
+      const other = await insertTestUser(db);
+      await newTeam(other);
+      const remove = (actorId: string) => removeMember(db, { organizationId, memberId: people.member, actorId });
+      expect(await remove(other)).toBe("not_found");
+      expect(await roleIn(db, organizationId, people.member)).toBe("member");
+      await db.update(organizations).set({ deletedAt: new Date() }).where(eq(organizations.id, organizationId));
+      expect(await remove(people.owner)).toBe("not_found");
+      expect(await remove(people.member)).toBe("not_found");
+      const left = await db.select().from(organizationMembers).where(eq(organizationMembers.organizationId, organizationId));
+      expect(left).toHaveLength(5);
+    });
+
     it("two people removing one member at once: one removes, and one event is written", async () => {
       const { organizationId, people } = await fullTeam();
       const results = await Promise.all(
@@ -218,16 +247,7 @@ describe.skipIf(!dockerAvailable)("the team store", () => {
           );
         removing = removeMember(db, { organizationId, memberId: people.member, actorId: people.admin });
         // Commit only once the removal is waiting for this lock.
-        await vi.waitFor(
-          async () => {
-            const [row] = await db.execute(sql`
-              SELECT count(*)::int AS n FROM pg_stat_activity
-              WHERE datname = current_database() AND wait_event_type = 'Lock'
-            `);
-            expect(row.n).toBe(1);
-          },
-          { timeout: 5_000 }
-        );
+        await untilOneWaitsOn(db, tx);
       });
       expect(await removing).toBe("not_found");
       expect(await roleIn(db, organizationId, people.member)).toBe("member");

@@ -1,0 +1,394 @@
+/**
+ * Invitations to a team, and the one way a team begins.
+ *
+ * A link is `<base>/join/<token>`: 32 random bytes, base64url, stored only
+ * as its sha256. It is spent once, by a login whose sign-in address is the
+ * invited one, so the link by itself lets nobody in.
+ *
+ * Staff create a team and name its owner, who gets an invitation like
+ * anyone else: the person who creates a team is not in it. That is the only
+ * invitation that carries the owner role. `inviteMember` cannot write one,
+ * because nobody may give a role equal to or above their own.
+ *
+ * Writes to one organization's invitations and roster run one at a time,
+ * under its row lock, so the counts below are exact.
+ */
+import { randomBytes } from "node:crypto";
+import { and, asc, count, eq, gt, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { z } from "zod";
+import { hashToken } from "@datatorag-mcp/auth";
+import {
+  organizationInvites,
+  organizationMembers,
+  organizations,
+  users,
+  type Database,
+  type OrganizationRole,
+  type Tx,
+} from "@datatorag-mcp/db";
+import { isInternalEmail } from "../../lib/brevo";
+import { addMember, insertOrganization, lockOrganization, makeOwner, mayManage, roleIn, teamName } from "./store";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const INVITE_TTL_MS = 7 * DAY_MS;
+/** How long a row stays after its invitation ended. */
+export const INVITE_KEPT_MS = 90 * DAY_MS;
+/** Members and live invitations together. */
+export const MAX_TEAM_SIZE = 25;
+export const MAX_INVITES_PER_DAY = 20;
+/** Teams owned and live owner invitations together. */
+export const MAX_TEAMS_OWNED = 3;
+
+/** The token's shape in a URL: exactly what `writeInvite` makes. */
+export const INVITE_TOKEN = /^[A-Za-z0-9_-]{43}$/;
+
+const addressSchema = z.string().trim().toLowerCase().email().max(254);
+
+/** The address as it is stored, or null when it is not one. */
+export function inviteAddress(value: unknown): string | null {
+  const parsed = addressSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+/** Who may be invited. Our own and test addresses only, until teams open. */
+export function canInviteAddress(address: string): boolean {
+  return isInternalEmail(address);
+}
+
+/** The sign-in address keeps the case the provider sent. */
+const signInIs = (address: string) => eq(sql`lower(${users.email})`, address);
+
+const isOpen = and(isNull(organizationInvites.acceptedAt), isNull(organizationInvites.cancelledAt));
+/** Open and not expired, by the database's clock. */
+const isLive = and(isOpen, gt(organizationInvites.expiresAt, sql`now()`));
+
+export type NewInvite = { id: string; token: string; expiresAt: Date };
+
+async function writeInvite(
+  tx: Tx,
+  input: { organizationId: string; address: string; role: OrganizationRole; invitedBy: string }
+): Promise<NewInvite> {
+  const token = randomBytes(32).toString("base64url");
+  const expiresAt = new Date(Date.now() + INVITE_TTL_MS);
+  const [{ id }] = await tx
+    .insert(organizationInvites)
+    .values({
+      organizationId: input.organizationId,
+      email: input.address,
+      role: input.role,
+      tokenHash: hashToken(token),
+      invitedBy: input.invitedBy,
+      expiresAt,
+    })
+    .returning({ id: organizationInvites.id });
+  return { id, token, expiresAt };
+}
+
+/** Whether the address is at its limit of teams, those owned and those it is
+ * invited to own, `except` aside. Holds the address until the transaction
+ * ends, so two creations at once cannot both count below the limit. */
+async function ownsTooMany(tx: Tx, address: string, except?: string): Promise<boolean> {
+  // An advisory lock: there is no row yet to lock.
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`organizations.owner:${address}`}, 0))`);
+  // Invitations first. One accepted between the two reads is then counted
+  // twice; the other way around it would be counted in neither.
+  const [invited] = await tx
+    .select({ n: count() })
+    .from(organizationInvites)
+    .innerJoin(organizations, eq(organizations.id, organizationInvites.organizationId))
+    .where(
+      and(
+        eq(organizationInvites.email, address),
+        eq(organizationInvites.role, "owner"),
+        isLive,
+        isNull(organizations.deletedAt),
+        except ? ne(organizations.id, except) : undefined
+      )
+    );
+  const [owned] = await tx
+    .select({ n: count() })
+    .from(organizationMembers)
+    .innerJoin(organizations, eq(organizations.id, organizationMembers.organizationId))
+    .innerJoin(users, eq(users.id, organizationMembers.userId))
+    .where(and(signInIs(address), eq(organizationMembers.role, "owner"), isNull(organizations.deletedAt)));
+  return owned.n + invited.n >= MAX_TEAMS_OWNED;
+}
+
+export type CreateTeamResult =
+  | { organizationId: string; name: string; address: string; invite: NewInvite }
+  | { refused: "bad_name" | "bad_address" | "not_open" | "too_many_teams" };
+
+/** Makes a team and its owner's invitation. The team has nobody in it until
+ * the owner accepts. Who may create one is the caller's question. */
+export async function createTeam(
+  db: Database,
+  input: { creatorId: string; name: unknown; ownerAddress: unknown }
+): Promise<CreateTeamResult> {
+  const name = teamName(input.name);
+  if (name === null) return { refused: "bad_name" };
+  const address = inviteAddress(input.ownerAddress);
+  if (address === null) return { refused: "bad_address" };
+  if (!canInviteAddress(address)) return { refused: "not_open" };
+  return db.transaction(async (tx) => {
+    if (await ownsTooMany(tx, address)) return { refused: "too_many_teams" as const };
+    const organizationId = await insertOrganization(tx, name, input.creatorId);
+    const invite = await writeInvite(tx, { organizationId, address, role: "owner", invitedBy: input.creatorId });
+    return { organizationId, name, address, invite };
+  });
+}
+
+/** Names the owner again while a team has none, because nobody accepted yet or
+ * because the owner's account is gone. The open owner invitation is cancelled,
+ * so a link sent to a wrong address stops working, and so is any other open
+ * one to the new address, which can hold one at a time. Everybody else's
+ * stay. For whoever may create a team, which is the caller's question. */
+export async function reinviteOwner(
+  db: Database,
+  input: { organizationId: string; actorId: string; ownerAddress: unknown }
+): Promise<
+  | { name: string; address: string; invite: NewInvite }
+  | { refused: "bad_address" | "not_open" | "too_many_teams" | "not_found" | "has_owner" }
+> {
+  const { organizationId, actorId } = input;
+  const address = inviteAddress(input.ownerAddress);
+  if (address === null) return { refused: "bad_address" };
+  if (!canInviteAddress(address)) return { refused: "not_open" };
+  return db.transaction(async (tx) => {
+    if (!(await lockOrganization(tx, organizationId))) return { refused: "not_found" as const };
+    const ofThisTeam = eq(organizationInvites.organizationId, organizationId);
+    const [owner] = await tx
+      .select({ userId: organizationMembers.userId })
+      .from(organizationMembers)
+      .where(and(eq(organizationMembers.organizationId, organizationId), eq(organizationMembers.role, "owner")))
+      .limit(1);
+    if (owner) return { refused: "has_owner" as const };
+    if (await ownsTooMany(tx, address, organizationId)) return { refused: "too_many_teams" as const };
+    await tx
+      .update(organizationInvites)
+      .set({ cancelledAt: sql`now()`, cancelledBy: actorId })
+      .where(
+        and(ofThisTeam, isOpen, or(eq(organizationInvites.role, "owner"), eq(organizationInvites.email, address)))
+      );
+    const [{ name }] = await tx
+      .select({ name: organizations.name })
+      .from(organizations)
+      .where(eq(organizations.id, organizationId));
+    return { name, address, invite: await writeInvite(tx, { organizationId, address, role: "owner", invitedBy: actorId }) };
+  });
+}
+
+export type InviteRefusal =
+  | "bad_address"
+  | "not_open"
+  /** The actor is not in the organization, or there is none. */
+  | "not_found"
+  /** The actor is a plain member. */
+  | "not_allowed"
+  /** An admin giving the admin role, or replacing an admin's invitation. */
+  | "owner_only"
+  | "already_member"
+  | "team_full"
+  | "too_many_invites";
+
+/** Why `actor` may not give or take back `role`, or null when they may. */
+function rankRefusal(actor: OrganizationRole | null, role: OrganizationRole) {
+  if (actor === null) return "not_found" as const;
+  if (actor === "member") return "not_allowed" as const;
+  return mayManage(actor, role) ? null : ("owner_only" as const);
+}
+
+/** Invites one address. An open invitation to it is cancelled first, so the
+ * newest link is the only one that works. */
+export async function inviteMember(
+  db: Database,
+  input: { organizationId: string; actorId: string; address: unknown; role: OrganizationRole }
+): Promise<{ address: string; invite: NewInvite } | { refused: InviteRefusal }> {
+  const { organizationId, actorId, role } = input;
+  const address = inviteAddress(input.address);
+  return db.transaction(async (tx) => {
+    if (!(await lockOrganization(tx, organizationId))) return { refused: "not_found" as const };
+    const actorRole = await roleIn(tx, organizationId, actorId);
+    const refused = rankRefusal(actorRole, role);
+    if (refused) return { refused };
+    if (address === null) return { refused: "bad_address" as const };
+    if (!canInviteAddress(address)) return { refused: "not_open" as const };
+
+    const [member] = await tx
+      .select({ userId: organizationMembers.userId })
+      .from(organizationMembers)
+      .innerJoin(users, eq(users.id, organizationMembers.userId))
+      .where(and(eq(organizationMembers.organizationId, organizationId), signInIs(address)))
+      .limit(1);
+    if (member) return { refused: "already_member" as const };
+
+    const ofThisTeam = eq(organizationInvites.organizationId, organizationId);
+    const [open] = await tx
+      .select({ id: organizationInvites.id, role: organizationInvites.role })
+      .from(organizationInvites)
+      .where(and(ofThisTeam, eq(organizationInvites.email, address), isOpen))
+      .limit(1);
+    const replacing = open ? rankRefusal(actorRole, open.role) : null;
+    if (replacing) return { refused: replacing };
+
+    const [sent] = await tx
+      .select({ n: count() })
+      .from(organizationInvites)
+      .where(and(ofThisTeam, gt(organizationInvites.createdAt, sql`now() - interval '24 hours'`)));
+    if (sent.n >= MAX_INVITES_PER_DAY) return { refused: "too_many_invites" as const };
+
+    const [members] = await tx
+      .select({ n: count() })
+      .from(organizationMembers)
+      .where(eq(organizationMembers.organizationId, organizationId));
+    const live = await tx
+      .select({ id: organizationInvites.id })
+      .from(organizationInvites)
+      .where(and(ofThisTeam, isLive));
+    if (members.n + live.filter((i) => i.id !== open?.id).length >= MAX_TEAM_SIZE) {
+      return { refused: "team_full" as const };
+    }
+
+    if (open) await markCancelled(tx, open.id, actorId);
+    return { address, invite: await writeInvite(tx, { organizationId, address, role, invitedBy: actorId }) };
+  });
+}
+
+async function markCancelled(tx: Tx, inviteId: string, actorId: string): Promise<void> {
+  await tx
+    .update(organizationInvites)
+    .set({ cancelledAt: sql`now()`, cancelledBy: actorId })
+    .where(and(eq(organizationInvites.id, inviteId), isOpen));
+}
+
+/** Cancels an open invitation, an expired one included. */
+export async function cancelInvite(
+  db: Database,
+  input: { organizationId: string; inviteId: string; actorId: string }
+): Promise<"cancelled" | "not_found" | "not_allowed" | "owner_only"> {
+  const { organizationId, inviteId, actorId } = input;
+  return db.transaction(async (tx) => {
+    if (!(await lockOrganization(tx, organizationId))) return "not_found";
+    const actorRole = await roleIn(tx, organizationId, actorId);
+    // Before the invitation is looked up: a member learns nothing of it.
+    const refused = rankRefusal(actorRole, "member");
+    if (refused) return refused;
+    const [open] = await tx
+      .select({ role: organizationInvites.role })
+      .from(organizationInvites)
+      .where(
+        and(eq(organizationInvites.id, inviteId), eq(organizationInvites.organizationId, organizationId), isOpen)
+      )
+      .limit(1);
+    if (!open) return "not_found";
+    const outranked = rankRefusal(actorRole, open.role);
+    if (outranked) return outranked;
+    await markCancelled(tx, inviteId, actorId);
+    return "cancelled";
+  });
+}
+
+export type PendingInvite = {
+  id: string;
+  address: string;
+  role: OrganizationRole;
+  /** Null when the account that sent it is gone. */
+  invitedBy: string | null;
+  expiresAt: Date;
+};
+
+/** The open invitations, expired ones included, oldest first. It does not
+ * ask who is reading: check `roleIn` first. */
+export async function pendingInvitesOf(db: Database, organizationId: string): Promise<PendingInvite[]> {
+  return db
+    .select({
+      id: organizationInvites.id,
+      address: organizationInvites.email,
+      role: organizationInvites.role,
+      invitedBy: users.email,
+      expiresAt: organizationInvites.expiresAt,
+    })
+    .from(organizationInvites)
+    .innerJoin(organizations, eq(organizations.id, organizationInvites.organizationId))
+    .leftJoin(users, eq(users.id, organizationInvites.invitedBy))
+    .where(and(eq(organizationInvites.organizationId, organizationId), isOpen, isNull(organizations.deletedAt)))
+    .orderBy(asc(organizationInvites.createdAt), asc(organizationInvites.id));
+}
+
+export type InviteView = {
+  teamName: string;
+  address: string;
+  role: OrganizationRole;
+  invitedBy: string | null;
+  expiresAt: Date;
+};
+
+/** What a link shows, or null for one that is unknown, expired, cancelled,
+ * used, or for a deleted team: they all read the same. Writes nothing. */
+export async function readInvite(db: Database, token: string): Promise<InviteView | null> {
+  if (!INVITE_TOKEN.test(token)) return null;
+  const [row] = await db
+    .select({
+      teamName: organizations.name,
+      address: organizationInvites.email,
+      role: organizationInvites.role,
+      invitedBy: users.email,
+      expiresAt: organizationInvites.expiresAt,
+    })
+    .from(organizationInvites)
+    .innerJoin(organizations, eq(organizations.id, organizationInvites.organizationId))
+    .leftJoin(users, eq(users.id, organizationInvites.invitedBy))
+    .where(and(eq(organizationInvites.tokenHash, hashToken(token)), isLive, isNull(organizations.deletedAt)))
+    .limit(1);
+  return row ?? null;
+}
+
+/** Joins the team, once. The login's address is one its provider verified:
+ * sign-in refuses any other. */
+export async function acceptInvite(
+  db: Database,
+  input: { token: string; userId: string }
+): Promise<{ organizationId: string } | { refused: "gone" | "other_address" }> {
+  const { token, userId } = input;
+  if (!INVITE_TOKEN.test(token)) return { refused: "gone" };
+  const isThis = eq(organizationInvites.tokenHash, hashToken(token));
+  return db.transaction(async (tx) => {
+    const [found] = await tx
+      .select({ organizationId: organizationInvites.organizationId })
+      .from(organizationInvites)
+      .where(isThis)
+      .limit(1);
+    // The organization before the invitation, the order every other writer
+    // takes, so a cancel and an accept cannot wait on each other.
+    if (!found || !(await lockOrganization(tx, found.organizationId))) return { refused: "gone" as const };
+    const [invite] = await tx.select().from(organizationInvites).where(and(isThis, isLive)).limit(1);
+    if (!invite) return { refused: "gone" as const };
+    const [login] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.id, userId), signInIs(invite.email)))
+      .limit(1);
+    if (!login) return { refused: "other_address" as const };
+
+    await tx
+      .update(organizationInvites)
+      .set({ acceptedAt: sql`now()`, acceptedBy: userId })
+      .where(eq(organizationInvites.id, invite.id));
+    const { organizationId, role, invitedBy } = invite;
+    const added = await addMember(tx, { organizationId, userId, role, invitedBy, actorId: userId });
+    // Somebody already in the team keeps their role, unless they were named
+    // its owner: an owner invitation is open only while there is none.
+    if (!added && role === "owner") await makeOwner(tx, { organizationId, userId, actorId: userId });
+    return { organizationId };
+  });
+}
+
+/** Deletes the rows of invitations that ended long enough ago: an address
+ * nobody signed in with is not kept for longer than that. */
+export async function sweepInvites(db: Database, now = new Date()): Promise<number> {
+  const ended = sql`coalesce(${organizationInvites.acceptedAt}, ${organizationInvites.cancelledAt}, ${organizationInvites.expiresAt})`;
+  const rows = await db
+    .delete(organizationInvites)
+    .where(lt(ended, sql`${new Date(now.getTime() - INVITE_KEPT_MS).toISOString()}::timestamptz`))
+    .returning({ id: organizationInvites.id });
+  return rows.length;
+}

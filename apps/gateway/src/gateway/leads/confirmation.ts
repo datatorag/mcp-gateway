@@ -12,6 +12,7 @@
  */
 
 import { sendBrevoEmail } from "@/lib/brevo";
+import { escapeHtml } from "../../lib/escape-html";
 
 /** Matches the "— Manuel" signature and the manuel@ sender: a confirmation
  * that looks like it came from a person, because the reply it asks for goes
@@ -45,14 +46,6 @@ export function firstNameOf(name: string): string {
   // word a mail client could turn into a link is left out, and the greeting
   // reads "Hey," instead.
   return /[./:@\\]/.test(first) ? "" : first;
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 export function confirmationSubject(name: string): string {
