@@ -105,13 +105,30 @@ vi.mock("@/gateway/connected-accounts", () => ({
  * entitled to it; the role read is mocked, staff only when a test says so. */
 const isAdmin = vi.fn(async (..._args: unknown[]) => false);
 vi.mock("@/gateway/admin", () => ({ isAdmin: (...args: unknown[]) => isAdmin(...args) }));
-/** One user skill that needs Slack, beside the real catalogue. */
+/** A user's own skills, one per way a skill's text can end. */
+const OWN_SKILLS = vi.hoisted(() => ({
+  file: "---\nname: my-skill\ndescription: What this skill does, in one line.\n---\n\n# My skill\n\n1. ...",
+  endings: {
+    "own-one-line-break": "\n",
+    "own-several-line-breaks": "\n\n\n",
+    "own-spaces": "   ",
+    "own-tab-and-crlf": " \t\r\n",
+    "own-no-whitespace": "",
+  } as Record<string, string>,
+}));
+/** One user skill that needs Slack, and the user's own skills, beside the
+ * real catalogue. */
 vi.mock("@/lib/skills", async (orig) => {
   const real = await orig<typeof import("@/lib/skills")>();
   const slackSkill = { ...real.readSkillFiles()[0], slug: "slack-digest", title: "Slack digest", tools: ["slack_channels_list"] };
+  const ownSkill = (slug: string) =>
+    Object.hasOwn(OWN_SKILLS.endings, slug)
+      ? { ...real.readSkillFiles()[0], slug, title: "My skill", layer: "yours" as const, skillSource: OWN_SKILLS.file + OWN_SKILLS.endings[slug] }
+      : null;
   return {
     ...real,
-    getSkillBySlug: async (slug: string, viewer: string | null) => (slug === "slack-digest" ? slackSkill : real.getSkillBySlug(slug, viewer)),
+    getSkillBySlug: async (slug: string, viewer: string | null) =>
+      slug === "slack-digest" ? slackSkill : (ownSkill(slug) ?? real.getSkillBySlug(slug, viewer)),
   };
 });
 
@@ -145,7 +162,7 @@ import {
   USER_ID_CONTEXT_KEY,
 } from "@/mastra/mcp/client";
 import { RUN_ID_CONTEXT_KEY } from "@/mastra/llm-usage";
-import { readSkillFiles, runAccountsFrom, skillContinueMessage, skillRunMessage } from "@/lib/skills";
+import { getSkillBySlug, readSkillFiles, runAccountsFrom, skillContinueMessage, skillRunMessage } from "@/lib/skills";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import {
   APPROVAL_ROOM_FULL_ERROR, NO_NEW_ANSWER_ERROR, RUN_ID_HEADER, THREAD_ID_HEADER, TOO_MANY_ANSWERS_ERROR, TOO_MANY_ANSWER_REQUESTS_ERROR,
@@ -472,6 +489,56 @@ describe("POST /api/playground/chat — the turn cap", () => {
       USER,
       expect.objectContaining({ skill: null })
     );
+  });
+
+  describe("a user's own skill, sent as the page sends it", () => {
+    // A user of this block's own: the dashboard limiter counts requests per
+    // user.
+    const OWNER = "user-own-skills";
+    beforeEach(() => {
+      getSessionUserId.mockResolvedValue(OWNER);
+    });
+
+    /** The page trims the text it sends. */
+    const asThePageSends = (text: string) => [{ id: "u1", role: "user", parts: [{ type: "text", text: text.trim() }] }];
+    const context = () => lastParams().requestContext as { get: (k: string) => unknown };
+
+    it.each([
+      ["one line break", "own-one-line-break"],
+      ["several line breaks", "own-several-line-breaks"],
+      ["spaces", "own-spaces"],
+      ["a mix with a tab and a carriage return", "own-tab-and-crlf"],
+      ["no whitespace", "own-no-whitespace"],
+    ])("is a skill run when the skill's text ends in %s", async (_label, slug) => {
+      const skill = (await getSkillBySlug(slug, OWNER))!;
+      expect(skill.skillSource).toBe(OWN_SKILLS.file + OWN_SKILLS.endings[slug]);
+      await drain(
+        await POST(post({ messages: asThePageSends(skillRunMessage(skill)), skill: slug, skillTrigger: "manual" }))
+      );
+      expect(trackAgentRun).toHaveBeenLastCalledWith(
+        expect.anything(),
+        OWNER,
+        expect.objectContaining({ skill: slug, trigger: "manual" })
+      );
+      expect(context().get(SKILL_RUN_CONTEXT_KEY)).toBe(slug);
+      expect(lastParams().maxSteps).toBe(SKILL_RUN_MAX_STEPS);
+    });
+
+    it("the run message with one more word after it is an ordinary turn, for a published skill and for the user's own", async () => {
+      for (const slug of ["morning-brief", "own-one-line-break", "own-no-whitespace"]) {
+        const skill = (await getSkillBySlug(slug, OWNER))!;
+        await drain(
+          await POST(post({ messages: asThePageSends(`${skillRunMessage(skill)} please`), skill: slug, skillTrigger: "manual" }))
+        );
+        expect(trackAgentRun, slug).toHaveBeenLastCalledWith(
+          expect.anything(),
+          OWNER,
+          expect.objectContaining({ skill: null })
+        );
+        expect(context().get(SKILL_RUN_CONTEXT_KEY), slug).toBeNull();
+        expect(lastParams().maxSteps, slug).toBe(CHAT_MAX_STEPS);
+      }
+    });
   });
 
   it("drops an unknown skill slug and a foreign trigger value", async () => {
