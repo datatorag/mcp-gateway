@@ -355,6 +355,19 @@ describe("DR17: a trashed folder with a file in it", () => {
     expect(out.evidence.join("\n")).toMatch(/a file that is in the Trash only because its folder is was not refused/);
   });
 
+  it("stops at the first delete of the file alone that is not refused: one call, the folder never asked for, and the answer on record", async () => {
+    const answered = { id: FILE_ID, name: fileName, deleted: true, kind: "file" };
+    // Not refused on the first call, and refused properly on any later one:
+    // a case that asked again would pass.
+    const { out, calls } = await run(dr17DeleteFolderForGood, world({ deleteFileAnswers: [json(answered)] }));
+    expect(out.status).toBe("fail");
+    const deletes = calls.filter((c) => c.tool === "gws-mcp__drive_delete_trashed_file");
+    expect(deletes.map((c) => c.args)).toEqual([{ file_id: FILE_ID, expected_name: fileName }]);
+    expect(out.evidence.join("\n")).toContain(`the delete of the file alone was not refused. The tool answered: ${JSON.stringify(answered)}`);
+    // The file is taken as gone, so it is not trashed again, and the folder is already in the Trash.
+    expect(calls.filter((c) => c.tool === "gws-mcp__drive_trash_file").map((c) => c.args.file_id)).toEqual([FOLDER_ID]);
+  });
+
   it("fails when the folder's answer does not say it was a folder, or says nothing of what went with it", async () => {
     const asFile = await run(dr17DeleteFolderForGood, world({ deleteFolder: json({ id: FOLDER_ID, name: folderName, deleted: true, kind: "file" }) }));
     expect(asFile.out.status).toBe("fail");
