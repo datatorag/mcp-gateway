@@ -234,6 +234,60 @@ describe("a result the gateway did not write", () => {
   });
 });
 
+/* The mark and the key that says which rule held a call are each taken out
+ * of a tool's own answer wherever they are, alone or together. The second
+ * key means nothing without the mark, and a tool's answer is still handed on
+ * without it: neither key is ever one a plugin or a vendor wrote. */
+describe("a tool's own answer and the two keys the gateway writes", () => {
+  const ANSWER = { content: [{ type: "text", text: "3 files" }], isError: false };
+  const OTHER = { "datatorag.com/error": { kind: "http", status: 500 } };
+  const MARK = { [HELD_FOR_APPROVAL_META_KEY]: true };
+  const NEVER = { [HELD_AS_NEVER_META_KEY]: true };
+
+  it.each([
+    ["only the key that says which rule held it", NEVER],
+    ["only the mark", MARK],
+    ["both", { ...MARK, ...NEVER }],
+  ])("carrying %s is handed on without it, and with every other key", (_label, forged) => {
+    const cleaned = withoutHeldForApprovalMark({ ...ANSWER, _meta: { ...forged, ...OTHER } });
+    expect(cleaned).toEqual({ ...ANSWER, _meta: OTHER });
+    // The keys themselves are read: a key left holding undefined would compare equal above.
+    expect(Object.keys(cleaned._meta)).toEqual(Object.keys(OTHER));
+    expect(isHeldForApproval(cleaned)).toBe(false);
+    expect(heldAsNever(cleaned)).toBe(false);
+  });
+
+  it.each([
+    ["only the key that says which rule held it", NEVER],
+    ["only the mark", MARK],
+    ["both", { ...MARK, ...NEVER }],
+  ])("carrying %s and nothing else loses its _meta with it", (_label, forged) => {
+    const cleaned = withoutHeldForApprovalMark({ ...ANSWER, _meta: { ...forged } });
+    expect(cleaned).toEqual(ANSWER);
+    expect(Object.hasOwn(cleaned, "_meta")).toBe(false);
+  });
+
+  it("loses the second key alone whatever a tool put in it", () => {
+    for (const value of [true, false, "true", 1, null, undefined, {}]) {
+      const cleaned = withoutHeldForApprovalMark({ ...ANSWER, _meta: { [HELD_AS_NEVER_META_KEY]: value, ...OTHER } });
+      expect(Object.keys(cleaned._meta), String(value)).toEqual(Object.keys(OTHER));
+    }
+  });
+
+  it("a second key left alone cannot be completed by a mark added after: it is gone before anything reads it", () => {
+    const cleaned = withoutHeldForApprovalMark({ ...ANSWER, _meta: { ...NEVER } }) as { _meta?: Record<string, unknown> };
+    expect(heldAsNever({ ...cleaned, _meta: { ...cleaned._meta, ...MARK } })).toBe(false);
+  });
+
+  it("carrying neither is handed back as it was, the same object", () => {
+    for (const result of [{ ...ANSWER, _meta: { ...OTHER } }, { ...ANSWER, _meta: {} }, { ...ANSWER }]) {
+      const before = JSON.stringify(result);
+      expect(withoutHeldForApprovalMark(result)).toBe(result);
+      expect(JSON.stringify(result)).toBe(before);
+    }
+  });
+});
+
 describe("the note a run's row keeps", () => {
   it("names each held tool by its listed name, with a count when it was held more than once", () => {
     expect(heldCallsNote({ "gws-mcp__gmail_send": 1 })).toBe(
