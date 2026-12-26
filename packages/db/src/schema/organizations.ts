@@ -16,8 +16,7 @@ export const ORGANIZATION_SLUG_LENGTH = 12;
 
 /**
  * An organization. Rows in other tables point at it through
- * `spaceOrganizationId`; null there means the personal space. No code reads
- * these tables yet.
+ * `spaceOrganizationId`; null there means the personal space.
  */
 export const organizations = pgTable(
   "organizations",

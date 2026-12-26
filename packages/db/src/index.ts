@@ -12,4 +12,7 @@ export function createDb(connectionString: string) {
 
 export type Database = ReturnType<typeof createDb>;
 
+/** What a `db.transaction` callback is handed. */
+export type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
 export * from "./schema/index";

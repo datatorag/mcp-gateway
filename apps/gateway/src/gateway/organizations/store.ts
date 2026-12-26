@@ -1,0 +1,201 @@
+/**
+ * Teams: who is in an organization, and who may change that.
+ *
+ * A team is an organization's roster and nothing more. No row here is read
+ * at `/mcp`: joining or leaving changes no token, connection, plan, or tool
+ * answer. The page says "team"; the tables and this code say organization.
+ *
+ * Every change to a roster goes through this module, under the
+ * organization's row lock, and writes `organization_member_events` in the
+ * same transaction.
+ */
+import { and, asc, eq, isNull } from "drizzle-orm";
+import {
+  organizationMemberEvents,
+  organizationMembers,
+  organizations,
+  users,
+  type Database,
+  type Tx,
+  type OrganizationRole,
+} from "@datatorag-mcp/db";
+import { generateOrganizationCode } from "../access/organization-code";
+
+export const TEAM_NAME_MAX = 60;
+
+const NAME_CHARACTERS = /^[\p{L}\p{M}\p{N} &'\u2019,.()-]+$/u;
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+/** Characters that show as nothing, some of which count as letters or marks:
+ * they could make a name look blank, or split a web address unseen. */
+const INVISIBLE = /\p{Default_Ignorable_Code_Point}/u;
+/** A dot straight before a letter or a digit, marks between them aside: what
+ * a mail client reads as a web address and turns into a link. */
+const LINK_LIKE = /\.\p{M}*[\p{L}\p{N}]/u;
+
+/** The name as it is stored, or null when it is refused. It is shown in an
+ * email to somebody who does not know the sender, so it cannot hold a web
+ * address or a line break. */
+export function teamName(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const name = value.normalize("NFC").trim().replace(/ +/g, " ");
+  if ([...name].length > TEAM_NAME_MAX) return null;
+  if (INVISIBLE.test(name) || !NAME_CHARACTERS.test(name) || !LETTER_OR_DIGIT.test(name) || LINK_LIKE.test(name)) return null;
+  return name;
+}
+
+/** Whether someone with role `actor` may give, or take away, `target`.
+ * Nobody manages a role equal to or above their own. */
+export function mayManage(actor: OrganizationRole, target: OrganizationRole): boolean {
+  if (actor === "owner") return target !== "owner";
+  return actor === "admin" && target === "member";
+}
+
+/** Locks the organization until the transaction ends. False when there is
+ * none, or it is deleted. */
+export async function lockOrganization(tx: Tx, organizationId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deletedAt)))
+    .for("update");
+  return row !== undefined;
+}
+
+/** The person's role in the organization, or null when they are not in it,
+ * it does not exist, or it is deleted: the three answer alike. */
+export async function roleIn(
+  db: Database | Tx,
+  organizationId: string,
+  userId: string
+): Promise<OrganizationRole | null> {
+  const [row] = await db
+    .select({ role: organizationMembers.role })
+    .from(organizationMembers)
+    .innerJoin(organizations, eq(organizations.id, organizationMembers.organizationId))
+    .where(
+      and(
+        eq(organizationMembers.organizationId, organizationId),
+        eq(organizationMembers.userId, userId),
+        isNull(organizations.deletedAt)
+      )
+    )
+    .limit(1);
+  return row?.role ?? null;
+}
+
+/** Two codes colliding is about as likely as guessing one, so a second
+ * collision in a row means something else is wrong. */
+const CODE_ATTEMPTS = 3;
+
+/** Makes an organization with nobody in it. `name` has been through
+ * `teamName`; who may do this is the caller's question. */
+export async function insertOrganization(tx: Tx, name: string, createdBy: string): Promise<string> {
+  for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt++) {
+    const [row] = await tx
+      .insert(organizations)
+      .values({ kind: "company", name, slug: generateOrganizationCode(), createdBy })
+      .onConflictDoNothing({ target: organizations.slug })
+      .returning({ id: organizations.id });
+    if (row) return row.id;
+  }
+  throw new Error("[organizations] every generated code was already taken");
+}
+
+/** Adds the person and records it. False when they are already a member,
+ * whose role stays as it was. The caller holds the organization's lock, or
+ * has just made it, and has decided that this role may be given. */
+export async function addMember(
+  tx: Tx,
+  input: {
+    organizationId: string;
+    userId: string;
+    role: OrganizationRole;
+    invitedBy: string | null;
+    actorId: string;
+  }
+): Promise<boolean> {
+  const { organizationId, userId, role, invitedBy, actorId } = input;
+  const added = await tx
+    .insert(organizationMembers)
+    .values({ organizationId, userId, role, invitedBy })
+    .onConflictDoNothing()
+    .returning({ userId: organizationMembers.userId });
+  if (added.length === 0) return false;
+  await tx
+    .insert(organizationMemberEvents)
+    .values({ organizationId, memberUserId: userId, action: "added", toRole: role, actorId });
+  return true;
+}
+
+export type Team = { id: string; name: string; role: OrganizationRole };
+
+/** The person's teams, in the order they joined them. */
+export async function teamsOf(db: Database, userId: string): Promise<Team[]> {
+  return db
+    .select({ id: organizations.id, name: organizations.name, role: organizationMembers.role })
+    .from(organizationMembers)
+    .innerJoin(organizations, eq(organizations.id, organizationMembers.organizationId))
+    .where(and(eq(organizationMembers.userId, userId), isNull(organizations.deletedAt)))
+    .orderBy(asc(organizationMembers.createdAt), asc(organizations.id));
+}
+
+export type RosterMember = {
+  userId: string;
+  name: string | null;
+  email: string;
+  role: OrganizationRole;
+  joinedAt: Date;
+};
+
+/** Everyone in the organization, in the order they joined; nobody for a
+ * deleted one. It does not ask who is reading: check `roleIn` first. */
+export async function rosterOf(db: Database | Tx, organizationId: string): Promise<RosterMember[]> {
+  return db
+    .select({
+      userId: users.id,
+      name: users.name,
+      email: users.email,
+      role: organizationMembers.role,
+      joinedAt: organizationMembers.createdAt,
+    })
+    .from(organizationMembers)
+    .innerJoin(users, eq(users.id, organizationMembers.userId))
+    .innerJoin(organizations, eq(organizations.id, organizationMembers.organizationId))
+    .where(and(eq(organizationMembers.organizationId, organizationId), isNull(organizations.deletedAt)))
+    .orderBy(asc(organizationMembers.createdAt), asc(users.id));
+}
+
+/**
+ * - `not_found`: the actor is not in the organization, or the person is not.
+ * - `not_allowed`: a member acting on somebody else.
+ * - `owner_only`: an admin acting on another admin.
+ * - `owner_stays`: the owner can be neither removed nor leave.
+ */
+export type RemoveMemberResult = "removed" | "not_found" | "not_allowed" | "owner_only" | "owner_stays";
+
+/** Removes a member, or lets one leave when the actor is that member. */
+export async function removeMember(
+  db: Database,
+  input: { organizationId: string; memberId: string; actorId: string }
+): Promise<RemoveMemberResult> {
+  const { organizationId, memberId, actorId } = input;
+  return db.transaction(async (tx) => {
+    if (!(await lockOrganization(tx, organizationId))) return "not_found";
+    const actorRole = await roleIn(tx, organizationId, actorId);
+    if (!actorRole) return "not_found";
+    const leaving = memberId === actorId;
+    if (!leaving && actorRole === "member") return "not_allowed";
+    const memberRole = leaving ? actorRole : await roleIn(tx, organizationId, memberId);
+    if (!memberRole) return "not_found";
+    if (memberRole === "owner") return "owner_stays";
+    if (!leaving && !mayManage(actorRole, memberRole)) return "owner_only";
+
+    await tx
+      .delete(organizationMembers)
+      .where(and(eq(organizationMembers.organizationId, organizationId), eq(organizationMembers.userId, memberId)));
+    await tx
+      .insert(organizationMemberEvents)
+      .values({ organizationId, memberUserId: memberId, action: "removed", fromRole: memberRole, actorId });
+    return "removed";
+  });
+}
