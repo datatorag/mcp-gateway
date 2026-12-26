@@ -19,7 +19,10 @@
  *   restriction expected;
  * - on the list and NOT restricted to staff alone: the before rules do not
  *   load, so there is no run and no verdict. A name cannot stay on the list
- *   for a tool anyone else is served.
+ *   for a tool anyone else is served;
+ * - on the list and a tool the captured answers hold, whatever the table
+ *   says: the before rules do not load either. With the name on the list the
+ *   two sides would agree on a tool taken from every user who is not staff.
  *
  * The public reads of the tools table are held here too, against the same
  * rows: the count and a plugin's public list leave the tool out while the
@@ -29,6 +32,8 @@
  * command afresh with its own table and its own list.
  */
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { tools, users, type Database } from "@datatorag-mcp/db";
@@ -42,20 +47,25 @@ vi.mock("../../lib/slack", () => ({ sendSlack: vi.fn().mockResolvedValue(undefin
 vi.mock("../../lib/brevo", () => ({ isInternalEmail: () => false }));
 
 const TOOL = "gws-mcp__drive_delete_trashed_file";
+/** A tool the captured answers hold: one users had before the access view. */
+const CAPTURED_TOOL = "gws-mcp__drive_trash_file";
 
-/** The world of one case: how today's table declares the tool (null for no
- * line), and whether the list names it. Both are read when asked for, not
- * when the stand-in is made: a stand-in is made once for the file, and a
- * module reset does not make it again. */
+/** The world of one case: the tool it is about (null for `TOOL`), how
+ * today's table declares that tool (null for no line), and whether the list
+ * names it. Every other line of the table and the list is the real one. All
+ * are read when asked for, not when the stand-in is made: a stand-in is made
+ * once for the file, and a module reset does not make it again. */
 const world = vi.hoisted(() => ({
+  tool: null as string | null,
   declared: null as { visibility?: "restricted"; entitledTo?: readonly ("staff" | "env_allowlist")[] } | null,
   listed: false,
 }));
+const subject = () => world.tool ?? TOOL;
 vi.mock("./restricted-tools", async (orig) => {
   const real = await orig<typeof import("./restricted-tools")>();
   const table = () => {
-    const entries = [...real.RESTRICTED_PLUGIN_TOOLS].filter(([name]) => name !== TOOL);
-    return new Map<string, VisibilityDecl>(world.declared ? [...entries, [TOOL, world.declared]] : entries);
+    const entries = [...real.RESTRICTED_PLUGIN_TOOLS].filter(([name]) => name !== subject());
+    return new Map<string, VisibilityDecl>(world.declared ? [...entries, [subject(), world.declared]] : entries);
   };
   return {
     ...real,
@@ -73,7 +83,7 @@ vi.mock("./staff-plugin-tools-added-later", async (orig) => {
   return {
     ...real,
     get STAFF_PLUGIN_TOOLS_ADDED_LATER() {
-      return [...real.STAFF_PLUGIN_TOOLS_ADDED_LATER.filter((name) => name !== TOOL), ...(world.listed ? [TOOL] : [])];
+      return [...real.STAFF_PLUGIN_TOOLS_ADDED_LATER.filter((name) => name !== subject()), ...(world.listed ? [subject()] : [])];
     },
   };
 });
@@ -87,7 +97,8 @@ const FOR_EVERYONE = null;
 /** The command, the before rules, and the public reads, loaded with this
  * case's world: the reset makes the before rules build again, from this
  * table and this list. */
-async function load(declared: typeof world.declared, listed: boolean) {
+async function load(declared: typeof world.declared, listed: boolean, tool: string = TOOL) {
+  world.tool = tool;
   world.declared = declared;
   world.listed = listed;
   vi.resetModules();
@@ -255,6 +266,7 @@ describe.skipIf(!isDockerAvailable())("a plugin tool for staff only added after 
     });
 
     it("is named by its class alone, which is all the command's entry prints of a failed load", async () => {
+      world.tool = TOOL;
       world.declared = FOR_EVERYONE;
       world.listed = true;
       vi.resetModules();
@@ -266,6 +278,48 @@ describe.skipIf(!isDockerAvailable())("a plugin tool for staff only added after 
       expect(failure).not.toBeNull();
       // What `zero-diff-cli.ts` prints for a failed load of the command.
       expect(`access zero-diff: failed (${errorClass(failure)})`).toBe("access zero-diff: failed (LaterStaffPluginToolNotRestricted)");
+    });
+  });
+
+  describe("a name on the list for a tool the captured answers hold", () => {
+    it("is about a tool the captured file holds, which the tool of the other cases is not", () => {
+      const file = readFileSync(join(__dirname, "fixtures", "parity-captured.json"), "utf8");
+      expect(file).toContain(`"${CAPTURED_TOOL}"`);
+      expect(file).not.toContain(`"${TOOL}"`);
+    });
+
+    it.each([
+      ["restricts the tool to staff alone, as the list would have it", FOR_STAFF],
+      ["has no line for the tool", FOR_EVERYONE],
+      ["restricts the tool to another entitlement", FOR_THE_ALLOWLIST],
+    ])("does not load when the table %s, so the command gives no verdict", async (_label, declared) => {
+      await expect(load(declared, true, CAPTURED_TOOL)).rejects.toMatchObject({ name: "LaterStaffPluginToolCaptured" });
+    });
+
+    it("FAILs with the same table line and the name off the list: what the name would have kept from the run", async () => {
+      const { zeroDiffCommand, listedForUser } = await load(FOR_STAFF, false, CAPTURED_TOOL);
+      const result = await run(zeroDiffCommand);
+      expect(result.code).toBe(1);
+      expect(result.verdict).toBe("access zero-diff: FAIL");
+      // The two users who are not staff lost a tool they had.
+      expect(result.differing).toBe("2");
+      const listed = await listedForUser(db, plain);
+      expect(listed.before.filter((n) => !listed.now.includes(n))).toEqual([CAPTURED_TOOL]);
+    });
+
+    it("is named by its class alone, which is all the command's entry prints of a failed load", async () => {
+      world.tool = CAPTURED_TOOL;
+      world.declared = FOR_STAFF;
+      world.listed = true;
+      vi.resetModules();
+      const { errorClass } = await import("./error-class");
+      const failure = await import("./zero-diff").then(
+        () => null,
+        (e: unknown) => e
+      );
+      expect(failure).not.toBeNull();
+      // What `zero-diff-cli.ts` prints for a failed load of the command.
+      expect(`access zero-diff: failed (${errorClass(failure)})`).toBe("access zero-diff: failed (LaterStaffPluginToolCaptured)");
     });
   });
 
