@@ -40,6 +40,7 @@ import { HERO_HEADLINE } from "@/components/home-hero";
 import { DEMO_DISCLOSURE } from "@/components/demo/demo-bento";
 import { DEMO_WINDOWS } from "@/components/demo/demo-layout";
 import { DEMO_SCRIPTS } from "@/components/demo/demo-scripts";
+import { NO_ACCOUNT_FIRST } from "@/lib/mcp-clients";
 
 const APP = import.meta.dirname;
 const SRC = join(APP, "..");
@@ -144,6 +145,41 @@ describe.each([
     const h1s = [...doc.querySelectorAll("h1")];
     expect(h1s).toHaveLength(1);
     expect([...h1s[0].querySelectorAll(":scope > span")].map((el) => el.textContent)).toEqual([...HERO_HEADLINE]);
+  });
+
+  it("leads with the add-to-your-agent button, then Google sign-in, then Talk to Us, all before the demo", () => {
+    const actions = [...doc.querySelectorAll<HTMLAnchorElement>("[data-hero-actions] a")];
+    expect(actions.map((a) => a.textContent)).toEqual(["Add DataToRAG to your agent", "Get Started", "Talk to Us"]);
+    expect(actions.map((a) => a.getAttribute("href"))).toEqual(["#add-to-your-agent", "/auth/google", "/contact"]);
+    expect(before(doc.querySelector("h1")!, actions[0])).toBe(true);
+    expect(before(actions[2], heroDemo())).toBe(true);
+  });
+
+  it("points the first button at the block on this page, mounted once, where its clicks are counted as the home page's", () => {
+    const first = doc.querySelector<HTMLAnchorElement>("[data-hero-actions] a")!;
+    const target = doc.querySelector(first.getAttribute("href")!)!;
+    const blocks = [...doc.querySelectorAll("[data-add-to-agent]")];
+    // Once: the block reports being shown once per page view, and a second mount would report it twice.
+    expect(blocks).toHaveLength(1);
+    expect(target.contains(blocks[0])).toBe(true);
+    // The placement and the layout its events have always carried from this page.
+    expect(blocks[0].getAttribute("data-add-to-agent")).toBe("site_home");
+    expect(blocks[0].getAttribute("data-layout")).toBe("full");
+    expect(blocks[0].querySelector('[data-action="copy"]')).not.toBeNull();
+    // It keeps its place on the page: after the comparison, before the demo grid.
+    const comparison = [...doc.querySelectorAll("h2")].find((h) => h.textContent!.includes("built-in connectors"))!;
+    expect(before(comparison, blocks[0])).toBe(true);
+    expect(before(blocks[0], doc.querySelector("#playground")!)).toBe(true);
+  });
+
+  it(`says "no account needed first" beside the buttons and in the block only to a visitor who is signed out`, () => {
+    // The hero rendered either way, so an absence below is of the sentence.
+    expect(doc.querySelectorAll("[data-hero-actions] a")).toHaveLength(3);
+    const inHero = doc.querySelector("[data-hero-actions] + p")!.textContent === NO_ACCOUNT_FIRST;
+    const inBlock = doc.querySelector("[data-add-to-agent] [data-signed-out]")?.textContent === NO_ACCOUNT_FIRST;
+    expect([inHero, inBlock]).toEqual(userId === null ? [true, true] : [false, false]);
+    // Nothing is rendered in the place kept for a line beside the ask.
+    expect(doc.querySelector("[data-hero-note]")).toBeNull();
   });
 
   it("sets the two-account demo directly after the headline and the ask, before anything else", () => {

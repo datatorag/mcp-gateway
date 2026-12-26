@@ -12,7 +12,7 @@ import { FileMovesSection } from "@/components/file-moves";
 import { DEMO_HEADING, DEMO_STANDFIRST } from "@/components/demo/demo-copy";
 import { ComparisonHero } from "@/components/comparison-hero";
 import { REPOSITORY_URL } from "@/components/github-mark";
-import { HomeHero } from "@/components/home-hero";
+import { ADD_TO_AGENT_ANCHOR, HomeHero } from "@/components/home-hero";
 import { AddToAgent } from "@/components/add-to-agent";
 import { PromoChip } from "@/components/promo-banner";
 import { TrustedBy } from "@/components/trusted-by";
@@ -136,8 +136,9 @@ export default async function HomePage() {
             page, and are not repeated here. */}
         <JsonLd nodes={homeFaqs.length > 0 ? [faqPageNode(homeFaqs)] : []} />
 
-        {/* Hero: the headline, the ask, the two-account demo directly under
-            them, and who uses it, on the animated background under a
+        {/* Hero: the headline, the ask (add it to your agent first, then
+            Google sign-in, then Talk to Us), the two-account demo directly
+            under them, and who uses it, on the animated background under a
             veil dark enough for text to read. `pt-32` clears the fixed
             navbar (72px) and leaves room above the headline for the promo
             chip, which sits out of the flow so the headline does not move
@@ -155,7 +156,7 @@ export default async function HomePage() {
             className="absolute inset-0 bg-[linear-gradient(180deg,rgba(8,16,36,.62),rgba(8,16,36,.38)_55%,rgba(8,16,36,.55))]"
           />
           <div className="relative pb-16 pt-32 sm:pb-20">
-            <HomeHero getStartedHref={signInHref()} above={<PromoChip />} />
+            <HomeHero getStartedHref={signInHref()} signedIn={signedIn} above={<PromoChip />} />
             <div data-hero-demo={HERO_DEMO_ID} className="mx-auto mt-8 w-full max-w-[720px] px-6 sm:mt-10">
               <DemoEmbed id={HERO_DEMO_ID} tone="dark" className="my-0" />
             </div>
@@ -222,8 +223,9 @@ export default async function HomePage() {
             empty legacy anchor, not a rename. */}
         {/* The client step (SCRUM-503), for a visitor who already has an
             agent: add DataToRAG to it, and sign in when the client asks.
-            The same block the dashboard and the docs render. */}
-        <section id="add-to-your-agent" className="scroll-mt-28 bg-background">
+            The same block the dashboard and the docs render. The hero's
+            first button goes here, so the id is the hero's constant. */}
+        <section id={ADD_TO_AGENT_ANCHOR} className="scroll-mt-28 bg-background">
           <div className="mx-auto max-w-3xl px-6 pt-16 sm:pt-20">
             <AddToAgent placement="site_home" signedIn={signedIn} />
           </div>

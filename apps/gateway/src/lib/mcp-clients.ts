@@ -139,6 +139,16 @@ export const MCP_CLIENTS: McpClient[] = [
 /** The server's name in every client config. */
 export const SERVER_NAME = "datatorag";
 
+/** The "Add to your agent" block's title, and the words on a button that
+ * leads to the block. */
+export const ADD_TO_AGENT_TITLE = "Add DataToRAG to your agent";
+
+/** What the block tells a visitor who is not signed in, and what a page
+ * says beside a button that leads to it: the client step comes before any
+ * account, because the client starts the sign-in itself when it connects. */
+export const NO_ACCOUNT_FIRST =
+  "No account needed first: your client asks you to sign in with Google when it connects.";
+
 /** What the step's copy button copies for this client, with the user's
  * server URL. */
 export function clientConfig(id: ClientId, mcpUrl: string): string {

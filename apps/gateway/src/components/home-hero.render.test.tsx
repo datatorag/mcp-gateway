@@ -10,8 +10,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { HERO_HEADLINE, HERO_SUBTITLE, HomeHero } from "./home-hero";
+import { ADD_TO_AGENT_ANCHOR, HERO_HEADLINE, HERO_SUBTITLE, HomeHero } from "./home-hero";
 import { TrustedBy } from "./trusted-by";
+import { NO_ACCOUNT_FIRST } from "@/lib/mcp-clients";
 import { TRUSTED_BY } from "@/lib/trusted-by";
 
 const PUBLIC_DIR = join(import.meta.dirname, "../../public");
@@ -59,11 +60,64 @@ describe("the home hero", () => {
     expect(light.querySelector("p strong")!.classList.contains("text-[#1C1917]")).toBe(true);
   });
 
-  it("has the two actions, and starts sign-in with a plain anchor", () => {
-    const start = [...hero.querySelectorAll("a")].find((a) => a.textContent === "Get Started")!;
+  it("has three actions in order: add it to your agent first, Google sign-in second, and Talk to Us third and quietest", () => {
+    const actions = [...hero.querySelectorAll("[data-hero-actions] a")];
+    expect(actions.map((a) => a.textContent)).toEqual(["Add DataToRAG to your agent", "Get Started", "Talk to Us"]);
+    const [add, start, talk] = actions;
+    // First: the block on the same page where a visitor picks a client. The words are the block's own title.
+    expect(add.getAttribute("href")).toBe(`#${ADD_TO_AGENT_ANCHOR}`);
+    // Second: sign-in, a plain anchor at the route itself (lib/sign-in.ts).
     expect(start.getAttribute("href")).toBe("/auth/google");
-    const talk = [...hero.querySelectorAll("a")].find((a) => a.textContent === "Talk to Us")!;
     expect(talk.getAttribute("href")).toBe("/contact");
+    // One filled button, one outlined, one plain link: the weight follows the order.
+    const filled = (a: Element) => a.classList.contains("bg-white");
+    const outlined = (a: Element) => a.classList.contains("border");
+    expect([filled(add), outlined(add)]).toEqual([true, false]);
+    expect([filled(start), outlined(start)]).toEqual([false, true]);
+    expect([filled(talk), outlined(talk)]).toEqual([false, false]);
+    expect(talk.classList.contains("underline")).toBe(true);
+    // On a light page the filled button is the brand blue, and still the only filled one.
+    const light = parse(renderToStaticMarkup(<HomeHero getStartedHref="/auth/google" tone="light" />));
+    const lightActions = [...light.querySelectorAll("[data-hero-actions] a")];
+    expect(lightActions.map((a) => a.classList.contains("bg-[#2D5BD6]"))).toEqual([true, false, false]);
+  });
+
+  it("names the first button for click analytics, and leaves the sign-in button as the click listener expects it", () => {
+    const [add, start, talk] = [...hero.querySelectorAll("[data-hero-actions] a")];
+    // The click on the first button is the analytics SDK's own click event, named by this attribute.
+    expect(add.getAttribute("data-ph-capture-attribute-cta")).toBe("home_hero_add_to_agent");
+    // `signin_started` reads `data-cta` off the anchor and has always sent null from this button. A value here
+    // would change that event's property; so would any attribute the SDK copies onto its click event.
+    for (const a of [start, talk]) {
+      expect([...a.attributes].map((attr) => attr.name).filter((name) => name.startsWith("data-"))).toEqual([]);
+    }
+  });
+
+  it("says, signed out, that no account is needed first, in the block's own sentence; signed in, it does not", () => {
+    const note = hero.querySelector("[data-hero-actions] + p")!;
+    expect(note.textContent).toBe(NO_ACCOUNT_FIRST);
+    expect(NO_ACCOUNT_FIRST).toBe("No account needed first: your client asks you to sign in with Google when it connects.");
+    const signedIn = parse(renderToStaticMarkup(<HomeHero getStartedHref="/auth/google" signedIn />));
+    // The same three actions, so the absence is of the sentence and not of the hero.
+    expect([...signedIn.querySelectorAll("[data-hero-actions] a")].map((a) => a.textContent)).toEqual([
+      "Add DataToRAG to your agent",
+      "Get Started",
+      "Talk to Us",
+    ]);
+    expect(signedIn.body.textContent).not.toContain("No account needed first");
+  });
+
+  it("keeps one place beside the ask for a line the page may pass, and renders nothing there without one", () => {
+    const tags = (doc: Document) => [...doc.body.firstElementChild!.children].map((el) => el.tagName);
+    const without = tags(hero);
+    const withNote = parse(renderToStaticMarkup(<HomeHero getStartedHref="/auth/google" note="A line the page passes." />));
+    const slot = withNote.querySelector("[data-hero-note]")!;
+    expect(slot.textContent).toBe("A line the page passes.");
+    // After the ask and its sentence, before the trust line, and one element more than without it.
+    expect(slot.previousElementSibling!.textContent).toBe(NO_ACCOUNT_FIRST);
+    expect(slot.nextElementSibling!.textContent).toContain("Google-verified since June 2026");
+    expect(tags(withNote)).toHaveLength(without.length + 1);
+    expect(hero.querySelector("[data-hero-note]")).toBeNull();
   });
 
   it("says the three trust facts, links the assessment and the repository, and no longer offers self-hosting", () => {
