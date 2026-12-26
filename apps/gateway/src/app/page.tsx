@@ -6,7 +6,6 @@ import { ShaderBackground } from "@/components/shader-background";
 import { IntegrationCatalog } from "@/components/integration-catalog";
 import { CasaBadge } from "@/components/casa-badge";
 import { ConnectorComparison, heroGroups } from "@/components/connector-comparison";
-import { StartupBarOffset } from "@/components/startupbar-offset";
 import { DemoBento } from "@/components/demo/demo-bento";
 import { FileMovesSection } from "@/components/file-moves";
 import { DEMO_HEADING, DEMO_STANDFIRST } from "@/components/demo/demo-copy";
@@ -22,7 +21,6 @@ import { getAllSkills } from "@/lib/skills";
 import { getAllPersonas } from "@/lib/personas";
 import { getSessionUserId } from "@/lib/session";
 import Link from "next/link";
-import Script from "next/script";
 import { FaqSection } from "@/components/faq-section";
 import { JsonLd } from "@/components/json-ld";
 import { faqPageNode } from "@/lib/site-schema";
@@ -125,16 +123,6 @@ export default async function HomePage() {
 
   return (
     <>
-      {/* StartupBar directory badge widget (landing page only). Public
-          startup id — safe to ship. */}
-      <Script
-        src="https://startupbar.co/widget/loader.js"
-        data-startup-id="f6d47644-c058-43e3-b69b-5a460c92ee88"
-        strategy="afterInteractive"
-      />
-      {/* Tracks the injected bar's real height so the navbar and page sit
-          below it instead of underneath it — see the component's comment. */}
-      <StartupBarOffset />
       <Navbar />
 
       <main className="flex-1 overflow-x-hidden">
