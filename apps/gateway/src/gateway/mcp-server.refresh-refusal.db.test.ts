@@ -25,7 +25,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
-import { mcpServers, serviceConnections } from "@datatorag-mcp/db";
+import { mcpServers, serviceConnections, tools } from "@datatorag-mcp/db";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -125,11 +125,22 @@ describe.skipIf(!dockerAvailable)("a refused refresh through the real dispatch (
 
   beforeAll(async () => {
     db = await getTestDb();
-    await db.insert(mcpServers).values([
-      { slug: "atlassian-mcp", name: "Atlassian", containerPort: 40990, status: "active" },
-      { slug: "gws-mcp", name: "Google Workspace", containerPort: 40991, status: "active" },
-      { slug: "notion-mcp", name: "Notion", containerPort: 40992, status: "active" },
-    ]);
+    const servers = await db
+      .insert(mcpServers)
+      .values([
+        { slug: "atlassian-mcp", name: "Atlassian", containerPort: 40990, status: "active" },
+        { slug: "gws-mcp", name: "Google Workspace", containerPort: 40991, status: "active" },
+        { slug: "notion-mcp", name: "Notion", containerPort: 40992, status: "active" },
+      ])
+      .returning({ id: mcpServers.id, slug: mcpServers.slug });
+    // Each tool called below has its registry row: a plugin tool is called
+    // only while the registry holds one, and a refresh happens after that.
+    await db.insert(tools).values(
+      [ATLASSIAN_TOOL, GOOGLE_TOOL, NOTION_TOOL].map((namespacedName) => {
+        const [slug, name] = namespacedName.split("__");
+        return { mcpServerId: servers.find((s) => s.slug === slug)!.id, name, namespacedName };
+      })
+    );
   }, 120_000);
   afterAll(async () => {
     await stopTestDb();
