@@ -145,8 +145,21 @@ the order: until its row exists a plugin tool is neither listed nor callable, so
 serves nothing new, and the insert is what turns the tool on. A tool that destroys or sends ships
 restricted to staff (`RESTRICTED_PLUGIN_TOOLS` in
 `apps/gateway/src/gateway/access/restricted-tools.ts`) until its live cases have run. A removed
-tool: the deploy first, then the row goes. Between the two the drift check (runner case A4) is
-red by design; it is advisory, not a gate.
+tool: its row goes first, then the deploy of the image that no longer serves it. Once the row is
+gone the tool is neither listed nor callable, so the delete is what retires it, and the deploy
+then removes code that nothing reaches. One read is outside that: a tool that is the source of a
+file reference (`FILE_REFERENCE_TYPES` in `apps/gateway/src/gateway/file-crossing.ts`) goes on
+serving referenced files after its row is deleted, and a deleted row cannot be switched off. Such
+a tool is retired in three steps: its row is switched off, which stops those reads too; then the
+deploy that no longer serves it, which also removes or repoints the tool's entry in
+`FILE_REFERENCE_TYPES`; then the row is deleted. With the entry left in place, the read works
+again once the row is deleted.
+
+The drift check (runner case A4) compares what the plugins serve with the rows that are switched
+on. So it is red by design between a row step and the deploy it goes with: after a new tool's
+deploy and before its insert, and after a removed tool's delete or switch-off and before its
+deploy. Deleting a row that is already switched off does not change it. The check is advisory,
+not a gate.
 
 A new plugin is different, because the plugin's process starts only at gateway boot, from the
 active rows it finds then, and a gateway that does not map the slug in `PLUGIN_SERVICE_MAP` lists

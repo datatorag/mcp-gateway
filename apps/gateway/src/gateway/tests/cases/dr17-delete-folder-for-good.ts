@@ -123,6 +123,7 @@ export const dr17DeleteFolderForGood: TestCase = {
         const alone = await ctx.call("gws-mcp__drive_delete_trashed_file", { file_id, expected_name: fileName }, { as: "sender" });
         if (alone.isError !== true) {
           fileGone = true;
+          ctx.evidence(`the delete of the file alone was not refused. The tool answered: ${resultText(alone).slice(0, 300)}`);
           throw new Error("the delete of a file that is in the Trash only because its folder is was not refused");
         }
         refusals += 1;
