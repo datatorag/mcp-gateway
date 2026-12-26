@@ -140,9 +140,13 @@ The `apply` job prints the rows as they are after the change.
 
 ## Order against a deploy
 
-A new tool: its row first, then the deploy of the image that serves it. A removed tool: the
-deploy first, then the row goes. Between the two the drift check (runner case A4) is red by
-design; it is advisory, not a gate.
+A new tool: the deploy of the image that serves it first, then its row insert. The rule behind
+the order: until its row exists a plugin tool is neither listed nor callable, so the deploy alone
+serves nothing new, and the insert is what turns the tool on. A tool that destroys or sends ships
+restricted to staff (`RESTRICTED_PLUGIN_TOOLS` in
+`apps/gateway/src/gateway/access/restricted-tools.ts`) until its live cases have run. A removed
+tool: the deploy first, then the row goes. Between the two the drift check (runner case A4) is
+red by design; it is advisory, not a gate.
 
 A new plugin is different, because the plugin's process starts only at gateway boot, from the
 active rows it finds then, and a gateway that does not map the slug in `PLUGIN_SERVICE_MAP` lists
