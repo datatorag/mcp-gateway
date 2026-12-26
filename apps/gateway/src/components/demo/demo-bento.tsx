@@ -167,8 +167,13 @@ export function DemoBento({
   promptHref,
   promptLabel,
   ctaHref,
+  omit,
 }: {
   heading: string;
+  /** Script ids to leave out of the grid, for a page that shows one of the
+   * windows somewhere else on it (the home page sets the two-account demo
+   * under its headline). The rows kept stay in order and still alternate. */
+  omit?: readonly string[];
   /** Optional lines under the heading.
    *
    * NEVER INSTEAD OF THE DISCLOSURE. The disclosure is rendered
@@ -211,7 +216,7 @@ export function DemoBento({
             solution line is the largest type in each cell, the problem
             line stays visibly quieter. Neither outranks the section
             heading. */}
-        {CELLS.map((cell, i) => {
+        {CELLS.filter((cell) => !omit?.includes(cell.id)).map((cell, i) => {
           // Derived from position, not stored on the cell. A hand-maintained
           // flag would let the sequence and the alternation disagree the first
           // time someone reorders the list.

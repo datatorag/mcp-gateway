@@ -1,6 +1,9 @@
+// @vitest-environment jsdom
+
 /**
- * The home page, read as source: what it loads from another site, and what
- * the site keeps room for above a page.
+ * The home page: what it loads from another site and what the site keeps
+ * room for above a page (read as source), and the order of its first view
+ * (read from a server render).
  *
  * Source and not a render, for the first half: `next/script` puts nothing in
  * a server render outside the framework, so a script tag added to the page
@@ -11,7 +14,32 @@
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
-import { describe, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+
+// The database does not answer: the page renders without its tool count, and
+// nothing here needs one.
+vi.mock("@/lib/db", () => ({
+  db: {
+    select: () => {
+      throw new Error("no database in this test");
+    },
+  },
+}));
+const session = vi.hoisted(() => ({ userId: null as string | null }));
+vi.mock("@/lib/session", () => ({ getSessionUserId: async () => session.userId }));
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/",
+  useRouter: () => ({ push: () => {} }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+vi.mock("@/components/navbar", () => ({ Navbar: () => null }));
+
+import HomePage from "./page";
+import { HERO_HEADLINE } from "@/components/home-hero";
+import { DEMO_DISCLOSURE } from "@/components/demo/demo-bento";
+import { DEMO_WINDOWS } from "@/components/demo/demo-layout";
+import { DEMO_SCRIPTS } from "@/components/demo/demo-scripts";
 
 const APP = import.meta.dirname;
 const SRC = join(APP, "..");
@@ -40,6 +68,10 @@ const shipped = walk(SRC)
   .filter((path) => !/\.test\.tsx?$/.test(path) && !path.includes("/test-utils/"))
   .map((path) => ({ path: relative(SRC, path), text: code(readFileSync(path, "utf8")) }));
 const filesWith = (pattern: RegExp) => shipped.filter((f) => pattern.test(f.text)).map((f) => f.path);
+
+beforeAll(() => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
 
 describe("the home page loads nothing from another site", () => {
   const page = code(read("page.tsx"));
@@ -80,5 +112,78 @@ describe("nothing is injected above a page, and nothing keeps room for it", () =
     const css = code(read("globals.css"));
     expect(/html\s*\{\s*overflow-x:\s*clip;\s*\}/.test(css), "html no longer clips sideways").toBe(true);
     expect(/iframe/.test(css), "a rule sizes a frame").toBe(false);
+  });
+});
+
+async function renderHome(userId: string | null): Promise<Document> {
+  session.userId = userId;
+  const html = renderToStaticMarkup(await HomePage());
+  return new DOMParser().parseFromString(html, "text/html");
+}
+
+/** Document order: whether `a` comes before `b`. */
+const before = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+describe.each([
+  ["signed out", null],
+  ["signed in", "user-1"],
+])("the first view, %s", (_name, userId) => {
+  let doc: Document;
+  beforeAll(async () => {
+    doc = await renderHome(userId);
+  });
+
+  const heroDemo = () => doc.querySelector("[data-hero-demo]")!;
+  /** Every demo window's header on the page: the small-caps line directly above a fixed-height frame. */
+  const windowHeaders = () =>
+    [...doc.querySelectorAll("main .uppercase")]
+      .filter((el) => /^h-\[\d+px\] /.test(el.nextElementSibling?.className ?? ""))
+      .map((el) => el.textContent);
+
+  it("keeps the headline, and has one h1", () => {
+    const h1s = [...doc.querySelectorAll("h1")];
+    expect(h1s).toHaveLength(1);
+    expect([...h1s[0].querySelectorAll(":scope > span")].map((el) => el.textContent)).toEqual([...HERO_HEADLINE]);
+  });
+
+  it("sets the two-account demo directly after the headline and the ask, before anything else", () => {
+    const hero = doc.querySelector("h1")!.parentElement!;
+    // Nothing between the hero and the demo: the demo is the hero's next sibling.
+    expect(hero.nextElementSibling).toBe(heroDemo());
+    // And it is the script a visitor is promised: the search across a work and a personal account.
+    const id = heroDemo().getAttribute("data-hero-demo")!;
+    const script = DEMO_SCRIPTS.find((s) => s.id === id)!;
+    expect(script.steps[0]).toMatchObject({ kind: "user", text: "Find every Northwind invoice I've got, work and personal." });
+    expect(heroDemo().querySelector(".uppercase")!.textContent).toBe(DEMO_WINDOWS[id].service);
+    // The "Trusted by" row and the comparison come after it.
+    const trusted = [...doc.querySelectorAll("p")].find((p) => p.textContent === "Trusted by")!;
+    const comparison = [...doc.querySelectorAll("h2")].find((h) => h.textContent!.includes("built-in connectors"))!;
+    expect(before(heroDemo(), trusted)).toBe(true);
+    expect(before(trusted, comparison)).toBe(true);
+  });
+
+  it("reserves the demo's height before the playback loads, so nothing under it moves", () => {
+    const id = heroDemo().getAttribute("data-hero-demo")!;
+    const header = heroDemo().querySelector(".uppercase")!;
+    const frame = header.nextElementSibling!;
+    // The frame is in the server's HTML, empty, at the height the layout module measured for this script.
+    expect(frame.className).toBe(DEMO_WINDOWS[id].frame);
+    expect(frame.className).toMatch(/^h-\[\d+px\] sm:h-\[\d+px\] lg:h-\[\d+px\]$/);
+    expect(frame.children).toHaveLength(0);
+  });
+
+  it("says the demo is a scripted replay, in the demo's own caption", () => {
+    const caption = heroDemo().querySelector("figure figcaption")!;
+    expect(caption.textContent).toBe(DEMO_DISCLOSURE);
+    // Nothing a visitor could type into, here or anywhere in the first section.
+    expect(heroDemo().querySelector("input, textarea")).toBeNull();
+  });
+
+  it("shows that demo once: the grid below has the other scripts, each with its caption", () => {
+    const id = heroDemo().getAttribute("data-hero-demo")!;
+    const others = DEMO_SCRIPTS.filter((s) => s.id !== id).map((s) => DEMO_WINDOWS[s.id].service);
+    expect(windowHeaders()).toEqual([DEMO_WINDOWS[id].service, ...others]);
+    expect(doc.querySelectorAll("#playground [data-demo-disclosure]")).toHaveLength(others.length);
+    expect(doc.querySelector("#playground")!.textContent).not.toContain(DEMO_WINDOWS[id].service);
   });
 });

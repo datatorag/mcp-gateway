@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 
 /**
- * The home page's hero as the server sends it: the heading and the ask, the
- * wheel's tools as markup (the canvas is drawn later, in the browser), and
- * the "Trusted by" row.
+ * The home page's hero as the server sends it: the heading and the ask, and
+ * the "Trusted by" row. What follows the hero on the page (the demo) is in
+ * `app/page.test.tsx`.
  */
 
 import { existsSync, readFileSync } from "node:fs";
@@ -12,12 +12,9 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { HERO_HEADLINE, HERO_SUBTITLE, HomeHero } from "./home-hero";
 import { TrustedBy } from "./trusted-by";
-import { WHEEL_TOOLS } from "@/lib/home-wheel";
-import { PUBLIC_SERVICES } from "@/lib/public-integrations";
 import { TRUSTED_BY } from "@/lib/trusted-by";
 
 const PUBLIC_DIR = join(import.meta.dirname, "../../public");
-const DOCS_DIR = join(import.meta.dirname, "../../content/docs");
 const parse = (html: string) => new DOMParser().parseFromString(html, "text/html");
 
 const heroHtml = renderToStaticMarkup(<HomeHero getStartedHref="/auth/google" />);
@@ -80,22 +77,18 @@ describe("the home hero", () => {
     expect(repo.querySelector("svg")).not.toBeNull();
   });
 
-  it("renders the wheel's tools as markup, so the box is not empty before the script runs", () => {
-    const wheel = hero.querySelector('[aria-roledescription="tool wheel"]')!;
-    const shown = [...wheel.querySelectorAll("li img")].map((img) => img.getAttribute("alt")).filter((alt) => alt !== "");
-    expect([...shown].sort()).toEqual([...PUBLIC_SERVICES].sort());
-    expect(wheel.querySelector('img[src="/datatorag-logo-256.png"]')).not.toBeNull();
-    expect(wheel.querySelectorAll("canvas")).toHaveLength(2);
-  });
-
-  it("names the tool in the bottom slot, what an agent can do there, and its docs page", () => {
-    const first = WHEEL_TOOLS[0];
-    const link = [...hero.querySelectorAll("a")].find((a) => a.textContent === first.label)!;
-    expect(link.getAttribute("href")).toBe(first.href);
-    // The words fade in on a step only for a reader who has not asked for less motion: the class is defined under
-    // prefers-reduced-motion: no-preference and nowhere else (comparison-hero.render.test.tsx holds that).
-    expect(link.querySelector("span")!.classList.contains("hero-reveal")).toBe(true);
-    expect(hero.body.textContent).toContain(first.canDo);
+  it("is the words and the ask and nothing drawn: no canvas, no picture, and it ends at the trust line", () => {
+    // The hero rendered, so an absence below is not an empty document.
+    expect(hero.querySelectorAll("h1")).toHaveLength(1);
+    expect(hero.querySelectorAll("canvas")).toHaveLength(0);
+    expect(hero.querySelectorAll("img")).toHaveLength(0);
+    expect(hero.querySelector("[aria-roledescription]")).toBeNull();
+    const root = hero.body.firstElementChild!;
+    expect(root.lastElementChild!.textContent).toContain("Google-verified since June 2026");
+    // Rendered on the server, with no state of its own: the file is not a client module.
+    const source = readFileSync(join(import.meta.dirname, "home-hero.tsx"), "utf8");
+    expect(source).toContain("export function HomeHero");
+    expect(/^\s*["']use client["']/m.test(source)).toBe(false);
   });
 
   it("uses no dash as punctuation and says agent, never assistant", () => {
@@ -132,18 +125,6 @@ describe("the slot above the headline", () => {
     expect(slot.classList.contains("absolute")).toBe(true);
     expect(slot.classList.contains("bottom-full")).toBe(true);
     expect(hero.querySelector("h1")!.previousElementSibling).toBeNull();
-  });
-});
-
-describe("the wheel's tools", () => {
-  it("are the public services and nothing admin-only, each with a logo and a docs page that exist", () => {
-    expect(WHEEL_TOOLS.map((t) => t.label)).toEqual([...PUBLIC_SERVICES]);
-    for (const t of WHEEL_TOOLS) {
-      expect(["Brevo", "Slack", "PostHog"], t.label).not.toContain(t.label);
-      expect(existsSync(join(PUBLIC_DIR, t.src)), t.src).toBe(true);
-      expect(existsSync(join(DOCS_DIR, `${t.href.replace("/docs/", "")}.md`)), t.href).toBe(true);
-      expect(t.canDo, t.label).toMatch(/^[A-Z][a-z]+, .*, and /);
-    }
   });
 });
 
