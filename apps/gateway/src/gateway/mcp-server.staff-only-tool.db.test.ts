@@ -20,7 +20,8 @@
  *
  * The last group holds the same for any restricted plugin tool, whichever
  * the table names: a made-up tool with a line of its own in a stand-in
- * table. Its listing is a stand-in that offers the tool to everyone, so the
+ * table and a registry row of its own. Its listing is a stand-in that offers
+ * the tool to an account the real listing leaves it out for, so the
  * dashboard agent of an account that is not staff is handed it. The call is
  * approved and its run named, so the agent's own gate dispatches it, and the
  * dispatch still answers as an unknown server with the plugin not reached.
@@ -50,7 +51,7 @@ vi.mock("./service-token", async (orig) => ({
   resolveServiceToken: async () => ({ token: "token-fixture", accountEmail: "a@example.com", scopes: null }),
 }));
 /** A made-up plugin tool, restricted to staff by a line added to the table,
- * and whether the listing offers it to everyone regardless. */
+ * and whether the listing offers it to an account it is not listed for. */
 const standIn = vi.hoisted(() => ({ tool: "gws-mcp__stand_in_restricted_tool", offered: false }));
 vi.mock("./access/restricted-tools", async (orig) => {
   const real = await orig<typeof import("./access/restricted-tools")>();
@@ -68,10 +69,11 @@ vi.mock("./user-tools", async (orig) => {
   return {
     ...real,
     callPluginToolOnce: (...a: unknown[]) => plugin(...a),
-    // The real listing, and after it the made-up tool when a test offers it.
+    // The real listing, and after it the made-up tool when a test offers it
+    // and the real listing left it out.
     listUserToolRows: async (...a: Parameters<typeof real.listUserToolRows>) => {
       const rows = await real.listUserToolRows(...a);
-      if (!standIn.offered) return rows;
+      if (!standIn.offered || rows.some((row) => row.namespacedName === standIn.tool)) return rows;
       const offered = {
         namespacedName: standIn.tool,
         description: "A made-up change.",
@@ -331,12 +333,23 @@ describe.skipIf(!isDockerAvailable())("a plugin tool served to staff only (real 
     const CHANGE = { item: "fixture-item-0123456789" };
     type Offered = { requireApproval?: unknown; execute: (input: unknown, ctx: unknown) => Promise<unknown> };
 
+    // The made-up tool has a registry row, as a tool must to be called.
+    beforeAll(async () => {
+      await db.insert(tools).values({
+        mcpServerId: serverId,
+        name: STAND_IN.slice("gws-mcp__".length),
+        namespacedName: STAND_IN,
+        description: "A made-up change.",
+        inputSchemaJson: { type: "object", properties: { item: { type: "string" } } },
+      });
+    });
     beforeEach(() => {
       resetRunRegistry();
       standIn.offered = true;
     });
-    afterAll(() => {
+    afterAll(async () => {
       standIn.offered = false;
+      await db.delete(tools).where(eq(tools.namespacedName, STAND_IN));
     });
 
     /** The dashboard agent's tools for a user, with one call approved in the
@@ -351,11 +364,12 @@ describe.skipIf(!isDockerAvailable())("a plugin tool served to staff only (real 
       return { tool, result };
     };
 
-    it("is a tool the table restricts to staff, with no row in the registry, that no account is listed by the real listing", async () => {
+    it("is a tool the table restricts to staff, with its row in the registry, that the real listing gives a staff account only", async () => {
       expect(RESTRICTED_PLUGIN_TOOLS.get(STAND_IN)).toEqual({ visibility: "restricted", entitledTo: ["staff"] });
-      expect(await db.select({ id: tools.id }).from(tools).where(eq(tools.namespacedName, STAND_IN))).toEqual([]);
+      expect(await db.select({ id: tools.id }).from(tools).where(eq(tools.namespacedName, STAND_IN))).toHaveLength(1);
       standIn.offered = false;
-      for (const userId of [plain, staff]) expect(await listed(userId)).not.toContain(STAND_IN);
+      expect(await listed(plain)).not.toContain(STAND_IN);
+      expect((await listed(staff)).filter((name) => name === STAND_IN)).toEqual([STAND_IN]);
     });
 
     it("an account that is not staff gets nothing changed: the dispatch answers as an unknown server and the plugin is not reached", async () => {
