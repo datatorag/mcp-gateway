@@ -33,15 +33,24 @@ const INVISIBLE = /\p{Default_Ignorable_Code_Point}/u;
 /** A dot straight before a letter or a digit, marks between them aside: what
  * a mail client reads as a web address and turns into a link. */
 const LINK_LIKE = /\.\p{M}*[\p{L}\p{N}]/u;
+/** What a person reads as a web address: a dot or the word, set apart, before
+ * a common ending. Only the endings that are hardly ever the next word. */
+const SPELLED_OUT = /(?:\.|\bdot\b)[ ().,-]*(?:com|net|org)\b/iu;
+/** Letters and digits that look like a dot, standing where one would. Among
+ * their own letters and digits they are what they are. */
+const DOT_LOOKALIKE =
+  /[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}0-9]\p{M}* ?[\ua4f8\ua78f\u1427\u02d1\u0660\u06f0]\p{M}* ?[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}0-9]/u;
+const WEB_ADDRESS = [LINK_LIKE, SPELLED_OUT, DOT_LOOKALIKE];
 
 /** The name as it is stored, or null when it is refused. It is shown in an
- * email to somebody who does not know the sender, so it cannot hold a web
- * address or a line break. */
+ * email to somebody who does not know the sender, so it cannot hold a line
+ * break or a web address, in the ways of writing one we know of. */
 export function teamName(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const name = value.normalize("NFC").trim().replace(/ +/g, " ");
   if ([...name].length > TEAM_NAME_MAX) return null;
-  if (INVISIBLE.test(name) || !NAME_CHARACTERS.test(name) || !LETTER_OR_DIGIT.test(name) || LINK_LIKE.test(name)) return null;
+  if (INVISIBLE.test(name) || !NAME_CHARACTERS.test(name) || !LETTER_OR_DIGIT.test(name)) return null;
+  if (WEB_ADDRESS.some((form) => form.test(name))) return null;
   return name;
 }
 

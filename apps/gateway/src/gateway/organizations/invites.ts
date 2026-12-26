@@ -89,24 +89,38 @@ async function writeInvite(
   return { id, token, expiresAt };
 }
 
-/** Holds the address until the transaction ends, so that two writers at once
- * cannot both count below one of its limits, which no team's lock covers. An
- * advisory lock: there may be no row yet to lock. Taken after the
+/** The mailbox behind an address, as far as its spelling tells: without a plus
+ * tag, and at Gmail without dots and under one of its two names. For counting
+ * only. An invitation goes to the address as typed, and only that one accepts
+ * it. Said once, in SQL, for the rows and for the address asked about. */
+const mailboxOf = (address: string | typeof organizationInvites.email) => {
+  const email = typeof address === "string" ? sql`${address}::text` : address;
+  const name = sql`split_part(split_part(${email}, '@', 1), '+', 1)`;
+  const domain = sql`split_part(${email}, '@', 2)`;
+  return sql<string>`CASE WHEN ${domain} IN ('gmail.com', 'googlemail.com')
+    THEN replace(${name}, '.', '') || '@gmail.com' ELSE ${name} || '@' || ${domain} END`;
+};
+
+/** Holds the address's mailbox until the transaction ends, so that two writers
+ * at once cannot both count below one of its limits, which no team's lock
+ * covers. An advisory lock: there may be no row yet to lock. Taken after the
  * organization's lock where a writer takes both. */
 async function holdAddress(tx: Tx, address: string): Promise<void> {
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`organizations.address:${address}`}, 0))`);
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended('organizations.address:' || (${mailboxOf(address)}), 0))`
+  );
 }
 
 const inTheLastDay = gt(organizationInvites.createdAt, sql`now() - interval '24 hours'`);
 
 /** Whether the address has had all the invitations it can get in a day, from
- * every team together. One canceled or replaced was sent all the same. */
+ * every team together and in every spelling of it. One canceled or replaced was sent all the same. */
 async function invitedTooOften(tx: Tx, address: string): Promise<boolean> {
   await holdAddress(tx, address);
   const [sent] = await tx
     .select({ n: count() })
     .from(organizationInvites)
-    .where(and(eq(organizationInvites.email, address), inTheLastDay));
+    .where(and(sql`${mailboxOf(organizationInvites.email)} = ${mailboxOf(address)}`, inTheLastDay));
   return sent.n >= MAX_INVITES_PER_ADDRESS_PER_DAY;
 }
 

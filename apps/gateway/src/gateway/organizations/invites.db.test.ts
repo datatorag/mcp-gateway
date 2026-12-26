@@ -539,6 +539,45 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
       expect(await acceptInvite(db, { token: last.token, userId: person.id })).toMatchObject({ organizationId });
     });
 
+    it("counts a mailbox and not its spellings, and still sends to the address as typed", async () => {
+      const id = randomUUID().replaceAll("-", "");
+      const { organizationId, owner } = await team();
+      const invite = (address: string) => inviteMember(db, { organizationId, actorId: owner.id, address, role: "member" });
+      const [a, b] = [id.slice(0, 8), id.slice(8)];
+      for (const [spellings, another] of [
+        // A plus tag, at any domain. Dots are part of the name there.
+        [[`${id}@example.test`, `${id}+1@example.test`, `${id}+a+b@example.test`, `${id}+2@Example.test`], `${a}.${b}@example.test`],
+        // At Gmail dots are nothing either, and it has two names.
+        [[`${a}${b}@gmail.com`, `${a}.${b}@gmail.com`, `${a}.${b}+x@googlemail.com`, `${a[0]}.${id.slice(1)}@gmail.com`], `x${id}@gmail.com`],
+      ] as const) {
+        for (const address of spellings.slice(0, 3)) {
+          expect(await invite(address)).toMatchObject({ address });
+        }
+        expect(await invite(spellings[3])).toEqual(refused);
+        expect(await invite(another)).toHaveProperty("invite");
+      }
+    });
+
+    it("an invitation to an address with a tag is accepted by that address alone", async () => {
+      const id = randomUUID();
+      const { organizationId, owner } = await team();
+      const [tagged, plain] = [await login(`${id}+team@example.test`), await login(`${id}@example.test`)];
+      const { token } = await invited({ organizationId, actorId: owner.id, address: tagged.email });
+      expect(await acceptInvite(db, { token, userId: plain.id })).toHaveProperty("refused");
+      expect(await acceptInvite(db, { token, userId: tagged.id })).toMatchObject({ organizationId });
+    });
+
+    it("holds when spellings of one mailbox are invited at the same moment", async () => {
+      const id = randomUUID();
+      const { organizationId: _, ...one } = await team();
+      const results = await Promise.all(
+        Array.from({ length: 5 }, (_unused, i) =>
+          createTeam(db, { creatorId: one.staff.id, name: "Acme", ownerAddress: `${id}+${i}@example.test` })
+        )
+      );
+      expect(results.filter((r) => "invite" in r)).toHaveLength(MAX_INVITES_PER_ADDRESS_PER_DAY);
+    });
+
     it("holds for staff too: a new team's owner, and naming the owner again", async () => {
       const address = await worn();
       const staff = await login();
