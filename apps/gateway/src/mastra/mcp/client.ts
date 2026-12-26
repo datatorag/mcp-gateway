@@ -447,6 +447,14 @@ function takeApproval(ctx: ToolCallContext | undefined): boolean {
 export const ALREADY_DISPATCHED_CALL_MESSAGE =
   "Not run again. This call was already run once on the approval given for it. Do not retry it; tell the user it was already attempted, and to check its result before asking for it again.";
 
+/** The sentence a refused call is answered with, by the rule that refused
+ * it. The one place the two are paired: a refusal names its rule, and its
+ * sentence is read from here. */
+const REFUSAL_SENTENCE: Record<CallRefusalReason, string> = {
+  not_approved: UNAPPROVED_CALL_MESSAGE,
+  already_dispatched: ALREADY_DISPATCHED_CALL_MESSAGE,
+};
+
 /** Puts this call on the record of dispatched calls, unless the gate has
  * dispatched it before (`dispatchOnce` in the run registry), and says which:
  * recorded now, dispatched before, or not identified.
@@ -535,7 +543,7 @@ function declinedInThisRequest(ctx: ToolCallContext | undefined): boolean {
  * resumes, and a no must hold whatever it answers then.
  *
  * `onRefused` is told the listed name of each refused call, the rule that
- * refused it, and nothing of the call. The rule goes with the sentence:
+ * refused it, and nothing of the call. The rule decides the sentence:
  * `already_dispatched` for a call refused because it is on the record, and
  * `not_approved` for every other refusal. An approved call that names no
  * run or no user is among those: nothing identifies it, so nothing says it
@@ -566,32 +574,32 @@ export function approvedCallsOnly(
       }
     };
     /** Tells the refusal, with the rule that refused the call, and answers
-     * the call with the sentence, as a failed call. */
-    const refuse = (sentence: string, reason: CallRefusalReason) => {
+     * the call with that rule's sentence, as a failed call. */
+    const refuse = (reason: CallRefusalReason) => {
       try {
         onRefused(name, reason);
       } catch {
         // Whoever listens must not be able to change the answer.
       }
-      return { content: [{ type: "text", text: sentence }], isError: true };
+      return { content: [{ type: "text", text: REFUSAL_SENTENCE[reason] }], isError: true };
     };
     held[name] = {
       ...tool,
       execute: async (input: unknown, ctx?: ToolCallContext) => {
-        if (declinedInThisRequest(ctx)) return refuse(UNAPPROVED_CALL_MESSAGE, "not_approved");
+        if (declinedInThisRequest(ctx)) return refuse("not_approved");
         if (await needsApproval(input)) {
-          if (!takeApproval(ctx)) return refuse(UNAPPROVED_CALL_MESSAGE, "not_approved");
+          if (!takeApproval(ctx)) return refuse("not_approved");
           // Nothing is awaited from here to the tool. A call its tool holds
           // back is only looked up on the record: found there, it is told
           // so, and otherwise it goes on to the tool's own answer with
           // nothing recorded. Any other call is put on the record as it is
           // dispatched.
           if (willHold?.(input, ctx) === true) {
-            if (alreadyDispatched(ctx)) return refuse(ALREADY_DISPATCHED_CALL_MESSAGE, "already_dispatched");
+            if (alreadyDispatched(ctx)) return refuse("already_dispatched");
           } else {
             const dispatch = recordDispatch(ctx);
-            if (dispatch === "dispatched-before") return refuse(ALREADY_DISPATCHED_CALL_MESSAGE, "already_dispatched");
-            if (dispatch !== "recorded") return refuse(UNAPPROVED_CALL_MESSAGE, "not_approved");
+            if (dispatch === "dispatched-before") return refuse("already_dispatched");
+            if (dispatch !== "recorded") return refuse("not_approved");
           }
         }
         return execute.call(tool, input, ctx);
