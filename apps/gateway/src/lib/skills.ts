@@ -317,7 +317,8 @@ export function skillSlugFromPath(path: unknown): string | null {
 }
 
 /** What a model is handed to run a skill, in the user's voice, with the
- * VERBATIM skill file inside. One string for every surface (the dashboard
+ * VERBATIM skill file inside, up to its last character that is not
+ * whitespace. One string for every surface (the dashboard
  * agent, the MCP prompt, the MCP tool), so what a model receives is
  * byte-identical whichever door it came through. The skill's own rails are
  * the limits: nothing gains write behaviour by moving surfaces. In the
@@ -393,7 +394,11 @@ export function skillRunMessage(
     "its own rails. Report what you did at the end.\n\n" +
     runAccountsBlock(skill, accounts) +
     "\n\n" +
-    skill.skillSource +
+    // The skill's text ends at its last character that is not whitespace.
+    // The page trims what it sends and the chat route compares the whole
+    // text, so a message ending in the skill's own trailing whitespace could
+    // never be the one received.
+    skill.skillSource.trimEnd() +
     // SCRUM-242: the clock ends the message. It is not part of the byte-for-byte
     // match the chat route makes (the client sends the message without it, and
     // the route appends it), so a clock never turns a run into a gated turn.
