@@ -7,7 +7,8 @@
  * 429 is the run allowance, and also the per-user request limiter in front
  * of every dashboard route. The chat read both as the allowance, so a limiter
  * refusal told the user they had used all 0 of their runs and took the
- * composer away.
+ * composer away. It is also an answer to an approval card that was not
+ * taken, which names itself and has its own sentence.
  *
  * 403 is the agent switched off here, and also an approval that is not this
  * user's. The chat read both as switched off.
@@ -17,9 +18,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
-import { CONVERSATION_TOO_LONG, Playground, RATE_LIMITED, type PlaygroundHandle } from "./playground";
+import { APPROVAL_NOT_TAKEN, CONVERSATION_TOO_LONG, Playground, RATE_LIMITED, type PlaygroundHandle } from "./playground";
 import { GENERIC_ERROR } from "./playground-presentation";
 import { agentCapTitle } from "./agent-cap-copy";
+import { APPROVAL_ROOM_FULL_ERROR, TOO_MANY_ANSWER_REQUESTS_ERROR } from "@/gateway/playground/quota-headers";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -124,6 +126,19 @@ describe("a 429 on the chat route", () => {
     expect(text).toContain(RATE_LIMITED);
     expect(text).not.toMatch(/used all/);
   });
+
+  it.each([TOO_MANY_ANSWER_REQUESTS_ERROR, APPROVAL_ROOM_FULL_ERROR])(
+    "that names an approval not taken (%s) says so, and is neither a wait to send again nor the allowance",
+    async (error) => {
+      refusal = { body: { error } };
+      const text = await sendOne();
+
+      expect(text).toContain(APPROVAL_NOT_TAKEN);
+      expect(text).not.toContain(RATE_LIMITED);
+      expect(text).not.toContain(agentCapTitle(0));
+      expect(container.querySelector("textarea")).not.toBeNull();
+    }
+  );
 });
 
 describe("a 413 on the chat route", () => {

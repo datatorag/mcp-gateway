@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MAX_APPROVAL_ANSWERS } from "./run-ownership";
+import { MAX_APPROVAL_ANSWERS, MAX_NEW_APPROVAL_ANSWERS } from "./run-ownership";
 import {
   MAX_ANSWERS_PER_USER,
+  MAX_ANSWER_REQUESTS_IN_FLIGHT,
   MAX_HELD_ANSWERS,
   RUN_REGISTRY_TTL_MS,
+  answerRequestStarted,
   approvalAnswered,
   approvalKey,
   requestStop,
@@ -592,5 +594,70 @@ describe("taking an approval answer", () => {
     for (let user = 0; user < USERS_TO_FILL - 1; user++) {
       expect(fill(`u${user}`, "again").every((take) => take !== null), `u${user}`).toBe(true);
     }
+  });
+});
+
+describe("the answer requests a user has in flight", () => {
+  const fill = (userId: string) => Array.from({ length: MAX_ANSWER_REQUESTS_IN_FLIGHT }, () => answerRequestStarted(userId));
+  beforeEach(() => resetRunRegistry());
+
+  it("a user has so many places, and no more", () => {
+    const places = fill("u1");
+    expect(places.every((place) => typeof place === "function")).toBe(true);
+    expect(answerRequestStarted("u1")).toBeNull();
+    expect(answerRequestStarted("u1")).toBeNull();
+    expect(MAX_ANSWER_REQUESTS_IN_FLIGHT).toBe(4);
+  });
+
+  it("a place given up is free again, once: giving it up twice frees no second place", () => {
+    const [first] = fill("u1");
+    first!();
+    first!();
+    expect(answerRequestStarted("u1")).not.toBeNull();
+    expect(answerRequestStarted("u1")).toBeNull();
+  });
+
+  it("giving up a place gives up no other: a place taken after it is still held", () => {
+    const [first, second] = fill("u1");
+    first!();
+    second!();
+    const [third] = fill("u1");
+    // The places given up before are given up again, and free nothing.
+    first!();
+    second!();
+    expect(answerRequestStarted("u1")).toBeNull();
+    third!();
+    expect(answerRequestStarted("u1")).not.toBeNull();
+  });
+
+  it("each user's places are their own", () => {
+    fill("u1");
+    expect(answerRequestStarted("u2")).not.toBeNull();
+    expect(answerRequestStarted("u1")).toBeNull();
+  });
+
+  it("a place held longer than a record lives is treated as given up", () => {
+    vi.useFakeTimers();
+    try {
+      fill("u1");
+      vi.advanceTimersByTime(RUN_REGISTRY_TTL_MS + 1);
+      expect(answerRequestStarted("u1")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the reset frees every place", () => {
+    fill("u1");
+    resetRunRegistry();
+    expect(answerRequestStarted("u1")).not.toBeNull();
+  });
+
+  /* The chat route's requests in flight, each taking at most so many
+   * answers, hold fewer answers together than one user may. While that is
+   * so, the route never meets a user's own hold bound. A change to any of
+   * the three that ends it makes that refusal one a person can meet. */
+  it("as many requests as a user has places, each taking as many answers as one may, stay under the user's own hold bound", () => {
+    expect(MAX_ANSWER_REQUESTS_IN_FLIGHT * MAX_NEW_APPROVAL_ANSWERS).toBeLessThan(MAX_ANSWERS_PER_USER);
   });
 });
