@@ -36,7 +36,7 @@ export const TEAM_COPY = {
   memberNote: "The owner and admins can see how many tool calls and agent runs you make, not what's in them.",
   remove: "Remove",
   removeAsk: (address: string, team: string) =>
-    `Remove ${address} from ${team}? They keep their login, connected accounts, and plan. You'll stop seeing their totals, and any open invites they sent are cancelled.`,
+    `Remove ${address} from ${team}? They keep their login, connected accounts, and plan. You'll stop seeing their totals, and any open invites they sent are canceled.`,
   keep: "Keep",
   leave: "Leave team",
   leaveAsk: (team: string) =>

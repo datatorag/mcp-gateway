@@ -132,6 +132,40 @@ describe("what each role is offered", () => {
     expect(page.textContent).not.toContain(TEAM_COPY.create);
   });
 
+  it("an admin sees an admin's invitation, and can cancel only the member's", async () => {
+    await render(ok(view("admin")));
+    const offered = [...container.querySelectorAll("[data-invite]")].map((r) => [r.querySelector("p")!.textContent, buttons(r)]);
+    expect(offered).toEqual([["new-admin@example.test", []], ["new-member@example.test", [TEAM_COPY.cancelInvite]]]);
+  });
+
+  it("a person in two teams sees both, each as their role there, and acts on the one they press in", async () => {
+    const both = view("owner");
+    const other = { ...view("member").teams[0], id: "t2", name: "Globex" };
+    other.members[2] = person("owner", { userId: "owner", role: "member" });
+    other.members[0] = person("boss", { role: "owner" });
+    await render(ok({ ...both, teams: [...both.teams, other] }));
+    const [first, second] = [...container.querySelectorAll("[data-team]")];
+    expect([first, second].map((t) => t.querySelector("h2")!.textContent)).toEqual(["Acme", "Globex"]);
+    expect([first, second].map((t) => t.querySelector("form") !== null)).toEqual([true, false]);
+    expect([first, second].map((t) => t.textContent!.includes("1,234"))).toEqual([true, false]);
+    expect(buttons(first)).not.toContain(TEAM_COPY.leave);
+    await press(TEAM_COPY.leave, second);
+    expect(second.textContent).toContain("Leave Globex?");
+    await press(TEAM_COPY.leave, [...second.querySelectorAll("tr")].find((r) => r.textContent!.includes(TEAM_COPY.stay))!);
+    const [url, init] = fetchMock.mock.calls.filter(([, i]) => i?.method).at(-1)!;
+    expect([init.method, url]).toEqual(["DELETE", "/api/teams/t2/members/owner"]);
+  });
+
+  it("staff who are in a team see it as their role there, and what staff see", async () => {
+    const waiting = [{ id: "w1", name: "Waiting Inc", inviteId: "i1", address: "boss@example.test", expiresAt: "2999-01-01T00:00:00.000Z" }];
+    await render(ok({ ...view("member"), canCreate: true, waiting }));
+    const [team] = container.querySelectorAll("[data-team]");
+    expect(team.textContent).toContain(TEAM_COPY.memberNote);
+    expect(team.querySelector("form")).toBeNull();
+    expect(container.querySelectorAll("[data-waiting]")).toHaveLength(1);
+    expect(buttons()).toContain(TEAM_COPY.create);
+  });
+
   it("says which pending invitations have expired", async () => {
     await render(ok(view("owner")));
     const [open, expired] = [...container.querySelectorAll("[data-invite]")].map((r) => r.textContent);
@@ -242,6 +276,13 @@ describe("after a write", () => {
     await press(TEAM_COPY.cancelInvite);
     expect(container.querySelectorAll("[data-invite]")).toHaveLength(0);
     expect(container.textContent).not.toContain("Not found");
+  });
+
+  it("a write the server took for another site's is a failure in our words, not the server's", async () => {
+    await render(ok(view("owner")), { status: 403, body: { error: "Forbidden" } }, ok(view("owner")));
+    await press(TEAM_COPY.cancelInvite);
+    expect(alerts()).toEqual([TEAM_COPY.wentWrong]);
+    expect(container.textContent).not.toContain("Forbidden");
   });
 
   it("says in our words that something is gone, when it is still on the page", async () => {
