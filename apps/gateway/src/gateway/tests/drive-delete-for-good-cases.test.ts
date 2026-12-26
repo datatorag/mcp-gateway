@@ -218,13 +218,28 @@ describe("DR17: a trashed folder with a file in it", () => {
     `Error: drive_delete_trashed_file: ${JSON.stringify(fileName)} is in the Trash only because a folder it is in was trashed, so nothing was deleted. This tool deletes an item that was itself moved to the Trash: the folder that was trashed, or this item once it is trashed itself.`,
     true
   );
+  const NOT_IN_TRASH = text(
+    `Error: drive_delete_trashed_file: ${JSON.stringify(fileName)} is not in the Trash, so nothing was deleted. drive_trash_file moves it to the Trash first.`,
+    true
+  );
   const WENT_WITH =
     "Drive deletes with a folder every item in it that this account owns. An item in it that someone else owns is not deleted and stays with its owner. The contents were not listed or counted.";
 
   /** Drive as the four tools see it: a folder with one file in it, each
-   * step changing what the next read answers. */
-  function world(over: { fileParents?: string[]; deleteFile?: ToolResult; deleteFolder?: ToolResult; fileGoesWithFolder?: boolean } = {}) {
-    const state = { folder: "present" as "present" | "trashed" | "deleted" };
+   * step changing what the next read answers. `fileReadsTrashedOn` is the
+   * read of the file, counted from the folder's trash, on which the file
+   * first reads as trashed: 1 when left out, and never when it is Infinity. */
+  function world(
+    over: {
+      fileParents?: string[];
+      deleteFile?: ToolResult;
+      deleteFolder?: ToolResult;
+      fileGoesWithFolder?: boolean;
+      fileReadsTrashedOn?: number;
+      deleteFileAnswers?: ToolResult[];
+    } = {}
+  ) {
+    const state = { folder: "present" as "present" | "trashed" | "deleted", fileReadsSinceTrash: 0 };
     const answers: Record<string, Answer> = {
       "gws-mcp__drive_create_folder": (args) => json({ id: FOLDER_ID, name: args.name }),
       "gws-mcp__drive_upload_file": (args) => json({ file: { id: FILE_ID, name: (args.file as { name: string }).name } }),
@@ -237,10 +252,13 @@ describe("DR17: a trashed folder with a file in it", () => {
           return state.folder === "deleted" ? gone(FOLDER_ID) : json({ id: FOLDER_ID, name: folderName, trashed: state.folder === "trashed" });
         }
         if (state.folder === "deleted" && over.fileGoesWithFolder !== false) return gone(FILE_ID);
-        return json({ id: FILE_ID, name: fileName, parents: over.fileParents ?? [FOLDER_ID], trashed: state.folder === "trashed" });
+        if (state.folder !== "trashed") return json({ id: FILE_ID, name: fileName, parents: over.fileParents ?? [FOLDER_ID], trashed: false });
+        state.fileReadsSinceTrash += 1;
+        const trashed = state.fileReadsSinceTrash >= (over.fileReadsTrashedOn ?? 1);
+        return json({ id: FILE_ID, name: fileName, parents: over.fileParents ?? [FOLDER_ID], trashed });
       },
       "gws-mcp__drive_delete_trashed_file": (args) => {
-        if (args.file_id === FILE_ID) return over.deleteFile ?? ONLY_BECAUSE;
+        if (args.file_id === FILE_ID) return over.deleteFileAnswers?.shift() ?? over.deleteFile ?? ONLY_BECAUSE;
         if (over.deleteFolder) return over.deleteFolder;
         state.folder = "deleted";
         return json({ id: FOLDER_ID, name: folderName, deleted: true, kind: "folder", folder_contents: WENT_WITH });
@@ -270,6 +288,55 @@ describe("DR17: a trashed folder with a file in it", () => {
     expect(calls[3].args).toEqual({ file_id: FOLDER_ID });
     expect(calls[5].args).toEqual({ file_id: FILE_ID, expected_name: fileName });
     expect(calls[6].args).toEqual({ file_id: FOLDER_ID, expected_name: folderName });
+  });
+
+  it("waits for the file to read as trashed when Drive reports it only on a later read", async () => {
+    const { out, calls } = await run(dr17DeleteFolderForGood, world({ fileReadsTrashedOn: 3 }));
+    expect(failures(out.evidence)).toEqual([]);
+    expect(out).toMatchObject({ status: "pass", cleanup: "clean" });
+    // Three reads of the file between the folder's trash and the first delete.
+    const tools = toolsCalled(calls);
+    const trashAt = tools.indexOf("drive_trash_file");
+    const deleteAt = tools.indexOf("drive_delete_trashed_file");
+    expect(tools.slice(trashAt + 1, deleteAt)).toEqual(["drive_get_file", "drive_get_file", "drive_get_file"]);
+    expect(out.evidence.join("\n")).toMatch(/the file first read: trashed false/);
+    expect(out.evidence.join("\n")).toMatch(/read as trashed on read 3/);
+  });
+
+  it("fails, with nothing asked to be deleted, when the file never reads as trashed after its folder was", async () => {
+    const { out, calls } = await run(dr17DeleteFolderForGood, world({ fileReadsTrashedOn: Infinity }));
+    expect(out.status).toBe("fail");
+    expect(out.evidence.join("\n")).toMatch(/the file inside the trashed folder to read as trashed, and it did not happen/);
+    expect(toolsCalled(calls).filter((t) => t === "drive_delete_trashed_file")).toEqual([]);
+    // The folder is already in the Trash with the file in it: nothing more is trashed.
+    expect(calls.filter((c) => c.tool === "gws-mcp__drive_trash_file").map((c) => c.args.file_id)).toEqual([FOLDER_ID]);
+  });
+
+  it("asks again when the tool's own read of the file is from before the folder's trash showed on it", async () => {
+    const { out, calls } = await run(dr17DeleteFolderForGood, world({ deleteFileAnswers: [NOT_IN_TRASH, NOT_IN_TRASH] }));
+    expect(failures(out.evidence)).toEqual([]);
+    expect(out).toMatchObject({ status: "pass", cleanup: "clean" });
+    const deletes = calls.filter((c) => c.tool === "gws-mcp__drive_delete_trashed_file").map((c) => c.args.file_id);
+    expect(deletes).toEqual([FILE_ID, FILE_ID, FILE_ID, FOLDER_ID]);
+    expect(out.evidence.join("\n")).toMatch(/refused 3 times, the last as in the Trash only because its folder was trashed/);
+  });
+
+  it("fails when the file alone is only ever refused as not in the Trash, and the folder is not asked for", async () => {
+    const { out, calls } = await run(dr17DeleteFolderForGood, world({ deleteFile: NOT_IN_TRASH }));
+    expect(out.status).toBe("fail");
+    expect(out.evidence.join("\n")).toMatch(/refused as in the Trash only because its folder was trashed, and it did not happen/);
+    expect(calls.filter((c) => c.tool === "gws-mcp__drive_delete_trashed_file").map((c) => c.args.file_id)).not.toContain(FOLDER_ID);
+  });
+
+  it("fails at once when the file alone is refused in neither sentence, or with nothing said of what was deleted", async () => {
+    const other = await run(dr17DeleteFolderForGood, world({ deleteFile: text("Error: drive_delete_trashed_file: refused, so nothing was deleted.", true) }));
+    expect(other.out.status).toBe("fail");
+    expect(other.out.evidence.join("\n")).toMatch(/does not say the file is in the Trash only because its folder was trashed/);
+    expect(other.calls.filter((c) => c.tool === "gws-mcp__drive_delete_trashed_file")).toHaveLength(1);
+    const silent = await run(dr17DeleteFolderForGood, world({ deleteFile: text("Error: drive_delete_trashed_file: is not in the Trash.", true) }));
+    expect(silent.out.status).toBe("fail");
+    expect(silent.out.evidence.join("\n")).toMatch(/does not say nothing was deleted/);
+    expect(silent.calls.filter((c) => c.tool === "gws-mcp__drive_delete_trashed_file")).toHaveLength(1);
   });
 
   it("fails when the file did not land in the new folder, and trashes both", async () => {
