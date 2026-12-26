@@ -3,9 +3,8 @@ import { getSessionUserId } from "@/lib/session";
 import { db } from "@/lib/db";
 import { loadConnectionsView } from "@/gateway/connections-view";
 import { shapeText } from "@/gateway/agent/suggestion-generator";
-import { getSkillBySlug, runAccountsFrom, servicesFor, skillDeepLink, skillRunMessage } from "@/lib/skills";
-import { listConnectedAccounts } from "@/gateway/connected-accounts";
-import { accessFor, displayableAccounts } from "@/gateway/access/access";
+import { getSkillBySlug, servicesFor, skillDeepLink, skillRunMessage } from "@/lib/skills";
+import { runAccountsFor } from "@/gateway/skills/run-accounts";
 import { claimSelfReportPrompt } from "@/gateway/self-report";
 import { AgentClient } from "./agent-client";
 
@@ -106,10 +105,7 @@ export default async function AgentPage({
         services: servicesFor(seedSkillSource),
         // The run is handed its accounts (SCRUM-240) so it never asks which
         // to cover; the chat route recomputes this text from the same rows.
-        message: skillRunMessage(
-          seedSkillSource,
-          runAccountsFrom(await displayableAccounts(await listConnectedAccounts(db, userId), accessFor(db, userId)))
-        ),
+        message: skillRunMessage(seedSkillSource, await runAccountsFor(db, userId)),
       }
     : null;
   return (
