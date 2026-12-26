@@ -64,6 +64,51 @@ describe("the catalogue's run and deep-link helpers (SCRUM-223)", () => {
     expect(text).toContain("its own rails");
     expect(text).not.toContain("\u2014");
   });
+
+  it("ends every published skill's run message with the whole skill file, byte for byte", () => {
+    for (const published of readSkillFiles()) {
+      const text = skillRunMessage(published);
+      expect(text.endsWith("\n\n" + published.skillSource), published.slug).toBe(true);
+      expect(text.trim(), published.slug).toBe(text);
+    }
+  });
+
+  /* The message ends where the skill's text ends. The page trims what it
+   * sends and the chat route compares the whole text, so a message that ended
+   * in the skill's own trailing whitespace could never be the one received. */
+  const FILE = "---\nname: my-skill\ndescription: What this skill does, in one line.\n---\n\n# My skill\n\n1. ...";
+  const ENDINGS: Array<[string, string]> = [
+    ["one line break", "\n"],
+    ["several line breaks", "\n\n\n"],
+    ["spaces", "   "],
+    ["a mix with a tab and a carriage return", " \t\r\n"],
+    ["no whitespace", ""],
+  ];
+
+  it.each(ENDINGS)(
+    "ends the run message at the skill's last character when its text ends in %s, so the page's trim changes nothing",
+    (_label, ending) => {
+      const own = { ...skill, title: "My skill", skillSource: FILE + ending };
+      const text = skillRunMessage(own);
+      expect(text.endsWith("\n\n" + FILE)).toBe(true);
+      expect(text.trim()).toBe(text);
+    }
+  );
+
+  it.each(ENDINGS)(
+    "keeps one blank line between the skill and the clock line when the skill's text ends in %s",
+    (_label, ending) => {
+      const own = { ...skill, title: "My skill", skillSource: FILE + ending };
+      const clock = { now: new Date("2026-09-09T23:04:12.000Z"), zone: "Europe/Berlin" };
+      expect(skillRunMessage(own, [], clock).endsWith(FILE + "\n\n" + runClockLine(clock))).toBe(true);
+    }
+  );
+
+  it("keeps whitespace inside the skill's text and at its start", () => {
+    const inside = "\n  # My skill\n\n\n1. one\t\n\n2. two";
+    const text = skillRunMessage({ ...skill, skillSource: inside + "\n\n" });
+    expect(text.endsWith("\n\n" + inside)).toBe(true);
+  });
 });
 
 /** A published skill may only name tools we actually ship.
