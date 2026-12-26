@@ -229,6 +229,7 @@ describe.skipIf(!isDockerAvailable())("the team routes", () => {
         id: expect.any(String),
         address: owner.email,
         emailed: true,
+        inviteId: expect.any(String),
         url: expect.stringMatching(/^https:\/\/gw\.example\.test\/join\/[A-Za-z0-9_-]{43}$/),
       });
       expect(h.send).toHaveBeenCalledExactlyOnceWith(
@@ -237,7 +238,7 @@ describe.skipIf(!isDockerAvailable())("the team routes", () => {
       const view = await call(staff, teams.GET, "GET");
       expect(view.json).toMatchObject({ canCreate: true, teams: [] });
       expect(view.json.waiting).toContainEqual(
-        expect.objectContaining({ id: made.json.id, name: "Acme", address: owner.email })
+        expect.objectContaining({ id: made.json.id, name: "Acme", address: owner.email, inviteId: made.json.inviteId })
       );
     });
 

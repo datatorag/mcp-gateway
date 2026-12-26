@@ -16,6 +16,7 @@ import {
   PanelLeftOpen,
   ShieldCheck,
   Sparkles,
+  Users,
   type LucideIcon,
 } from "lucide-react";
 import { useCurrentUser, type CurrentUser } from "@/lib/use-current-user";
@@ -46,8 +47,16 @@ const navItems: Array<{ href: string; label: string; icon: LucideIcon }> = [
  * refuses everyone else. A member who types the URL still gets the 404. */
 const adminNavItem = { href: "/dashboard/admin", label: "Admin", icon: ShieldCheck };
 
+/** Shown to whoever teams are open to, and presentation in the same way: the
+ * page and its routes answer everyone else with a 404. */
+const teamNavItem = { href: "/dashboard/team", label: "Team", icon: Users };
+
 function navItemsFor(user: CurrentUser | null) {
-  return user?.role === "admin" ? [...navItems, adminNavItem] : navItems;
+  return [
+    ...navItems,
+    ...(user?.seesTeams ? [teamNavItem] : []),
+    ...(user?.role === "admin" ? [adminNavItem] : []),
+  ];
 }
 
 /** Routes where the page IS one full-height surface rather than a document
