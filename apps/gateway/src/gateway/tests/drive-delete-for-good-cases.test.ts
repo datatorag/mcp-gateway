@@ -364,7 +364,8 @@ describe("DR17: a trashed folder with a file in it", () => {
     const deletes = calls.filter((c) => c.tool === "gws-mcp__drive_delete_trashed_file");
     expect(deletes.map((c) => c.args)).toEqual([{ file_id: FILE_ID, expected_name: fileName }]);
     expect(out.evidence.join("\n")).toContain(`the delete of the file alone was not refused. The tool answered: ${JSON.stringify(answered)}`);
-    // The file is taken as gone, so it is not trashed again, and the folder is already in the Trash.
+    // Nothing more is trashed: the folder is already in the Trash, and the
+    // file is inside a folder that still exists, so each cleanup leaves it.
     expect(calls.filter((c) => c.tool === "gws-mcp__drive_trash_file").map((c) => c.args.file_id)).toEqual([FOLDER_ID]);
   });
 
