@@ -71,6 +71,21 @@ describe("a demo embedded on its own", () => {
     }
   );
 
+  it("on a dark ground sets the caption in a light ink, and says the same sentence", () => {
+    const light = mount(<DemoEmbed id="accounts" />).querySelector("figcaption")!;
+    expect(light.classList.contains("text-muted-foreground")).toBe(true);
+    unmount();
+    const dark = mount(<DemoEmbed id="accounts" tone="dark" className="my-0" />);
+    const caption = dark.querySelector("figcaption")!;
+    expect(caption.textContent).toBe(DEMO_DISCLOSURE);
+    expect(caption.classList.contains("text-white/70")).toBe(true);
+    expect(caption.classList.contains("text-muted-foreground")).toBe(false);
+    // The caller's spacing replaces the default, it is not added to it.
+    const figure = dark.querySelector("figure")!;
+    expect(figure.classList.contains("my-0")).toBe(true);
+    expect(figure.classList.contains("my-8")).toBe(false);
+  });
+
   it("renders nothing at all for an id that is not a script", () => {
     const el = mount(<DemoEmbed id="nope" />);
     expect(el.innerHTML).toBe("");

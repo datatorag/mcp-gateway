@@ -84,7 +84,10 @@ through, the blog page splits the post's HTML on it (`splitDemoMarkers` in
 `src/lib/demo-embed.ts`) and renders `DemoEmbed` (`src/components/demo/demo-embed.tsx`)
 at that spot: the same client-side window the home page grid shows, with the scripted
 replay disclosure as its caption, which the component renders itself so a post cannot
-leave it off. A post with no marker is one segment and renders exactly as before. A
+leave it off. The home page sets one window, the two-account script, directly under its
+headline through the same component (`tone="dark"` sets the caption in a light ink), and
+passes that script's id to `DemoBento` as `omit` so the grid does not repeat it. A post
+with no marker is one segment and renders exactly as before. A
 marker naming an id that is not a script renders nothing, and `demo-embed.test.ts` reads
 every post's markers and fails on it. Adding a demo to a post is a content change only;
 adding a new script is a script in `demo-scripts.ts`, a window in `demo-layout.ts` (with

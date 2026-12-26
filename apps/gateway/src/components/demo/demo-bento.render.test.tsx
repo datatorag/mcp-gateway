@@ -139,6 +139,20 @@ describe("the demo disclosure reaches the DOM", () => {
     expect(headers).toContain("Gmail to Jira");
   });
 
+  it("leaves out a row its caller shows elsewhere on the page, and still captions every window it keeps", async () => {
+    const { DEMO_SCRIPTS } = await import("./demo-scripts");
+    const { DEMO_WINDOWS } = await import("./demo-layout");
+    const text = render(<DemoBento heading={DEMO_HEADING} omit={["accounts"]} />);
+    const headers = [...container.querySelectorAll(".uppercase")].map((el) => el.textContent);
+    expect(headers).toEqual(DEMO_SCRIPTS.filter((s) => s.id !== "accounts").map((s) => DEMO_WINDOWS[s.id].service));
+    expect(headers).toHaveLength(4);
+    expect(container.querySelectorAll("[data-demo-disclosure]")).toHaveLength(4);
+    expect(text).not.toContain("DataToRAG searches your work and personal accounts in the same turn.");
+    // The sides still alternate by position: the second row kept is the reversed one.
+    const rows = [...container.querySelectorAll(".rounded-2xl")];
+    expect(rows.map((row) => row.classList.contains("lg:flex-row-reverse"))).toEqual([false, true, false, true]);
+  });
+
   it("says what the reader wants on the Jira row, and names no limit in anyone else's product", () => {
     // The line named Claude's Atlassian connector and a limit read from its
     // tool list on 2026-10-09. No vendor page read since supports it, so the

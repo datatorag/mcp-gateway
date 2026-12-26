@@ -10,7 +10,9 @@ import { Button } from "@/components/ui/button";
 import { ClientIcon } from "@/components/client-icon";
 import { useMcpUrl } from "@/lib/use-mcp-url";
 import {
+  ADD_TO_AGENT_TITLE,
   MCP_CLIENTS,
+  NO_ACCOUNT_FIRST,
   clientById,
   clientConfig,
   clientDeepLink,
@@ -141,7 +143,7 @@ export function AddToAgent({
       ref={rootRef}
       data-add-to-agent={placement}
       data-layout={layout}
-      aria-label="Add DataToRAG to your agent"
+      aria-label={ADD_TO_AGENT_TITLE}
       className={cn(
         "rounded-xl border border-border bg-card text-left",
         compact ? "p-3 sm:p-4" : "p-4 sm:p-5",
@@ -151,7 +153,7 @@ export function AddToAgent({
       {heading && (
         <div className={compact ? "mb-2" : "mb-3"}>
           <h2 className={cn("font-display font-bold text-foreground", compact ? "text-sm" : "text-base")}>
-            Add DataToRAG to your agent
+            {ADD_TO_AGENT_TITLE}
           </h2>
           {!compact && (
             <p className="mt-0.5 text-xs text-muted-foreground">
@@ -298,7 +300,7 @@ function Step({
       <p className="text-xs leading-relaxed text-foreground">{client.step}</p>
       {!signedIn && (
         <p data-signed-out="" className="mt-1 text-xs leading-relaxed text-muted-foreground">
-          No account needed first: your client asks you to sign in with Google when it connects.
+          {NO_ACCOUNT_FIRST}
         </p>
       )}
 

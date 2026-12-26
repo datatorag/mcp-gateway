@@ -204,11 +204,9 @@ export default function DashboardLayout({
   // fallback. See the hook for what pushes it down and why the value cannot be
   // a constant.
   //
-  // UNCONDITIONALLY, on every dashboard route. It used to be full-height-only,
-  // which is why the logo sat lower on the routes that did not get it — but
-  // only for people arriving from the marketing site, since the chrome it
-  // corrects for is the widget that path loads. That is a nasty shape for a
-  // bug: open the route directly and it looks already fixed.
+  // UNCONDITIONALLY, on every dashboard route: a route left out starts lower
+  // by whatever sits above the shell, so its logo lands at a different height
+  // from the routes that are measured, and only while something is above it.
   useFitBelowTopChrome(shell, true);
 
   return (
@@ -227,8 +225,8 @@ export default function DashboardLayout({
       //
       //   The logo sat at a different height per route. The offset correction
       //   ran only on the full-height route, so scrolling routes still
-      //   inherited the raw body padding the marketing widget adds. Same
-      //   markup, two positions, depending only on which route you were on.
+      //   started lower by whatever sat above the shell. Same markup, two
+      //   positions, depending only on which route you were on.
       //
       //   The rail scrolled away on scrolling routes. It asked for `sticky`,
       //   and sticky was dead because `body` was a scroll container (fixed in

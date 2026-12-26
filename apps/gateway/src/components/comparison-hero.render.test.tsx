@@ -88,9 +88,9 @@ describe("the comparison hero", () => {
     expect(page).toContain("checkedOn={BUILT_IN_CHECKED_ON}");
   });
 
-  it("on the landing page follows the wheel hero directly, with the tool count line beside it", () => {
-    // The wheel took the top of the page; the comparison is the next thing
-    // on it, before the demo, on the hero's own dark ground.
+  it("on the landing page follows the hero directly, with the tool count line beside it", () => {
+    // The hero and its demo have the top of the page; the comparison is the
+    // next thing on it, before the demo grid, on the hero's own dark ground.
     const page = readFileSync(join(__dirname, "../app/page.tsx"), "utf8");
     const at = (needle: string) => {
       const i = page.indexOf(needle);
