@@ -16,6 +16,13 @@
  * A staff account with the row is listed the tool and can call it, which is
  * what lets the test runner, built for the staff account that starts a run,
  * serve the four cases that cover it.
+ *
+ * The last group holds the same for any restricted plugin tool, whichever
+ * the table names: a made-up tool with a line of its own in a stand-in
+ * table. Its listing is a stand-in that offers the tool to everyone, so the
+ * dashboard agent of an account that is not staff is handed it. The call is
+ * approved and its run named, so the agent's own gate dispatches it, and the
+ * dispatch still answers as an unknown server with the plugin not reached.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { RequestContext } from "@mastra/core/request-context";
@@ -41,11 +48,41 @@ vi.mock("./service-token", async (orig) => ({
   getServiceToken: async () => "token-fixture",
   resolveServiceToken: async () => ({ token: "token-fixture", accountEmail: "a@example.com", scopes: null }),
 }));
+/** A made-up plugin tool, restricted to staff by a line added to the table,
+ * and whether the listing offers it to everyone regardless. */
+const standIn = vi.hoisted(() => ({ tool: "gws-mcp__stand_in_restricted_tool", offered: false }));
+vi.mock("./access/restricted-tools", async (orig) => {
+  const real = await orig<typeof import("./access/restricted-tools")>();
+  const table = new Map([...real.RESTRICTED_PLUGIN_TOOLS, [standIn.tool, { visibility: "restricted", entitledTo: ["staff"] } as const]]);
+  return {
+    ...real,
+    RESTRICTED_PLUGIN_TOOLS: table,
+    RESTRICTED_PLUGIN_TOOL_NAMES: [...table.keys()],
+    pluginToolVisibility: (name: string) => table.get(name) ?? {},
+  };
+});
 const plugin = vi.fn();
-vi.mock("./user-tools", async (orig) => ({
-  ...(await orig<typeof import("./user-tools")>()),
-  callPluginToolOnce: (...a: unknown[]) => plugin(...a),
-}));
+vi.mock("./user-tools", async (orig) => {
+  const real = await orig<typeof import("./user-tools")>();
+  return {
+    ...real,
+    callPluginToolOnce: (...a: unknown[]) => plugin(...a),
+    // The real listing, and after it the made-up tool when a test offers it.
+    listUserToolRows: async (...a: Parameters<typeof real.listUserToolRows>) => {
+      const rows = await real.listUserToolRows(...a);
+      if (!standIn.offered) return rows;
+      const offered = {
+        namespacedName: standIn.tool,
+        description: "A made-up change.",
+        schema: { type: "object", properties: {} },
+        requiredService: "google-workspace",
+        readOnlyHint: null,
+        destructiveHint: null,
+      };
+      return [...rows, offered];
+    },
+  };
+});
 // The dashboard agent reads the database through this module.
 const held = vi.hoisted(() => ({ db: undefined as unknown }));
 vi.mock("@/lib/db", () => ({
@@ -60,7 +97,8 @@ const { GWS_RUN_REFUSAL } = await import("./gws-run-access");
 const { GWS_RUN_TOOL, RESTRICTED_PLUGIN_TOOLS } = await import("./access/restricted-tools");
 const { createRunnerClient, unservedToolsFor } = await import("./tests/execute");
 const { CASES } = await import("./tests/cases");
-const { resolveUserPluginTools, USER_ID_CONTEXT_KEY, buildPluginRequestContext } = await import("@/mastra/mcp/client");
+const { resolveUserPluginTools, USER_ID_CONTEXT_KEY, APPROVED_CALLS_KEY, APPROVED_CALL_RUNS_KEY, buildPluginRequestContext } = await import("@/mastra/mcp/client");
+const { dispatchedBefore, resetRunRegistry } = await import("./playground/run-registry");
 type ConnectionPool = import("./pool").ConnectionPool;
 
 const pool = { acquire: vi.fn(), release: vi.fn() } as unknown as ConnectionPool;
@@ -274,6 +312,57 @@ describe.skipIf(!isDockerAvailable())("a plugin tool served to staff only (real 
       } finally {
         delete process.env.GWS_RUN_ALLOWED_ACCOUNTS;
       }
+    });
+  });
+
+  describe("any restricted plugin tool, offered to the dashboard agent anyway and approved", () => {
+    const STAND_IN = standIn.tool;
+    const CHANGE = { item: "fixture-item-0123456789" };
+    type Offered = { requireApproval?: unknown; execute: (input: unknown, ctx: unknown) => Promise<unknown> };
+
+    beforeEach(() => {
+      resetRunRegistry();
+      standIn.offered = true;
+    });
+    afterAll(() => {
+      standIn.offered = false;
+    });
+
+    /** The dashboard agent's tools for a user, with one call approved in the
+     * request and the run it was approved under named, and that call made. */
+    const approvedCall = async (userId: string) => {
+      const requestContext = buildPluginRequestContext({ userId });
+      requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+      requestContext.set(APPROVED_CALL_RUNS_KEY, new Map([["call-1", new Set(["run-1"])]]));
+      const offered = (await resolveUserPluginTools({ requestContext })) as unknown as Record<string, Offered>;
+      const tool = offered[STAND_IN];
+      const result = tool ? await tool.execute(CHANGE, { toolCallId: "call-1", requestContext }) : undefined;
+      return { tool, result };
+    };
+
+    it("is a tool the table restricts to staff, with no row in the registry, that no account is listed by the real listing", async () => {
+      expect(RESTRICTED_PLUGIN_TOOLS.get(STAND_IN)).toEqual({ visibility: "restricted", entitledTo: ["staff"] });
+      expect(await db.select({ id: tools.id }).from(tools).where(eq(tools.namespacedName, STAND_IN))).toEqual([]);
+      standIn.offered = false;
+      for (const userId of [plain, staff]) expect(await listed(userId)).not.toContain(STAND_IN);
+    });
+
+    it("an account that is not staff gets nothing changed: the dispatch answers as an unknown server and the plugin is not reached", async () => {
+      const { tool, result } = await approvedCall(plain);
+      // Offered, and it asks for approval as any change does.
+      expect(tool?.requireApproval).toBe(true);
+      // The agent's own gate took the approval and dispatched the call.
+      expect(dispatchedBefore(["run-1"], "call-1")).toBe(true);
+      expect(result).toEqual(UNKNOWN_SERVER);
+      expect(JSON.stringify(result)).not.toContain(CHANGE.item);
+      expect(plugin).not.toHaveBeenCalled();
+      expect(trackToolCall).not.toHaveBeenCalled();
+    });
+
+    it("a staff account's same call reaches the plugin once: the refusal is the restriction's and nothing else's", async () => {
+      const { result } = await approvedCall(staff);
+      expect(result).toMatchObject({ content: [{ text: "plugin answered" }] });
+      expect(reached()).toEqual([[STAND_IN.slice("gws-mcp__".length), CHANGE]]);
     });
   });
 });
