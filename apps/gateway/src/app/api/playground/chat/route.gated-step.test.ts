@@ -866,14 +866,14 @@ describe("an approval carried by several requests at once", () => {
   it("handed to the runtime, an answer stays taken when its resume then fails: nothing runs, carried again it approves nothing, and a new card is answered cleanly", async () => {
     const { page, posts, executed, refused, prompts, storage } = setup([[write("call-1", "first")], [write("call-2", "second")]]);
     await page.say("create a document");
-    // The store fails the runtime's next read of a waiting run, once.
+    // The first answer's resume does not start.
     const workflows = (await storage.getStore("workflows")) as unknown as { loadWorkflowSnapshot: (args: unknown) => Promise<unknown> };
     const read = workflows.loadWorkflowSnapshot.bind(workflows);
     let failed = false;
     workflows.loadWorkflowSnapshot = async (args: unknown) => {
       if (failed) return read(args);
       failed = true;
-      throw new Error("the store did not answer");
+      throw new Error("not available");
     };
     await page.answer("call-1", true);
 
@@ -1566,17 +1566,17 @@ describe("an answer posted again once the record of answers no longer holds it",
     expect(said).not.toContain(UNAPPROVED_CALL_MESSAGE);
   });
 
-  it("for a call the gate has not dispatched, its answer's resume having failed before the step started: the call runs once on that answer, however late, and never again", async () => {
+  it("a call the gate has not dispatched is dispatched once, whenever its answer arrives, and never again", async () => {
     const { page, posts, executed, refused, prompts, storage } = setup([[write("call-1", "first")]]);
     await page.say("create a document");
-    // The store fails the runtime's next read of a waiting run, once.
+    // The first answer's resume does not start.
     const workflows = (await storage.getStore("workflows")) as unknown as { loadWorkflowSnapshot: (args: unknown) => Promise<unknown> };
     const read = workflows.loadWorkflowSnapshot.bind(workflows);
     let failed = false;
     workflows.loadWorkflowSnapshot = async (args: unknown) => {
       if (failed) return read(args);
       failed = true;
-      throw new Error("the store did not answer");
+      throw new Error("not available");
     };
     await page.answer("call-1", true);
     const answer = posts[1]!;
