@@ -6,13 +6,13 @@ import { ShaderBackground } from "@/components/shader-background";
 import { IntegrationCatalog } from "@/components/integration-catalog";
 import { CasaBadge } from "@/components/casa-badge";
 import { ConnectorComparison, heroGroups } from "@/components/connector-comparison";
-import { StartupBarOffset } from "@/components/startupbar-offset";
 import { DemoBento } from "@/components/demo/demo-bento";
+import { DemoEmbed } from "@/components/demo/demo-embed";
 import { FileMovesSection } from "@/components/file-moves";
 import { DEMO_HEADING, DEMO_STANDFIRST } from "@/components/demo/demo-copy";
 import { ComparisonHero } from "@/components/comparison-hero";
 import { REPOSITORY_URL } from "@/components/github-mark";
-import { HomeHero } from "@/components/home-hero";
+import { ADD_TO_AGENT_ANCHOR, HomeHero } from "@/components/home-hero";
 import { AddToAgent } from "@/components/add-to-agent";
 import { PromoChip } from "@/components/promo-banner";
 import { TrustedBy } from "@/components/trusted-by";
@@ -22,7 +22,6 @@ import { getAllSkills } from "@/lib/skills";
 import { getAllPersonas } from "@/lib/personas";
 import { getSessionUserId } from "@/lib/session";
 import Link from "next/link";
-import Script from "next/script";
 import { FaqSection } from "@/components/faq-section";
 import { JsonLd } from "@/components/json-ld";
 import { faqPageNode } from "@/lib/site-schema";
@@ -33,6 +32,10 @@ import { signInHref } from "@/lib/sign-in";
 
 /** Read once at module scope: the answers are static, the page is not. */
 const homeFaqs = siteFaqs("/");
+
+/** The demo under the headline: one request answered from a work account and
+ * a personal one. The grid further down leaves this script out. */
+const HERO_DEMO_ID = "accounts";
 
 export const dynamic = "force-dynamic";
 
@@ -125,16 +128,6 @@ export default async function HomePage() {
 
   return (
     <>
-      {/* StartupBar directory badge widget (landing page only). Public
-          startup id — safe to ship. */}
-      <Script
-        src="https://startupbar.co/widget/loader.js"
-        data-startup-id="f6d47644-c058-43e3-b69b-5a460c92ee88"
-        strategy="afterInteractive"
-      />
-      {/* Tracks the injected bar's real height so the navbar and page sit
-          below it instead of underneath it — see the component's comment. */}
-      <StartupBarOffset />
       <Navbar />
 
       <main className="flex-1 overflow-x-hidden">
@@ -143,20 +136,30 @@ export default async function HomePage() {
             page, and are not repeated here. */}
         <JsonLd nodes={homeFaqs.length > 0 ? [faqPageNode(homeFaqs)] : []} />
 
-        {/* Hero: the gateway and its circle of tools. The headline, the ask,
-            the wheel, and who uses it, on the animated background under a
+        {/* Hero: the headline, the ask (add it to your agent first, then
+            Google sign-in, then Talk to Us), the two-account demo directly
+            under them, and who uses it, on the animated background under a
             veil dark enough for text to read. `pt-32` clears the fixed
             navbar (72px) and leaves room above the headline for the promo
             chip, which sits out of the flow so the headline does not move
             when the chip appears or the campaign ends. The copy and the layout are in HomeHero; the names in the
-            row are in lib/trusted-by.ts. */}
+            row are in lib/trusted-by.ts.
+
+            The demo is one window with its disclosure as the caption
+            (DemoEmbed renders both). Its frame has a fixed height per width
+            (demo-layout), in the server's HTML, so nothing above or below it
+            moves when the playback loads. The window is never narrower here
+            than in the grid, where those heights were measured. */}
         <ShaderBackground>
           <div
             aria-hidden="true"
             className="absolute inset-0 bg-[linear-gradient(180deg,rgba(8,16,36,.62),rgba(8,16,36,.38)_55%,rgba(8,16,36,.55))]"
           />
           <div className="relative pb-16 pt-32 sm:pb-20">
-            <HomeHero getStartedHref={signInHref()} above={<PromoChip />} />
+            <HomeHero getStartedHref={signInHref()} signedIn={signedIn} above={<PromoChip />} />
+            <div data-hero-demo={HERO_DEMO_ID} className="mx-auto mt-8 w-full max-w-[720px] px-6 sm:mt-10">
+              <DemoEmbed id={HERO_DEMO_ID} tone="dark" className="my-0" />
+            </div>
             <TrustedBy className="mt-10 sm:mt-12" />
           </div>
         </ShaderBackground>
@@ -165,8 +168,7 @@ export default async function HomePage() {
             ground so the two read as one opening. The h2 predates the
             November 25, 2026 rewrite of the table beneath it: a built-in
             cell there now says "Not described" (on Anthropic's help page),
-            never No, and the caption and footer of the table say so. It was the hero's right column until the
-            wheel took the top of the page. Its rows come from the full table
+            never No, and the caption and footer of the table say so. Its rows come from the full table
             at #comparison and nowhere else; see heroGroups(). The heading is
             the table's own caption, said aloud. */}
         <section className="bg-[#0a1628]">
@@ -221,8 +223,9 @@ export default async function HomePage() {
             empty legacy anchor, not a rename. */}
         {/* The client step (SCRUM-503), for a visitor who already has an
             agent: add DataToRAG to it, and sign in when the client asks.
-            The same block the dashboard and the docs render. */}
-        <section id="add-to-your-agent" className="scroll-mt-28 bg-background">
+            The same block the dashboard and the docs render. The hero's
+            first button goes here, so the id is the hero's constant. */}
+        <section id={ADD_TO_AGENT_ANCHOR} className="scroll-mt-28 bg-background">
           <div className="mx-auto max-w-3xl px-6 pt-16 sm:pt-20">
             <AddToAgent placement="site_home" signedIn={signedIn} />
           </div>
@@ -238,6 +241,7 @@ export default async function HomePage() {
             <DemoBento
               ctaHref={playgroundHref}
               heading={DEMO_HEADING}
+              omit={[HERO_DEMO_ID]}
               promptHref={playgroundHref}
               promptLabel={demoPromptLabel}
               standfirst={DEMO_STANDFIRST}

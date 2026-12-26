@@ -29,7 +29,7 @@ function Mark({ entry, dark }: { entry: Entry; dark: boolean }) {
 }
 
 /**
- * The "Trusted by" row under the home page's wheel. The list is
+ * The "Trusted by" row that closes the home page's hero. The list is
  * `TRUSTED_BY`; nothing here names an organization. On a dark ground the
  * marks are white, on a light one they keep their own colors.
  */

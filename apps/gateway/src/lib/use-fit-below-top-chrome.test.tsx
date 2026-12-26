@@ -3,17 +3,16 @@
 /**
  * Does the shell size itself to the space LEFT, rather than to the viewport?
  *
- * The production defect this pins: with a third-party bar above the app, the
- * shell kept a full viewport height, started below the bar, and its bottom ran
- * off-screen by exactly the bar's height — clipping the composer anchored
- * there. Measured live before the fix: top 36, height 1000, bottom 1036 in a
- * 1000px viewport.
+ * The defect this pins: with a bar above the app, a shell that keeps a full
+ * viewport height starts below the bar and its bottom runs off-screen by
+ * exactly the bar's height, clipping the composer anchored there. For a 36px
+ * bar in a 1000px viewport: top 36, height 1000, bottom 1036.
  *
  * jsdom does no layout, so the element's top is stubbed. That makes this a
  * test of the ARITHMETIC and the WIRING, not of real layout: it can prove the
  * hook subtracts the offset and that it re-measures when the page above it
  * changes, and it cannot prove the page fits in a browser. The behavioural
- * check belongs on the deployed surface with the real widget present.
+ * check belongs in a real browser, with the dashboard's bar showing.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -99,15 +98,16 @@ describe("fitting the shell below whatever sits above it", () => {
   });
 
   it("re-measures when the chrome above it appears late", async () => {
-    // The whole reason this is observer-driven: third-party bars load after
-    // first paint, so a single measurement at mount reads a page the offender
-    // has not reached yet and reports a clean result about the wrong state.
+    // The whole reason this is observer-driven: what sits above the shell
+    // arrives after first paint, so a single measurement at mount reads a
+    // page it has not reached yet and reports a clean result about the wrong
+    // state.
     act(() => root.render(<Harness enabled offset={0} />));
     expect(shell().style.height).toBe("1000px");
 
     stubTop(shell(), 36);
     await act(async () => {
-      // What the widget actually does: writes padding onto the body.
+      // One way an offset can arrive: as padding written onto the body.
       document.body.style.paddingTop = "36px";
       await new Promise((r) => setTimeout(r, 0));
     });
