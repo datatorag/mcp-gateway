@@ -149,8 +149,9 @@ describe("the before rules and the zero-diff command stay out of the gateway", (
   /* The list of staff plugin tools added later is read by the before rules
    * and by a module the gateway serves from (the status page's read model).
    * That is safe because it is names and a pure check: it imports nothing,
-   * so it loads no before module, and it throws nothing at load. The throw
-   * for a list that contradicts today's table is in `before-access-view.ts`. */
+   * so it loads no before module, and it throws nothing at load. The throws
+   * for a list that names a captured tool, or contradicts today's table, are
+   * in `before-access-view.ts`. */
   it("lets the gateway read the list of staff plugin tools added later, which imports nothing and throws nothing", () => {
     const list = join(ACCESS, "staff-plugin-tools-added-later");
     expect(BEFORE).not.toContain(list);

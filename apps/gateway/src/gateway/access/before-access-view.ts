@@ -33,8 +33,8 @@
  * is read as staff only (`laterStaffToolHiddenFrom`).
  *
  * This module does not load, and so the zero-diff command does not run, when
- * a name on that list is not restricted to staff alone in today's restricted
- * plugin tool table.
+ * a name on that list is a tool the captured answers hold, or is not
+ * restricted to staff alone in today's restricted plugin tool table.
  */
 
 import { and, eq, isNull } from "drizzle-orm";
@@ -49,6 +49,7 @@ import { timed, type PhaseTimings } from "../mcp-timings";
 import type { UserToolRow, VendorRows } from "../user-tools";
 import { GWS_RUN_TOOL, RESTRICTED_PLUGIN_TOOLS } from "./restricted-tools";
 import { BUILT_IN_TOOLS, CONNECTABLE_SERVICES } from "./before-access-view-shapes";
+import { capturedSnapshot } from "./parity-capture-later-tools";
 import { STAFF_PLUGIN_TOOLS_ADDED_LATER, declaredStaffOnly } from "./staff-plugin-tools-added-later";
 
 export type BeforeBuiltins = typeof BUILT_IN_TOOLS;
@@ -263,6 +264,33 @@ export async function offeredServiceIdsFor(
 async function gwsRunHiddenFrom(db: Database, userId: string, namespacedName: string, reads: BeforeReads): Promise<boolean> {
   if (namespacedName !== GWS_RUN_TOOL) return false;
   return !gwsRunAllowedFor(await (reads.email ?? resolveUserEmail)(db, userId), reads.allowlist);
+}
+
+/** A name on `STAFF_PLUGIN_TOOLS_ADDED_LATER` is a tool the captured answers
+ * hold: one users had before the access view. The class name is all the
+ * zero-diff command prints of it. */
+export class LaterStaffPluginToolCaptured extends Error {
+  override name = "LaterStaffPluginToolCaptured";
+}
+
+// These rules read a name on the list as staff only, and today's table can
+// be made to say the same. For a tool users had, the two sides would then
+// agree on a tool taken from every user who is not staff, and the zero-diff
+// command would pass it. So the module does not load, whatever the table
+// says, and the command gives no verdict.
+//
+// The captured file is not in what ships, so the names are read from the
+// world it was captured from (`capturedSnapshot`): the registry snapshot
+// without the tools added since, which `parity-capture-later-tools.test.ts`
+// holds to exactly the snapshot tools the file holds. The file's other
+// names are built-ins and names with no tool, none of them a registry tool.
+const capturedTools = new Set(capturedSnapshot().map(([name]) => name));
+const captured = STAFF_PLUGIN_TOOLS_ADDED_LATER.filter((name) => capturedTools.has(name));
+if (captured.length > 0) {
+  throw new LaterStaffPluginToolCaptured(
+    `${captured.join(", ")}: on STAFF_PLUGIN_TOOLS_ADDED_LATER and a tool the captured answers hold (fixtures/parity-captured.json). ` +
+      "A tool users had before the access view is never read as staff only: take its name off the list."
+  );
 }
 
 /** A name on `STAFF_PLUGIN_TOOLS_ADDED_LATER` is not restricted to staff

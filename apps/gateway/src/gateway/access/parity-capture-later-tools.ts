@@ -27,7 +27,9 @@ import { REGISTRY_CLASSIFICATION } from "../playground/registry-snapshot";
 export const REGISTRY_TOOLS_ADDED_LATER: readonly string[] = ["gws-mcp__drive_delete_trashed_file"];
 
 /** The registry snapshot as the captured world has it: every entry but the
- * tools added later, in the snapshot's own order. */
+ * tools added later, in the snapshot's own order. The rules before the
+ * access view read it as the registry tools the captured file holds
+ * (`before-access-view.ts`), since the file is not in what ships. */
 export function capturedSnapshot(): ReadonlyArray<readonly [string, "read" | "write"]> {
   return REGISTRY_CLASSIFICATION.filter(([name]) => !REGISTRY_TOOLS_ADDED_LATER.includes(name));
 }
