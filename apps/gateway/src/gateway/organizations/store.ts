@@ -9,8 +9,9 @@
  * organization's row lock, and writes `organization_member_events` in the
  * same transaction.
  */
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import {
+  organizationInvites,
   organizationMemberEvents,
   organizationMembers,
   organizations,
@@ -127,6 +128,24 @@ export async function addMember(
   return true;
 }
 
+/** Makes somebody already in the organization its owner, and records it. The
+ * caller holds the organization's lock and knows that it has no owner. */
+export async function makeOwner(
+  tx: Tx,
+  input: { organizationId: string; userId: string; actorId: string }
+): Promise<void> {
+  const { organizationId, userId, actorId } = input;
+  const fromRole = await roleIn(tx, organizationId, userId);
+  if (fromRole === null) throw new Error("[organizations] only a member can be made the owner");
+  await tx
+    .update(organizationMembers)
+    .set({ role: "owner" })
+    .where(and(eq(organizationMembers.organizationId, organizationId), eq(organizationMembers.userId, userId)));
+  await tx
+    .insert(organizationMemberEvents)
+    .values({ organizationId, memberUserId: userId, action: "role_changed", fromRole, toRole: "owner", actorId });
+}
+
 export type Team = { id: string; name: string; role: OrganizationRole };
 
 /** The person's teams, in the order they joined them. */
@@ -173,7 +192,9 @@ export async function rosterOf(db: Database | Tx, organizationId: string): Promi
  */
 export type RemoveMemberResult = "removed" | "not_found" | "not_allowed" | "owner_only" | "owner_stays";
 
-/** Removes a member, or lets one leave when the actor is that member. */
+/** Removes a member, or lets one leave when the actor is that member. The
+ * open invitations a removed person sent are cancelled with them, so they
+ * cannot come back by one; those of a person who leaves still stand. */
 export async function removeMember(
   db: Database,
   input: { organizationId: string; memberId: string; actorId: string }
@@ -196,6 +217,19 @@ export async function removeMember(
     await tx
       .insert(organizationMemberEvents)
       .values({ organizationId, memberUserId: memberId, action: "removed", fromRole: memberRole, actorId });
+    if (!leaving) {
+      await tx
+        .update(organizationInvites)
+        .set({ cancelledAt: sql`now()`, cancelledBy: actorId })
+        .where(
+          and(
+            eq(organizationInvites.organizationId, organizationId),
+            eq(organizationInvites.invitedBy, memberId),
+            isNull(organizationInvites.acceptedAt),
+            isNull(organizationInvites.cancelledAt)
+          )
+        );
+    }
     return "removed";
   });
 }

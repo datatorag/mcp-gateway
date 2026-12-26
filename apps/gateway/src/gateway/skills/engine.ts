@@ -2,15 +2,14 @@ import type { Database } from "@datatorag-mcp/db";
 import { getMastra, DATATORAG_AGENT_ID } from "@/mastra";
 import { RUN_ID_CONTEXT_KEY } from "@/mastra/llm-usage";
 import { buildPluginRequestContext, SKILL_RUN_CALLS_KEY, SKILL_RUN_CONTEXT_KEY } from "@/mastra/mcp/client";
-import { runAccountsFrom, skillRunMessage } from "@/lib/skills";
+import { skillRunMessage } from "@/lib/skills";
 import { SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import { SKILL_RUN_TIMEOUT_MS } from "@/mastra/run-timeout";
-import { listConnectedAccounts } from "../connected-accounts";
-import { accessFor, usableAccounts } from "../access/access";
 import { setThreadTitleIfEmpty } from "../playground/threads";
 import { trackAgentRun } from "../track";
 import type { EngineToolCall, RunEngine } from "./run";
 import { callRecordOf, type CallRecord } from "./call-record";
+import { runAccountsFor } from "./run-accounts";
 
 /**
  * The scheduler's model turn (SCRUM-225): the same agent, the same message
@@ -102,7 +101,7 @@ export function mastraEngine(db: Database): RunEngine {
     const agent = getMastra().getAgent(DATATORAG_AGENT_ID);
     const partial: EngineToolCall[] = [];
     try {
-      const accounts = runAccountsFrom(await usableAccounts(await listConnectedAccounts(db, userId), accessFor(db, userId)));
+      const accounts = await runAccountsFor(db, userId);
       // The clock ends the message (SCRUM-242): the runner's time, the
       // schedule's zone, so "today" is the user's today and never a guess.
       const clock = { now: new Date(), zone: timezone ?? null };
