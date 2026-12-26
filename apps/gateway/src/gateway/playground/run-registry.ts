@@ -160,9 +160,11 @@ const answeredByUser = new Map<string, Set<string>>();
 
 /** A user's share of the record: as many entries as one request may carry
  * answers. An answer marked again becomes its user's newest, so the share
- * always holds every answer of the user's latest request, yes and no alike.
- * Those are the answers their page still carries, and the ones the chat
- * route must know were handed on before. The share is the user's across all
+ * always holds every answer on the last message of the user's latest
+ * request, yes and no alike. Those are the answers of the step their page
+ * is answering, and the ones the chat route must know were handed on
+ * before. An answer on an earlier message is never taken, so it is never
+ * marked. The share is the user's across all
  * of their runs and conversations. */
 export const MAX_ANSWERS_PER_USER = MAX_APPROVAL_ANSWERS;
 
@@ -372,6 +374,50 @@ export function wasApprovalAnswered(approvalId: string): boolean {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Answer requests in flight                                                   */
+/* -------------------------------------------------------------------------- */
+
+/** How many requests that answer an approval card one user may have in
+ * flight at once. An answer continues a run that was already counted, so it
+ * claims nothing from the run allowance; this is its own bound.
+ *
+ * A place lasts the whole response to the answer: from the take until the
+ * run that the approved card let go on has ended its response. So the bound
+ * is the number of conversations of one user that can each be running after
+ * an approved card, and four of them can. A person answers one card at a
+ * time in a conversation, so one conversation holds one place.
+ *
+ * The count is this process's memory, so the bound is for each process: it
+ * is one bound for a user only while one process serves the route. */
+export const MAX_ANSWER_REQUESTS_IN_FLIGHT = 4;
+
+/** Each user's answer requests in flight: a place for each, and when it was
+ * taken. A user is here only while they hold a place. */
+const answering = new Map<string, Map<symbol, number>>();
+
+/**
+ * Takes one of the user's places for an answer request. Hands back the call
+ * that gives the place up, which is safe to make more than once, or null
+ * when every place is taken. A place held longer than any record here lives
+ * is treated as given up.
+ */
+export function answerRequestStarted(userId: string): (() => void) | null {
+  const now = Date.now();
+  const places = answering.get(userId) ?? new Map<symbol, number>();
+  for (const [place, takenAt] of places) {
+    if (now - takenAt > RUN_REGISTRY_TTL_MS) places.delete(place);
+  }
+  if (places.size >= MAX_ANSWER_REQUESTS_IN_FLIGHT) return null;
+  const place = Symbol("answer request");
+  places.set(place, now);
+  answering.set(userId, places);
+  return () => {
+    places.delete(place);
+    if (places.size === 0 && answering.get(userId) === places) answering.delete(userId);
+  };
+}
+
+/* -------------------------------------------------------------------------- */
 /* The user's Stop (SCRUM-258)                                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -407,4 +453,5 @@ export function resetRunRegistry(): void {
   answeredByUser.clear();
   held.clear();
   heldByUser.clear();
+  answering.clear();
 }
