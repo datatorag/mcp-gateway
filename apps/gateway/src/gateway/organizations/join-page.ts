@@ -53,3 +53,7 @@ export function renderJoinGone(href: string): string {
     ${onward(href)}`
   );
 }
+
+export function renderJoinFailed(): string {
+  return standalonePage(JOIN_COPY.failedTitle, p(JOIN_COPY.failed));
+}

@@ -51,6 +51,7 @@ const invite = await import("./[id]/invites/[inviteId]/route");
 const member = await import("./[id]/members/[userId]/route");
 const recent = await import("../usage/recent/route");
 const { acceptInvite } = await import("@/gateway/organizations/invites");
+const { deliverInvite } = await import("@/gateway/organizations/send-invite");
 
 type Handler = (req: NextRequest, ctx: { params: Promise<Record<string, string>> | undefined }) => Promise<Response>;
 
@@ -150,6 +151,61 @@ describe.skipIf(!isDockerAvailable())("the team routes", () => {
     }
   });
 
+  it("nobody from outside reaches into a team: not another team's people, and not staff", async () => {
+    const theirs = await team();
+    const mine = await team();
+    const pending = await call(theirs.owner, invites.POST, "POST", { id: theirs.id }, { email: "tom@example.test" });
+    expect(pending.status).toBe(201);
+    const before = (await call(theirs.owner, teams.GET, "GET")).json.teams[0];
+    const writes = [
+      ["invite", invites.POST, "POST", { id: theirs.id }, { email: "ana@example.test" }],
+      ["cancel", invite.DELETE, "DELETE", { id: theirs.id, inviteId: before.invites[0].id }, undefined],
+      ["remove", member.DELETE, "DELETE", { id: theirs.id, userId: theirs.member.id }, undefined],
+      // Their invitation, named under the caller's own team.
+      ["cancel through one's own", invite.DELETE, "DELETE", { id: mine.id, inviteId: before.invites[0].id }, undefined],
+      ["remove through one's own", member.DELETE, "DELETE", { id: mine.id, userId: theirs.member.id }, undefined],
+    ] as const;
+    for (const role of ["owner", "admin", "member", "staff"] as const) {
+      for (const [name, handler, method, params, body] of writes) {
+        const refused = await call(mine[role], handler, method, params, body);
+        // A plain member is stopped by their role in their own team first.
+        const ownTeam = role === "member" && name.endsWith("own");
+        expect([refused.status, refused.json.code], `${role}: ${name}`).toEqual(ownTeam ? [403, "not_allowed"] : [404, "not_found"]);
+      }
+    }
+    expect((await call(theirs.owner, teams.GET, "GET")).json.teams[0]).toEqual(before);
+  });
+
+  it("the rank rule holds through the routes", async () => {
+    const t = await team();
+    const second = await person();
+    await db.insert(organizationMembers).values({ organizationId: t.id, userId: second.id, role: "admin" });
+    const sent = await call(t.owner, invites.POST, "POST", { id: t.id }, { email: "tom@example.test", role: "admin" });
+    expect(sent.status).toBe(201);
+    const [{ id: inviteId }] = (await call(t.owner, teams.GET, "GET")).json.teams[0].invites;
+    const cancel = (who: { id: string }) => call(who, invite.DELETE, "DELETE", { id: t.id, inviteId });
+    const remove = (who: { id: string }, whom: { id: string }) =>
+      call(who, member.DELETE, "DELETE", { id: t.id, userId: whom.id });
+    const code = async (r: ReturnType<typeof call>) => [(await r).status, (await r).json.code];
+
+    expect(await code(cancel(t.admin))).toEqual([403, "owner_only"]);
+    expect(await code(cancel(t.member))).toEqual([403, "not_allowed"]);
+    expect(await code(remove(t.admin, second))).toEqual([403, "owner_only"]);
+    expect(await code(remove(t.member, second))).toEqual([403, "not_allowed"]);
+    expect(await code(remove(t.admin, t.owner))).toEqual([409, "owner_stays"]);
+    expect(await code(remove(t.member, t.owner))).toEqual([403, "not_allowed"]);
+    expect(await code(remove(t.owner, t.owner))).toEqual([409, "owner_stays"]);
+    expect(await code(cancel(t.owner))).toEqual([200, undefined]);
+    expect(await code(remove(t.owner, second))).toEqual([200, undefined]);
+  });
+
+  it("an id is the same id in capitals: a member can leave with theirs", async () => {
+    const t = await team();
+    const left = await call(t.member, member.DELETE, "DELETE", { id: t.id.toUpperCase(), userId: t.member.id.toUpperCase() });
+    expect(left.json).toEqual({ ok: true });
+    expect(h.capture).toHaveBeenLastCalledWith(expect.objectContaining({ properties: { left: true } }));
+  });
+
   it("a write from another site, from none, or as a form is refused, and changes nothing", async () => {
     const t = await team();
     const json = { "content-type": "application/json" };
@@ -233,6 +289,16 @@ describe.skipIf(!isDockerAvailable())("the team routes", () => {
       const sent = await call(t.owner, invites.POST, "POST", { id: t.id }, { email: "tom@example.test" });
       expect([sent.status, sent.json.emailed]).toEqual([201, false]);
       expect((await call(t.owner, teams.GET, "GET")).json.teams[0].invites).toHaveLength(1);
+    });
+
+    it("keeps the invitation when the sender's account is gone before the email", async () => {
+      h.send.mockClear();
+      const sent = await deliverInvite(db, {
+        senderId: randomUUID(), teamName: "Acme", role: "member", address: "tom@example.test",
+        invite: { id: randomUUID(), token: "A".repeat(43), expiresAt: new Date() },
+      });
+      expect([sent.emailed, sent.url]).toEqual([false, `${ORIGIN}/join/${"A".repeat(43)}`]);
+      expect(h.send).not.toHaveBeenCalled();
     });
 
     it("has no way to ask for an owner: any role but admin is a member", async () => {

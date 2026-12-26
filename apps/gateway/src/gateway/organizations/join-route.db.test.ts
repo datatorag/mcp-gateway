@@ -13,7 +13,7 @@ import cookieParser from "cookie-parser";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { hashToken } from "@datatorag-mcp/auth";
-import { oauthAccessTokens, users, type Database, type OrganizationRole } from "@datatorag-mcp/db";
+import { oauthAccessTokens, organizationInvites, users, type Database, type OrganizationRole } from "@datatorag-mcp/db";
 import { getTestDb, isDockerAvailable, stopTestDb } from "../../test-utils/db";
 
 const capture = vi.hoisted(() => vi.fn());
@@ -199,11 +199,14 @@ describe.skipIf(!isDockerAvailable())("the invitation link's pages", () => {
     expect(await roleIn(db, i.organizationId, i.invited.id)).toBe("member");
   });
 
-  it("a press from another site does nothing", async () => {
+  it("a press from another site, or from nowhere, does nothing", async () => {
     const i = await invitation();
     for (const path of [`/join/${i.token}`, `/join/${i.token}/other-account`]) {
-      const press = await ask("POST", path, i.invited, { origin: "https://evil.example" });
-      expect([press.status, press.cookies]).toEqual([403, []]);
+      // None at all is refused too: a browser's form always names one.
+      for (const origin of ["https://evil.example", "null", `${BASE}.evil.example`, null]) {
+        const press = await ask("POST", path, i.invited, { origin });
+        expect([press.status, press.cookies], `${path} from ${origin}`).toEqual([403, []]);
+      }
     }
     expect(await roleIn(db, i.organizationId, i.invited.id)).toBeNull();
     expect(await liveWebSessionUserId(db, i.invited.session)).toBe(i.invited.id);
@@ -219,6 +222,57 @@ describe.skipIf(!isDockerAvailable())("the invitation link's pages", () => {
       expect(cancelled.text).toContain(escaped(JOIN_COPY.goneTitle));
     }
     expect((await ask("POST", `/join/${unknown}`)).status).toBe(410);
+  });
+
+  it("a dead link leads nowhere, whoever holds it and however it died", async () => {
+    const used = await invitation();
+    await ask("POST", `/join/${used.token}`, used.invited);
+    const expired = await invitation();
+    await db
+      .update(organizationInvites)
+      .set({ createdAt: new Date(Date.now() - 9 * 24 * 3600_000), expiresAt: new Date(Date.now() - 1_000) })
+      .where(eq(organizationInvites.id, expired.id));
+    const third = await person();
+    for (const [i, holders] of [[used, [null, third]], [expired, [null, third, expired.invited]]] as const) {
+      for (const who of holders) {
+        for (const method of ["GET", "POST"] as const) {
+          let page = await ask(method, `/join/${i.token}`, who);
+          // Signed in, the press goes back to the page, which then says it.
+          if (page.status === 303) page = await ask("GET", page.location!, who);
+          expect([page.status, page.text.includes(escaped(JOIN_COPY.goneTitle))]).toEqual([410, true]);
+          expect(page.cookies.join()).not.toContain(JOIN_COOKIE);
+        }
+        if (who) expect(await roleIn(db, i.organizationId, who.id)).toBeNull();
+      }
+    }
+  });
+
+  it("an unexpected error shows a page of ours, and says nothing of it there or in the log", async () => {
+    const words = "Failed query: select secret_column params: tom@example.test";
+    const broken = new Proxy({}, { get: () => () => { throw new Error(words, { cause: new Error("connection lost") }); } });
+    const app = express();
+    app.use(cookieParser());
+    app.use(createJoinRouter(broken as Database, { baseUrl: BASE }));
+    const failing = createServer(app);
+    await new Promise<void>((r) => failing.listen(0, "127.0.0.1", r));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { port } = failing.address() as { port: number };
+      const token = "A".repeat(43);
+      for (const method of ["GET", "POST"]) {
+        const res = await fetch(`http://127.0.0.1:${port}/join/${token}`, { method, headers: { origin: BASE, cookie: `${SESSION_COOKIE}=x` } });
+        const text = await res.text();
+        expect(res.status).toBe(500);
+        expect(text).toContain(JOIN_COPY.failedTitle);
+        expect(text).not.toMatch(/Failed query|secret_column|at .*\.ts/);
+      }
+      const lines = JSON.stringify(logged.mock.calls);
+      expect(lines).toContain("connection lost");
+      expect(lines).not.toMatch(/secret_column|tom@example|AAAA/);
+    } finally {
+      logged.mockRestore();
+      await new Promise<void>((r) => failing.close(() => r()));
+    }
   });
 
   it("a link that lost or gained a character is answered here too, never by the app, whose pages report their address", async () => {

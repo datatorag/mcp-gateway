@@ -67,6 +67,8 @@ export const JOIN_COPY = {
   otherCta: "Sign in with another account",
   goneTitle: "This invite link doesn't work anymore",
   gone: "It may have expired, been cancelled, or already been used. Ask the person who invited you for a new one.",
+  failedTitle: "Something went wrong",
+  failed: "Try opening the link again.",
   goneJoined: "Already joined? Go to your dashboard.",
   joinedTitle: (team: string) => `You're in ${team}`,
   joined: "Nothing changes for your agent or your connected accounts.",

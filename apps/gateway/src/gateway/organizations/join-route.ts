@@ -14,7 +14,7 @@
  * page as a used link, not the app's: a link pasted with one character too
  * many still holds the token, and the app's pages report their address.
  */
-import { Router, type Request, type Response } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
 import { eq } from "drizzle-orm";
 import { users, type Database } from "@datatorag-mcp/db";
 import { oneShotCookie, SESSION_COOKIE } from "@/lib/cookies";
@@ -22,9 +22,8 @@ import { EVENTS } from "../../lib/analytics";
 import { signInHref } from "../../lib/sign-in";
 import { liveWebSessionUserId } from "../../lib/web-session";
 import { signOutBrowser } from "../end-web-session";
-import { sameOriginRequest } from "../oauth/csrf";
 import { acceptInvite, INVITE_TOKEN, joinedBy, readInvite } from "./invites";
-import { renderJoin, renderJoined, renderJoinGone, renderJoinOtherAccount } from "./join-page";
+import { renderJoin, renderJoined, renderJoinFailed, renderJoinGone, renderJoinOtherAccount } from "./join-page";
 import { trackTeam } from "./track";
 
 export const JOIN_COOKIE = "dtr_join";
@@ -47,6 +46,10 @@ function baseHeaders(res: Response): void {
 export function createJoinRouter(db: Database, opts: { baseUrl: string }): Router {
   const router = Router();
   const secure = opts.baseUrl.startsWith("https");
+  // Every press must name it. Stricter than `sameOriginRequest`, which lets a
+  // missing Origin by: one of these signs the browser out, and a browser
+  // always names the Origin of a form it posts.
+  const ownOrigin = new URL(opts.baseUrl).origin;
 
   async function signedIn(req: Request): Promise<{ id: string; email: string } | null> {
     const userId = await liveWebSessionUserId(db, req.cookies?.[SESSION_COOKIE]);
@@ -102,7 +105,7 @@ export function createJoinRouter(db: Database, opts: { baseUrl: string }): Route
       return;
     }
     baseHeaders(res);
-    if (!sameOriginRequest(req.headers.origin, opts.baseUrl)) {
+    if (req.headers.origin !== ownOrigin) {
       res.status(403).end();
       return;
     }
@@ -128,7 +131,7 @@ export function createJoinRouter(db: Database, opts: { baseUrl: string }): Route
       return;
     }
     baseHeaders(res);
-    if (!sameOriginRequest(req.headers.origin, opts.baseUrl)) {
+    if (req.headers.origin !== ownOrigin) {
       res.status(403).end();
       return;
     }
@@ -139,6 +142,20 @@ export function createJoinRouter(db: Database, opts: { baseUrl: string }): Route
   router.all("/join/*rest", (_req, res) => {
     baseHeaders(res);
     send(res, 410, renderJoinGone(JOINED_HREF));
+  });
+
+  // Answered here, not by Express's own handler: that one logs the whole
+  // error, and outside production sends it, and a failed query's words hold
+  // its values. A target that cannot be decoded goes on to `quietDecodeErrors`.
+  router.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (err instanceof URIError || res.headersSent) {
+      next(err);
+      return;
+    }
+    const cause = err instanceof Error ? err.cause : null;
+    console.error("[join] failed:", cause instanceof Error ? cause.message : err instanceof Error ? err.name : "unknown");
+    baseHeaders(res);
+    send(res, 500, renderJoinFailed());
   });
 
   return router;

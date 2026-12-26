@@ -26,8 +26,10 @@ export function withTeamRoute<P extends string = never>(
     async (userId, req: NextRequest, ctx) => {
       // Next types `params` as always there, and passes none to a route with no
       // ids in its path.
-      const ids = (await ctx.params) ?? ({} as Record<P, string>);
-      if (!Object.values<string>(ids).every((id) => UUID.test(id))) return teamRefusal("not_found");
+      const named = Object.entries<string>((await ctx.params) ?? {});
+      if (!named.every(([, id]) => UUID.test(id))) return teamRefusal("not_found");
+      // As the database writes them, so that two of them can be compared.
+      const ids = Object.fromEntries(named.map(([name, id]) => [name, id.toLowerCase()])) as Record<P, string>;
       if (!(await seesTeams(db, userId))) return teamRefusal("not_found");
       if (!sameOriginWrite(req)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
       const parsed: unknown = req.method === "GET" ? null : await req.json().catch(() => null);
