@@ -151,10 +151,10 @@ function requestUrl(req: Request, secure: boolean): string {
 /** Paths that are not a landing: the server's own flows, the API, assets
  *  and the signed-in dashboard. A provider's redirect back (to a callback, or
  *  on into the dashboard, which keeps the provider's referrer) would otherwise
- *  read as a referral from the provider, and a connect link or a file link
- *  carries its credential in the path, which must never become an entry URL.
+ *  read as a referral from the provider, and a connect link, a file link, or a team
+ *  invitation carries its credential in the path, which must never become an entry URL.
  *  Case-insensitive, as the routes are. */
-const NOT_A_LANDING = /^\/(auth|oauth|api|_next|mcp|files|connect|dashboard|\.well-known)(\/|$)/i;
+const NOT_A_LANDING = /^\/(auth|oauth|api|_next|mcp|files|connect|join|dashboard|\.well-known)(\/|$)/i;
 
 /**
  * Record the first landing that carried an acquisition signal (SCRUM-88).

@@ -9,6 +9,8 @@
  */
 import type { DuplicateProvider } from "./connect-duplicate";
 import { byConnector } from "./connectors/registry";
+import { escapeHtml } from "../lib/escape-html";
+import { standalonePage as page } from "./standalone-page";
 
 /** What the account is called on these pages, per provider. */
 const ACCOUNT_NOUN: Record<DuplicateProvider, string> = byConnector("accountNoun");
@@ -38,60 +40,6 @@ export const CONNECT_LINK_COPY = {
 
 /** The provider's own name on the button. */
 const PROVIDER_NAME: Record<DuplicateProvider, string> = byConnector("providerName");
-
-const escapeHtml = (text: string): string =>
-  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-
-function page(title: string, body: string): string {
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex, nofollow">
-<title>${escapeHtml(title)} · DataToRAG</title>
-<style>
-  :root {
-    color-scheme: light dark;
-    --bg: #fafaf9; --fg: #1c1917; --muted: #78716c; --card: #ffffff;
-    --border: #e7e5e4; --btn: #1c1917; --btn-fg: #fafaf9;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #0c0a09; --fg: #fafaf9; --muted: #a8a29e; --card: #1c1917;
-      --border: #292524; --btn: #fafaf9; --btn-fg: #1c1917;
-    }
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; background: var(--bg); color: var(--fg);
-    font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    display: flex; min-height: 100vh; align-items: center; justify-content: center;
-    padding: 24px;
-  }
-  main { max-width: 460px; width: 100%; }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 28px; }
-  h1 { font-size: 18px; margin: 0 0 10px; }
-  p { margin: 0 0 20px; color: var(--muted); }
-  p:last-child { margin-bottom: 0; }
-  form { margin: 0; }
-  button, .button {
-    display: block; width: 100%; text-align: center; text-decoration: none;
-    border-radius: 10px; padding: 12px 16px; font: inherit; font-weight: 600;
-    cursor: pointer; border: 1px solid var(--btn); background: var(--btn); color: var(--btn-fg);
-  }
-</style>
-</head>
-<body>
-<main>
-  <div class="card">
-    <h1>${escapeHtml(title)}</h1>
-    ${body}
-  </div>
-</main>
-</body>
-</html>`;
-}
 
 /** Atlassian's and Notion's link page: who it is for, and one button that
  * posts to the link. Google's is the consent interstitial. */

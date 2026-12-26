@@ -210,7 +210,8 @@ const RULES = [
       const code = stripComments(src);
       // Only routes that export an HTTP verb handler are in scope.
       if (!/export\s+const\s+(GET|POST|PATCH|PUT|DELETE)\s*=/.test(code)) return false;
-      return !/\bwithRoute\s*[<(]/.test(code);
+      // withTeamRoute (src/lib/with-team-route.ts) is built on withRoute.
+      return !/\bwith(Team)?Route\s*[<(]/.test(code);
     },
     exempt: {
       "apps/gateway/src/app/api/leads/route.ts":

@@ -334,6 +334,14 @@ export const EVENTS = {
    * is the count of typos in comments we cannot edit; the landing itself is
    * measured by the utm tags the redirect attaches, not by this event. */
   SHARE_LINK_HIT: "share_link_hit",
+  /** Teams. Each is sent under the person who acted and carries no address,
+   * no team name, and nobody else's id. `team_created`: `emailed`.
+   * `team_invite_sent`: `role`, `emailed`. `team_joined`: `role`.
+   * `team_member_removed`: `left`, true when the person left by choice. */
+  TEAM_CREATED: "team_created",
+  TEAM_INVITE_SENT: "team_invite_sent",
+  TEAM_JOINED: "team_joined",
+  TEAM_MEMBER_REMOVED: "team_member_removed",
   WIZARD_CLIENT_SELECTED: "wizard_client_selected",
   WIZARD_STEP_COMPLETED: "wizard_step_completed",
 } as const;

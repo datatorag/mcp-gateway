@@ -37,7 +37,7 @@ export function inviteEmail(input: InviteEmailInput): { subject: string; text: s
   const [ask, privacy] =
     input.role === "owner"
       ? [
-          `${input.invitedBy} set up the team ${input.teamName} on DataToRAG and invited you to be its owner. ${what}`,
+          `${input.invitedBy} invited you to be the owner of the team ${input.teamName} on DataToRAG. ${what}`,
           "As the owner you can invite people and see how many tool calls and agent runs each person makes, not what's in them. Everyone keeps their own login and their own connected accounts.",
         ]
       : [
