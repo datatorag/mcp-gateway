@@ -78,7 +78,7 @@ const { GWS_RUN_REFUSAL } = await import("./gws-run-access");
 const { GWS_RUN_TOOL, RESTRICTED_PLUGIN_TOOLS } = await import("./access/restricted-tools");
 const { createRunnerClient, unservedToolsFor } = await import("./tests/execute");
 const { CASES } = await import("./tests/cases");
-const { resolveUserPluginTools, USER_ID_CONTEXT_KEY, APPROVED_CALLS_KEY, NEVER_STEPS_ALLOWED_KEY, UNAPPROVED_CALL_MESSAGE, buildPluginRequestContext } =
+const { resolveUserPluginTools, USER_ID_CONTEXT_KEY, APPROVED_CALLS_KEY, APPROVED_CALL_RUNS_KEY, NEVER_STEPS_ALLOWED_KEY, UNAPPROVED_CALL_MESSAGE, buildPluginRequestContext } =
   await import("@/mastra/mcp/client");
 type ConnectionPool = import("./pool").ConnectionPool;
 
@@ -347,6 +347,8 @@ describe.skipIf(!isDockerAvailable())("a plugin tool served to staff only (real 
         const { tool, requestContext } = await offeredOn((context) => {
           context.set(NEVER_STEPS_ALLOWED_KEY, true);
           context.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+          // The route names the run of each approved call beside it.
+          context.set(APPROVED_CALL_RUNS_KEY, new Map([["call-1", new Set(["run-1"])]]));
         });
         await tool.execute(ARGS, { toolCallId: "call-1", requestContext });
         expect(reached()).toEqual([["drive_delete_trashed_file", ARGS]]);
