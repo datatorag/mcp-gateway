@@ -1,8 +1,7 @@
 /** The team store's two rules that need no database: names and rank. */
 
 import { describe, expect, it } from "vitest";
-import { ORGANIZATION_ROLES, ORGANIZATION_SLUG_ALPHABET, ORGANIZATION_SLUG_LENGTH } from "@datatorag-mcp/db";
-import { ORGANIZATION_CODE_ALPHABET, ORGANIZATION_CODE_LENGTH } from "../access/organization-code";
+import { ORGANIZATION_ROLES } from "@datatorag-mcp/db";
 import { mayManage, teamName, TEAM_NAME_MAX } from "./store";
 
 describe("teamName", () => {
@@ -52,9 +51,4 @@ describe("mayManage", () => {
     );
     expect(allowed).toEqual(["owner > admin", "owner > member", "admin > member"]);
   });
-});
-
-it("the code generator draws the shape the table's check holds", () => {
-  expect(ORGANIZATION_CODE_ALPHABET).toBe(ORGANIZATION_SLUG_ALPHABET);
-  expect(ORGANIZATION_CODE_LENGTH).toBe(ORGANIZATION_SLUG_LENGTH);
 });

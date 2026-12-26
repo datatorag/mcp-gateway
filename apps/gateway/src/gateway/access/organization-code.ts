@@ -1,4 +1,5 @@
 import { randomInt } from "node:crypto";
+import { ORGANIZATION_SLUG_ALPHABET, ORGANIZATION_SLUG_LENGTH } from "@datatorag-mcp/db";
 
 /**
  * The code in an organization's address: generated, never chosen, and never
@@ -11,12 +12,12 @@ import { randomInt } from "node:crypto";
  * (0 and o, 1 and l, either case of a letter), so a code read aloud or
  * retyped has one spelling.
  *
- * The alphabet is one constant, so anything else that holds a code to this
- * shape can be compared with it.
+ * The alphabet and the length are the database's own, the ones the check on
+ * the stored column is built from.
  */
-export const ORGANIZATION_CODE_ALPHABET = "256789bcdfghjkmnpqrstvwxz";
+export const ORGANIZATION_CODE_ALPHABET = ORGANIZATION_SLUG_ALPHABET;
 
-export const ORGANIZATION_CODE_LENGTH = 12;
+export const ORGANIZATION_CODE_LENGTH = ORGANIZATION_SLUG_LENGTH;
 
 /**
  * The one test of whether a string is shaped like a code. Everything that
