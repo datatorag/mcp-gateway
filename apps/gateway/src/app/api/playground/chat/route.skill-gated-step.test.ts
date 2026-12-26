@@ -428,7 +428,7 @@ describe("a watched skill run with the approval card on: one step, several calls
     // The tools refused it, and said so: the refusal is on record, not only
     // the absence of the call.
     expect(trackUnapprovedCall).toHaveBeenCalledTimes(1);
-    expect(trackUnapprovedCall).toHaveBeenCalledWith(USER, SEND);
+    expect(trackUnapprovedCall).toHaveBeenCalledWith(USER, SEND, "not_approved");
     expect(page.text()).toBe("words 2");
   });
 

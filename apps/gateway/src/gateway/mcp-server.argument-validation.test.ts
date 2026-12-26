@@ -7,6 +7,9 @@
  * over an in-memory transport, the database and the plugin call mocked.
  * The database's `select().from().where().limit()` answers in ORDER: the
  * server row first, then the tool row, which is how the dispatch asks.
+ *
+ * The same harness holds the rule the validation rests on: a plugin tool is
+ * called only while the registry holds its row.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { Database } from "@datatorag-mcp/db";
@@ -169,16 +172,68 @@ describe("calls the tool can take are untouched", () => {
     expect(sent.args).toEqual({ issue_key: "FIX-1", comment: "hello" });
   });
 
-  it("does not refuse a tool with no registry row: that is today's behaviour, kept", async () => {
+});
+
+/* A plugin tool is callable only while the registry holds its row. A name
+ * under a real server with no row is answered as a name that does not exist,
+ * before the arguments are read, a token is resolved, or the plugin is
+ * reached. */
+describe("a plugin tool with no registry row", () => {
+  const MADE_UP = "atlassian-mcp__jira_made_up_tool";
+  const UNKNOWN_TOOL = { content: [{ type: "text", text: `Unknown tool: "${MADE_UP}"` }], isError: true };
+  const noRow = () => {
     selectLimit.mockReset();
     selectLimit.mockResolvedValueOnce([SERVER_ROW]).mockResolvedValueOnce([]);
+  };
+
+  it("is answered as an unknown tool, in the gateway's own words", async () => {
+    noRow();
+    const client = await connectedClient();
+    expect(await client.callTool({ name: MADE_UP, arguments: { anything: "goes" } })).toEqual(UNKNOWN_TOOL);
+  });
+
+  it("reaches nothing: no token resolved, no plugin called, nothing tracked or metered", async () => {
+    noRow();
+    const client = await connectedClient();
+    await client.callTool({ name: MADE_UP, arguments: { anything: "goes" } });
+    expect(resolveServiceToken).not.toHaveBeenCalled();
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
+    expect(poolMock.acquire).not.toHaveBeenCalled();
+    expect(trackToolCall).not.toHaveBeenCalled();
+  });
+
+  it("is answered the same for an account that has not connected the provider: no connect link", async () => {
+    noRow();
+    resolveServiceToken.mockResolvedValue(null);
+    const client = await connectedClient();
+    const result = await client.callTool({ name: MADE_UP, arguments: {} });
+    expect(result).toEqual(UNKNOWN_TOOL);
+    expect(text(result)).not.toMatch(/connect/i);
+    expect(result.structuredContent).toBeUndefined();
+    expect(resolveServiceToken).not.toHaveBeenCalled();
+    expect(trackToolCall).not.toHaveBeenCalled();
+  });
+
+  it("control: the same account, calling a tool that has its row, is told the provider is not connected", async () => {
+    resolveServiceToken.mockResolvedValue(null);
     const client = await connectedClient();
     const result = await client.callTool({
       name: "atlassian-mcp__jira_add_comment",
-      arguments: { anything: "goes" },
+      arguments: { issue_key: "FIX-1", comment: "hello" },
     });
-    expect(result.isError).toBeFalsy();
-    expect(callPluginToolOnce).toHaveBeenCalledTimes(1);
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain("atlassian is not connected");
+    expect(resolveServiceToken).toHaveBeenCalledTimes(1);
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
+  });
+
+  it("is not read for its arguments: a call the tool's schema would refuse gets the unknown-tool answer", async () => {
+    noRow();
+    const client = await connectedClient();
+    const result = await client.callTool({ name: "atlassian-mcp__jira_add_comment", arguments: {} });
+    expect(text(result)).toBe('Unknown tool: "atlassian-mcp__jira_add_comment"');
+    expect(text(result)).not.toContain("missing required argument");
+    expect(trackToolCall).not.toHaveBeenCalled();
   });
 });
 

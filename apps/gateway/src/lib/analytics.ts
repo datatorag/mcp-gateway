@@ -264,11 +264,13 @@ export const EVENTS = {
    * step, and the thinking total. Emitted once per run, from the chat route. */
   PLAYGROUND_RUN_ENDED: "playground_run_ended",
   PLAYGROUND_CONFIRM: "playground_confirm",
-  /** The agent's tools refused a call that asks for approval, because no
-   * approval for that call was verified in the request. Carries `tool`, the
-   * name the tool is listed under, and nothing of the call. An ordinary
-   * conversation never produces one: a write waits on its card and runs
-   * after the user's yes. */
+  /** The agent's tools refused a call that asks for approval. Carries
+   * `tool`, the name the tool is listed under, and `reason`, the rule that
+   * refused the call: `not_approved` when the request holds no approval for
+   * it, and `already_dispatched` when the request approves it and the call
+   * was dispatched before. Nothing of the call. Count the two reasons
+   * apart: they are different rules. An ordinary conversation never
+   * produces one: a write waits on its card and runs after the user's yes. */
   PLAYGROUND_CALL_UNAPPROVED: "playground_call_unapproved",
   /** On a leg that is not a skill run's, the agent's tools held back a step
    * a skill run never takes, because nothing on record says the run being
@@ -332,6 +334,14 @@ export const EVENTS = {
    * is the count of typos in comments we cannot edit; the landing itself is
    * measured by the utm tags the redirect attaches, not by this event. */
   SHARE_LINK_HIT: "share_link_hit",
+  /** Teams. Each is sent under the person who acted and carries no address,
+   * no team name, and nobody else's id. `team_created`: `emailed`.
+   * `team_invite_sent`: `role`, `emailed`. `team_joined`: `role`.
+   * `team_member_removed`: `left`, true when the person left by choice. */
+  TEAM_CREATED: "team_created",
+  TEAM_INVITE_SENT: "team_invite_sent",
+  TEAM_JOINED: "team_joined",
+  TEAM_MEMBER_REMOVED: "team_member_removed",
   WIZARD_CLIENT_SELECTED: "wizard_client_selected",
   WIZARD_STEP_COMPLETED: "wizard_step_completed",
 } as const;

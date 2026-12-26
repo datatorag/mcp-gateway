@@ -106,6 +106,7 @@ vi.mock("@/lib/db", () => ({ getDb: () => dbMock }));
 
 const {
   resolveUserPluginTools,
+  ALREADY_DISPATCHED_CALL_MESSAGE,
   APPROVED_CALL_RUNS_KEY,
   APPROVED_CALLS_KEY,
   UNAPPROVED_CALL_MESSAGE,
@@ -585,7 +586,7 @@ describe("a skill run and who is watching it", () => {
       isError: true,
     });
     expect(trackToolCall).toHaveBeenCalledTimes(1);
-    expect(trackUnapprovedCall.mock.calls).toEqual([["user-1", SEND]]);
+    expect(trackUnapprovedCall.mock.calls).toEqual([["user-1", SEND, "not_approved"]]);
     expect(trackSkillCallHeld).not.toHaveBeenCalled();
 
     // What needs nobody runs with no approval: a send to the user, a read.
@@ -593,6 +594,27 @@ describe("a skill run and who is watching it", () => {
     await tools[SEARCH]!.execute({ query: "is:unread" }, { toolCallId: "call-4", requestContext });
     expect(trackToolCall).toHaveBeenCalledTimes(3);
     expect(trackUnapprovedCall).toHaveBeenCalledTimes(1);
+  });
+
+  it("watched, with the switch on: a call the gate dispatched before is refused, and its event says so", async () => {
+    cardOn.mockReturnValue(true);
+    const { tools, requestContext } = await resolveSkillRun(true);
+    requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+    requestContext.set(APPROVED_CALL_RUNS_KEY, approvedUnder(["call-1"]));
+    await tools[SEND]!.execute(OTHER, { toolCallId: "call-1", requestContext });
+    expect(trackToolCall).toHaveBeenCalledTimes(1);
+    expect(trackUnapprovedCall).not.toHaveBeenCalled();
+
+    // The same call of the same run, under an approval of its own.
+    requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+    expect(await tools[SEND]!.execute(OTHER, { toolCallId: "call-1", requestContext })).toEqual({
+      content: [{ type: "text", text: ALREADY_DISPATCHED_CALL_MESSAGE }],
+      isError: true,
+    });
+
+    expect(trackToolCall).toHaveBeenCalledTimes(1);
+    expect(trackUnapprovedCall.mock.calls).toEqual([["user-1", SEND, "already_dispatched"]]);
+    expect(trackSkillCallHeld).not.toHaveBeenCalled();
   });
 
   it("watched, with the switch off: the run refuses", async () => {
@@ -668,8 +690,30 @@ describe("a gated call runs only with an approval this request verified", () => 
     expect(trackToolCall).not.toHaveBeenCalled();
     expect(callPluginToolOnce).not.toHaveBeenCalled();
     expect(disconnectService).not.toHaveBeenCalled();
-    // One event per refusal: who, and the tool's listed name. Nothing else.
-    expect(trackUnapprovedCall.mock.calls).toEqual(gated.flatMap((name) => [["user-1", name], ["user-1", name]]));
+    // One event per refusal: who, the tool's listed name, and the rule that
+    // refused the call. Nothing else.
+    expect(trackUnapprovedCall.mock.calls).toEqual(
+      gated.flatMap((name) => [["user-1", name, "not_approved"], ["user-1", name, "not_approved"]])
+    );
+  });
+
+  it("a call the gate dispatched before is refused, nothing crosses for it, and its event says so", async () => {
+    const { tools, requestContext } = await request(new Set(["call-1"]));
+    const args = { to: "ana@example.com", subject: "Hello", body: "A note." };
+    await tools[SEND]!.execute(args, { toolCallId: "call-1", requestContext });
+    expect(callPluginToolOnce).toHaveBeenCalledTimes(1);
+    expect(trackUnapprovedCall).not.toHaveBeenCalled();
+
+    // The same call of the same run, under an approval of its own.
+    requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+    expect(await tools[SEND]!.execute(args, { toolCallId: "call-1", requestContext })).toEqual({
+      content: [{ type: "text", text: ALREADY_DISPATCHED_CALL_MESSAGE }],
+      isError: true,
+    });
+
+    expect(callPluginToolOnce).toHaveBeenCalledTimes(1);
+    expect(trackToolCall).toHaveBeenCalledTimes(1);
+    expect(trackUnapprovedCall.mock.calls).toEqual([["user-1", SEND, "already_dispatched"]]);
   });
 
   it("a tool that asks for nothing runs as it always has", async () => {
@@ -831,7 +875,7 @@ describe("a gated call runs only with an approval this request verified", () => 
       expect(output?.output).toEqual(REFUSAL);
       expect(callPluginToolOnce).not.toHaveBeenCalled();
       expect(trackToolCall).not.toHaveBeenCalled();
-      expect(trackUnapprovedCall.mock.calls).toEqual([["user-1", SEND]]);
+      expect(trackUnapprovedCall.mock.calls).toEqual([["user-1", SEND, "not_approved"]]);
     });
 
     it("asks first, and crosses once after the approval the request carries", async () => {
@@ -870,7 +914,7 @@ describe("a gated call runs only with an approval this request verified", () => 
       expect(callPluginToolOnce).not.toHaveBeenCalled();
       const output = chunks.find((c) => c.type === "tool-output-available") as { output?: unknown } | undefined;
       expect(output?.output).toEqual(REFUSAL);
-      expect(trackUnapprovedCall.mock.calls).toEqual([["user-1", SEND]]);
+      expect(trackUnapprovedCall.mock.calls).toEqual([["user-1", SEND, "not_approved"]]);
     });
   });
 });

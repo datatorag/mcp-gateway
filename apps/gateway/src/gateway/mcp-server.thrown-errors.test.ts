@@ -58,6 +58,9 @@ const poolMock = { acquire: vi.fn(), release: vi.fn() } as unknown as Connection
 
 const SERVER_ROW = { id: "srv-2", slug: "atlassian-mcp", containerPort: 40001, githubRepoUrl: null };
 const TOOL = "atlassian-mcp__jira_get_issue";
+/** The tool's registry row, as the dispatch reads it: a plugin tool is
+ * called only while the registry holds one. */
+const TOOL_ROW = { schema: null, enabled: true };
 const DB_DETAIL = "write CONNECT_TIMEOUT db.internal:5432";
 const PLUGIN_DETAIL = "connect ECONNREFUSED 127.0.0.1:40000";
 const LEAKS = ["5432", "127.0.0.1", ":40000", "db.internal", "/"];
@@ -101,7 +104,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
   vi.spyOn(console, "log").mockImplementation(() => undefined);
-  selectLimit.mockResolvedValueOnce([SERVER_ROW]).mockResolvedValueOnce([]);
+  selectLimit.mockResolvedValueOnce([SERVER_ROW]).mockResolvedValueOnce([TOOL_ROW]);
   resolveServiceToken.mockResolvedValue({ token: "token-fixture", accountEmail: "jira@example.com", scopes: null });
   callPluginToolOnce.mockResolvedValue({ content: [{ type: "text", text: "plugin answered" }] });
   listConnectedAccounts.mockResolvedValue([]);
@@ -230,6 +233,20 @@ describe("a plugin call that rejects with a transport error", () => {
     const event = trackToolCall.mock.calls[0][1] as { errorMessage: string; outcome: { thrown: boolean } };
     expect(event.outcome.thrown).toBe(true);
     expect(event.errorMessage).toBe(INTERNAL_ERROR_MARKER);
+  });
+});
+
+describe("a tool with no registry row", () => {
+  it("is answered as an unknown tool before anything can throw: no token, no plugin, nothing tracked", async () => {
+    selectLimit.mockReset();
+    selectLimit.mockResolvedValueOnce([SERVER_ROW]).mockResolvedValueOnce([]);
+    resolveServiceToken.mockRejectedValue(new Error(DB_DETAIL));
+    callPluginToolOnce.mockRejectedValue(refused());
+    const result = await call(TOOL, { issue_key: "FIX-1" });
+    expect(result).toEqual({ content: [{ type: "text", text: `Unknown tool: "${TOOL}"` }], isError: true });
+    expect(resolveServiceToken).not.toHaveBeenCalled();
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
+    expect(trackToolCall).not.toHaveBeenCalled();
   });
 });
 

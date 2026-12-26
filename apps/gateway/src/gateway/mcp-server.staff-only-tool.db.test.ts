@@ -8,18 +8,19 @@
  * a registry row of its own. An account that is not staff is neither listed
  * such a tool nor able to call it by name, and the plugin is not reached.
  *
- * That holds with the tool's registry row and without it. Without a row a
- * plugin tool is not listed but is called by name (the dispatch does not
- * refuse a name the registry does not hold), so a tool the plugin already
- * serves is reachable before its row exists. The restriction is decided
- * before the row is read, which closes that for a restricted tool.
+ * That holds with the tool's registry row and without it: the restriction
+ * is decided before the row is read, so an account that is not staff gets
+ * the same answer, an unknown server, either way. A plugin tool with no row
+ * is neither listed nor called for anyone, so a staff account's call by name
+ * to it, and anyone's call to an unrestricted tool with no row, is answered
+ * as an unknown tool.
  *
  * A staff account with the row is listed the tool and can call it.
  *
  * One group holds the same when the tool is handed to the dashboard agent
- * anyway. There the tool has no registry row, and its listing is a stand-in
- * that offers it to everyone, so the dashboard agent of an account that is
- * not staff is handed it. The call is approved and its run named, so the
+ * anyway. Its listing is a stand-in that offers the tool to an account the
+ * real listing leaves it out for, so the dashboard agent of an account that
+ * is not staff is handed it. The call is approved and its run named, so the
  * agent's own gate dispatches it, and the dispatch still answers as an
  * unknown server with the plugin not reached.
  *
@@ -53,9 +54,9 @@ vi.mock("./service-token", async (orig) => ({
   resolveServiceToken: async () => ({ token: "token-fixture", accountEmail: "a@example.com", scopes: null }),
 }));
 /** A made-up plugin tool, restricted to staff by a line added to the table,
- * and whether the listing offers it to everyone regardless. It is the one
- * restricted stand-in of this file: the table the dispatch reads is the real
- * entries and then this tool. */
+ * and whether the listing offers it to an account it is not listed for. It
+ * is the one restricted stand-in of this file: the table the dispatch reads
+ * is the real entries and then this tool. */
 const standIn = vi.hoisted(() => ({ tool: "gws-mcp__stand_in_restricted_tool", offered: false }));
 vi.mock("./access/restricted-tools", async (orig) => {
   const real = await orig<typeof import("./access/restricted-tools")>();
@@ -73,10 +74,11 @@ vi.mock("./user-tools", async (orig) => {
   return {
     ...real,
     callPluginToolOnce: (...a: unknown[]) => plugin(...a),
-    // The real listing, and after it the made-up tool when a test offers it.
+    // The real listing, and after it the made-up tool when a test offers it
+    // and the real listing left it out.
     listUserToolRows: async (...a: Parameters<typeof real.listUserToolRows>) => {
       const rows = await real.listUserToolRows(...a);
-      if (!standIn.offered) return rows;
+      if (!standIn.offered || rows.some((row) => row.namespacedName === standIn.tool)) return rows;
       const offered = {
         namespacedName: standIn.tool,
         description: "A made-up change.",
@@ -115,6 +117,8 @@ const DELETE = "gws-mcp__drive_delete_trashed_file";
 const NEIGHBOR = "gws-mcp__drive_trash_file";
 const ARGS = { file_id: "fake-file-id-0123456789", expected_name: "Fixture plan to delete.txt" };
 const UNKNOWN_SERVER = { content: [{ type: "text", text: 'Unknown server: "gws-mcp"' }], isError: true };
+/** The gateway's answer to a name the registry holds no row for. */
+const unknownTool = (name: string) => ({ content: [{ type: "text", text: `Unknown tool: ${JSON.stringify(name)}` }], isError: true });
 /** The four runner cases that cover the delete for good. */
 const DELETE_CASES = ["DR14", "DR15", "DR16", "DR17"];
 
@@ -254,20 +258,28 @@ describe.skipIf(!isDockerAvailable())("a plugin tool served to staff only (real 
       });
     });
 
-    it("the same account's call by name to a tool that is not restricted reaches the plugin: the rule the restriction closes", async () => {
+    it("the same account's call by name to a tool that is not restricted is answered as an unknown tool, and the plugin is not reached", async () => {
       await withoutTheRow(NEIGHBOR, async () => {
         expect(await listed(plain)).not.toContain(NEIGHBOR);
-        expect(await call(plain, NEIGHBOR, { file_id: "fake-file-id-0123456789" })).toMatchObject({ content: [{ text: "plugin answered" }] });
-        expect(reached()).toEqual([["drive_trash_file", { file_id: "fake-file-id-0123456789" }]]);
+        expect(await call(plain, NEIGHBOR, { file_id: "fake-file-id-0123456789" })).toEqual(unknownTool(NEIGHBOR));
+        expect(plugin).not.toHaveBeenCalled();
+        expect(trackToolCall).not.toHaveBeenCalled();
       });
+      // With the row back, the same call reaches the plugin.
+      expect(await call(plain, NEIGHBOR, { file_id: "fake-file-id-0123456789" })).toMatchObject({ content: [{ text: "plugin answered" }] });
+      expect(reached()).toEqual([["drive_trash_file", { file_id: "fake-file-id-0123456789" }]]);
     });
 
-    it("a staff account is not listed it either, and its call by name reaches the plugin", async () => {
+    it("a staff account is not listed it either, and its call by name is answered as an unknown tool", async () => {
       await withoutTheRow(STAND_IN, async () => {
         expect(await listed(staff)).not.toContain(STAND_IN);
-        expect(await call(staff, STAND_IN)).toMatchObject({ content: [{ text: "plugin answered" }] });
-        expect(reached()).toEqual([[STAND_IN.slice("gws-mcp__".length), ARGS]]);
+        expect(await call(staff, STAND_IN)).toEqual(unknownTool(STAND_IN));
+        expect(plugin).not.toHaveBeenCalled();
+        expect(trackToolCall).not.toHaveBeenCalled();
       });
+      // With the row back, the staff account's call reaches the plugin.
+      expect(await call(staff, STAND_IN)).toMatchObject({ content: [{ text: "plugin answered" }] });
+      expect(reached()).toEqual([[STAND_IN.slice("gws-mcp__".length), ARGS]]);
     });
   });
 
@@ -333,20 +345,14 @@ describe.skipIf(!isDockerAvailable())("a plugin tool served to staff only (real 
   describe("any restricted plugin tool, offered to the dashboard agent anyway and approved", () => {
     const CHANGE = { item: "fixture-item-0123456789" };
 
-    // The tool has no registry row in this group. With a row the real
-    // listing lists it for a staff account, and the stand-in listing would
-    // offer it a second time.
-    let row: typeof tools.$inferSelect;
-    beforeAll(async () => {
-      [row] = await db.select().from(tools).where(eq(tools.namespacedName, STAND_IN));
-      await db.delete(tools).where(eq(tools.namespacedName, STAND_IN));
-    });
+    // The tool keeps the registry row the file seeds for it, as a tool must
+    // have to be called. The real listing gives it to a staff account, and
+    // the stand-in listing offers it only where the real one left it out.
     beforeEach(() => {
       standIn.offered = true;
     });
-    afterAll(async () => {
+    afterAll(() => {
       standIn.offered = false;
-      await db.insert(tools).values(row);
     });
 
     /** The dashboard agent's tools for a user, with one call approved in the
@@ -360,11 +366,12 @@ describe.skipIf(!isDockerAvailable())("a plugin tool served to staff only (real 
       return { tool, result };
     };
 
-    it("is a tool the table restricts to staff, with no row in the registry, that no account is listed by the real listing", async () => {
+    it("is a tool the table restricts to staff, with its row in the registry, that the real listing gives a staff account only", async () => {
       expect(RESTRICTED_PLUGIN_TOOLS.get(STAND_IN)).toEqual({ visibility: "restricted", entitledTo: ["staff"] });
-      expect(await db.select({ id: tools.id }).from(tools).where(eq(tools.namespacedName, STAND_IN))).toEqual([]);
+      expect(await db.select({ id: tools.id }).from(tools).where(eq(tools.namespacedName, STAND_IN))).toHaveLength(1);
       standIn.offered = false;
-      for (const userId of [plain, staff]) expect(await listed(userId)).not.toContain(STAND_IN);
+      expect(await listed(plain)).not.toContain(STAND_IN);
+      expect((await listed(staff)).filter((name) => name === STAND_IN)).toEqual([STAND_IN]);
     });
 
     it("an account that is not staff gets nothing changed: the dispatch answers as an unknown server and the plugin is not reached", async () => {

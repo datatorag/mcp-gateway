@@ -21,8 +21,9 @@ type Details = { id?: string; parents?: string[]; trashed?: boolean };
  *
  * The file is the account's own, so it goes with the folder: Drive deletes
  * with a folder the items in it that the account owns. Drive's guide says a
- * delete of several items may take time to show, so the file's absence is
- * polled for, not read once.
+ * trash or a delete of several items may take time to show. So what the
+ * file reads after its folder's trash, and its absence after the folder's
+ * delete, are each polled for, not read once.
  *
  * Both are made by the case in the fixture folder, under names carrying the
  * smoke prefix and the run stamp. The runner's guard lets a delete for good
@@ -41,7 +42,7 @@ export const dr17DeleteFolderForGood: TestCase = {
   ],
   accounts: ["sender"],
   fixtures: ["folder"],
-  timeoutMs: 180_000,
+  timeoutMs: 240_000,
   run: async (ctx) => {
     const folderName = `[smoke] DR17 folder ${ctx.stamp}`;
     const fileName = `[smoke] DR17 file ${ctx.stamp}.png`;
@@ -96,24 +97,48 @@ export const dr17DeleteFolderForGood: TestCase = {
     if (moved.trashed !== true) throw new Error("the trash call did not report the folder as trashed");
     folder = "trashed";
 
-    const inside = resultJson<Details>("drive_get_file", await ctx.call("gws-mcp__drive_get_file", { file_id }, { as: "sender" }));
-    ctx.evidence(`after its folder was trashed, the file reads trashed ${String(inside.trashed)}`);
-    if (inside.trashed !== true) throw new Error("the file does not read as trashed after its folder was trashed");
-
-    // THE FILE, NAMED ON ITS OWN. Only its folder was trashed.
-    const alone = await ctx.call("gws-mcp__drive_delete_trashed_file", { file_id, expected_name: fileName }, { as: "sender" });
-    const said = resultText(alone);
-    ctx.evidence(
-      `the delete of the file alone: isError ${alone.isError === true}, says it is there only because its folder was trashed ${said.includes("only because a folder it is in was trashed")}`
+    // The trash call answered for the folder. What Drive reports for the
+    // file in it may follow later.
+    let reads = 0;
+    await ctx.until(
+      "the file inside the trashed folder to read as trashed",
+      async () => {
+        const read = resultJson<Details>("drive_get_file", await ctx.call("gws-mcp__drive_get_file", { file_id }, { as: "sender" }));
+        reads += 1;
+        if (reads === 1) ctx.evidence(`after its folder was trashed, the file first read: trashed ${String(read.trashed)}`);
+        return read.trashed === true ? read : undefined;
+      },
+      { everyMs: 2_000, forMs: 60_000 }
     );
-    if (alone.isError !== true) {
-      fileGone = true;
-      throw new Error("the delete of a file that is in the Trash only because its folder is was not refused");
-    }
-    if (!said.includes("only because a folder it is in was trashed")) {
-      throw new Error("the refusal does not say the file is in the Trash only because its folder was trashed");
-    }
-    if (!said.includes("nothing was deleted")) throw new Error("the refusal does not say nothing was deleted");
+    ctx.evidence(`the file read as trashed on read ${reads}`);
+
+    // THE FILE, NAMED ON ITS OWN. Only its folder was trashed. The tool
+    // reads the file for itself, and Drive may answer that read as it stood
+    // before the folder's trash showed on the file. The refusal is then the
+    // one for an item that is not in the Trash, and the call is made again.
+    let refusals = 0;
+    await ctx.until(
+      "the delete of the file alone to be refused as in the Trash only because its folder was trashed",
+      async () => {
+        const alone = await ctx.call("gws-mcp__drive_delete_trashed_file", { file_id, expected_name: fileName }, { as: "sender" });
+        if (alone.isError !== true) {
+          fileGone = true;
+          throw new Error("the delete of a file that is in the Trash only because its folder is was not refused");
+        }
+        refusals += 1;
+        const said = resultText(alone);
+        if (!said.includes("nothing was deleted")) throw new Error("the refusal does not say nothing was deleted");
+        if (said.includes("only because a folder it is in was trashed")) return said;
+        if (!said.includes("is not in the Trash")) {
+          throw new Error("the refusal does not say the file is in the Trash only because its folder was trashed");
+        }
+        return undefined;
+      },
+      { everyMs: 2_000, forMs: 20_000 }
+    );
+    ctx.evidence(
+      `the delete of the file alone was refused ${refusals} ${refusals === 1 ? "time" : "times"}, the last as in the Trash only because its folder was trashed`
+    );
 
     const deleted = resultJson<{ id?: string; name?: string; deleted?: boolean; kind?: string; folder_contents?: string }>(
       "drive_delete_trashed_file",

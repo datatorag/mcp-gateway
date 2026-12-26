@@ -13,9 +13,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { Database } from "@datatorag-mcp/db";
+import { organizationMembers, type Database } from "@datatorag-mcp/db";
 import { getTestDb, isDockerAvailable, stopTestDb } from "../../test-utils/db";
 import { mcpClient, signIn, startMcpApp, type McpTestApp } from "../../test-utils/mcp-app";
+import { seedOrganization } from "../../test-utils/seed-connection";
 
 vi.mock("../../lib/posthog-server", () => ({ getPosthog: () => null, shutdownPosthog: vi.fn() }));
 vi.mock("../../lib/slack", () => ({ sendSlack: vi.fn().mockResolvedValue(undefined) }));
@@ -89,7 +90,21 @@ describe.skipIf(!isDockerAvailable())("acceptance, through the real endpoint", (
     await stopTestDb();
   });
 
-  describe("a current user at /mcp gets the same initialize, tools/list, and tool calls as before", () => {
+  // Being in a team changes nothing here. The second pass comes after the
+  // first, with every user in one team, as its owner, an admin, or a member.
+  describe.each([
+    ["on their own", false],
+    ["in a team", true],
+  ])("a current user at /mcp, %s, gets the same initialize, tools/list, and tool calls as before", (_how, inTeam) => {
+    beforeAll(async () => {
+      if (!inTeam) return;
+      const organizationId = await seedOrganization(db);
+      const roles = ["owner", "admin", "member"] as const;
+      await db.insert(organizationMembers).values(
+        CAPTURE_FIXTURES.map((f, i) => ({ organizationId, userId: f.userId, role: roles[Math.min(i, 2)] }))
+      );
+    });
+
     it.each(CAPTURE_FIXTURES.map((f) => [f.key, f] as const))("%s", { timeout: 120_000 }, async (_key, fixture) => {
       const before = captured.users[fixture.key];
       const bearer = await signIn(db, fixture.userId);

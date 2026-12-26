@@ -41,6 +41,10 @@ const OK = { content: [{ type: "text", text: "ok" }] };
 const REFUSAL = { content: [{ type: "text", text: UNAPPROVED_CALL_MESSAGE }], isError: true };
 /** What a call the gate has dispatched before is answered with. */
 const ALREADY_RAN = { content: [{ type: "text", text: ALREADY_DISPATCHED_CALL_MESSAGE }], isError: true };
+/** The rule a refusal is told under: this request holds no approval for the
+ * call, or the gate dispatched the call before. */
+const NO_APPROVAL = "not_approved";
+const DISPATCHED_BEFORE = "already_dispatched";
 
 type Guarded = {
   requireApproval: unknown;
@@ -92,8 +96,9 @@ describe("a fresh turn approves nothing", () => {
     expect(await tools[UNKNOWN]!.execute({}, call("call-2"))).toEqual(REFUSAL);
 
     expect(callTool).not.toHaveBeenCalled();
-    // Each refusal is told, with the tool's listed name and nothing else.
-    expect(onRefused.mock.calls).toEqual([[WRITE], [UNKNOWN]]);
+    // Each refusal is told, with the tool's listed name, the rule that
+    // refused it, and nothing else.
+    expect(onRefused.mock.calls).toEqual([[WRITE, NO_APPROVAL], [UNKNOWN, NO_APPROVAL]]);
   });
 
   it("a read runs, with no approval and nobody told", async () => {
@@ -119,7 +124,7 @@ describe("a fresh turn approves nothing", () => {
     expect(await tools[PER_CALL]!.execute("info project-get", call("call-4"))).toEqual(REFUSAL);
 
     expect(callTool.mock.calls).toEqual([[PER_CALL, describes]]);
-    expect(onRefused.mock.calls).toEqual([[PER_CALL], [PER_CALL], [PER_CALL]]);
+    expect(onRefused.mock.calls).toEqual([[PER_CALL, NO_APPROVAL], [PER_CALL, NO_APPROVAL], [PER_CALL, NO_APPROVAL]]);
   });
 
   it("the refusal carries nothing of the call", async () => {
@@ -175,7 +180,7 @@ describe("what approves nothing", () => {
       const { tools, callTool, onRefused } = build();
       expect(await tools[WRITE]!.execute({ title: "draft" }, ctx)).toEqual(REFUSAL);
       expect(callTool).not.toHaveBeenCalled();
-      expect(onRefused.mock.calls).toEqual([[WRITE]]);
+      expect(onRefused.mock.calls).toEqual([[WRITE, NO_APPROVAL]]);
     });
   }
 
@@ -202,7 +207,7 @@ describe("one approval dispatches one call", () => {
     // Not on another tool either.
     expect(await tools[UNKNOWN]!.execute({}, ctx)).toEqual(REFUSAL);
     expect(callTool.mock.calls).toEqual([[WRITE, { title: "a" }]]);
-    expect(onRefused.mock.calls).toEqual([[WRITE], [UNKNOWN]]);
+    expect(onRefused.mock.calls).toEqual([[WRITE, NO_APPROVAL], [UNKNOWN, NO_APPROVAL]]);
     // The other approval is still there for its own call.
     expect(await tools[WRITE]!.execute({ title: "b" }, { toolCallId: "call-2", requestContext })).toBe(OK);
     expect(approved.size).toBe(0);
@@ -263,7 +268,7 @@ describe("which tools are held", () => {
       const { tools, execute, onRefused } = toolWith(flag);
       expect(await tools.thing!.execute({}, call("call-1")), String(flag)).toEqual(REFUSAL);
       expect(execute, String(flag)).not.toHaveBeenCalled();
-      expect(onRefused.mock.calls, String(flag)).toEqual([["thing"]]);
+      expect(onRefused.mock.calls, String(flag)).toEqual([["thing", NO_APPROVAL]]);
       // And with the user's approval it runs. Each flag's call is a call of
       // its own run.
       expect(await tools.thing!.execute({}, call("call-1", new Set(["call-1"]), `run-${JSON.stringify(flag)}`)), String(flag)).toBe(OK);
@@ -325,7 +330,7 @@ describe("a per-call rule that answers later", () => {
       });
       expect(await tools.later!.execute({}, call("call-1"))).toEqual(REFUSAL);
       expect(execute).not.toHaveBeenCalled();
-      expect(onRefused.mock.calls).toEqual([["later"]]);
+      expect(onRefused.mock.calls).toEqual([["later", NO_APPROVAL]]);
       // Give a stray rejection its turn to be reported.
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(unhandled).not.toHaveBeenCalled();
@@ -347,8 +352,24 @@ describe("the refusal is always told, and telling never changes it", () => {
     ) as unknown as Record<string, Guarded>;
 
     expect(await tools[WRITE]!.execute({ title: "draft" }, call("call-1"))).toEqual(REFUSAL);
-    expect(onRefused).toHaveBeenCalledTimes(1);
+    expect(onRefused.mock.calls).toEqual([[WRITE, NO_APPROVAL]]);
     expect(callTool).not.toHaveBeenCalled();
+  });
+
+  it("a listener that throws changes nothing for a call the gate dispatched before, either", async () => {
+    const callTool = vi.fn(async () => OK);
+    const onRefused = vi.fn(() => {
+      throw new Error("analytics down");
+    });
+    const tools = approvedCallsOnly(
+      wrapMcpTools([{ name: WRITE, inputSchema: { type: "object", properties: {} } }], callTool),
+      onRefused
+    ) as unknown as Record<string, Guarded>;
+
+    expect(await tools[WRITE]!.execute({ title: "draft" }, call("call-1", new Set(["call-1"])))).toBe(OK);
+    expect(await tools[WRITE]!.execute({ title: "draft" }, call("call-1", new Set(["call-1"])))).toEqual(ALREADY_RAN);
+    expect(onRefused.mock.calls).toEqual([[WRITE, DISPATCHED_BEFORE]]);
+    expect(callTool).toHaveBeenCalledTimes(1);
   });
 
   it("a per-call rule that throws is read as a call that needs approval", async () => {
@@ -404,7 +425,7 @@ describe("a call the user declined in this request", () => {
 
     expect(await tools.changing!.execute({}, answeredCall("call-1", { approved: new Set(), declined }))).toEqual(REFUSAL);
     expect(execute).not.toHaveBeenCalled();
-    expect(onRefused.mock.calls).toEqual([["changing"]]);
+    expect(onRefused.mock.calls).toEqual([["changing", NO_APPROVAL]]);
     // The no stands for every later look at that call in the request.
     expect(await tools.changing!.execute({}, answeredCall("call-1", { declined }))).toEqual(REFUSAL);
     expect(execute).not.toHaveBeenCalled();
@@ -422,7 +443,7 @@ describe("a call the user declined in this request", () => {
     expect(await tools[PER_CALL]!.execute({ command: "info project-get" }, both)).toEqual(REFUSAL);
 
     expect(callTool).not.toHaveBeenCalled();
-    expect(onRefused.mock.calls).toEqual([[WRITE], [PER_CALL]]);
+    expect(onRefused.mock.calls).toEqual([[WRITE, NO_APPROVAL], [PER_CALL, NO_APPROVAL]]);
   });
 
   it("is read from the context of a tool the runtime calls as its own kind, too", async () => {
@@ -559,7 +580,7 @@ describe("a call the user declined in this request", () => {
       // The runtime dispatched the call, and the tool answered with the refusal.
       const output = chunks.find((c) => c.type === "tool-output-available") as { output?: unknown } | undefined;
       expect(output?.output).toEqual(REFUSAL);
-      expect(onRefused.mock.calls).toEqual([["changing"]]);
+      expect(onRefused.mock.calls).toEqual([["changing", NO_APPROVAL]]);
     });
 
     it("the user's yes runs it once", async () => {
@@ -600,9 +621,9 @@ describe("a gated call is dispatched at most once", () => {
     expect(await later.tools[WRITE]!.execute({ title: "a" }, call("call-1", new Set(["call-1"])))).toEqual(ALREADY_RAN);
 
     expect(callTool.mock.calls).toEqual([[WRITE, { title: "a" }]]);
-    expect(onRefused.mock.calls).toEqual([[WRITE], [UNKNOWN], [PER_CALL]]);
+    expect(onRefused.mock.calls).toEqual([[WRITE, DISPATCHED_BEFORE], [UNKNOWN, DISPATCHED_BEFORE], [PER_CALL, DISPATCHED_BEFORE]]);
     expect(later.callTool).not.toHaveBeenCalled();
-    expect(later.onRefused.mock.calls).toEqual([[WRITE]]);
+    expect(later.onRefused.mock.calls).toEqual([[WRITE, DISPATCHED_BEFORE]]);
   });
 
   it("another call of the same run, and the same call id under another run, are each dispatched", async () => {
@@ -671,8 +692,9 @@ describe("a gated call is dispatched at most once", () => {
         "Not run again. This call was already run once on the approval given for it. Do not retry it; tell the user it was already attempted, and to check its result before asking for it again."
       );
       expect(callTool).toHaveBeenCalledTimes(1);
-      // Told as every refusal is: the tool's listed name, and nothing else.
-      expect(onRefused.mock.calls).toEqual([[WRITE]]);
+      // Told as every refusal is: the tool's listed name, the rule that
+      // refused it, and nothing else.
+      expect(onRefused.mock.calls).toEqual([[WRITE, DISPATCHED_BEFORE]]);
     });
 
     it("the sentence carries nothing of the call", async () => {
@@ -687,7 +709,7 @@ describe("a gated call is dispatched at most once", () => {
     });
 
     it("only a call on the record is told so: every other refusal keeps the sentence for a call nobody approved", async () => {
-      const { tools, callTool } = build();
+      const { tools, callTool, onRefused } = build();
       // The call ran once.
       expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).toBe(OK);
 
@@ -706,6 +728,9 @@ describe("a gated call is dispatched at most once", () => {
       expect(await tools[WRITE]!.execute({}, call("call-2"))).toEqual(REFUSAL);
 
       expect(callTool).toHaveBeenCalledTimes(1);
+      // Each is told under the rule that refused it, and that rule is the
+      // missing approval, for a call on the record as for any other.
+      expect(onRefused.mock.calls).toEqual(Array.from({ length: 7 }, () => [WRITE, NO_APPROVAL]));
     });
   });
 
@@ -757,7 +782,9 @@ describe("a gated call is dispatched at most once", () => {
         const { tools, callTool, onRefused } = build();
         expect(await tools[WRITE]!.execute({ title: "draft" }, approving(user, runs))).toEqual(REFUSAL);
         expect(callTool).not.toHaveBeenCalled();
-        expect(onRefused.mock.calls).toEqual([[WRITE]]);
+        // Nothing says which call it is, so nothing says it was dispatched
+        // before: it is told as a call with no approval.
+        expect(onRefused.mock.calls).toEqual([[WRITE, NO_APPROVAL]]);
         // Nothing was put on record for it.
         expect(await tools[WRITE]!.execute({ title: "draft" }, call("call-1", new Set(["call-1"])))).toBe(OK);
       });
@@ -848,7 +875,7 @@ describe("a gated call is dispatched at most once", () => {
         expect(await tools[WRITE]!.execute({}, call("call-1", new Set(["call-1"])))).toEqual(ALREADY_RAN);
       }
       expect(callTool).toHaveBeenCalledTimes(1);
-      expect(onRefused.mock.calls).toEqual([[WRITE], [WRITE]]);
+      expect(onRefused.mock.calls).toEqual([[WRITE, DISPATCHED_BEFORE], [WRITE, DISPATCHED_BEFORE]]);
     });
 
     it("the record ends with the process, as the key that verifies an approval does", async () => {
@@ -922,7 +949,7 @@ describe("a call its tool holds back is not a dispatched call", () => {
     expect(await tools[TRASHED]!.execute(item, approvedOn("may take the step"))).toEqual(ALREADY_RAN);
 
     expect(callTool).toHaveBeenCalledTimes(1);
-    expect(onRefused.mock.calls).toEqual([[TRASHED], [TRASHED]]);
+    expect(onRefused.mock.calls).toEqual([[TRASHED, DISPATCHED_BEFORE], [TRASHED, DISPATCHED_BEFORE]]);
   });
 
   it("a call this request did not approve is refused before its tool is asked anything, on either leg", async () => {
@@ -933,7 +960,82 @@ describe("a call its tool holds back is not a dispatched call", () => {
       expect(await tools[TRASHED]!.execute(item, { toolCallId: "call-1", requestContext }), leg).toEqual(REFUSAL);
     }
     expect(callTool).not.toHaveBeenCalled();
-    expect(onRefused.mock.calls).toEqual([[TRASHED], [TRASHED]]);
+    expect(onRefused.mock.calls).toEqual([[TRASHED, NO_APPROVAL], [TRASHED, NO_APPROVAL]]);
+  });
+});
+
+/* A refusal is told once, with the tool's listed name and the rule that
+ * refused the call: this request holds no approval for it, or the gate
+ * dispatched it before. */
+describe("a refusal is told with the rule that refused it", () => {
+  it("a call nobody approved is told once as not approved, and the tool is not called", async () => {
+    const { tools, callTool, onRefused } = build();
+    expect(await tools[WRITE]!.execute({ title: "draft" }, call("call-1"))).toEqual(REFUSAL);
+    expect(onRefused.mock.calls).toEqual([[WRITE, "not_approved"]]);
+    expect(callTool).not.toHaveBeenCalled();
+  });
+
+  it("a call the user declined is told once as not approved, with an approval beside the no or without, and the tool is not called", async () => {
+    for (const approved of [new Set<string>(), new Set(["call-1"])]) {
+      const { tools, callTool, onRefused } = build();
+      const requestContext = request(approved);
+      requestContext.set(DECLINED_CALLS_KEY, new Set(["call-1"]));
+      expect(await tools[WRITE]!.execute({ title: "draft" }, { toolCallId: "call-1", requestContext })).toEqual(REFUSAL);
+      expect(onRefused.mock.calls).toEqual([[WRITE, "not_approved"]]);
+      expect(callTool).not.toHaveBeenCalled();
+    }
+  });
+
+  it("an approved call with no run named, or no user, is told once as not approved, and the tool is not called", async () => {
+    const named = new Map([["call-1", new Set([RUN])]]);
+    for (const [user, runs] of [[USER, undefined], [USER, new Map()], [undefined, named]] as Array<[unknown, unknown]>) {
+      const { tools, callTool, onRefused } = build();
+      const requestContext = new RequestContext();
+      requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+      if (user !== undefined) requestContext.set(USER_ID_CONTEXT_KEY, user);
+      if (runs !== undefined) requestContext.set(APPROVED_CALL_RUNS_KEY, runs);
+      expect(await tools[WRITE]!.execute({ title: "draft" }, { toolCallId: "call-1", requestContext })).toEqual(REFUSAL);
+      expect(onRefused.mock.calls).toEqual([[WRITE, "not_approved"]]);
+      expect(callTool).not.toHaveBeenCalled();
+    }
+  });
+
+  it("a call the gate dispatched before is told once as already dispatched, and the tool is not called for it", async () => {
+    const { tools, callTool, onRefused } = build();
+    expect(await tools[WRITE]!.execute({ title: "a" }, call("call-1", new Set(["call-1"])))).toBe(OK);
+    expect(onRefused).not.toHaveBeenCalled();
+
+    expect(await tools[WRITE]!.execute({ title: "a" }, call("call-1", new Set(["call-1"])))).toEqual(ALREADY_RAN);
+
+    expect(onRefused.mock.calls).toEqual([[WRITE, "already_dispatched"]]);
+    expect(callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("the rule is told with the sentence it answers: the two never cross", async () => {
+    const { tools, onRefused } = build();
+    const sentence = (result: unknown) => (result as { content: Array<{ text: string }> }).content[0]!.text;
+
+    expect(sentence(await tools[WRITE]!.execute({}, call("call-1")))).toBe(UNAPPROVED_CALL_MESSAGE);
+    expect(onRefused.mock.calls.at(-1)).toEqual([WRITE, "not_approved"]);
+
+    expect(await tools[WRITE]!.execute({}, call("call-2", new Set(["call-2"])))).toBe(OK);
+    expect(sentence(await tools[WRITE]!.execute({}, call("call-2", new Set(["call-2"]))))).toBe(ALREADY_DISPATCHED_CALL_MESSAGE);
+    expect(onRefused.mock.calls.at(-1)).toEqual([WRITE, "already_dispatched"]);
+    expect(onRefused).toHaveBeenCalledTimes(2);
+  });
+
+  it("what is told is the tool's listed name and one of two fixed strings, and nothing of the call", async () => {
+    const { tools, onRefused } = build();
+    const args = { title: "Quarterly numbers", body: "for-your-eyes-only" };
+    const approved = () => call("call-quarterly", new Set(["call-quarterly"]), "run-quarterly");
+
+    await tools[WRITE]!.execute(args, call("call-quarterly", undefined, "run-quarterly"));
+    await tools[WRITE]!.execute(args, approved());
+    await tools[WRITE]!.execute(args, approved());
+
+    expect(onRefused.mock.calls).toEqual([[WRITE, "not_approved"], [WRITE, "already_dispatched"]]);
+    const told = JSON.stringify(onRefused.mock.calls);
+    for (const value of [...Object.values(args), "call-quarterly", "run-quarterly", USER]) expect(told).not.toContain(value);
   });
 });
 
@@ -999,7 +1101,6 @@ describe("deleting a trashed file for good is approved one call at a time", () =
     }
 
     expect(callTool.mock.calls).toEqual([[DELETE, first]]);
-    expect(onRefused.mock.calls.every(([name]) => name === DELETE)).toBe(true);
-    expect(onRefused).toHaveBeenCalledTimes(10);
+    expect(onRefused.mock.calls).toEqual(Array.from({ length: 10 }, () => [DELETE, NO_APPROVAL]));
   });
 });
