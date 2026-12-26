@@ -13,7 +13,8 @@ import express, { type Router } from "express";
 import cookieParser from "cookie-parser";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "@datatorag-mcp/db";
-import { findChrome, launchChrome, waitForEvent, type Chrome } from "../test-utils/headless-chrome";
+import { findChrome, launchChrome, type Chrome } from "../test-utils/headless-chrome";
+import { pressForm } from "../test-utils/press-form";
 
 const peekConnectLink = vi.fn();
 const claimConnectLink = vi.fn();
@@ -80,45 +81,8 @@ describe.runIf(!!chromePath)("the connect link's button in a real browser", () =
     const token = letter.repeat(43);
     peekConnectLink.mockResolvedValue(link(provider));
     claimConnectLink.mockResolvedValue(link(provider));
-    const page = await chrome.newPage();
-    try {
-      const url = `${base}/connect/${token}`;
-
-      await chrome.send("Page.navigate", { url }, page);
-      await waitForEvent(chrome, page, (evs) => evs.find((e) => e.method === "Page.loadEventFired"), WAIT_MS);
-      const clicked = await chrome.send(
-        "Runtime.evaluate",
-        { expression: `(() => { const b = document.querySelector('form[method="post"] button'); if (!b) return false; b.click(); return true; })()` },
-        page
-      );
-      expect((clicked.result as { value: unknown }).value).toBe(true);
-
-      // The POST's own request id, then its outcome: a redirect is reported as
-      // the next request under the same id, carrying the response it followed.
-      const post = await waitForEvent(chrome, page, (evs) =>
-        evs.find((e) => e.method === "Network.requestWillBeSent" && (e.params.request as { method: string }).method === "POST"),
-        WAIT_MS
-      );
-      const requestId = post.params.requestId;
-      const outcome = await waitForEvent(chrome, page, (evs) => {
-        const hop = evs.find((e) => e.method === "Network.requestWillBeSent" && e.params.requestId === requestId && e.params.redirectResponse);
-        if (hop) return { status: (hop.params.redirectResponse as { status: number }).status, to: (hop.params.request as { url: string }).url };
-        const answered = evs.find((e) => e.method === "Network.responseReceived" && e.params.requestId === requestId);
-        if (answered) return { status: (answered.params.response as { status: number }).status, to: null };
-        return undefined;
-      }, WAIT_MS);
-      // What went on the wire, as the browser actually sent it.
-      const sent = await waitForEvent(chrome, page, (evs) =>
-        evs.find((e) => e.method === "Network.requestWillBeSentExtraInfo" && e.params.requestId === requestId),
-        WAIT_MS
-      );
-      const headers = sent.params.headers as Record<string, string>;
-
-      expect({ origin: headers.origin ?? headers.Origin, status: outcome.status }).toEqual({ origin: base, status: 303 });
-      expect(outcome.to).toBe(`${base}${start}`);
-      expect(claimConnectLink.mock.calls.filter((call) => call[1] === token)).toHaveLength(1);
-    } finally {
-      await chrome.closePage(page);
-    }
+    const pressed = await pressForm(chrome, `${base}/connect/${token}`, { waitMs: WAIT_MS });
+    expect(pressed).toEqual({ origin: base, status: 303, to: `${base}${start}` });
+    expect(claimConnectLink.mock.calls.filter((call) => call[1] === token)).toHaveLength(1);
   }, CASE_TIMEOUT_MS);
 });

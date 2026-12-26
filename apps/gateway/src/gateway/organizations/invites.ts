@@ -14,7 +14,7 @@
  * under its row lock, so the counts below are exact.
  */
 import { randomBytes } from "node:crypto";
-import { and, asc, count, eq, gt, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { hashToken } from "@datatorag-mcp/auth";
 import {
@@ -27,17 +27,13 @@ import {
   type Tx,
 } from "@datatorag-mcp/db";
 import { isInternalEmail } from "../../lib/brevo";
+import { MAX_INVITES_PER_DAY, MAX_TEAM_SIZE, MAX_TEAMS_OWNED } from "./limits";
 import { addMember, insertOrganization, lockOrganization, makeOwner, mayManage, roleIn, teamName } from "./store";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const INVITE_TTL_MS = 7 * DAY_MS;
 /** How long a row stays after its invitation ended. */
 export const INVITE_KEPT_MS = 90 * DAY_MS;
-/** Members and live invitations together. */
-export const MAX_TEAM_SIZE = 25;
-export const MAX_INVITES_PER_DAY = 20;
-/** Teams owned and live owner invitations together. */
-export const MAX_TEAMS_OWNED = 3;
 
 /** The token's shape in a URL: exactly what `writeInvite` makes. */
 export const INVITE_TOKEN = /^[A-Za-z0-9_-]{43}$/;
@@ -61,6 +57,14 @@ const signInIs = (address: string) => eq(sql`lower(${users.email})`, address);
 const isOpen = and(isNull(organizationInvites.acceptedAt), isNull(organizationInvites.cancelledAt));
 /** Open and not expired, by the database's clock. */
 const isLive = and(isOpen, gt(organizationInvites.expiresAt, sql`now()`));
+
+async function nameOf(tx: Tx, organizationId: string): Promise<string> {
+  const [row] = await tx
+    .select({ name: organizations.name })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId));
+  return row.name;
+}
 
 export type NewInvite = { id: string; token: string; expiresAt: Date };
 
@@ -174,11 +178,8 @@ export async function reinviteOwner(
       .where(
         and(ofThisTeam, isOpen, or(eq(organizationInvites.role, "owner"), eq(organizationInvites.email, address)))
       );
-    const [{ name }] = await tx
-      .select({ name: organizations.name })
-      .from(organizations)
-      .where(eq(organizations.id, organizationId));
-    return { name, address, invite: await writeInvite(tx, { organizationId, address, role: "owner", invitedBy: actorId }) };
+    const invite = await writeInvite(tx, { organizationId, address, role: "owner", invitedBy: actorId });
+    return { name: await nameOf(tx, organizationId), address, invite };
   });
 }
 
@@ -207,7 +208,7 @@ function rankRefusal(actor: OrganizationRole | null, role: OrganizationRole) {
 export async function inviteMember(
   db: Database,
   input: { organizationId: string; actorId: string; address: unknown; role: OrganizationRole }
-): Promise<{ address: string; invite: NewInvite } | { refused: InviteRefusal }> {
+): Promise<{ teamName: string; address: string; invite: NewInvite } | { refused: InviteRefusal }> {
   const { organizationId, actorId, role } = input;
   const address = inviteAddress(input.address);
   return db.transaction(async (tx) => {
@@ -254,7 +255,8 @@ export async function inviteMember(
     }
 
     if (open) await markCancelled(tx, open.id, actorId);
-    return { address, invite: await writeInvite(tx, { organizationId, address, role, invitedBy: actorId }) };
+    const invite = await writeInvite(tx, { organizationId, address, role, invitedBy: actorId });
+    return { teamName: await nameOf(tx, organizationId), address, invite };
   });
 }
 
@@ -290,6 +292,35 @@ export async function cancelInvite(
     await markCancelled(tx, inviteId, actorId);
     return "cancelled";
   });
+}
+
+export type WaitingTeam = { id: string; name: string; address: string | null; expiresAt: Date | null };
+
+/** Teams nobody owns yet, newest first, each with the owner invitation still
+ * open. For whoever may create a team, which is the caller's question. */
+export async function teamsWaitingForOwner(db: Database): Promise<WaitingTeam[]> {
+  return db
+    .select({
+      id: organizations.id,
+      name: organizations.name,
+      address: organizationInvites.email,
+      expiresAt: organizationInvites.expiresAt,
+    })
+    .from(organizations)
+    .leftJoin(
+      organizationInvites,
+      and(eq(organizationInvites.organizationId, organizations.id), eq(organizationInvites.role, "owner"), isOpen)
+    )
+    .where(
+      and(
+        isNull(organizations.deletedAt),
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${organizationMembers}
+          WHERE ${organizationMembers.organizationId} = ${organizations.id} AND ${organizationMembers.role} = 'owner'
+        )`
+      )
+    )
+    .orderBy(desc(organizations.createdAt), asc(organizations.id));
 }
 
 export type PendingInvite = {
@@ -347,12 +378,41 @@ export async function readInvite(db: Database, token: string): Promise<InviteVie
   return row ?? null;
 }
 
+/** The team a used link let this person into, while they are still in it: so
+ * opening one's own link again says so, not that it is broken. */
+export async function joinedBy(db: Database, token: string, userId: string): Promise<{ teamName: string } | null> {
+  if (!INVITE_TOKEN.test(token)) return null;
+  const [row] = await db
+    .select({ teamName: organizations.name })
+    .from(organizationInvites)
+    .innerJoin(organizations, eq(organizations.id, organizationInvites.organizationId))
+    .innerJoin(
+      organizationMembers,
+      and(
+        eq(organizationMembers.organizationId, organizationInvites.organizationId),
+        eq(organizationMembers.userId, organizationInvites.acceptedBy)
+      )
+    )
+    .where(
+      and(
+        eq(organizationInvites.tokenHash, hashToken(token)),
+        eq(organizationInvites.acceptedBy, userId),
+        isNull(organizations.deletedAt)
+      )
+    )
+    .limit(1);
+  return row ?? null;
+}
+
 /** Joins the team, once. The login's address is one its provider verified:
  * sign-in refuses any other. */
 export async function acceptInvite(
   db: Database,
   input: { token: string; userId: string }
-): Promise<{ organizationId: string } | { refused: "gone" | "other_address" }> {
+): Promise<
+  /** `joined` is false for somebody who was in the team already. */
+  { organizationId: string; role: OrganizationRole; joined: boolean } | { refused: "gone" | "other_address" }
+> {
   const { token, userId } = input;
   if (!INVITE_TOKEN.test(token)) return { refused: "gone" };
   const isThis = eq(organizationInvites.tokenHash, hashToken(token));
@@ -386,7 +446,7 @@ export async function acceptInvite(
     // Somebody already in the team keeps their role, unless they were named
     // its owner.
     if (!added && role === "owner") await makeOwner(tx, { organizationId, userId, actorId: userId });
-    return { organizationId };
+    return { organizationId, role, joined: added };
   });
 }
 

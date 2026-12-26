@@ -33,6 +33,7 @@ import cron from "node-cron";
 import { runDailyRollup } from "./src/gateway/usage/rollup";
 import { dropConnectLinksQuietly, sweepConnectLinks } from "./src/gateway/connect-links";
 import { sweepInvites } from "./src/gateway/organizations/invites";
+import { createJoinRouter } from "./src/gateway/organizations/join-route";
 import { runDailyDigest } from "./src/gateway/digest";
 import { runDueSchedules } from "./src/gateway/skills/scheduler";
 import { seedPublishedSkills, skillReader } from "./src/gateway/skills/catalogue-store";
@@ -226,6 +227,9 @@ async function main() {
   // SCRUM-466: one-click connect links, before the catch-all so the app never
   // sees a path with a token in it.
   app.use(createConnectLinkRouter(db, { baseUrl }));
+
+  // Team invitations, before the catch-all for the same reason.
+  app.use(createJoinRouter(db, { baseUrl }));
 
   // Session store: the one map, held here because the connect and revoke
   // routers and the session closer read it as well as the MCP endpoint. What

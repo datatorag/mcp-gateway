@@ -332,6 +332,7 @@ describe("the server-side fallback (SCRUM-88)", () => {
       { url: "/logo.png", headers: { accept: "image/png", referer: "https://www.google.com/" } },
       // A credential in the path never becomes an entry URL.
       { url: "/connect/tok_secret", headers: { accept: "text/html", referer: "https://claude.ai/" } },
+      { url: "/join/tok_secret", headers: { accept: "text/html", referer: "https://mail.google.com/" } },
       { url: "/files/d/nonce.tag", headers: { accept: "text/html", referer: "https://claude.ai/" } },
       { url: "/Connect/tok_secret", headers: { accept: "text/html", referer: "https://claude.ai/" } },
       // The landing after sign-in keeps Google's referrer; it is not an acquisition.
