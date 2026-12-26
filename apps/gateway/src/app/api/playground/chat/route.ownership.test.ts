@@ -156,7 +156,7 @@ async function setup(
   opts: {
     /** Hold gated calls to the approvals the request verified, as the
      * production tool resolver does. Told of each call it refuses. */
-    onRefused?: (toolName: string) => void;
+    onRefused?: Parameters<typeof approvedCallsOnly>[1];
     /** Hand the runtime the held tools with their approval flag turned off,
      * so the runtime dispatches every call and asks about none. The tools'
      * own check is untouched: it kept the real flag when it wrapped them. */
@@ -391,7 +391,7 @@ describe("a gated call runs only with an approval this request verified", () => 
     for (const output of outputs) expect(output.output).toEqual(REFUSAL);
     expect(plugin.executed).toEqual([]);
     expect(onRefused.mock.calls.length).toBe(outputs.length);
-    for (const call of onRefused.mock.calls) expect(call).toEqual([WRITE_TOOL]);
+    for (const call of onRefused.mock.calls) expect(call).toEqual([WRITE_TOOL, "not_approved"]);
   });
 });
 

@@ -453,7 +453,7 @@ describe("a skill run that asks", () => {
       expect(await tools[UNKNOWN]!.execute({}, ctx), label).toEqual(UNAPPROVED);
       expect(callTool, label).not.toHaveBeenCalled();
       // Each is told as a call with no approval, and none as held by rule.
-      expect(onUnapproved.mock.calls, label).toEqual([[SEND], [COMMENT], [UNKNOWN]]);
+      expect(onUnapproved.mock.calls, label).toEqual([[SEND, "not_approved"], [COMMENT, "not_approved"], [UNKNOWN, "not_approved"]]);
       expect(onHeld, label).not.toHaveBeenCalled();
     }
   });
@@ -1225,8 +1225,9 @@ describe("a skill run never makes a raw call that destroys for good", () => {
         expect(await tools[RAW]!.execute(loud(args), approvedOn(false))).toEqual(ALREADY_RAN);
 
         expect(callTool).toHaveBeenCalledTimes(1);
-        // Told as the gate's refusal each time, and never as the tool's hold.
-        expect(onUnapproved.mock.calls).toEqual([[RAW], [RAW], [RAW]]);
+        // Told as the gate's refusal each time, under the rule that refused
+        // it, and never as the tool's hold.
+        expect(onUnapproved.mock.calls).toEqual([[RAW, "already_dispatched"], [RAW, "already_dispatched"], [RAW, "already_dispatched"]]);
         expect(onHeld).not.toHaveBeenCalled();
         expect(onRecord()).toBe(true);
       }

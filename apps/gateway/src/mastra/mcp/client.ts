@@ -15,7 +15,7 @@ import { callRecordOf, type CallRecord } from "@/gateway/skills/call-record";
 import { heldForApprovalResult, unmatchedApprovalResult, withoutHeldForApprovalMark } from "@/gateway/held-for-approval";
 import { listConnectedAccounts } from "@/gateway/connected-accounts";
 import { resolveUserEmail } from "@/gateway/user-email";
-import { trackPlaygroundCallHeld, trackSkillCallHeld, trackUnapprovedCall } from "@/gateway/track";
+import { trackPlaygroundCallHeld, trackSkillCallHeld, trackUnapprovedCall, type CallRefusalReason } from "@/gateway/track";
 import { EPHEMERAL_CACHE_OPTIONS } from "@/mastra/agents/datatorag";
 import { getDb } from "@/lib/db";
 import { getEnv } from "@datatorag-mcp/config";
@@ -534,11 +534,18 @@ function declinedInThisRequest(ctx: ToolCallContext | undefined): boolean {
  * before anything else is asked. A per-call question is put again when a run
  * resumes, and a no must hold whatever it answers then.
  *
- * `onRefused` is told the listed name of each refused call and nothing of
- * the call. It is required, so no caller can leave a refusal untold, and a
- * throw from it never reaches the call.
+ * `onRefused` is told the listed name of each refused call, the rule that
+ * refused it, and nothing of the call. The rule goes with the sentence:
+ * `already_dispatched` for a call refused because it is on the record, and
+ * `not_approved` for every other refusal. An approved call that names no
+ * run or no user is among those: nothing identifies it, so nothing says it
+ * was dispatched before. It is required, so no caller can leave a refusal
+ * untold, and a throw from it never reaches the call.
  */
-export function approvedCallsOnly(tools: ToolsInput, onRefused: (toolName: string) => void): ToolsInput {
+export function approvedCallsOnly(
+  tools: ToolsInput,
+  onRefused: (toolName: string, reason: CallRefusalReason) => void
+): ToolsInput {
   const held: ToolsInput = {};
   for (const [name, tool] of Object.entries(tools)) {
     const { requireApproval: approval, execute } = tool as {
@@ -558,11 +565,11 @@ export function approvedCallsOnly(tools: ToolsInput, onRefused: (toolName: strin
         return true;
       }
     };
-    /** Tells the refusal and answers the call with the sentence, as a
-     * failed call. */
-    const refuse = (sentence: string) => {
+    /** Tells the refusal, with the rule that refused the call, and answers
+     * the call with the sentence, as a failed call. */
+    const refuse = (sentence: string, reason: CallRefusalReason) => {
       try {
-        onRefused(name);
+        onRefused(name, reason);
       } catch {
         // Whoever listens must not be able to change the answer.
       }
@@ -571,20 +578,20 @@ export function approvedCallsOnly(tools: ToolsInput, onRefused: (toolName: strin
     held[name] = {
       ...tool,
       execute: async (input: unknown, ctx?: ToolCallContext) => {
-        if (declinedInThisRequest(ctx)) return refuse(UNAPPROVED_CALL_MESSAGE);
+        if (declinedInThisRequest(ctx)) return refuse(UNAPPROVED_CALL_MESSAGE, "not_approved");
         if (await needsApproval(input)) {
-          if (!takeApproval(ctx)) return refuse(UNAPPROVED_CALL_MESSAGE);
+          if (!takeApproval(ctx)) return refuse(UNAPPROVED_CALL_MESSAGE, "not_approved");
           // Nothing is awaited from here to the tool. A call its tool holds
           // back is only looked up on the record: found there, it is told
           // so, and otherwise it goes on to the tool's own answer with
           // nothing recorded. Any other call is put on the record as it is
           // dispatched.
           if (willHold?.(input, ctx) === true) {
-            if (alreadyDispatched(ctx)) return refuse(ALREADY_DISPATCHED_CALL_MESSAGE);
+            if (alreadyDispatched(ctx)) return refuse(ALREADY_DISPATCHED_CALL_MESSAGE, "already_dispatched");
           } else {
             const dispatch = recordDispatch(ctx);
-            if (dispatch === "dispatched-before") return refuse(ALREADY_DISPATCHED_CALL_MESSAGE);
-            if (dispatch !== "recorded") return refuse(UNAPPROVED_CALL_MESSAGE);
+            if (dispatch === "dispatched-before") return refuse(ALREADY_DISPATCHED_CALL_MESSAGE, "already_dispatched");
+            if (dispatch !== "recorded") return refuse(UNAPPROVED_CALL_MESSAGE, "not_approved");
           }
         }
         return execute.call(tool, input, ctx);
@@ -678,8 +685,9 @@ export async function resolveUserPluginTools({
   // never does, and the approval card is switched on; the switch is read
   // here, once, and only for a run somebody is watching.
   const asksPerson = skillRun && requestContext.get(SKILL_RUN_ATTENDED_KEY) === true && skillRunApprovalCardOn();
-  // Told of each call refused for want of the user's approval of it.
-  const onUnapproved = (tool: string) => void trackUnapprovedCall(userId, tool);
+  // Told of each call the approvals gate refused, and of the rule that
+  // refused it.
+  const onUnapproved = (tool: string, reason: CallRefusalReason) => void trackUnapprovedCall(userId, tool, reason);
   const wrapped = wrapMcpTools(
     offered,
     // A call that moves a file outlasts the crossing's own deadline; every

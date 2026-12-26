@@ -600,17 +600,26 @@ export async function trackPlaygroundConfirm(
   });
 }
 
-/** The agent's tools refused a call that asks for approval: no approval for
- * it was verified in the request. Under the user's id so it joins their
- * other events; the tool's listed name, and nothing of the call. Reads
+/** Which rule refused a call that asks for approval.
+ * - `not_approved`: the request holds no approval for the call. None was
+ *   given for it, the user declined it, or the approval names no run or no
+ *   user for it.
+ * - `already_dispatched`: the request approves the call, and the call was
+ *   dispatched before. A call that asks for approval is dispatched at most
+ *   once. */
+export type CallRefusalReason = "not_approved" | "already_dispatched";
+
+/** The agent's tools refused a call that asks for approval. Under the
+ * user's id so it joins their other events; the tool's listed name, the
+ * rule that refused the call (`reason`), and nothing of the call. Reads
  * nothing, so it adds no query to the tool call it is sent from. Never
  * throws. */
-export async function trackUnapprovedCall(userId: string, tool: string): Promise<void> {
+export async function trackUnapprovedCall(userId: string, tool: string, reason: CallRefusalReason): Promise<void> {
   try {
     getPosthog()?.capture({
       distinctId: userId,
       event: EVENTS.PLAYGROUND_CALL_UNAPPROVED,
-      properties: { tool },
+      properties: { tool, reason },
     });
   } catch (err) {
     console.warn(`[track] ${EVENTS.PLAYGROUND_CALL_UNAPPROVED} failed:`, err instanceof Error ? err.message : err);
