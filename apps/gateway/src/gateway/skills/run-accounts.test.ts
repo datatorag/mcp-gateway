@@ -1,6 +1,6 @@
 /**
  * The accounts a skill run's message lists: one lookup, read by the Agent
- * page and by the chat route.
+ * page, the chat route, and the scheduled run's engine.
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
