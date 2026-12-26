@@ -147,10 +147,13 @@ describe.each([
     expect([...h1s[0].querySelectorAll(":scope > span")].map((el) => el.textContent)).toEqual([...HERO_HEADLINE]);
   });
 
-  it("leads with the add-to-your-agent button, then Google sign-in, then Talk to Us, all before the demo", () => {
+  it("leads with the add-to-your-agent button, then Get Started, then Talk to Us, all before the demo", () => {
     const actions = [...doc.querySelectorAll<HTMLAnchorElement>("[data-hero-actions] a")];
     expect(actions.map((a) => a.textContent)).toEqual(["Add DataToRAG to your agent", "Get Started", "Talk to Us"]);
-    expect(actions.map((a) => a.getAttribute("href"))).toEqual(["#add-to-your-agent", "/auth/google", "/contact"]);
+    // Get Started starts Google sign-in for a visitor who is signed out, and
+    // opens the dashboard for one who is signed in.
+    const getStarted = userId === null ? "/auth/google" : "/dashboard";
+    expect(actions.map((a) => a.getAttribute("href"))).toEqual(["#add-to-your-agent", getStarted, "/contact"]);
     expect(before(doc.querySelector("h1")!, actions[0])).toBe(true);
     expect(before(actions[2], heroDemo())).toBe(true);
   });

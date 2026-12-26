@@ -156,7 +156,7 @@ export default async function HomePage() {
             className="absolute inset-0 bg-[linear-gradient(180deg,rgba(8,16,36,.62),rgba(8,16,36,.38)_55%,rgba(8,16,36,.55))]"
           />
           <div className="relative pb-16 pt-32 sm:pb-20">
-            <HomeHero getStartedHref={signInHref()} signedIn={signedIn} above={<PromoChip />} />
+            <HomeHero getStartedHref={playgroundHref} signedIn={signedIn} above={<PromoChip />} />
             <div data-hero-demo={HERO_DEMO_ID} className="mx-auto mt-8 w-full max-w-[720px] px-6 sm:mt-10">
               <DemoEmbed id={HERO_DEMO_ID} tone="dark" className="my-0" />
             </div>
