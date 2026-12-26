@@ -7,11 +7,12 @@
  * account that is not staff is neither listed the tool nor able to call it
  * by name, and the plugin is not reached.
  *
- * That holds with the tool's registry row and without it. Without a row a
- * plugin tool is not listed but is called by name (the dispatch does not
- * refuse a name the registry does not hold), so a tool the plugin already
- * serves is reachable before its row exists. The restriction is decided
- * before the row is read, which closes that for this tool.
+ * That holds with the tool's registry row and without it: the restriction
+ * is decided before the row is read, so an account that is not staff gets
+ * the same answer, an unknown server, either way. A plugin tool with no row
+ * is neither listed nor called for anyone, so a staff account's call by name
+ * to it, and anyone's call to an unrestricted tool with no row, is answered
+ * as an unknown tool.
  *
  * A staff account with the row is listed the tool and can call it, which is
  * what lets the test runner, built for the staff account that starts a run,
@@ -107,6 +108,8 @@ const DELETE = "gws-mcp__drive_delete_trashed_file";
 const NEIGHBOR = "gws-mcp__drive_trash_file";
 const ARGS = { file_id: "fake-file-id-0123456789", expected_name: "Fixture plan to delete.txt" };
 const UNKNOWN_SERVER = { content: [{ type: "text", text: 'Unknown server: "gws-mcp"' }], isError: true };
+/** The gateway's answer to a name the registry holds no row for. */
+const unknownTool = (name: string) => ({ content: [{ type: "text", text: `Unknown tool: ${JSON.stringify(name)}` }], isError: true });
 /** The four runner cases that cover the tool. */
 const DELETE_CASES = ["DR14", "DR15", "DR16", "DR17"];
 
@@ -235,24 +238,32 @@ describe.skipIf(!isDockerAvailable())("a plugin tool served to staff only (real 
       });
     });
 
-    it("the same account's call by name to a tool that is not restricted reaches the plugin: the rule the restriction closes", async () => {
+    it("the same account's call by name to a tool that is not restricted is answered as an unknown tool, and the plugin is not reached", async () => {
       const [row] = await db.select().from(tools).where(eq(tools.namespacedName, NEIGHBOR));
       await db.delete(tools).where(eq(tools.namespacedName, NEIGHBOR));
       try {
         expect(await listed(plain)).not.toContain(NEIGHBOR);
-        expect(await call(plain, NEIGHBOR, { file_id: "fake-file-id-0123456789" })).toMatchObject({ content: [{ text: "plugin answered" }] });
-        expect(reached()).toEqual([["drive_trash_file", { file_id: "fake-file-id-0123456789" }]]);
+        expect(await call(plain, NEIGHBOR, { file_id: "fake-file-id-0123456789" })).toEqual(unknownTool(NEIGHBOR));
+        expect(plugin).not.toHaveBeenCalled();
+        expect(trackToolCall).not.toHaveBeenCalled();
       } finally {
         await db.insert(tools).values(row);
       }
+      // With the row back, the same call reaches the plugin.
+      expect(await call(plain, NEIGHBOR, { file_id: "fake-file-id-0123456789" })).toMatchObject({ content: [{ text: "plugin answered" }] });
+      expect(reached()).toEqual([["drive_trash_file", { file_id: "fake-file-id-0123456789" }]]);
     });
 
-    it("a staff account is not listed it either, and its call by name reaches the plugin", async () => {
+    it("a staff account is not listed it either, and its call by name is answered as an unknown tool", async () => {
       await withoutTheRow(async () => {
         expect(await listed(staff)).not.toContain(DELETE);
-        expect(await call(staff, DELETE)).toMatchObject({ content: [{ text: "plugin answered" }] });
-        expect(reached()).toEqual([["drive_delete_trashed_file", ARGS]]);
+        expect(await call(staff, DELETE)).toEqual(unknownTool(DELETE));
+        expect(plugin).not.toHaveBeenCalled();
+        expect(trackToolCall).not.toHaveBeenCalled();
       });
+      // With the row back, the staff account's call reaches the plugin.
+      expect(await call(staff, DELETE)).toMatchObject({ content: [{ text: "plugin answered" }] });
+      expect(reached()).toEqual([["drive_delete_trashed_file", ARGS]]);
     });
   });
 

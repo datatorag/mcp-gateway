@@ -1006,8 +1006,9 @@ export async function findVisibleBuiltin(
 }
 
 /** The answer to a call naming a tool this caller has no such tool by: a
- * name with no server part, a superseded plugin's tool, or a tool switched
- * off in the registry. Untracked and unmetered wherever it is returned. */
+ * name with no server part, a superseded plugin's tool, a plugin tool with
+ * no registry row, or a tool switched off in the registry. Untracked and
+ * unmetered wherever it is returned. */
 export function unknownToolResult(name: string): CallToolResult {
   return { content: [{ type: "text" as const, text: `Unknown tool: ${JSON.stringify(echoName(name))}` }], isError: true };
 }
@@ -1694,14 +1695,20 @@ function buildMcpServer(
     // resolved or a plugin reached. The schema is the registry's own, the
     // same one the listing serves, so the gateway and the plugin cannot
     // disagree about it. `account` is the one argument the listing injects
-    // that no plugin schema declares. A tool with no registry row is not
-    // refused: that is today's behaviour, kept on purpose and tracked
-    // separately. Values are not checked; that stays with the plugin.
+    // that no plugin schema declares. Values are not checked; that stays
+    // with the plugin.
     const [toolRow] = await db
       .select({ schema: tools.inputSchemaJson, enabled: tools.enabled })
       .from(tools)
       .where(eq(tools.namespacedName, name))
       .limit(1);
+    // A plugin tool is called only while the registry holds its row, which
+    // is also what lists it: a name with no row is answered as a name that
+    // does not exist, before its arguments are read, a token is resolved, or
+    // the plugin is reached, and nothing is tracked. A vendor's tool is the
+    // exception. The vendor lists it and the registry never holds a row for
+    // it, so the vendor's own listing decides it, further down.
+    if (!toolRow && !vendor) return unknownToolResult(name);
     // `enabled = false` switches a tool off, not only out of the listing: a
     // client that remembers the name is told there is no such tool.
     if (toolRow?.enabled === false) return unknownToolResult(name);

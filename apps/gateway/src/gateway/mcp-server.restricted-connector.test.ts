@@ -12,7 +12,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import type { Database } from "@datatorag-mcp/db";
+import { tools, type Database } from "@datatorag-mcp/db";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
@@ -72,12 +72,22 @@ const SERVERS: Record<string, { id: string; slug: string; containerPort: number;
   "brevo-mcp": { id: "srv-brevo", slug: "brevo-mcp", containerPort: 40002, githubRepoUrl: null },
   "posthog-mcp": { id: "srv-posthog", slug: "posthog-mcp", containerPort: 40003, githubRepoUrl: null },
 };
-/** The slug the next call's server lookup is for, set from the call's name. */
+/** The registry's tool rows, by name: what the dispatch's read of a tool's
+ * own row finds. A vendor's tool (`posthog__exec`) has none. */
+const TOOL_ROWS = new Set(["gws-mcp__gmail_search", "slack-mcp__slack_channels_list", "brevo-mcp__account_get"]);
+/** The slug the next call's server lookup is for, and the name its tool row
+ * read is for, both set from the call's name. */
 let lookingFor = "";
+let calling = "";
 const dbMock = {
   select: () => ({
-    from: () => ({
-      where: () => ({ limit: async () => (SERVERS[lookingFor] ? [SERVERS[lookingFor]] : []) }),
+    from: (table: unknown) => ({
+      where: () => ({
+        limit: async () => {
+          if (table === tools) return TOOL_ROWS.has(calling) ? [{ schema: null, enabled: true }] : [];
+          return SERVERS[lookingFor] ? [SERVERS[lookingFor]] : [];
+        },
+      }),
     }),
   }),
 } as unknown as Database;
@@ -92,6 +102,7 @@ async function connectedClient(surface?: "mcp" | "agent") {
   const call = (name: string, args: Record<string, unknown> = {}) => {
     const slug = name.slice(0, name.indexOf("__"));
     lookingFor = slug === "posthog" ? "posthog-mcp" : slug;
+    calling = name;
     return client.callTool({ name, arguments: args });
   };
   return { call };
@@ -155,6 +166,22 @@ describe("a restricted connector's tool at dispatch, for staff", () => {
     const result = await (await connectedClient()).call("slack-mcp__slack_channels_list");
     expect(result.isError).toBeFalsy();
     expect(callPluginToolOnce).toHaveBeenCalledTimes(1);
+  });
+
+  it("is called for the vendor's tool, which has no registry row", async () => {
+    isAdmin.mockResolvedValue(true);
+    const result = await (await connectedClient()).call("posthog__exec", { command: "info project-get", context: "y" });
+    expect(result.isError).toBeFalsy();
+    expect(callUpstreamTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("is an unknown tool under a name the registry holds no row for, and the plugin is not reached", async () => {
+    isAdmin.mockResolvedValue(true);
+    const result = await (await connectedClient()).call("slack-mcp__anything");
+    expect(result).toEqual({ content: [{ type: "text", text: 'Unknown tool: "slack-mcp__anything"' }], isError: true });
+    expect(resolveServiceToken).not.toHaveBeenCalled();
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
+    expect(trackToolCall).not.toHaveBeenCalled();
   });
 });
 
@@ -226,37 +253,47 @@ describe("list_connected_accounts", () => {
   });
 });
 
-/* Three names side by side, for a user who is not staff: a restricted
- * connector's tool, a slug nobody registered, and a tool nobody registered
- * under a public slug. The first two must be indistinguishable. The third is
- * a different case on purpose: its server exists, so the call goes on to that
- * plugin, which answers for its own tool list. */
+/* Four names side by side, for a user who is not staff: a restricted
+ * connector's tool, a name with no registry row under that restricted slug,
+ * a slug nobody registered, and a tool nobody registered under a public
+ * slug. The first three must be indistinguishable: a hidden server is
+ * answered at the server lookup, before any tool row is read, so the answer
+ * says nothing about which of a restricted connector's names have rows. The
+ * fourth is a different case on purpose: its server exists and is public, so
+ * the gateway answers for the name itself, as an unknown tool, and the plugin
+ * is not reached. */
 describe("probe controls", () => {
   const HIDDEN = "slack-mcp__slack_channels_list";
+  const HIDDEN_NO_ROW = "slack-mcp__anything";
   const UNREGISTERED_SLUG = "foo__x";
   const NO_SUCH_TOOL = "gws-mcp__no_such_tool";
 
-  it("under the allowance: the hidden name and the unregistered slug are byte-identical; the missing tool reaches its plugin", async () => {
-    callPluginToolOnce.mockResolvedValue({ isError: true, content: [{ type: "text", text: "Unknown tool: no_such_tool" }] });
+  it("under the allowance: the hidden names and the unregistered slug are byte-identical; the missing tool is an unknown tool and reaches nothing", async () => {
     const { call } = await connectedClient();
     const hidden = JSON.stringify(await call(HIDDEN));
+    const hiddenNoRow = JSON.stringify(await call(HIDDEN_NO_ROW));
     const unregistered = JSON.stringify(await call(UNREGISTERED_SLUG));
     const noSuchTool = await call(NO_SUCH_TOOL);
     expect(hidden.replace("slack-mcp", "SLUG")).toBe(unregistered.replace("foo", "SLUG"));
     expect(hidden).toBe(unknownServer("slack-mcp"));
-    // The plugin's own answer, passed back as it gave it.
-    expect(noSuchTool).toMatchObject({ isError: true, content: [{ type: "text", text: "Unknown tool: no_such_tool" }] });
-    expect(callPluginToolOnce).toHaveBeenCalledTimes(1);
-    expect(callPluginToolOnce).toHaveBeenCalledWith(expect.objectContaining({ toolName: "no_such_tool" }));
+    expect(hiddenNoRow).toBe(hidden);
+    // The gateway's own answer, naming the whole name the caller sent.
+    expect(noSuchTool).toEqual({ content: [{ type: "text", text: `Unknown tool: "${NO_SUCH_TOOL}"` }], isError: true });
+    expect(resolveServiceToken).not.toHaveBeenCalled();
+    expect(issueConnectLink).not.toHaveBeenCalled();
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
+    expect(trackToolCall).not.toHaveBeenCalled();
   });
 
-  it("over the allowance: all three get the same allowance message", async () => {
+  it("over the allowance: all four get the same allowance message", async () => {
     checkCallAllowance.mockResolvedValue({ allowed: false, message: "You have used this month's calls." });
     const { call } = await connectedClient();
     const hidden = JSON.stringify(await call(HIDDEN));
+    const hiddenNoRow = JSON.stringify(await call(HIDDEN_NO_ROW));
     const unregistered = JSON.stringify(await call(UNREGISTERED_SLUG));
     const noSuchTool = JSON.stringify(await call(NO_SUCH_TOOL));
     expect(hidden).toContain("You have used this month's calls.");
+    expect(hiddenNoRow).toBe(hidden);
     expect(unregistered).toBe(hidden);
     expect(noSuchTool).toBe(hidden);
     expect(callPluginToolOnce).not.toHaveBeenCalled();

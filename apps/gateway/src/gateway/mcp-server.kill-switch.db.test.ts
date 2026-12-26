@@ -6,8 +6,10 @@
  *
  * A client keeps the tool names it was once served. A tool with
  * `enabled = false`, or on a server that is not active, answers such a call
- * as a name that does not exist, and the plugin is not reached. These are
- * conditions in SQL, so a stubbed database would show nothing.
+ * as a name that does not exist, and the plugin is not reached. At the
+ * dispatch a name with no row at all is answered the same way: a plugin tool
+ * is called only while the registry holds its row. These are conditions in
+ * SQL, so a stubbed database would show nothing.
  *
  * The dispatch's plugin is a generic one (no connected service), so no token
  * is involved and a call that goes through reaches the pool.
@@ -116,8 +118,14 @@ describe.skipIf(!isDockerAvailable())("the registry's switches (real Postgres)",
     expect(trackToolCall).not.toHaveBeenCalled();
   });
 
-  it("still passes on a tool that has no row at all", async () => {
-    expect(await call("active-mcp__unregistered")).toMatchObject({ content: [{ text: "plugin answered" }] });
+  it("answers a tool that has no row at all as an unknown one, and reaches nothing", async () => {
+    expect(await call("active-mcp__unregistered")).toEqual({
+      content: [{ type: "text", text: 'Unknown tool: "active-mcp__unregistered"' }],
+      isError: true,
+    });
+    expect(poolMock.acquire).not.toHaveBeenCalled();
+    expect(pluginCall).not.toHaveBeenCalled();
+    expect(trackToolCall).not.toHaveBeenCalled();
   });
 
   describe("on a connector's plugin", () => {

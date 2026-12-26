@@ -170,8 +170,9 @@ describe("POST /api/playground/call matches the old route", () => {
       isError: true,
       _meta: { "datatorag.com/error": { kind: "http", status: 404, reason: "notFound" } },
     });
+    // The tool's own registry row, with no schema to check the arguments by.
     selectLimit.mockReset();
-    selectLimit.mockResolvedValueOnce([SERVER_ROW]).mockResolvedValueOnce([]);
+    selectLimit.mockResolvedValueOnce([SERVER_ROW]).mockResolvedValueOnce([{ schema: null, enabled: true }]);
     expect(await call({ tool: "gws-mcp__gmail_read", arguments: { message_id: "m-1" } })).toEqual(
       OLD["plugin error result"]
     );
@@ -291,6 +292,16 @@ describe("POST /api/playground/call: the checks every other call gets, which the
 
   it("introduces itself as the tool tester", () => {
     expect(TOOL_TESTER_CLIENT_NAME).toBe("datatorag-tool-tester");
+  });
+
+  it("a tool with no registry row is an unknown tool, in the dispatch's words, and the plugin is never called", async () => {
+    selectLimit.mockReset();
+    selectLimit.mockResolvedValueOnce([SERVER_ROW]).mockResolvedValueOnce([]);
+    expect(await call({ tool: "gws-mcp__gmail_made_up", arguments: {} })).toEqual(
+      errorResult('Unknown tool: "gws-mcp__gmail_made_up"')
+    );
+    expect(resolveServiceToken).not.toHaveBeenCalled();
+    expect(callPluginToolOnce).not.toHaveBeenCalled();
   });
 
   it("argument validation: a missing required argument is refused before any plugin is reached", async () => {
