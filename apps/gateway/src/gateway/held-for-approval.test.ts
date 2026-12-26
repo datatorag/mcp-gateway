@@ -61,15 +61,28 @@ describe("the refusal a step a skill run never takes gets", () => {
     }
   });
 
-  it("is for the raw Google call only when its arguments name a Drive method that deletes for good", () => {
+  it("is for the raw Google call only when its arguments name a method that destroys for good", () => {
     const RAW = "gws-mcp__gws_run";
-    for (const [resource, method] of [["files", "delete"], ["files", "emptyTrash"], ["drives", "delete"], ["teamdrives", "delete"]]) {
-      const args = { service: "drive", resource, method };
-      expect(heldBackMessageFor(RAW, args), `${resource}.${method}`).toBe(NEVER_IN_SKILL_RUN_MESSAGE);
+    for (const [service, resource, method] of [
+      ["drive", "files", "delete"],
+      ["drive", "files", "emptyTrash"],
+      ["gmail", "users.threads", "delete"],
+      ["calendar", "calendars", "delete"],
+      ["people", "people", "batchDeleteContacts"],
+      ["tasks", "tasklists", "delete"],
+    ]) {
+      const args = { service, resource, method };
+      expect(heldBackMessageFor(RAW, args), `${service} ${resource}.${method}`).toBe(NEVER_IN_SKILL_RUN_MESSAGE);
       expect(heldForApprovalResult(RAW, args).content).toEqual([{ type: "text", text: NEVER_IN_SKILL_RUN_MESSAGE }]);
     }
-    // Any other raw call that is held is held as a call that may reach someone.
-    for (const args of [{ service: "drive", resource: "files", method: "update" }, { service: "gmail", resource: "users.messages", method: "send" }, {}, undefined]) {
+    // Any other raw call that is held is held as a call that may reach someone, an allowed method among them.
+    for (const args of [
+      { service: "drive", resource: "files", method: "update" },
+      { service: "gmail", resource: "users.messages", method: "send" },
+      { service: "drive", resource: "permissions", method: "delete" },
+      {},
+      undefined,
+    ]) {
       expect(heldBackMessageFor(RAW, args), JSON.stringify(args)).toBe(HELD_FOR_APPROVAL_MESSAGE);
     }
   });
