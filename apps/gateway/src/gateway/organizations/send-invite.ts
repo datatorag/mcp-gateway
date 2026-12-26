@@ -14,12 +14,12 @@ export function inviteUrl(baseUrl: string, token: string): string {
 export async function deliverInvite(
   db: Database,
   input: { senderId: string; teamName: string; role: OrganizationRole; address: string; invite: NewInvite }
-): Promise<{ address: string; url: string; emailed: boolean }> {
+): Promise<{ inviteId: string; address: string; url: string; emailed: boolean }> {
   const { senderId, teamName, role, address, invite } = input;
   const url = inviteUrl(getEnv().GATEWAY_BASE_URL, invite.token);
   const [sender] = await db.select({ email: users.email }).from(users).where(eq(users.id, senderId)).limit(1);
   // Their account went away since: the invitation stands, with nobody to name.
-  if (!sender) return { address, url, emailed: false };
+  if (!sender) return { inviteId: invite.id, address, url, emailed: false };
   const emailed = await sendInviteEmail({
     teamName,
     role,
@@ -28,5 +28,5 @@ export async function deliverInvite(
     url,
     expiresAt: invite.expiresAt,
   });
-  return { address, url, emailed };
+  return { inviteId: invite.id, address, url, emailed };
 }

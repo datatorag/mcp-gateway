@@ -19,7 +19,7 @@ import {
   type OrganizationRole,
 } from "@datatorag-mcp/db";
 import { getTestDb, isDockerAvailable, stopTestDb } from "../../test-utils/db";
-import { untilOneWaitsOn } from "../../test-utils/lock-wait";
+import { untilWaitingOn } from "../../test-utils/lock-wait";
 
 // Which addresses are ours. Every fixture address is, unless a test says no.
 const internal = vi.hoisted(() => ({ is: (_: string): boolean => true }));
@@ -117,8 +117,9 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
     await db.transaction(async (tx) => {
       await tx.select().from(organizations).where(eq(organizations.id, organizationId)).for("update");
       a = first();
-      await untilOneWaitsOn(db, tx);
+      await untilWaitingOn(db, tx, 1);
       b = second();
+      await untilWaitingOn(db, tx, 2);
     });
     return Promise.all([a, b]);
   }
@@ -212,7 +213,7 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
     await db.transaction(async (tx) => {
       await tx.execute(sql`LOCK TABLE organization_invites IN ACCESS EXCLUSIVE MODE`);
       creating = createTeam(db, { creatorId: staff.id, name: "One too many", ownerAddress: owner.email });
-      await untilOneWaitsOn(db, tx);
+      await untilWaitingOn(db, tx, 1);
       for (const { organizationId, invite } of waiting) {
         await tx.insert(organizationMembers).values({ organizationId, userId: owner.id, role: "owner" });
         await tx.update(organizationInvites).set({ acceptedAt: new Date() }).where(eq(organizationInvites.id, invite.id));

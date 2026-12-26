@@ -248,8 +248,11 @@ describe.skipIf(!isDockerAvailable())("the invitation link's pages", () => {
   });
 
   it("an unexpected error shows a page of ours, and says nothing of it there or in the log", async () => {
-    const words = "Failed query: select secret_column params: tom@example.test";
-    const broken = new Proxy({}, { get: () => () => { throw new Error(words, { cause: new Error("connection lost") }); } });
+    // The driver's own error, as it arrives today: its detail holds values.
+    const failure = Object.assign(new Error("Failed query: select secret_column params: tom@example.test"), {
+      name: "PostgresError", code: "23505", detail: "Key (email)=(tom@example.test) already exists.",
+    });
+    const broken = new Proxy({}, { get: () => () => { throw failure; } });
     const app = express();
     app.use(cookieParser());
     app.use(createJoinRouter(broken as Database, { baseUrl: BASE }));
@@ -267,7 +270,7 @@ describe.skipIf(!isDockerAvailable())("the invitation link's pages", () => {
         expect(text).not.toMatch(/Failed query|secret_column|at .*\.ts/);
       }
       const lines = JSON.stringify(logged.mock.calls);
-      expect(lines).toContain("connection lost");
+      expect(lines).toContain("PostgresError 23505");
       expect(lines).not.toMatch(/secret_column|tom@example|AAAA/);
     } finally {
       logged.mockRestore();
