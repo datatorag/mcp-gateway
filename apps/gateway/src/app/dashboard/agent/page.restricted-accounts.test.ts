@@ -55,4 +55,9 @@ describe("the agent page's skill deep link and a restricted service's account", 
     isAdmin.mockResolvedValue(true);
     expect(await message()).toContain("slack-me@example.com");
   });
+
+  it("seeds no run message when the role cannot be read: the render fails", async () => {
+    isAdmin.mockRejectedValue(new Error("role read failed"));
+    await expect(message()).rejects.toThrow("role read failed");
+  });
 });

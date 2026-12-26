@@ -32,6 +32,7 @@ import { shutdownPosthog, trackFileDownload } from "./src/gateway/track";
 import cron from "node-cron";
 import { runDailyRollup } from "./src/gateway/usage/rollup";
 import { dropConnectLinksQuietly, sweepConnectLinks } from "./src/gateway/connect-links";
+import { sweepInvites } from "./src/gateway/organizations/invites";
 import { runDailyDigest } from "./src/gateway/digest";
 import { runDueSchedules } from "./src/gateway/skills/scheduler";
 import { seedPublishedSkills, skillReader } from "./src/gateway/skills/catalogue-store";
@@ -116,6 +117,9 @@ async function main() {
       );
       sweepConnectLinks(db).catch((err) =>
         console.error("[connect-links] sweep failed", err)
+      );
+      sweepInvites(db).catch((err) =>
+        console.error("[team-invites] sweep failed:", err instanceof Error ? err.message : err)
       );
     },
     { timezone: "UTC" }

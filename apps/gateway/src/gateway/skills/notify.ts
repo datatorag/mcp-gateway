@@ -1,5 +1,6 @@
 import type { RunStatus } from "@datatorag-mcp/db";
 import { serviceName } from "../skills-catalogue";
+import { escapeHtml } from "../../lib/escape-html";
 
 /**
  * The one email a scheduled run may send (SCRUM-225). Outbound copy: casual
@@ -42,14 +43,6 @@ const EXCERPT_MAX = 1500;
 function excerpt(text: string): string {
   const trimmed = text.trim();
   return trimmed.length > EXCERPT_MAX ? `${trimmed.slice(0, EXCERPT_MAX).trimEnd()}...` : trimmed;
-}
-
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 /** Short title for the subject line: the skill's title is a full sentence
