@@ -1,6 +1,32 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { drizzle } from "drizzle-orm/postgres-js";
 import type { Database } from "@datatorag-mcp/db";
+
+/* No plugin tool is served to staff only: the list of staff plugin tools
+ * added later is empty, and the restricted plugin tool table restricts none
+ * to staff. One block below stands a tool in both, together, as a
+ * restriction always is. `standIn.on` is read each time either is asked
+ * for, and every other block leaves it off. */
+const standIn = vi.hoisted(() => ({ on: false, tool: "gws-mcp__drive_delete_trashed_file" }));
+vi.mock("@/gateway/access/staff-plugin-tools-added-later", async (orig) => {
+  const real = await orig<typeof import("@/gateway/access/staff-plugin-tools-added-later")>();
+  return {
+    ...real,
+    get STAFF_PLUGIN_TOOLS_ADDED_LATER() {
+      return standIn.on ? [...real.STAFF_PLUGIN_TOOLS_ADDED_LATER, standIn.tool] : real.STAFF_PLUGIN_TOOLS_ADDED_LATER;
+    },
+  };
+});
+vi.mock("@/gateway/access/restricted-tools", async (orig) => {
+  const real = await orig<typeof import("@/gateway/access/restricted-tools")>();
+  return {
+    ...real,
+    get RESTRICTED_PLUGIN_TOOL_NAMES() {
+      return standIn.on ? [...real.RESTRICTED_PLUGIN_TOOL_NAMES, standIn.tool] : real.RESTRICTED_PLUGIN_TOOL_NAMES;
+    },
+  };
+});
+
 import {
   buildStatusModel,
   getStatusModel,
@@ -108,10 +134,20 @@ describe("an admin-only service's surface (SCRUM-454)", () => {
  * a surface the public does see. Its cases run as the staff account that
  * starts the run, so they pass, fail, or skip like any other, and none of
  * that is shown: a title would announce a tool nobody outside staff is
- * served. */
+ * served.
+ *
+ * The stand-in is the delete for good of a trashed Drive item, a tool with
+ * cases in the catalog. It is everyone's, and `read-model.released.test.ts`
+ * holds what the page shows of it. */
 describe("the cases of a plugin tool served to staff only", () => {
-  const DELETE = "gws-mcp__drive_delete_trashed_file";
+  const DELETE = standIn.tool;
   const STAFF_ONLY_CASES = ["DR14", "DR15", "DR16", "DR17"];
+  beforeEach(() => {
+    standIn.on = true;
+  });
+  afterEach(() => {
+    standIn.on = false;
+  });
   const TITLES = STAFF_ONLY_CASES.map((id) => PUBLIC_TITLES[id]);
   const others = [
     row("A0", "case", "pass"),
@@ -121,8 +157,8 @@ describe("the cases of a plugin tool served to staff only", () => {
   ];
   const drive = (model: ReturnType<typeof buildStatusModel>) => model.surfaces.find((s) => s.key === "drive")!;
 
-  it("are the four that cover the delete for good, and each has a public title ready", () => {
-    expect(STAFF_PLUGIN_TOOLS_ADDED_LATER).toContain(DELETE);
+  it("are the four that cover the stand-in, and each has a public title", () => {
+    expect(STAFF_PLUGIN_TOOLS_ADDED_LATER).toEqual([DELETE]);
     const covering = CASES.filter((c) => c.covers.some((t) => STAFF_PLUGIN_TOOLS_ADDED_LATER.includes(t))).map((c) => c.id);
     expect(covering.sort()).toEqual([...STAFF_ONLY_CASES].sort());
     for (const title of TITLES) expect(title).toBeTruthy();

@@ -41,7 +41,6 @@ describe("the all-tools list", () => {
     // Guards the guard: the lists this test leans on are not empty.
     expect(RESTRICTED_PLUGIN_SLUGS).toEqual(expect.arrayContaining(["slack-mcp", "brevo-mcp"]));
     expect(RESTRICTED_PLUGIN_TOOL_NAMES).toContain("gws-mcp__gws_run");
-    expect(RESTRICTED_PLUGIN_TOOL_NAMES).toContain("gws-mcp__drive_delete_trashed_file");
 
     const leaked = [
       ...PUBLIC_ROWS,
@@ -58,11 +57,16 @@ describe("the all-tools list", () => {
       expect(groups.map((g) => g.key)).not.toContain(slug);
       expect(listed.filter((n) => n.startsWith(`${slug}__`))).toEqual([]);
     }
+    // A restricted plugin tool is left out by name, on a plugin whose other tools are listed.
     expect(listed).not.toContain("gws-mcp__gws_run");
-    // A plugin tool served to staff only is left out by name, on a plugin whose other tools are listed.
-    expect(listed).not.toContain("gws-mcp__drive_delete_trashed_file");
     expect(listed.some((n) => n.startsWith("gws-mcp__"))).toBe(true);
     for (const name of RESTRICTED_BUILTINS) expect(listed).not.toContain(name);
+  });
+
+  it("lists the delete for good of a trashed Drive item when handed its row: it is everyone's", () => {
+    const name = "gws-mcp__drive_delete_trashed_file";
+    expect(RESTRICTED_PLUGIN_TOOL_NAMES).not.toContain(name);
+    expect(names(groupServedTools([...PUBLIC_ROWS, row(name)], servedBuiltins()))).toContain(name);
   });
 
   it("groups by connector in the registry's order, names each group, and puts the built-ins last", () => {
