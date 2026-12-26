@@ -264,11 +264,13 @@ export const EVENTS = {
    * step, and the thinking total. Emitted once per run, from the chat route. */
   PLAYGROUND_RUN_ENDED: "playground_run_ended",
   PLAYGROUND_CONFIRM: "playground_confirm",
-  /** The agent's tools refused a call that asks for approval, because no
-   * approval for that call was verified in the request. Carries `tool`, the
-   * name the tool is listed under, and nothing of the call. An ordinary
-   * conversation never produces one: a write waits on its card and runs
-   * after the user's yes. */
+  /** The agent's tools refused a call that asks for approval. Carries
+   * `tool`, the name the tool is listed under, and `reason`, the rule that
+   * refused the call: `not_approved` when the request holds no approval for
+   * it, and `already_dispatched` when the request approves it and the call
+   * was dispatched before. Nothing of the call. Count the two reasons
+   * apart: they are different rules. An ordinary conversation never
+   * produces one: a write waits on its card and runs after the user's yes. */
   PLAYGROUND_CALL_UNAPPROVED: "playground_call_unapproved",
   /** On a leg that is not a skill run's, the agent's tools held back a step
    * a skill run never takes, because nothing on record says the run being
