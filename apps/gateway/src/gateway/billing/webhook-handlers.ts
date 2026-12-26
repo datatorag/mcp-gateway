@@ -1,6 +1,6 @@
 import type Stripe from "stripe";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
-import type { Database } from "@datatorag-mcp/db";
+import type { Database, Tx } from "@datatorag-mcp/db";
 import { stripeEvents, subscriptions, users, type Plan } from "@datatorag-mcp/db";
 import type { SubscriptionStatus } from "@datatorag-mcp/db";
 import { EVENTS } from "../../lib/analytics";
@@ -132,8 +132,6 @@ function captureSubscriptionEvents(captures: SubscriptionCapture[]): void {
 export type WebhookOutcome =
   | { duplicate: true }
   | { duplicate: false; action: string };
-
-type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 async function resolveUserId(
   tx: Tx,

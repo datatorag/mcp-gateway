@@ -1,6 +1,5 @@
 /**
- * The schema for organizations and access rules: tables and columns, which
- * no code reads yet.
+ * The schema for organizations and access rules: tables and columns.
  *
  * Two claims, checked without a database:
  *

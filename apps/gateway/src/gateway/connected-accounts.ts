@@ -1,6 +1,6 @@
 import { dropLinksForUser } from "./file-download";
 import { eq, and, ne, or, isNotNull, sql, desc, gte } from "drizzle-orm";
-import type { Database } from "@datatorag-mcp/db";
+import type { Database, Tx } from "@datatorag-mcp/db";
 import { connectedAccounts, serviceConnections, usageEvents, users } from "@datatorag-mcp/db";
 import { randomUUID } from "node:crypto";
 import { attemptAtlassianRevokeUpstream, LOCKED_TOKEN_TIMEOUT_MS, revokeUpstream } from "./service-token";
@@ -160,8 +160,6 @@ export async function connectedElsewhere(
     .limit(1);
   return other ? { otherSignIn: maskEmail(other.email) } : null;
 }
-
-type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 /**
  * How long a writer of the default waits for the writers' lock

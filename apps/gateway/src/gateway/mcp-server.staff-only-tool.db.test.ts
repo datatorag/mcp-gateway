@@ -16,6 +16,13 @@
  *
  * A staff account with the row is listed the tool and can call it.
  *
+ * One group holds the same when the tool is handed to the dashboard agent
+ * anyway. There the tool has no registry row, and its listing is a stand-in
+ * that offers it to everyone, so the dashboard agent of an account that is
+ * not staff is handed it. The call is approved and its run named, so the
+ * agent's own gate dispatches it, and the dispatch still answers as an
+ * unknown server with the plugin not reached.
+ *
  * The delete for good of a trashed Drive item is not in the table. Every
  * account that holds Google is listed it and can call it, a test runner
  * built for any account serves the four cases that cover it, and the
@@ -31,7 +38,6 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb } from "../test-utils/db";
 import { seedConnection } from "../test-utils/seed-connection";
 import { seedRegistry } from "../test-utils/seed-registry";
-import type { VisibilityDecl } from "./access/visibility";
 
 const trackToolCall = vi.fn().mockResolvedValue(undefined);
 vi.mock("./track", async (orig) => ({
@@ -46,11 +52,43 @@ vi.mock("./service-token", async (orig) => ({
   getServiceToken: async () => "token-fixture",
   resolveServiceToken: async () => ({ token: "token-fixture", accountEmail: "a@example.com", scopes: null }),
 }));
+/** A made-up plugin tool, restricted to staff by a line added to the table,
+ * and whether the listing offers it to everyone regardless. It is the one
+ * restricted stand-in of this file: the table the dispatch reads is the real
+ * entries and then this tool. */
+const standIn = vi.hoisted(() => ({ tool: "gws-mcp__stand_in_restricted_tool", offered: false }));
+vi.mock("./access/restricted-tools", async (orig) => {
+  const real = await orig<typeof import("./access/restricted-tools")>();
+  const table = new Map([...real.RESTRICTED_PLUGIN_TOOLS, [standIn.tool, { visibility: "restricted", entitledTo: ["staff"] } as const]]);
+  return {
+    ...real,
+    RESTRICTED_PLUGIN_TOOLS: table,
+    RESTRICTED_PLUGIN_TOOL_NAMES: [...table.keys()],
+    pluginToolVisibility: (name: string) => table.get(name) ?? {},
+  };
+});
 const plugin = vi.fn();
-vi.mock("./user-tools", async (orig) => ({
-  ...(await orig<typeof import("./user-tools")>()),
-  callPluginToolOnce: (...a: unknown[]) => plugin(...a),
-}));
+vi.mock("./user-tools", async (orig) => {
+  const real = await orig<typeof import("./user-tools")>();
+  return {
+    ...real,
+    callPluginToolOnce: (...a: unknown[]) => plugin(...a),
+    // The real listing, and after it the made-up tool when a test offers it.
+    listUserToolRows: async (...a: Parameters<typeof real.listUserToolRows>) => {
+      const rows = await real.listUserToolRows(...a);
+      if (!standIn.offered) return rows;
+      const offered = {
+        namespacedName: standIn.tool,
+        description: "A made-up change.",
+        schema: { type: "object", properties: {} },
+        requiredService: "google-workspace",
+        readOnlyHint: null,
+        destructiveHint: null,
+      };
+      return [...rows, offered];
+    },
+  };
+});
 // The dashboard agent reads the database through this module.
 const held = vi.hoisted(() => ({ db: undefined as unknown }));
 vi.mock("@/lib/db", () => ({
@@ -59,19 +97,6 @@ vi.mock("@/lib/db", () => ({
     return held.db;
   },
 }));
-// The table the dispatch reads, with the stand-in added: the real entries,
-// then one made-up tool restricted to staff alone.
-const STAND_IN = vi.hoisted(() => "gws-mcp__staff_only_stand_in");
-vi.mock("./access/restricted-tools", async (orig) => {
-  const real = await orig<typeof import("./access/restricted-tools")>();
-  const table = new Map<string, VisibilityDecl>([...real.RESTRICTED_PLUGIN_TOOLS, [STAND_IN, { visibility: "restricted", entitledTo: ["staff"] }]]);
-  return {
-    ...real,
-    RESTRICTED_PLUGIN_TOOLS: table,
-    RESTRICTED_PLUGIN_TOOL_NAMES: [...table.keys()],
-    pluginToolVisibility: (name: string): VisibilityDecl => table.get(name) ?? {},
-  };
-});
 
 const { createMcpServer } = await import("./mcp-server");
 const { GWS_RUN_REFUSAL } = await import("./gws-run-access");
@@ -80,16 +105,29 @@ const { createRunnerClient, unservedToolsFor } = await import("./tests/execute")
 const { CASES } = await import("./tests/cases");
 const { resolveUserPluginTools, USER_ID_CONTEXT_KEY, APPROVED_CALLS_KEY, APPROVED_CALL_RUNS_KEY, NEVER_STEPS_ALLOWED_KEY, UNAPPROVED_CALL_MESSAGE, buildPluginRequestContext } =
   await import("@/mastra/mcp/client");
+const { dispatchedBefore, resetRunRegistry } = await import("./playground/run-registry");
 type ConnectionPool = import("./pool").ConnectionPool;
 
 const pool = { acquire: vi.fn(), release: vi.fn() } as unknown as ConnectionPool;
 
+const STAND_IN = standIn.tool;
 const DELETE = "gws-mcp__drive_delete_trashed_file";
 const NEIGHBOR = "gws-mcp__drive_trash_file";
 const ARGS = { file_id: "fake-file-id-0123456789", expected_name: "Fixture plan to delete.txt" };
 const UNKNOWN_SERVER = { content: [{ type: "text", text: 'Unknown server: "gws-mcp"' }], isError: true };
 /** The four runner cases that cover the delete for good. */
 const DELETE_CASES = ["DR14", "DR15", "DR16", "DR17"];
+
+/** A tool as the dashboard agent is handed it. */
+type Offered = { requireApproval?: unknown; execute: (input: unknown, ctx: unknown) => Promise<unknown> };
+
+/** Approves one call in a request the way the chat route does: the call's
+ * id, and beside it the run it was approved under. The agent's gate
+ * dispatches an approved call only with its run named. */
+function approveCall(requestContext: RequestContext) {
+  requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+  requestContext.set(APPROVED_CALL_RUNS_KEY, new Map([["call-1", new Set(["run-1"])]]));
+}
 
 describe.skipIf(!isDockerAvailable())("a plugin tool served to staff only (real Postgres)", { timeout: 120_000 }, () => {
   let db: Database;
@@ -124,6 +162,9 @@ describe.skipIf(!isDockerAvailable())("a plugin tool served to staff only (real 
   beforeEach(() => {
     vi.clearAllMocks();
     plugin.mockResolvedValue({ content: [{ type: "text", text: "plugin answered" }] });
+    // Every approved call here is `call-1` under `run-1`, and a call
+    // dispatched once under a run is not dispatched again.
+    resetRunRegistry();
   });
 
   /** One `/mcp` session for a user, as an outside client has it. */
@@ -289,6 +330,62 @@ describe.skipIf(!isDockerAvailable())("a plugin tool served to staff only (real 
     });
   });
 
+  describe("any restricted plugin tool, offered to the dashboard agent anyway and approved", () => {
+    const CHANGE = { item: "fixture-item-0123456789" };
+
+    // The tool has no registry row in this group. With a row the real
+    // listing lists it for a staff account, and the stand-in listing would
+    // offer it a second time.
+    let row: typeof tools.$inferSelect;
+    beforeAll(async () => {
+      [row] = await db.select().from(tools).where(eq(tools.namespacedName, STAND_IN));
+      await db.delete(tools).where(eq(tools.namespacedName, STAND_IN));
+    });
+    beforeEach(() => {
+      standIn.offered = true;
+    });
+    afterAll(async () => {
+      standIn.offered = false;
+      await db.insert(tools).values(row);
+    });
+
+    /** The dashboard agent's tools for a user, with one call approved in the
+     * request and the run it was approved under named, and that call made. */
+    const approvedCall = async (userId: string) => {
+      const requestContext = buildPluginRequestContext({ userId });
+      approveCall(requestContext);
+      const offered = (await resolveUserPluginTools({ requestContext })) as unknown as Record<string, Offered>;
+      const tool = offered[STAND_IN];
+      const result = tool ? await tool.execute(CHANGE, { toolCallId: "call-1", requestContext }) : undefined;
+      return { tool, result };
+    };
+
+    it("is a tool the table restricts to staff, with no row in the registry, that no account is listed by the real listing", async () => {
+      expect(RESTRICTED_PLUGIN_TOOLS.get(STAND_IN)).toEqual({ visibility: "restricted", entitledTo: ["staff"] });
+      expect(await db.select({ id: tools.id }).from(tools).where(eq(tools.namespacedName, STAND_IN))).toEqual([]);
+      standIn.offered = false;
+      for (const userId of [plain, staff]) expect(await listed(userId)).not.toContain(STAND_IN);
+    });
+
+    it("an account that is not staff gets nothing changed: the dispatch answers as an unknown server and the plugin is not reached", async () => {
+      const { tool, result } = await approvedCall(plain);
+      // Offered, and it asks for approval as any change does.
+      expect(tool?.requireApproval).toBe(true);
+      // The agent's own gate took the approval and dispatched the call.
+      expect(dispatchedBefore(["run-1"], "call-1")).toBe(true);
+      expect(result).toEqual(UNKNOWN_SERVER);
+      expect(JSON.stringify(result)).not.toContain(CHANGE.item);
+      expect(plugin).not.toHaveBeenCalled();
+      expect(trackToolCall).not.toHaveBeenCalled();
+    });
+
+    it("a staff account's same call reaches the plugin once: the refusal is the restriction's and nothing else's", async () => {
+      const { result } = await approvedCall(staff);
+      expect(result).toMatchObject({ content: [{ text: "plugin answered" }] });
+      expect(reached()).toEqual([[STAND_IN.slice("gws-mcp__".length), CHANGE]]);
+    });
+  });
+
   describe("the delete for good of a trashed Drive item, which is everyone's", () => {
     it("is not in the table, and the registry holds its row", async () => {
       expect(RESTRICTED_PLUGIN_TOOLS.has(DELETE)).toBe(false);
@@ -324,7 +421,6 @@ describe.skipIf(!isDockerAvailable())("a plugin tool served to staff only (real 
     });
 
     describe("at the dashboard agent, for an account that is not staff", () => {
-      type Offered = { requireApproval?: unknown; execute: (input: unknown, ctx?: unknown) => Promise<unknown> };
       /** The tool as the agent is handed it, and the context of the request. */
       const offeredOn = async (set: (context: RequestContext) => void = () => {}) => {
         const requestContext = buildPluginRequestContext({ userId: plain });
@@ -346,9 +442,7 @@ describe.skipIf(!isDockerAvailable())("a plugin tool served to staff only (real 
       it("the same turn with that call approved reaches the plugin once, and the approval is used up", async () => {
         const { tool, requestContext } = await offeredOn((context) => {
           context.set(NEVER_STEPS_ALLOWED_KEY, true);
-          context.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
-          // The route names the run of each approved call beside it.
-          context.set(APPROVED_CALL_RUNS_KEY, new Map([["call-1", new Set(["run-1"])]]));
+          approveCall(context);
         });
         await tool.execute(ARGS, { toolCallId: "call-1", requestContext });
         expect(reached()).toEqual([["drive_delete_trashed_file", ARGS]]);
@@ -357,7 +451,9 @@ describe.skipIf(!isDockerAvailable())("a plugin tool served to staff only (real 
       });
 
       it("a leg nothing says may take the step holds it back, approved or not: the plugin is not reached", async () => {
-        const { tool, requestContext } = await offeredOn((context) => context.set(APPROVED_CALLS_KEY, new Set(["call-1"])));
+        // Approved with its run named, so what holds the call is the leg and
+        // not an approval the gate could not take.
+        const { tool, requestContext } = await offeredOn(approveCall);
         expect(tool.requireApproval).toBe(false);
         await tool.execute(ARGS, { toolCallId: "call-1", requestContext });
         expect(plugin).not.toHaveBeenCalled();
