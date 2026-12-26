@@ -316,6 +316,26 @@ describe("a call to PostHog's tool", () => {
     expect(trackToolCall).not.toHaveBeenCalled();
   });
 
+  it("needs no registry row, where a plugin's tool does: PostHog's tool is dispatched, and a plugin tool with no row is an unknown tool", async () => {
+    // The dispatch's read of a tool's own row finds none on this harness, for
+    // either name: a vendor's tools are listed by the vendor and never
+    // written to the registry.
+    const vendorTool = await call("info project-get");
+    expect(vendorTool.isError).toBeFalsy();
+    expect(vendorTool.content).toEqual([{ type: "text", text: "ran info" }]);
+    expect(received).toEqual([{ command: "info project-get", context: "why-words-stay-private" }]);
+    expect(trackToolCall).toHaveBeenCalledOnce();
+
+    trackToolCall.mockClear();
+    resolveServiceToken.mockClear();
+    vendor.seen.length = 0;
+    const pluginTool = await (await client()).callTool({ name: "gws-mcp__gmail_search", arguments: { query: "x" } });
+    expect(pluginTool).toEqual({ content: [{ type: "text", text: 'Unknown tool: "gws-mcp__gmail_search"' }], isError: true });
+    expect(resolveServiceToken).not.toHaveBeenCalled();
+    expect(vendor.seen).toEqual([]);
+    expect(trackToolCall).not.toHaveBeenCalled();
+  });
+
   it("refuses a name of the plugin it replaced as an unknown tool, with no token read and nothing sent", async () => {
     const result = await (await client()).callTool({ name: "posthog-mcp__posthog_project_get", arguments: {} });
     expect(result.isError).toBe(true);
