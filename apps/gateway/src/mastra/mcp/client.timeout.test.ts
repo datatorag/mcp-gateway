@@ -52,7 +52,7 @@ vi.mock("@datatorag-mcp/config", async (orig) => ({
   getEnv: () => ({ GATEWAY_BASE_URL: "https://gw.example.test", ANTHROPIC_API_KEY: "test-key", PLAYGROUND_MODEL: "claude-haiku-4-5" }),
 }));
 
-const { APPROVED_CALLS_KEY, buildPluginRequestContext, resolveUserPluginTools, SKILL_RUN_CONTEXT_KEY } = await import("./client");
+const { APPROVED_CALL_RUNS_KEY, APPROVED_CALLS_KEY, buildPluginRequestContext, resolveUserPluginTools, SKILL_RUN_CONTEXT_KEY } = await import("./client");
 const { CROSSING_CALL_TIMEOUT_MS, TRANSFER_TIMEOUT_MS } = await import("@/gateway/file-crossing");
 const { createDatatoragAgent, DATATORAG_AGENT_ID } = await import("../agents/datatorag");
 const { RUN_ID_CONTEXT_KEY } = await import("../llm-usage");
@@ -69,9 +69,10 @@ type Executable = { execute: (input: unknown, ctx?: unknown) => Promise<unknown>
 describe("the agent's tool calls", () => {
   it("give a call that moves a file the timeout that outlasts a crossing's deadline", async () => {
     // An upload is a write, so the call runs as one the user approved in
-    // this request.
+    // this request, under the run the approval names.
     const requestContext = buildPluginRequestContext({ userId: "user-1" });
     requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+    requestContext.set(APPROVED_CALL_RUNS_KEY, new Map([["call-1", new Set(["run-1"])]]));
     const tools = await resolveUserPluginTools({ requestContext });
     await (tools[UPLOAD] as Executable).execute({ file: { type: "upload", upload_id: "u" } }, { toolCallId: "call-1", requestContext });
     expect(callTool).toHaveBeenCalledWith(

@@ -153,6 +153,7 @@ vi.mock("@mastra/ai-sdk", () => ({
 
 import { MAX_APPROVAL_ANSWERS, MAX_APPROVAL_ID_LENGTH, MAX_NEW_APPROVAL_ANSWERS, mintRunId } from "@/gateway/playground/run-ownership";
 import {
+  APPROVED_CALL_RUNS_KEY,
   APPROVED_CALLS_KEY,
   DECLINED_CALLS_KEY,
   NEVER_STEPS_ALLOWED_KEY,
@@ -3059,6 +3060,8 @@ describe("a watched skill run and its approval answer", () => {
     expect(context().get(SKILL_RUN_ATTENDED_KEY)).toBe(true);
     expect(context().get(RUN_ID_CONTEXT_KEY)).toBe(runId);
     expect(context().get(APPROVED_CALLS_KEY)).toEqual(new Set(approvedCalls));
+    // Beside each approved call, the run it was approved under.
+    expect(context().get(APPROVED_CALL_RUNS_KEY)).toEqual(new Map(approvedCalls.map((callId) => [callId, new Set([runId])])));
     expect(lastParams().maxSteps).toBe(SKILL_RUN_MAX_STEPS);
     expect(lastParams().providerOptions).toEqual(SKILL_EFFORT);
   }
@@ -3078,6 +3081,7 @@ describe("a watched skill run and its approval answer", () => {
     expect(context().get(SKILL_RUN_ATTENDED_KEY)).toBe(true);
     // A fresh turn carries no approved call: nobody has been asked anything.
     expect(context().get(APPROVED_CALLS_KEY)).toEqual(new Set());
+    expect(context().get(APPROVED_CALL_RUNS_KEY)).toEqual(new Map());
 
     await start({ messages: USER_TURN, id: "conv-2" });
     expect(context().get(SKILL_RUN_ATTENDED_KEY)).toBe(false);
@@ -3155,6 +3159,7 @@ describe("a watched skill run and its approval answer", () => {
     const runId = await start({ messages: USER_TURN, id: "conv-1" });
     await drain(await POST(post({ messages: answerTurn(USER_TURN, answered(runId, "call-1")), id: "conv-1" })));
     expectOrdinaryLeg(["call-1"]);
+    expect(context().get(APPROVED_CALL_RUNS_KEY)).toEqual(new Map([["call-1", new Set([runId])]]));
   });
 
   it("a skill the browser names on the answer changes nothing: an ordinary run stays ordinary", async () => {
@@ -3191,6 +3196,10 @@ describe("a watched skill run and its approval answer", () => {
     const messages = answerTurn(skillTurn(), answered(skillRunId, "call-1"), answered(ordinaryRunId, "call-9"));
     await drain(await POST(post({ messages, id: "conv-1" })));
     expectOrdinaryLeg(["call-1", "call-9"]);
+    // Each approved call is named under its own run.
+    expect(context().get(APPROVED_CALL_RUNS_KEY)).toEqual(
+      new Map([["call-1", new Set([skillRunId])], ["call-9", new Set([ordinaryRunId])]])
+    );
   });
 
   it("every answer the runtime will act on counts, one handed on before included: a second run among them gives the ordinary leg", async () => {
