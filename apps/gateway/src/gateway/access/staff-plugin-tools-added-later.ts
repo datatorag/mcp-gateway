@@ -27,7 +27,9 @@
  *   no verdict for a tool named here and served to everyone;
  * - no name is a tool the answers captured from the code before the access
  *   view hold (`fixtures/parity-captured.json`), so a tool that users had
- *   then can never be named here.
+ *   then can never be named here. The before rules refuse to load with such
+ *   a name too, whatever the table says of it, so the zero-diff command
+ *   gives no verdict for a tool taken from the users who had it.
  *
  * A restricted plugin tool that is not named here is still a difference the
  * zero-diff command reports. A tool is released to everyone by taking its
