@@ -22,8 +22,6 @@ import { getTestDb, isDockerAvailable, stopTestDb } from "../../test-utils/db";
 import { untilWaitingOn } from "../../test-utils/lock-wait";
 
 // Which addresses are ours. Every fixture address is, unless a test says no.
-const internal = vi.hoisted(() => ({ is: (_: string): boolean => true }));
-vi.mock("../../lib/brevo", () => ({ isInternalEmail: (email: string) => internal.is(email) }));
 
 const {
   acceptInvite,
@@ -72,7 +70,6 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
   });
 
   beforeEach(() => {
-    internal.is = () => true;
   });
 
   const newAddress = () => `person-${randomUUID()}@example.test`;
@@ -177,8 +174,6 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
       const create = (over: object) => createTeam(db, { creatorId: staff.id, name: "Acme", ownerAddress, ...over });
       expect(await create({ name: "acme.com" })).toEqual({ refused: "bad_name" });
       expect(await create({ ownerAddress: "nobody" })).toEqual({ refused: "bad_address" });
-      internal.is = () => false;
-      expect(await create({})).toEqual({ refused: "not_open" });
       expect(await db.select().from(organizations).where(eq(organizations.createdBy, staff.id))).toEqual([]);
     });
 
@@ -348,8 +343,6 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
       for (let i = 0; i < MAX_TEAMS_OWNED; i++) await made({ creatorId: staff.id, ownerAddress: busy });
       expect(await reinvite(waiting.organizationId, busy)).toEqual({ refused: "too_many_teams" });
       expect(await reinvite(waiting.organizationId, "nobody")).toEqual({ refused: "bad_address" });
-      internal.is = () => false;
-      expect(await reinvite(waiting.organizationId, newAddress())).toEqual({ refused: "not_open" });
       expect(await readInvite(db, waiting.invite.token)).not.toBeNull();
     });
   });
@@ -431,16 +424,13 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
       expect(await shape(known.email)).toEqual(await shape(newAddress()));
     });
 
-    it("refuses a bad address, one that is not ours yet, a member in any case, and a deleted team", async () => {
+    it("refuses a bad address, a member in any case, and a deleted team", async () => {
       const { organizationId, owner } = await team();
       const invite = (address: string) => inviteMember(db, { organizationId, actorId: owner.id, address, role: "member" });
       expect(await invite("nobody")).toEqual({ refused: "bad_address" });
       const mixed = await login(`Person-${randomUUID()}@Example.test`);
       await db.insert(organizationMembers).values({ organizationId, userId: mixed.id, role: "member" });
       expect(await invite(mixed.email.toLowerCase())).toEqual({ refused: "already_member" });
-      internal.is = () => false;
-      expect(await invite(newAddress())).toEqual({ refused: "not_open" });
-      internal.is = () => true;
       await deleteTeam(organizationId);
       expect(await invite(newAddress())).toEqual({ refused: "not_found" });
     });

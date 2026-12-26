@@ -26,7 +26,6 @@ import {
   type OrganizationRole,
   type Tx,
 } from "@datatorag-mcp/db";
-import { isInternalEmail } from "../../lib/brevo";
 import { MAX_INVITES_PER_DAY, MAX_TEAM_SIZE, MAX_TEAMS_OWNED } from "./limits";
 import { mayManage } from "./rank";
 import { addMember, insertOrganization, lockOrganization, makeOwner, roleIn, teamName } from "./store";
@@ -45,11 +44,6 @@ const addressSchema = z.string().trim().toLowerCase().email().max(254);
 export function inviteAddress(value: unknown): string | null {
   const parsed = addressSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
-}
-
-/** Who may be invited. Our own and test addresses only, until teams open. */
-export function canInviteAddress(address: string): boolean {
-  return isInternalEmail(address);
 }
 
 /** The sign-in address keeps the case the provider sent. */
@@ -121,7 +115,7 @@ async function ownsTooMany(tx: Tx, address: string, except?: string): Promise<bo
 
 export type CreateTeamResult =
   | { organizationId: string; name: string; address: string; invite: NewInvite }
-  | { refused: "bad_name" | "bad_address" | "not_open" | "too_many_teams" };
+  | { refused: "bad_name" | "bad_address" | "too_many_teams" };
 
 /** Makes a team and its owner's invitation. The team has nobody in it until
  * the owner accepts. Who may create one is the caller's question. */
@@ -133,7 +127,6 @@ export async function createTeam(
   if (name === null) return { refused: "bad_name" };
   const address = inviteAddress(input.ownerAddress);
   if (address === null) return { refused: "bad_address" };
-  if (!canInviteAddress(address)) return { refused: "not_open" };
   return db.transaction(async (tx) => {
     if (await ownsTooMany(tx, address)) return { refused: "too_many_teams" as const };
     const organizationId = await insertOrganization(tx, name, input.creatorId);
@@ -162,12 +155,11 @@ export async function reinviteOwner(
   input: { organizationId: string; actorId: string; ownerAddress: unknown }
 ): Promise<
   | { name: string; address: string; invite: NewInvite }
-  | { refused: "bad_address" | "not_open" | "too_many_teams" | "not_found" | "has_owner" }
+  | { refused: "bad_address" | "too_many_teams" | "not_found" | "has_owner" }
 > {
   const { organizationId, actorId } = input;
   const address = inviteAddress(input.ownerAddress);
   if (address === null) return { refused: "bad_address" };
-  if (!canInviteAddress(address)) return { refused: "not_open" };
   return db.transaction(async (tx) => {
     if (!(await lockOrganization(tx, organizationId))) return { refused: "not_found" as const };
     const ofThisTeam = eq(organizationInvites.organizationId, organizationId);
@@ -186,7 +178,6 @@ export async function reinviteOwner(
 
 export type InviteRefusal =
   | "bad_address"
-  | "not_open"
   /** The actor is not in the organization, or there is none. */
   | "not_found"
   /** The actor is a plain member. */
@@ -218,7 +209,6 @@ export async function inviteMember(
     const refused = rankRefusal(actorRole, role);
     if (refused) return { refused };
     if (address === null) return { refused: "bad_address" as const };
-    if (!canInviteAddress(address)) return { refused: "not_open" as const };
 
     const [member] = await tx
       .select({ userId: organizationMembers.userId })

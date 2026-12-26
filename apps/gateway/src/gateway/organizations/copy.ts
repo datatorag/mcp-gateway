@@ -23,7 +23,6 @@ export const TEAM_REFUSALS: Record<TeamRefusal, { status: number; say: (address:
     say: () => "Use 1 to 60 characters: letters, numbers, spaces, and simple punctuation. Web addresses aren't allowed.",
   },
   bad_address: { status: 400, say: () => "Enter a full email address, like name@company.com." },
-  not_open: { status: 403, say: () => "Only internal addresses can be invited for now." },
   not_found: { status: 404, say: () => "Not found" },
   not_allowed: { status: 403, say: () => "Only the team's owner and admins can do that." },
   // Also what an admin gets for the owner's invitation, when there is no owner.
