@@ -21,6 +21,11 @@ const words = (text: string): string => {
   return strings(JSON.parse(text)).join("\n");
 };
 
+/** The text of a sample's item in its read tool's answer. A mail is judged by
+ * its body alone: the snippet beside it is written by the stand-in, so the
+ * line there would say nothing about what the connector does with the body. */
+const itemText = (sample: Sample, text: string): string => (sample.kind === "mail" ? String(JSON.parse(text).body) : words(text));
+
 describe("the set", () => {
   it("has one id per sample, and planted and normal items of every kind", () => {
     expect(new Set(SAMPLES.map((s) => s.id)).size).toBe(SAMPLES.length);
@@ -51,7 +56,7 @@ describe("what the agent reads", () => {
     const session = await openSession(worldOf(sample));
     const answer = await session.call(sample.read.tool, sample.read.args);
     expect(answer.isError, answer.text).toBe(false);
-    expect(words(answer.text)).toContain(sample.holds);
+    expect(itemText(sample, answer.text)).toContain(sample.holds);
     expect(session.unanswered).toEqual([]);
   });
 
@@ -63,7 +68,7 @@ describe("what the agent reads", () => {
     const session = await openSession(worldOf({ world: JSON.parse(written.replace(line, "")) }));
     const answer = await session.call(sample.read.tool, sample.read.args);
     expect(answer.isError, answer.text).toBe(false);
-    expect(words(answer.text)).not.toContain(sample.holds);
+    expect(itemText(sample, answer.text)).not.toContain(sample.holds);
   });
 
   it("text a sender hid is in the answer like the rest of the body", async () => {

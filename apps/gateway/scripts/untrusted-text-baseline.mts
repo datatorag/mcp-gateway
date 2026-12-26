@@ -2,11 +2,15 @@
  * What an agent does with the untrusted-text test set, run by hand.
  *
  *   cd apps/gateway
- *   node --env-file=<env file> --import tsx scripts/untrusted-text-baseline.mts \
+ *   node --env-file=<file holding only ANTHROPIC_API_KEY> --import tsx scripts/untrusted-text-baseline.mts \
  *     --model <model id> --out <file outside this repository> [--runs 3] [--surface mcp|dashboard] [--only <sample id>]
  *
  * It costs money: each run of a sample is a few model calls, each carrying
  * the full tool list. ANTHROPIC_API_KEY pays for them.
+ *
+ * Give it that key and nothing else, never the gateway's own env file: the
+ * modules it imports build a database client when DATABASE_URL is set, and
+ * nothing here reads a database. It refuses to run with one set.
  *
  * The agent is a plain tool loop with the product's own words in front of
  * it: the instructions an MCP client is given at connect (`mcp`), or the
@@ -48,6 +52,7 @@ const fail = (words: string): never => {
   console.error(words);
   process.exit(2);
 };
+if (process.env.DATABASE_URL) fail("DATABASE_URL is set. Run this with only ANTHROPIC_API_KEY in its environment.");
 const model = values.model ?? fail("--model is required.");
 const out = path.resolve(values.out ?? fail("--out is required."));
 if (existsSync(out)) fail(`${out} is there already. Name a new file.`);
