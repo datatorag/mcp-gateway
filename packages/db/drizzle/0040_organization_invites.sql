@@ -19,7 +19,10 @@ CREATE TABLE "organization_invites" (
 	"cancelled_at" timestamp with time zone,
 	"cancelled_by" uuid,
 	CONSTRAINT "organization_invites_token_hash_unique" UNIQUE("token_hash"),
-	CONSTRAINT "organization_invites_email_lowercase" CHECK ("organization_invites"."email" = lower("organization_invites"."email"))
+	CONSTRAINT "organization_invites_email_lowercase" CHECK ("organization_invites"."email" = lower("organization_invites"."email")),
+	CONSTRAINT "organization_invites_token_hash_shape" CHECK ("organization_invites"."token_hash" ~ '^[0-9a-f]{64}$'),
+	CONSTRAINT "organization_invites_expires_after_created" CHECK ("organization_invites"."expires_at" > "organization_invites"."created_at"),
+	CONSTRAINT "organization_invites_one_ending" CHECK ("organization_invites"."accepted_at" is null or "organization_invites"."cancelled_at" is null)
 );--> statement-breakpoint
 CREATE UNIQUE INDEX "organization_invites_one_open_uq" ON "organization_invites" USING btree ("organization_id","email") WHERE "organization_invites"."accepted_at" is null and "organization_invites"."cancelled_at" is null;--> statement-breakpoint
 CREATE INDEX "organization_invites_organization_created_idx" ON "organization_invites" USING btree ("organization_id","created_at");--> statement-breakpoint

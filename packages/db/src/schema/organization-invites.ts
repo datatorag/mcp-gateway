@@ -24,7 +24,8 @@ export const organizationInvites = pgTable(
     email: text("email").notNull(),
     // The role the person gets by accepting.
     role: text("role").$type<OrganizationRole>().notNull(),
-    // sha256 of the token in the link. The token itself is never stored.
+    // sha256 of the token in the link, as hex, held to that shape by a check
+    // so the token itself cannot be stored here by mistake.
     tokenHash: text("token_hash").notNull().unique(),
     // The three user columns are nullable and SET NULL: deleting an account
     // keeps the invite.
@@ -38,6 +39,9 @@ export const organizationInvites = pgTable(
   },
   (table) => [
     check("organization_invites_email_lowercase", sql`${table.email} = lower(${table.email})`),
+    check("organization_invites_token_hash_shape", sql`${table.tokenHash} ~ '^[0-9a-f]{64}$'`),
+    check("organization_invites_expires_after_created", sql`${table.expiresAt} > ${table.createdAt}`),
+    check("organization_invites_one_ending", sql`${table.acceptedAt} is null or ${table.cancelledAt} is null`),
     uniqueIndex("organization_invites_one_open_uq")
       .on(table.organizationId, table.email)
       .where(sql`${table.acceptedAt} is null and ${table.cancelledAt} is null`),

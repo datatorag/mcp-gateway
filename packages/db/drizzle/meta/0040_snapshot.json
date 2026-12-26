@@ -1,5 +1,5 @@
 {
-  "id": "375eec8b-69ea-4c75-902f-275600d359d7",
+  "id": "e0a4a95a-c182-427c-bf24-56d51bb2b2f4",
   "prevId": "eeac39e7-cab5-4410-9b00-e69a49d0b021",
   "version": "7",
   "dialect": "postgresql",
@@ -2156,6 +2156,18 @@
         "organization_invites_email_lowercase": {
           "name": "organization_invites_email_lowercase",
           "value": "\"organization_invites\".\"email\" = lower(\"organization_invites\".\"email\")"
+        },
+        "organization_invites_token_hash_shape": {
+          "name": "organization_invites_token_hash_shape",
+          "value": "\"organization_invites\".\"token_hash\" ~ '^[0-9a-f]{64}$'"
+        },
+        "organization_invites_expires_after_created": {
+          "name": "organization_invites_expires_after_created",
+          "value": "\"organization_invites\".\"expires_at\" > \"organization_invites\".\"created_at\""
+        },
+        "organization_invites_one_ending": {
+          "name": "organization_invites_one_ending",
+          "value": "\"organization_invites\".\"accepted_at\" is null or \"organization_invites\".\"cancelled_at\" is null"
         }
       },
       "isRLSEnabled": false

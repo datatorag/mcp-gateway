@@ -13,7 +13,8 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq, sql } from "drizzle-orm";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { hashToken } from "@datatorag-mcp/auth";
 import { organizationInvites, organizations, users, type Database } from "@datatorag-mcp/db";
 import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb } from "../test-utils/db";
 import { databaseBefore, pgErrorOf, type DatabaseBefore } from "../test-utils/migration-steps";
@@ -34,7 +35,7 @@ const inviteFor = (organizationId: string, email: string) => ({
   organizationId,
   email,
   role: "member" as const,
-  tokenHash: `hash-${randomUUID()}`,
+  tokenHash: hashToken(randomUUID()),
   expiresAt: new Date(Date.now() + 60_000),
 });
 
@@ -87,18 +88,44 @@ describe.skipIf(!dockerAvailable)("the organization invites migration", () => {
     it("an expired invite is still open, so it blocks a second one", async () => {
       const organizationId = await seedOrganization(db);
       const email = address();
-      await db.insert(organizationInvites).values({ ...inviteFor(organizationId, email), expiresAt: new Date(0) });
+      await db.insert(organizationInvites).values({
+        ...inviteFor(organizationId, email),
+        createdAt: new Date(0),
+        expiresAt: new Date(1),
+      });
       const error = await pgErrorOf(db.insert(organizationInvites).values(inviteFor(organizationId, email)));
       expect(error.constraint_name).toBe(ONE_OPEN_KEY);
     });
 
-    it("refuses an address that is not lowercase", async () => {
+    it.each([
+      ["an address that is not lowercase", "email_lowercase", { email: "Someone@example.test" }],
+      ["a token that was not hashed", "token_hash_shape", { tokenHash: randomBytes(32).toString("base64url") }],
+      ["a hash in uppercase", "token_hash_shape", { tokenHash: hashToken("any").toUpperCase() }],
+      ["a hash with something after it", "token_hash_shape", { tokenHash: `${hashToken("any")}\n` }],
+      ["an expiry at its creation", "expires_after_created", { createdAt: new Date(1), expiresAt: new Date(1) }],
+      ["an invite both accepted and cancelled", "one_ending", { acceptedAt: new Date(), cancelledAt: new Date() }],
+    ])("refuses %s", async (_what, check, values) => {
       const organizationId = await seedOrganization(db);
       const error = await pgErrorOf(
-        db.insert(organizationInvites).values(inviteFor(organizationId, "Someone@example.test"))
+        db.insert(organizationInvites).values({ ...inviteFor(organizationId, address()), ...values })
       );
       expect(error.code).toBe(CHECK_VIOLATION);
-      expect(error.constraint_name).toBe("organization_invites_email_lowercase");
+      expect(error.constraint_name).toBe(`organization_invites_${check}`);
+    });
+
+    it.each([
+      ["accepted", "cancelled", { acceptedAt: new Date() }, { cancelledAt: new Date() }],
+      ["cancelled", "accepted", { cancelledAt: new Date() }, { acceptedAt: new Date() }],
+    ])("an invite already %s cannot be %s afterward", async (_was, _then, first, second) => {
+      const organizationId = await seedOrganization(db);
+      const [{ id }] = await db
+        .insert(organizationInvites)
+        .values({ ...inviteFor(organizationId, address()), ...first })
+        .returning();
+      const error = await pgErrorOf(
+        db.update(organizationInvites).set(second).where(eq(organizationInvites.id, id))
+      );
+      expect(error.constraint_name).toBe("organization_invites_one_ending");
     });
 
     it("deleting the accounts an invite names keeps the invite; deleting the organization deletes it", async () => {
