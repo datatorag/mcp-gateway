@@ -6,7 +6,7 @@
 import type { OrganizationRole } from "@datatorag-mcp/db";
 import type { CreateTeamResult, InviteRefusal, reinviteOwner } from "./invites";
 import type { RemoveMemberResult } from "./store";
-import { MAX_INVITES_PER_DAY, MAX_TEAM_SIZE, MAX_TEAMS_OWNED } from "./limits";
+import { MAX_INVITES_PER_ADDRESS_PER_DAY, MAX_INVITES_PER_DAY, MAX_TEAM_SIZE, MAX_TEAMS_OWNED } from "./limits";
 
 type RefusalOf<T> = Extract<T, { refused: unknown }> extends { refused: infer R } ? R : never;
 export type TeamRefusal =
@@ -37,6 +37,11 @@ export const TEAM_REFUSALS: Record<TeamRefusal, { status: number; say: (address:
   too_many_invites: {
     status: 429,
     say: () => `This team has sent ${MAX_INVITES_PER_DAY} invites in the last 24 hours. Try again tomorrow.`,
+  },
+  address_limit: {
+    status: 429,
+    say: (address) =>
+      `An address can get ${MAX_INVITES_PER_ADDRESS_PER_DAY} invites in 24 hours, counting every team. Try ${address} again tomorrow.`,
   },
   too_many_teams: {
     status: 409,

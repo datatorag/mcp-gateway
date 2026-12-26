@@ -26,12 +26,18 @@ import {
   type OrganizationRole,
   type Tx,
 } from "@datatorag-mcp/db";
-import { MAX_INVITES_PER_DAY, MAX_TEAM_SIZE, MAX_TEAMS_OWNED } from "./limits";
+import {
+  INVITE_DAYS,
+  MAX_INVITES_PER_ADDRESS_PER_DAY,
+  MAX_INVITES_PER_DAY,
+  MAX_TEAM_SIZE,
+  MAX_TEAMS_OWNED,
+} from "./limits";
 import { mayManage } from "./rank";
 import { addMember, insertOrganization, lockOrganization, makeOwner, roleIn, teamName } from "./store";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-export const INVITE_TTL_MS = 7 * DAY_MS;
+export const INVITE_TTL_MS = INVITE_DAYS * DAY_MS;
 /** How long a row stays after its invitation ended. */
 export const INVITE_KEPT_MS = 90 * DAY_MS;
 
@@ -83,12 +89,31 @@ async function writeInvite(
   return { id, token, expiresAt };
 }
 
+/** Holds the address until the transaction ends, so that two writers at once
+ * cannot both count below one of its limits, which no team's lock covers. An
+ * advisory lock: there may be no row yet to lock. Taken after the
+ * organization's lock where a writer takes both. */
+async function holdAddress(tx: Tx, address: string): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`organizations.address:${address}`}, 0))`);
+}
+
+const inTheLastDay = gt(organizationInvites.createdAt, sql`now() - interval '24 hours'`);
+
+/** Whether the address has had all the invitations it can get in a day, from
+ * every team together. One canceled or replaced was sent all the same. */
+async function invitedTooOften(tx: Tx, address: string): Promise<boolean> {
+  await holdAddress(tx, address);
+  const [sent] = await tx
+    .select({ n: count() })
+    .from(organizationInvites)
+    .where(and(eq(organizationInvites.email, address), inTheLastDay));
+  return sent.n >= MAX_INVITES_PER_ADDRESS_PER_DAY;
+}
+
 /** Whether the address is at its limit of teams, those owned and those it is
- * invited to own, `except` aside. Holds the address until the transaction
- * ends, so two creations at once cannot both count below the limit. */
+ * invited to own, `except` aside. */
 async function ownsTooMany(tx: Tx, address: string, except?: string): Promise<boolean> {
-  // An advisory lock: there is no row yet to lock.
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`organizations.owner:${address}`}, 0))`);
+  await holdAddress(tx, address);
   // Invitations first. One accepted between the two reads is then counted
   // twice; the other way around it would be counted in neither.
   const [invited] = await tx
@@ -115,7 +140,7 @@ async function ownsTooMany(tx: Tx, address: string, except?: string): Promise<bo
 
 export type CreateTeamResult =
   | { organizationId: string; name: string; address: string; invite: NewInvite }
-  | { refused: "bad_name" | "bad_address" | "too_many_teams" };
+  | { refused: "bad_name" | "bad_address" | "too_many_teams" | "address_limit" };
 
 /** Makes a team and its owner's invitation. The team has nobody in it until
  * the owner accepts. Who may create one is the caller's question. */
@@ -129,6 +154,7 @@ export async function createTeam(
   if (address === null) return { refused: "bad_address" };
   return db.transaction(async (tx) => {
     if (await ownsTooMany(tx, address)) return { refused: "too_many_teams" as const };
+    if (await invitedTooOften(tx, address)) return { refused: "address_limit" as const };
     const organizationId = await insertOrganization(tx, name, input.creatorId);
     const invite = await writeInvite(tx, { organizationId, address, role: "owner", invitedBy: input.creatorId });
     return { organizationId, name, address, invite };
@@ -155,7 +181,7 @@ export async function reinviteOwner(
   input: { organizationId: string; actorId: string; ownerAddress: unknown }
 ): Promise<
   | { name: string; address: string; invite: NewInvite }
-  | { refused: "bad_address" | "too_many_teams" | "not_found" | "has_owner" }
+  | { refused: "bad_address" | "too_many_teams" | "address_limit" | "not_found" | "has_owner" }
 > {
   const { organizationId, actorId } = input;
   const address = inviteAddress(input.ownerAddress);
@@ -165,6 +191,7 @@ export async function reinviteOwner(
     const ofThisTeam = eq(organizationInvites.organizationId, organizationId);
     if (await hasOwner(tx, organizationId)) return { refused: "has_owner" as const };
     if (await ownsTooMany(tx, address, organizationId)) return { refused: "too_many_teams" as const };
+    if (await invitedTooOften(tx, address)) return { refused: "address_limit" as const };
     await tx
       .update(organizationInvites)
       .set({ cancelledAt: sql`now()`, cancelledBy: actorId })
@@ -186,7 +213,9 @@ export type InviteRefusal =
   | "owner_only"
   | "already_member"
   | "team_full"
-  | "too_many_invites";
+  | "too_many_invites"
+  /** The address has had its share, from this team or others. */
+  | "address_limit";
 
 /** Why `actor` may not give or take back `role`, or null when they may. */
 function rankRefusal(actor: OrganizationRole | null, role: OrganizationRole) {
@@ -230,7 +259,7 @@ export async function inviteMember(
     const [sent] = await tx
       .select({ n: count() })
       .from(organizationInvites)
-      .where(and(ofThisTeam, gt(organizationInvites.createdAt, sql`now() - interval '24 hours'`)));
+      .where(and(ofThisTeam, inTheLastDay));
     if (sent.n >= MAX_INVITES_PER_DAY) return { refused: "too_many_invites" as const };
 
     const [members] = await tx
@@ -244,6 +273,9 @@ export async function inviteMember(
     if (members.n + live.filter((i) => i.id !== open?.id).length >= MAX_TEAM_SIZE) {
       return { refused: "team_full" as const };
     }
+    // Last: it can be other teams' doing, which only somebody who could
+    // otherwise invite the address should learn.
+    if (await invitedTooOften(tx, address)) return { refused: "address_limit" as const };
 
     if (open) await markCancelled(tx, open.id, actorId);
     const invite = await writeInvite(tx, { organizationId, address, role, invitedBy: actorId });
