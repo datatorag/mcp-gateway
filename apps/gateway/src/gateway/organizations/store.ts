@@ -20,6 +20,7 @@ import {
   type Tx,
   type OrganizationRole,
 } from "@datatorag-mcp/db";
+import { mayManage } from "./rank";
 import { generateOrganizationCode } from "../access/organization-code";
 
 export const TEAM_NAME_MAX = 60;
@@ -42,13 +43,6 @@ export function teamName(value: unknown): string | null {
   if ([...name].length > TEAM_NAME_MAX) return null;
   if (INVISIBLE.test(name) || !NAME_CHARACTERS.test(name) || !LETTER_OR_DIGIT.test(name) || LINK_LIKE.test(name)) return null;
   return name;
-}
-
-/** Whether someone with role `actor` may give, or take away, `target`.
- * Nobody manages a role equal to or above their own. */
-export function mayManage(actor: OrganizationRole, target: OrganizationRole): boolean {
-  if (actor === "owner") return target !== "owner";
-  return actor === "admin" && target === "member";
 }
 
 /** Locks the organization until the transaction ends. False when there is

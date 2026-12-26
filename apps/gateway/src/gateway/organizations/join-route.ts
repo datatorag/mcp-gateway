@@ -43,6 +43,14 @@ function baseHeaders(res: Response): void {
   res.setHeader("Referrer-Policy", "same-origin");
 }
 
+/** `PostgresError 23505`: enough to look an error up by. */
+function errorKind(err: unknown): string {
+  if (!(err instanceof Error)) return "unknown";
+  const inner = err.cause instanceof Error ? err.cause : err;
+  const code = (inner as { code?: unknown }).code;
+  return typeof code === "string" ? `${inner.name} ${code}` : inner.name;
+}
+
 export function createJoinRouter(db: Database, opts: { baseUrl: string }): Router {
   const router = Router();
   const secure = opts.baseUrl.startsWith("https");
@@ -144,16 +152,15 @@ export function createJoinRouter(db: Database, opts: { baseUrl: string }): Route
     send(res, 410, renderJoinGone(JOINED_HREF));
   });
 
-  // Answered here, not by Express's own handler: that one logs the whole
-  // error, and outside production sends it, and a failed query's words hold
-  // its values. A target that cannot be decoded goes on to `quietDecodeErrors`.
+  // Answered here, not by Express's own handler: that one logs the error's
+  // stack, and outside production sends it. The log gets the error's kind and
+  // code, never its words, which can hold an address. A target that cannot be decoded goes on to `quietDecodeErrors`.
   router.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
     if (err instanceof URIError || res.headersSent) {
       next(err);
       return;
     }
-    const cause = err instanceof Error ? err.cause : null;
-    console.error("[join] failed:", cause instanceof Error ? cause.message : err instanceof Error ? err.name : "unknown");
+    console.error("[join] failed:", errorKind(err));
     baseHeaders(res);
     send(res, 500, renderJoinFailed());
   });

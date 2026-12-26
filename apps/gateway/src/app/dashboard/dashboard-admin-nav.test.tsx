@@ -13,7 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 const state = vi.hoisted(() => ({
   pathname: "/dashboard",
-  user: null as null | { id: string; name: string; email: string; avatarUrl: null; role?: string },
+  user: null as null | { id: string; name: string; email: string; avatarUrl: null; role?: string; seesTeams?: boolean },
 }));
 
 vi.mock("next/navigation", () => ({ usePathname: () => state.pathname }));
@@ -117,5 +117,16 @@ describe("the Admin rail item", () => {
     });
     const mobile = Array.from(c.querySelectorAll<HTMLAnchorElement>("nav.md\\:hidden a")).map((a) => a.getAttribute("href"));
     expect(mobile).toContain("/dashboard/admin");
+  });
+});
+
+describe("the Team rail item", () => {
+  it("is there only when the server says teams are open to the user, whatever their role", () => {
+    const teamLink = (c: HTMLElement) => railLinks(c).find((a) => a.getAttribute("href") === "/dashboard/team");
+    expect(teamLink(render({ ...base, seesTeams: true }, "/dashboard"))).toBeDefined();
+    act(() => root!.unmount());
+    expect(teamLink(render({ ...base, role: "admin", seesTeams: false }, "/dashboard"))).toBeUndefined();
+    act(() => root!.unmount());
+    expect(teamLink(render(base, "/dashboard"))).toBeUndefined();
   });
 });

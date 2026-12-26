@@ -2,7 +2,8 @@
 
 import { describe, expect, it } from "vitest";
 import { ORGANIZATION_ROLES } from "@datatorag-mcp/db";
-import { mayManage, teamName, TEAM_NAME_MAX } from "./store";
+import { mayManage } from "./rank";
+import { teamName, TEAM_NAME_MAX } from "./store";
 
 describe("teamName", () => {
   it.each([

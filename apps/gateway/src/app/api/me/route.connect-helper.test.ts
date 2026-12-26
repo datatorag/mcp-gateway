@@ -7,6 +7,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const getSessionUserId = vi.fn();
+vi.mock("@/gateway/organizations/permissions", () => ({ seesTeams: async () => false }));
 vi.mock("@/lib/session", () => ({ getSessionUserId: () => getSessionUserId() }));
 
 let row: Record<string, unknown>;

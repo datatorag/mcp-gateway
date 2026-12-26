@@ -16,7 +16,7 @@ import {
   type OrganizationRole,
 } from "@datatorag-mcp/db";
 import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb } from "../../test-utils/db";
-import { untilOneWaitsOn } from "../../test-utils/lock-wait";
+import { untilWaitingOn } from "../../test-utils/lock-wait";
 import { seedConnection, seedOrganization } from "../../test-utils/seed-connection";
 
 // The codes the next creations are given; past the end, real ones.
@@ -247,7 +247,7 @@ describe.skipIf(!dockerAvailable)("the team store", () => {
           );
         removing = removeMember(db, { organizationId, memberId: people.member, actorId: people.admin });
         // Commit only once the removal is waiting for this lock.
-        await untilOneWaitsOn(db, tx);
+        await untilWaitingOn(db, tx, 1);
       });
       expect(await removing).toBe("not_found");
       expect(await roleIn(db, organizationId, people.member)).toBe("member");

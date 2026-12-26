@@ -27,8 +27,8 @@ export const ADD_TO_AGENT_ANCHOR = "add-to-your-agent";
  * sets under it (the demo) is the page's.
  *
  * The ask is three actions: add DataToRAG to the agent a visitor already
- * uses (the block further down this page), sign in with Google, and talk to
- * us.
+ * uses (the block further down this page), get started (Google sign-in, or
+ * the dashboard for a visitor who is signed in), and talk to us.
  *
  * Rendered on the server: it holds no state.
  *
@@ -42,6 +42,7 @@ export function HomeHero({
   above,
   note,
 }: {
+  /** Where Get Started goes: the address that starts sign-in, or the dashboard for a visitor who is signed in. */
   getStartedHref: string;
   /** Signed in: the line saying no account is needed first is left out. */
   signedIn?: boolean;
@@ -90,9 +91,9 @@ export function HomeHero({
         >
           {ADD_TO_AGENT_TITLE}
         </a>
-        {/* Second: sign-in. A plain anchor: the href starts sign-in, which must never be prefetched
-            (lib/sign-in.ts). No `data-` attribute: the click listener reads `data-cta` from it, and this button
-            sends none. */}
+        {/* Second: get started. A plain anchor: signed out, the href starts sign-in, which must never be
+            prefetched (lib/sign-in.ts). No `data-` attribute: the click listener reads `data-cta` from it, and
+            this button sends none. */}
         <a
           href={getStartedHref}
           className={cn(

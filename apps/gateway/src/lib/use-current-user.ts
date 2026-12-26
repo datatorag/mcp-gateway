@@ -13,6 +13,8 @@ export interface CurrentUser {
   role?: string;
   /** The note under the Google connect button was dismissed (SCRUM-410). */
   connectHelperDismissed?: boolean;
+  /** The menu has a Team item. Presentation only; see /api/me. */
+  seesTeams?: boolean;
 }
 
 let cached: CurrentUser | null | undefined;
