@@ -1,23 +1,21 @@
 // @vitest-environment jsdom
 
 /**
- * The home page's hero as the server sends it: the heading and the ask, the
- * wheel's tools as markup (the canvas is drawn later, in the browser), and
- * the "Trusted by" row.
+ * The home page's hero as the server sends it: the heading and the ask, and
+ * the "Trusted by" row. What follows the hero on the page (the demo) is in
+ * `app/page.test.tsx`.
  */
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { HERO_HEADLINE, HERO_SUBTITLE, HomeHero } from "./home-hero";
+import { ADD_TO_AGENT_ANCHOR, HERO_HEADLINE, HERO_SUBTITLE, HomeHero } from "./home-hero";
 import { TrustedBy } from "./trusted-by";
-import { WHEEL_TOOLS } from "@/lib/home-wheel";
-import { PUBLIC_SERVICES } from "@/lib/public-integrations";
+import { NO_ACCOUNT_FIRST } from "@/lib/mcp-clients";
 import { TRUSTED_BY } from "@/lib/trusted-by";
 
 const PUBLIC_DIR = join(import.meta.dirname, "../../public");
-const DOCS_DIR = join(import.meta.dirname, "../../content/docs");
 const parse = (html: string) => new DOMParser().parseFromString(html, "text/html");
 
 const heroHtml = renderToStaticMarkup(<HomeHero getStartedHref="/auth/google" />);
@@ -62,11 +60,64 @@ describe("the home hero", () => {
     expect(light.querySelector("p strong")!.classList.contains("text-[#1C1917]")).toBe(true);
   });
 
-  it("has the two actions, and starts sign-in with a plain anchor", () => {
-    const start = [...hero.querySelectorAll("a")].find((a) => a.textContent === "Get Started")!;
+  it("has three actions in order: add it to your agent first, Google sign-in second, and Talk to Us third and quietest", () => {
+    const actions = [...hero.querySelectorAll("[data-hero-actions] a")];
+    expect(actions.map((a) => a.textContent)).toEqual(["Add DataToRAG to your agent", "Get Started", "Talk to Us"]);
+    const [add, start, talk] = actions;
+    // First: the block on the same page where a visitor picks a client. The words are the block's own title.
+    expect(add.getAttribute("href")).toBe(`#${ADD_TO_AGENT_ANCHOR}`);
+    // Second: sign-in, a plain anchor at the route itself (lib/sign-in.ts).
     expect(start.getAttribute("href")).toBe("/auth/google");
-    const talk = [...hero.querySelectorAll("a")].find((a) => a.textContent === "Talk to Us")!;
     expect(talk.getAttribute("href")).toBe("/contact");
+    // One filled button, one outlined, one plain link: the weight follows the order.
+    const filled = (a: Element) => a.classList.contains("bg-white");
+    const outlined = (a: Element) => a.classList.contains("border");
+    expect([filled(add), outlined(add)]).toEqual([true, false]);
+    expect([filled(start), outlined(start)]).toEqual([false, true]);
+    expect([filled(talk), outlined(talk)]).toEqual([false, false]);
+    expect(talk.classList.contains("underline")).toBe(true);
+    // On a light page the filled button is the brand blue, and still the only filled one.
+    const light = parse(renderToStaticMarkup(<HomeHero getStartedHref="/auth/google" tone="light" />));
+    const lightActions = [...light.querySelectorAll("[data-hero-actions] a")];
+    expect(lightActions.map((a) => a.classList.contains("bg-[#2D5BD6]"))).toEqual([true, false, false]);
+  });
+
+  it("names the first button for click analytics, and leaves the sign-in button as the click listener expects it", () => {
+    const [add, start, talk] = [...hero.querySelectorAll("[data-hero-actions] a")];
+    // The click on the first button is the analytics SDK's own click event, named by this attribute.
+    expect(add.getAttribute("data-ph-capture-attribute-cta")).toBe("home_hero_add_to_agent");
+    // `signin_started` reads `data-cta` off the anchor and has always sent null from this button. A value here
+    // would change that event's property; so would any attribute the SDK copies onto its click event.
+    for (const a of [start, talk]) {
+      expect([...a.attributes].map((attr) => attr.name).filter((name) => name.startsWith("data-"))).toEqual([]);
+    }
+  });
+
+  it("says, signed out, that no account is needed first, in the block's own sentence; signed in, it does not", () => {
+    const note = hero.querySelector("[data-hero-actions] + p")!;
+    expect(note.textContent).toBe(NO_ACCOUNT_FIRST);
+    expect(NO_ACCOUNT_FIRST).toBe("No account needed first: your client asks you to sign in with Google when it connects.");
+    const signedIn = parse(renderToStaticMarkup(<HomeHero getStartedHref="/auth/google" signedIn />));
+    // The same three actions, so the absence is of the sentence and not of the hero.
+    expect([...signedIn.querySelectorAll("[data-hero-actions] a")].map((a) => a.textContent)).toEqual([
+      "Add DataToRAG to your agent",
+      "Get Started",
+      "Talk to Us",
+    ]);
+    expect(signedIn.body.textContent).not.toContain("No account needed first");
+  });
+
+  it("keeps one place beside the ask for a line the page may pass, and renders nothing there without one", () => {
+    const tags = (doc: Document) => [...doc.body.firstElementChild!.children].map((el) => el.tagName);
+    const without = tags(hero);
+    const withNote = parse(renderToStaticMarkup(<HomeHero getStartedHref="/auth/google" note="A line the page passes." />));
+    const slot = withNote.querySelector("[data-hero-note]")!;
+    expect(slot.textContent).toBe("A line the page passes.");
+    // After the ask and its sentence, before the trust line, and one element more than without it.
+    expect(slot.previousElementSibling!.textContent).toBe(NO_ACCOUNT_FIRST);
+    expect(slot.nextElementSibling!.textContent).toContain("Google-verified since June 2026");
+    expect(tags(withNote)).toHaveLength(without.length + 1);
+    expect(hero.querySelector("[data-hero-note]")).toBeNull();
   });
 
   it("says the three trust facts, links the assessment and the repository, and no longer offers self-hosting", () => {
@@ -80,22 +131,18 @@ describe("the home hero", () => {
     expect(repo.querySelector("svg")).not.toBeNull();
   });
 
-  it("renders the wheel's tools as markup, so the box is not empty before the script runs", () => {
-    const wheel = hero.querySelector('[aria-roledescription="tool wheel"]')!;
-    const shown = [...wheel.querySelectorAll("li img")].map((img) => img.getAttribute("alt")).filter((alt) => alt !== "");
-    expect([...shown].sort()).toEqual([...PUBLIC_SERVICES].sort());
-    expect(wheel.querySelector('img[src="/datatorag-logo-256.png"]')).not.toBeNull();
-    expect(wheel.querySelectorAll("canvas")).toHaveLength(2);
-  });
-
-  it("names the tool in the bottom slot, what an agent can do there, and its docs page", () => {
-    const first = WHEEL_TOOLS[0];
-    const link = [...hero.querySelectorAll("a")].find((a) => a.textContent === first.label)!;
-    expect(link.getAttribute("href")).toBe(first.href);
-    // The words fade in on a step only for a reader who has not asked for less motion: the class is defined under
-    // prefers-reduced-motion: no-preference and nowhere else (comparison-hero.render.test.tsx holds that).
-    expect(link.querySelector("span")!.classList.contains("hero-reveal")).toBe(true);
-    expect(hero.body.textContent).toContain(first.canDo);
+  it("is the words and the ask and nothing drawn: no canvas, no picture, and it ends at the trust line", () => {
+    // The hero rendered, so an absence below is not an empty document.
+    expect(hero.querySelectorAll("h1")).toHaveLength(1);
+    expect(hero.querySelectorAll("canvas")).toHaveLength(0);
+    expect(hero.querySelectorAll("img")).toHaveLength(0);
+    expect(hero.querySelector("[aria-roledescription]")).toBeNull();
+    const root = hero.body.firstElementChild!;
+    expect(root.lastElementChild!.textContent).toContain("Google-verified since June 2026");
+    // Rendered on the server, with no state of its own: the file is not a client module.
+    const source = readFileSync(join(import.meta.dirname, "home-hero.tsx"), "utf8");
+    expect(source).toContain("export function HomeHero");
+    expect(/^\s*["']use client["']/m.test(source)).toBe(false);
   });
 
   it("uses no dash as punctuation and says agent, never assistant", () => {
@@ -132,18 +179,6 @@ describe("the slot above the headline", () => {
     expect(slot.classList.contains("absolute")).toBe(true);
     expect(slot.classList.contains("bottom-full")).toBe(true);
     expect(hero.querySelector("h1")!.previousElementSibling).toBeNull();
-  });
-});
-
-describe("the wheel's tools", () => {
-  it("are the public services and nothing admin-only, each with a logo and a docs page that exist", () => {
-    expect(WHEEL_TOOLS.map((t) => t.label)).toEqual([...PUBLIC_SERVICES]);
-    for (const t of WHEEL_TOOLS) {
-      expect(["Brevo", "Slack", "PostHog"], t.label).not.toContain(t.label);
-      expect(existsSync(join(PUBLIC_DIR, t.src)), t.src).toBe(true);
-      expect(existsSync(join(DOCS_DIR, `${t.href.replace("/docs/", "")}.md`)), t.href).toBe(true);
-      expect(t.canDo, t.label).toMatch(/^[A-Z][a-z]+, .*, and /);
-    }
   });
 });
 

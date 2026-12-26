@@ -13,28 +13,24 @@ import { useEffect, type RefObject } from "react";
  * production: shell top 36, height 1000, bottom 1036 in a 1000px viewport,
  * composer clipped, and the page able to scroll by exactly 36.
  *
- * WHAT PUSHES IT DOWN HERE. The marketing page loads a third-party badge
- * widget that injects a fixed bar and compensates with `body { padding-top }`.
- * Both the bar and the padding deliberately SURVIVE client-side navigation —
- * removing the padding under a still-visible bar would just move the overlap
- * elsewhere — so a visitor who arrives from the marketing site carries the
- * offset into the app. A direct load has neither and is unaffected, which is
- * why this reproduces only on the path a real visitor takes.
+ * WHAT PUSHES IT DOWN HERE. The dashboard's promo bar sits above the shell
+ * for a signed-in user who is not paying, while a campaign runs and until
+ * that browser dismisses it. Nothing else is above the shell today.
  *
  * WHY IT MEASURES RATHER THAN SUBTRACTING A KNOWN VALUE. The offset is not one
- * number and not always body padding: that widget has a second variant, used
- * on iOS Safari, which inserts the bar IN FLOW with no padding at all. A fix
- * keyed to `padding-top` would work on one variant and silently not the other.
- * Reading the element's own top edge covers both, and covers whatever gets
- * added above the app next, without knowing anything about it.
+ * number: the bar is there or it is not, and its height follows its text and
+ * the width of the window. It could also arrive as padding on the body or as
+ * a box in the flow. Reading the element's own top edge covers each, and
+ * covers whatever gets added above the app next, without knowing anything
+ * about it.
  *
- * THE OBSERVERS ARE THE POINT, not defensive garnish. Third-party chrome
- * arrives late: a measurement taken before the node exists and has real height
- * reads a page the offender has not reached yet, and reports a clean result
- * that is about a different page than the one the user ends up looking at. So
- * this re-measures when the body's children change (the in-flow variant
- * appearing), when its style attribute changes (the padding write), when the
- * body resizes, and on viewport resize.
+ * THE OBSERVERS ARE THE POINT, not defensive garnish. What sits above the
+ * shell arrives late (the bar is decided in an effect, after the first
+ * paint): a measurement taken before the node exists and has real height
+ * reads a page it has not reached yet, and reports a clean result that is
+ * about a different page than the one the user ends up looking at. So this
+ * re-measures when the body's children change, when its style attribute
+ * changes, when the body resizes, and on viewport resize.
  */
 export function useFitBelowTopChrome(
   ref: RefObject<HTMLElement | null>,

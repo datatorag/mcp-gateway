@@ -18,12 +18,12 @@ import type { NextFunction, Request, Response } from "express";
  * a future Content-Security-Policy added elsewhere for scripts or styles
  * cannot silently take frame protection with it when it replaces ours.
  *
- * WHY 'none' AND NOT 'self'. There is no embed case anywhere on this site. We
- * embed a third-party badge widget, which is the opposite direction and
- * unaffected. `'self'` would permit our own pages to frame each other, which
- * buys nothing and leaves a same-origin path open for any future HTML
- * injection to exploit. Narrow it only when a real embed requirement turns
- * up, and treat that as a decision worth recording rather than a tweak.
+ * WHY 'none' AND NOT 'self'. There is no embed case anywhere on this site,
+ * in either direction. `'self'` would permit our own pages to frame each
+ * other, which buys nothing and leaves a same-origin path open for any
+ * future HTML injection to exploit. Narrow it only when a real embed
+ * requirement turns up, and treat that as a decision worth recording rather
+ * than a tweak.
  *
  * WHY EVERY RESPONSE, WITH NO PATH EXCEPTIONS. A branch here is a thing to
  * get wrong later, and the cost of sending these on `/mcp` or `/health` is
