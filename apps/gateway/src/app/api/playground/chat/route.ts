@@ -7,6 +7,7 @@ import { getEnv } from "@datatorag-mcp/config";
 import { getMastra, DATATORAG_AGENT_ID } from "@/mastra";
 import { RUN_ID_CONTEXT_KEY } from "@/mastra/llm-usage";
 import {
+  APPROVED_CALL_RUNS_KEY,
   APPROVED_CALLS_KEY,
   buildPluginRequestContext,
   DECLINED_CALLS_KEY,
@@ -556,6 +557,26 @@ function approvedCallsIn(taken: readonly ApprovalAnswer[]): Set<string> {
 }
 
 /**
+ * The runs each approved call was approved under in this request, by call
+ * id.
+ *
+ * From the same answers as {@link approvedCallsIn}, for the same calls. An
+ * approval id is a run id and a call id, and the run id is one the
+ * ownership gate has passed as the user's own. The tools dispatch a call at
+ * most once, and a call is its run and its id, so they are told the run
+ * beside the call. A call id approved under two runs in one request names
+ * both.
+ */
+function approvedCallRunsIn(taken: readonly ApprovalAnswer[]): Map<string, Set<string>> {
+  const runs = new Map<string, Set<string>>();
+  for (const answer of taken) {
+    if (!answer.approved || answer.toolCallId === null) continue;
+    runs.set(answer.toolCallId, (runs.get(answer.toolCallId) ?? new Set<string>()).add(answer.runId));
+  }
+  return runs;
+}
+
+/**
  * The tool calls the user declined in this request, by call id.
  *
  * From every answer in the request that the runtime would act on, taken by
@@ -1064,6 +1085,10 @@ export const POST = withRoute(async (userId, request) => {
     // from nothing else in the body. A turn that answers nothing keeps the
     // empty set it was built with, and approves none.
     if (isApprovalLeg) requestContext.set(APPROVED_CALLS_KEY, approvedCallsIn(taken));
+    // Beside them, the run each was approved under: the tools keep a record
+    // of the calls they have dispatched, by run and call, and dispatch each
+    // at most once.
+    if (isApprovalLeg) requestContext.set(APPROVED_CALL_RUNS_KEY, approvedCallRunsIn(taken));
     // And the calls the user said no to. The tools never run one of those,
     // whatever a tool's own approval question answers when the run resumes.
     if (isApprovalLeg) requestContext.set(DECLINED_CALLS_KEY, declinedCallsIn(answers));

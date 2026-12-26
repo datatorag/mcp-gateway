@@ -30,14 +30,17 @@ import { Memory } from "@mastra/memory";
 import { handleChatStream } from "@mastra/ai-sdk";
 import { MockLanguageModelV3 } from "ai/test";
 import {
+  APPROVED_CALL_RUNS_KEY,
   APPROVED_CALLS_KEY,
   approvedCallsOnly,
   NEVER_STEPS_ALLOWED_KEY,
   requireApprovalFor,
   SKILL_RUN_CALLS_KEY,
   UNAPPROVED_CALL_MESSAGE,
+  USER_ID_CONTEXT_KEY,
   wrapMcpTools,
 } from "./client";
+import { resetRunRegistry } from "@/gateway/playground/run-registry";
 import { ownAddresses, skillRunApprovalCardOn, skillRunNeedsPerson } from "./skill-run-gate";
 import { capToolOutput } from "@/gateway/playground/cap";
 import {
@@ -101,8 +104,22 @@ function recording() {
   return { records, ctx: { toolCallId: "call-1", requestContext } };
 }
 
+/** Puts on a request's context what the chat route puts there for the
+ * calls a person approved: who the request runs as, the calls, and the run
+ * each was approved under. Anything that is not a set of call ids is put
+ * there as it is, with no run beside it. */
+function approve(requestContext: RequestContext, approved: unknown, run: string = "run-1") {
+  requestContext.set(USER_ID_CONTEXT_KEY, "user-1");
+  requestContext.set(APPROVED_CALLS_KEY, approved);
+  if (approved instanceof Set) {
+    requestContext.set(APPROVED_CALL_RUNS_KEY, new Map([...approved].map((id) => [id, new Set([run])])));
+  }
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  // The record of dispatched calls is the process's: each test starts from none.
+  resetRunRegistry();
   // On, so a wrapper that read the switch itself would show.
   cardOn.mockReturnValue(true);
 });
@@ -358,7 +375,7 @@ describe("a skill run that asks", () => {
     const records = new Map<string, CallRecord>();
     const requestContext = new RequestContext();
     requestContext.set(SKILL_RUN_CALLS_KEY, records);
-    if (approved !== undefined) requestContext.set(APPROVED_CALLS_KEY, approved);
+    if (approved !== undefined) approve(requestContext, approved);
     return { records, ctx: { toolCallId: toolCallId ?? undefined, requestContext } };
   }
 
@@ -612,7 +629,7 @@ describe("a skill run that asks, under the runtime", () => {
    * are on the request context. */
   function answer(approvalId: string, approved: boolean) {
     const requestContext = new RequestContext();
-    requestContext.set(APPROVED_CALLS_KEY, new Set(approved ? [CALL_ID] : []));
+    approve(requestContext, new Set(approved ? [CALL_ID] : []));
     const messages = [
       ...OPENING,
       {
@@ -815,7 +832,7 @@ describe("a skill run never deletes for good", () => {
     expect(onUnapproved).not.toHaveBeenCalled();
     // Every other write on that leg asks and runs as it always did.
     expect(wrapped[RENAME]!.requireApproval).toBe(true);
-    requestContext.set(APPROVED_CALLS_KEY, new Set(["call-2"]));
+    approve(requestContext, new Set(["call-2"]));
     expect(await tools[RENAME]!.execute({ file_id: "fake-file-id", name: "n" }, { toolCallId: "call-2", requestContext })).toBe(OK);
   });
 
@@ -851,7 +868,7 @@ describe("a skill run never deletes for good", () => {
     expect(callTool).not.toHaveBeenCalled();
 
     const requestContext = new RequestContext();
-    requestContext.set(APPROVED_CALLS_KEY, new Set(["call-2"]));
+    approve(requestContext, new Set(["call-2"]));
     requestContext.set(NEVER_STEPS_ALLOWED_KEY, true);
     expect(await tools[DELETE]!.execute(ARGS, { toolCallId: "call-2", requestContext })).toBe(OK);
     expect(callTool.mock.calls).toEqual([[DELETE, ARGS]]);
@@ -1002,7 +1019,7 @@ describe("a skill run never deletes Drive items for good through the raw call", 
       const requestContext = new RequestContext();
       requestContext.set(NEVER_STEPS_ALLOWED_KEY, true);
       expect(await tools[RAW]!.execute(args, { toolCallId: "call-1", requestContext })).toEqual(UNAPPROVED);
-      requestContext.set(APPROVED_CALLS_KEY, new Set(["call-2"]));
+      approve(requestContext, new Set(["call-2"]));
       expect(await tools[RAW]!.execute(args, { toolCallId: "call-2", requestContext })).toBe(OK);
       expect(callTool.mock.calls).toEqual([[RAW, args]]);
     });
@@ -1035,7 +1052,7 @@ describe("a skill run never deletes Drive items for good through the raw call", 
       const { tools: wrapped, callTool } = wrap([RAW], { neverStepsAllowed: true, onHeld });
       const tools = approvedCallsOnly(wrapped as never, vi.fn()) as unknown as Record<string, Wrapped>;
       const requestContext = new RequestContext();
-      requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+      approve(requestContext, new Set(["call-1"]));
       requestContext.set(NEVER_STEPS_ALLOWED_KEY, false);
       expect(await tools[RAW]!.execute(OTHER_WRITE, { toolCallId: "call-1", requestContext })).toBe(OK);
       expect(callTool.mock.calls).toEqual([[RAW, OTHER_WRITE]]);
@@ -1059,7 +1076,7 @@ describe("a skill run never deletes Drive items for good through the raw call", 
         // Held to an answer, and run once it has one.
         expect(await tools[RAW]!.execute(OTHER_WRITE, { toolCallId: "call-1", requestContext: new RequestContext() })).toEqual(UNAPPROVED);
         const requestContext = new RequestContext();
-        requestContext.set(APPROVED_CALLS_KEY, new Set(["call-2"]));
+        approve(requestContext, new Set(["call-2"]));
         expect(await tools[RAW]!.execute(OTHER_WRITE, { toolCallId: "call-2", requestContext })).toBe(OK);
         expect(callTool.mock.calls).toEqual([[RAW, OTHER_WRITE]]);
       } else {

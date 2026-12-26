@@ -106,6 +106,7 @@ vi.mock("@/lib/db", () => ({ getDb: () => dbMock }));
 
 const {
   resolveUserPluginTools,
+  APPROVED_CALL_RUNS_KEY,
   APPROVED_CALLS_KEY,
   UNAPPROVED_CALL_MESSAGE,
   SKILL_RUN_ATTENDED_KEY,
@@ -123,6 +124,13 @@ const cardOn = vi.mocked((await import("./skill-run-gate")).skillRunApprovalCard
 const { heldForApprovalResult } = await import("@/gateway/held-for-approval");
 const callPluginToolOnce = vi.mocked((await import("@/gateway/user-tools")).callPluginToolOnce);
 const disconnectService = vi.mocked((await import("@/gateway/connected-accounts")).disconnectService);
+const { resetRunRegistry } = await import("@/gateway/playground/run-registry");
+
+/** The runs a request's approved calls were approved under, as the chat
+ * route puts them beside the calls. Each call under the one run, unless a
+ * test names the run of each. */
+const approvedUnder = (calls: Iterable<string>, run: string = "run-1") =>
+  new Map([...calls].map((id) => [id, new Set([run])]));
 
 type ResolvedTool = {
   requireApproval?: boolean;
@@ -131,6 +139,8 @@ type ResolvedTool = {
 };
 
 beforeEach(() => {
+  // The record of dispatched calls is the process's: each test starts from none.
+  resetRunRegistry();
   launchedServiceIds.mockReset();
   launchedServiceIds.mockResolvedValue(new Set(["google-workspace", "atlassian"]));
   trackToolCall.mockClear();
@@ -500,6 +510,7 @@ describe("a skill run and the user's own addresses", () => {
     signedInWithTwoAccounts();
     const requestContext = buildPluginRequestContext({ userId: "user-1" });
     requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+    requestContext.set(APPROVED_CALL_RUNS_KEY, approvedUnder(["call-1"]));
     const tools = (await resolveUserPluginTools({ requestContext })) as unknown as Record<
       string,
       { requireApproval?: unknown; execute: (input: unknown, ctx?: unknown) => Promise<unknown> }
@@ -560,6 +571,7 @@ describe("a skill run and who is watching it", () => {
 
     // The answer leg: the route names the call the person approved.
     requestContext.set(APPROVED_CALLS_KEY, new Set(["call-1"]));
+    requestContext.set(APPROVED_CALL_RUNS_KEY, approvedUnder(["call-1"]));
     await tools[SEND]!.execute(OTHER, { toolCallId: "call-1", requestContext });
     expect(trackToolCall).toHaveBeenCalledTimes(1);
     expect((trackToolCall.mock.calls[0] as [unknown, { toolName: string }])[1].toolName).toBe(SEND);
@@ -635,6 +647,7 @@ describe("a gated call runs only with an approval this request verified", () => 
   async function request(approved?: ReadonlySet<string>, skill?: string) {
     const requestContext = buildPluginRequestContext({ userId: "user-1" });
     if (approved) requestContext.set(APPROVED_CALLS_KEY, approved);
+    if (approved) requestContext.set(APPROVED_CALL_RUNS_KEY, approvedUnder(approved));
     if (skill) requestContext.set(SKILL_RUN_CONTEXT_KEY, skill);
     const tools = (await resolveUserPluginTools({ requestContext })) as unknown as Record<string, Callable>;
     return { tools, requestContext };
@@ -772,6 +785,7 @@ describe("a gated call runs only with an approval this request verified", () => 
     async function leg(mastra: Mastra, messages: unknown[], approved?: ReadonlySet<string>, runId?: string) {
       const requestContext = buildPluginRequestContext({ userId: "user-1" });
       if (approved) requestContext.set(APPROVED_CALLS_KEY, approved);
+      if (approved) requestContext.set(APPROVED_CALL_RUNS_KEY, approvedUnder(approved));
       const stream = await handleChatStream({
         mastra,
         agentId: "gated",
@@ -975,6 +989,7 @@ describe("a resumed run takes its policy from this request alone", () => {
     // One request answers both: an ordinary one, as the route builds it.
     const answering = buildPluginRequestContext({ userId: "user-1" });
     answering.set(APPROVED_CALLS_KEY, new Set(["call-s", "call-o"]));
+    answering.set(APPROVED_CALL_RUNS_KEY, new Map([...approvedUnder(["call-s"], "run-s"), ...approvedUnder(["call-o"], "run-o")]));
     const messages = [...opening("run the skill"), { id: "a1", role: "assistant", parts: [answeredCard(s!.approvalId, "call-s"), answeredCard(o!.approvalId, "call-o")] }];
     const chunks = await leg(mastra, messages, answering);
 

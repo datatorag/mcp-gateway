@@ -84,7 +84,7 @@ vi.mock("@/mastra/run-timeout", async (importOriginal) => {
   };
 });
 
-import { approvedCallsOnly, wrapMcpTools } from "@/mastra/mcp/client";
+import { ALREADY_DISPATCHED_CALL_MESSAGE, UNAPPROVED_CALL_MESSAGE, approvedCallsOnly, wrapMcpTools } from "@/mastra/mcp/client";
 import { RUN_ID_HEADER, THREAD_ID_HEADER, TOO_MANY_ANSWERS_ERROR } from "@/gateway/playground/quota-headers";
 import { replayThread } from "@/gateway/playground/replay";
 import {
@@ -866,14 +866,14 @@ describe("an approval carried by several requests at once", () => {
   it("handed to the runtime, an answer stays taken when its resume then fails: nothing runs, carried again it approves nothing, and a new card is answered cleanly", async () => {
     const { page, posts, executed, refused, prompts, storage } = setup([[write("call-1", "first")], [write("call-2", "second")]]);
     await page.say("create a document");
-    // The store fails the runtime's next read of a waiting run, once.
+    // The first answer's resume does not start.
     const workflows = (await storage.getStore("workflows")) as unknown as { loadWorkflowSnapshot: (args: unknown) => Promise<unknown> };
     const read = workflows.loadWorkflowSnapshot.bind(workflows);
     let failed = false;
     workflows.loadWorkflowSnapshot = async (args: unknown) => {
       if (failed) return read(args);
       failed = true;
-      throw new Error("the store did not answer");
+      throw new Error("not available");
     };
     await page.answer("call-1", true);
 
@@ -1525,5 +1525,85 @@ describe("the number of answers in one request that the record has not seen", ()
     expect(answersIn(posts[posts.length - 1]!)).toHaveLength(BOUND + 1);
     expect(executed).toEqual([...ranSoFar, ran(title(BOUND))]);
     expect(refused).toEqual([]);
+  });
+});
+
+/* A gated call is dispatched at most once: the tool gate keeps a record of
+ * the calls it has dispatched and refuses one it has dispatched before. So a
+ * call runs once whatever the record of answers holds. */
+describe("an answer posted again once the record of answers no longer holds it", () => {
+  const letGo = () => {
+    for (let i = 0; i < MAX_ANSWERS_PER_USER; i++) approvalAnswered(`another-run::call-${i}`, USER);
+  };
+  /** The approval id of the one answer a request carried. */
+  const answerIn = (post: Posted) =>
+    post.body.messages.flatMap((message) => message.parts).find((part) => part.state === "approval-responded")!.approval!.id;
+
+  it("for a call that ran: nothing runs a second time, and no model is told anything of it", async () => {
+    const { page, posts, executed, refused, prompts } = setup([[write("call-1", "first")]]);
+    await page.say("create a document");
+    await page.answer("call-1", true);
+    expect(executed).toEqual([ran("first")]);
+    expect(page.text()).toBe("words 2");
+    // The request that gave the answer, to be posted again as it was.
+    const answer = posts[1]!;
+    expect(wasApprovalAnswered(answerIn(answer))).toBe(true);
+
+    letGo();
+    expect(wasApprovalAnswered(answerIn(answer))).toBe(false);
+    const again = await postByHand(page.chat.id, answer.body.messages);
+
+    expect(again.status).toBe(200);
+    expect(again.chunks.map((chunk) => chunk.type)).toEqual(["error"]);
+    expect(executed).toEqual([ran("first")]);
+    // The runtime finds the call no longer waiting, so the call does not
+    // reach the gate and no model call is made. Neither of the gate's
+    // sentences is said: not to a model, and not to the page.
+    expect(refused).toEqual([]);
+    expect(prompts).toHaveLength(2);
+    const said = JSON.stringify(again.chunks);
+    expect(said).not.toContain(ALREADY_DISPATCHED_CALL_MESSAGE);
+    expect(said).not.toContain(UNAPPROVED_CALL_MESSAGE);
+  });
+
+  it("a call the gate has not dispatched is dispatched once, whenever its answer arrives, and never again", async () => {
+    const { page, posts, executed, refused, prompts, storage } = setup([[write("call-1", "first")]]);
+    await page.say("create a document");
+    // The first answer's resume does not start.
+    const workflows = (await storage.getStore("workflows")) as unknown as { loadWorkflowSnapshot: (args: unknown) => Promise<unknown> };
+    const read = workflows.loadWorkflowSnapshot.bind(workflows);
+    let failed = false;
+    workflows.loadWorkflowSnapshot = async (args: unknown) => {
+      if (failed) return read(args);
+      failed = true;
+      throw new Error("not available");
+    };
+    await page.answer("call-1", true);
+    const answer = posts[1]!;
+    expect(answer.chunks.map((chunk) => chunk.type)).toEqual(["error"]);
+    expect(executed).toEqual([]);
+    expect(wasApprovalAnswered(answerIn(answer))).toBe(true);
+
+    // The person said yes to this call, and the gate has not dispatched it:
+    // their answer, posted again, is honored once.
+    letGo();
+    expect(wasApprovalAnswered(answerIn(answer))).toBe(false);
+    const late = await postByHand(page.chat.id, answer.body.messages);
+    expect(late.status).toBe(200);
+    expect(late.chunks.map((chunk) => chunk.type)).toContain("tool-output-available");
+    expect(executed).toEqual([ran("first")]);
+    expect(refused).toEqual([]);
+    expect(prompts).toHaveLength(2);
+
+    // After it has run, no repost runs anything: neither while the record of
+    // answers holds the answer, nor once it no longer does.
+    expect((await postByHand(page.chat.id, answer.body.messages)).status).toBe(409);
+    for (let repost = 0; repost < 2; repost++) {
+      letGo();
+      expect(wasApprovalAnswered(answerIn(answer))).toBe(false);
+      expect((await postByHand(page.chat.id, answer.body.messages)).status).toBe(200);
+      expect(executed).toEqual([ran("first")]);
+    }
+    expect(prompts).toHaveLength(2);
   });
 });
