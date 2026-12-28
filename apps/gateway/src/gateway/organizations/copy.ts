@@ -40,8 +40,8 @@ export const TEAM_REFUSALS: Record<TeamRefusal, { status: number; say: (address:
   },
   address_limit: {
     status: 429,
-    say: (address) =>
-      `${address} has had ${MAX_INVITES_PER_ADDRESS_PER_DAY} invites in the last 24 hours. Try again tomorrow.`,
+    // No address: the limit counts a mailbox, which may not be spelled as typed.
+    say: () => `This person has had ${MAX_INVITES_PER_ADDRESS_PER_DAY} invites in the last 24 hours. Try again tomorrow.`,
   },
   too_many_teams: {
     status: 409,

@@ -361,7 +361,7 @@ describe.skipIf(!isDockerAvailable())("the team routes", () => {
       const busy = `busy-${randomUUID()}@example.test`;
       for (let i = 0; i < 3; i++) expect((await as(t.owner, { email: busy })).status).toBe(201);
       expect(await seen(as(t.owner, { email: busy }))).toEqual([
-        429, "address_limit", `${busy} has had 3 invites in the last 24 hours. Try again tomorrow.`,
+        429, "address_limit", "This person has had 3 invites in the last 24 hours. Try again tomorrow.",
       ]);
       expect(h.send).toHaveBeenCalledTimes(4);
     });
