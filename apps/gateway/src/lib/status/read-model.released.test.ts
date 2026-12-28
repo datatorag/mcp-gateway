@@ -1,19 +1,20 @@
 /**
- * The status page once a plugin tool is no longer served to staff only: its
- * name is off `STAFF_PLUGIN_TOOLS_ADDED_LATER`, and nothing else changes
- * here. The cases that cover it are then shown like any other, by the public
- * titles they already carry. The list is the one thing that hid them.
+ * The status page and a plugin tool that is everyone's: the delete for good
+ * of a trashed Drive item. Its name is not on
+ * `STAFF_PLUGIN_TOOLS_ADDED_LATER`, which is empty, and the restricted plugin
+ * tool table does not hold it. So the cases that cover it are shown like any
+ * other, by their public titles, and the tool is in the Drive list.
+ *
+ * Nothing here is a stand-in: the list and the table are the real ones. What
+ * the page hides of a tool that is on the list is in `read-model.test.ts`.
  */
 
-import { describe, expect, it, vi } from "vitest";
-
-vi.mock("@/gateway/access/staff-plugin-tools-added-later", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/gateway/access/staff-plugin-tools-added-later")>()),
-  STAFF_PLUGIN_TOOLS_ADDED_LATER: [],
-}));
-
-const { buildStatusModel } = await import("./read-model");
-const { PUBLIC_TITLES } = await import("./public-titles");
+import { describe, expect, it } from "vitest";
+import { CASES } from "@/gateway/tests/cases";
+import { RESTRICTED_PLUGIN_TOOL_NAMES } from "@/gateway/access/restricted-tools";
+import { STAFF_PLUGIN_TOOLS_ADDED_LATER } from "@/gateway/access/staff-plugin-tools-added-later";
+import { buildStatusModel } from "./read-model";
+import { PUBLIC_TITLES } from "./public-titles";
 
 type Row = Parameters<typeof buildStatusModel>[1][number];
 const row = (caseId: string, kind: string, status: string): Row => ({ caseId, kind, status, durationMs: 1200, cleanup: "clean" }) as Row;
@@ -27,7 +28,22 @@ const RUN = {
   pluginShas: { "gws-mcp": "0123456789abcdef" },
 };
 
-describe("the cases of a plugin tool that is no longer on the staff list", () => {
+const DELETE = "gws-mcp__drive_delete_trashed_file";
+const DELETE_CASES = ["DR14", "DR15", "DR16", "DR17"];
+const drive = (model: ReturnType<typeof buildStatusModel>) => model.surfaces.find((s) => s.key === "drive")!;
+
+describe("the cases that cover the delete for good of a trashed Drive item", () => {
+  it("cover a tool that is not on the staff list and not in the restricted plugin tool table, and are the four with a public title each", () => {
+    expect(STAFF_PLUGIN_TOOLS_ADDED_LATER).toEqual([]);
+    expect(RESTRICTED_PLUGIN_TOOL_NAMES).not.toContain(DELETE);
+    expect(
+      CASES.filter((c) => c.covers.includes(DELETE))
+        .map((c) => c.id)
+        .sort()
+    ).toEqual([...DELETE_CASES].sort());
+    for (const id of DELETE_CASES) expect(PUBLIC_TITLES[id], id).toBeTruthy();
+  });
+
   it("are shown under Drive by their public titles, with their states", () => {
     const model = buildStatusModel(
       RUN,
@@ -35,8 +51,7 @@ describe("the cases of a plugin tool that is no longer on the staff list", () =>
       [],
       NOW
     );
-    const drive = model.surfaces.find((s) => s.key === "drive")!;
-    expect(drive.cases.map((c) => [c.id, c.title, c.state]).sort()).toEqual(
+    expect(drive(model).cases.map((c) => [c.id, c.title, c.state]).sort()).toEqual(
       [
         ["DR14", PUBLIC_TITLES.DR14, "working"],
         ["DR15", PUBLIC_TITLES.DR15, "working"],
@@ -44,6 +59,33 @@ describe("the cases of a plugin tool that is no longer on the staff list", () =>
         ["DR17", PUBLIC_TITLES.DR17, "not_run"],
       ].sort()
     );
-    expect(drive.state).toBe("failing");
+    expect(drive(model).state).toBe("failing");
+  });
+
+  it("are counted, and the tool is in the Drive list beside its neighbor", () => {
+    const model = buildStatusModel(
+      RUN,
+      [
+        row("A0", "case", "pass"),
+        ...DELETE_CASES.map((id) => row(id, "case", "pass")),
+        row("contract:gws-mcp__drive_trash_file", "contract", "pass"),
+        row(`contract:${DELETE}`, "contract", "pass"),
+      ],
+      [],
+      NOW
+    );
+    expect(model.counts.cases).toEqual({ working: 5, failing: 0, notRun: 0 });
+    expect(model.counts.retired).toBe(0);
+    expect(
+      drive(model)
+        .tools.map((t) => t.name)
+        .sort()
+    ).toEqual(["drive_delete_trashed_file", "drive_trash_file"]);
+  });
+
+  it("color the strip: a day whose only Drive failure is one of them is a failed day", () => {
+    const history = [{ startedAt: new Date("2026-10-20T09:00:00Z"), results: [{ caseId: "DR16", kind: "case", status: "fail" }] }];
+    const model = buildStatusModel(RUN, [row("A0", "case", "pass"), row("DR4", "case", "pass")], history, NOW);
+    expect(drive(model).strip.find((d) => d.day === "2026-10-20")!.state).toBe("fail");
   });
 });

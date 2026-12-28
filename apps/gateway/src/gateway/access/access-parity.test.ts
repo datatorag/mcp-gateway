@@ -482,17 +482,18 @@ describe.skipIf(!dockerAvailable)("personal space: today's product, byte for byt
     expect([...(await listConnectedServiceIds(db, everything))].sort()).toEqual(CONNECTABLE_SERVICES.map((s) => s.id).sort());
   });
 
-  it("covers a staff plugin tool added later: the oracle lists it for staff and for no one else", async () => {
-    expect(STAFF_PLUGIN_TOOLS_ADDED_LATER.length).toBeGreaterThan(0);
-    for (const name of STAFF_PLUGIN_TOOLS_ADDED_LATER) {
-      expect(REGISTRY_CLASSIFICATION.some(([n]) => n === name), name).toBe(true);
-      for (const f of FIXTURES) {
-        const userId = userIds.get(f.name)!;
-        const listed = (await listUserToolRows(db, userId, upstreamToolRows, oracleReads())).some((r) => r.namespacedName === name);
-        const holdsItsService = f.services.includes("google-workspace");
-        expect(listed, `${name} for ${f.name}`).toBe(f.staff && holdsItsService);
-        expect(await gateOutcome(db, userId, name, sessionEntries, oracleReads()), `${name} gate for ${f.name}`).toBe(f.staff ? GATE_PASSED : GATE_HIDDEN);
-      }
+  // What the zero-diff command makes of a name on the list is held, with a
+  // stand-in list, by `zero-diff.later-plugin-tools.db.test.ts`.
+  it("has no staff plugin tool added later to cover: the oracle lists a plugin tool added since for every holder of its service, and hides it from no one", async () => {
+    expect(STAFF_PLUGIN_TOOLS_ADDED_LATER).toEqual([]);
+    const name = "gws-mcp__drive_delete_trashed_file";
+    expect(REGISTRY_CLASSIFICATION.some(([n]) => n === name), name).toBe(true);
+    expect(FIXTURES.some((f) => !f.staff && f.services.includes("google-workspace"))).toBe(true);
+    for (const f of FIXTURES) {
+      const userId = userIds.get(f.name)!;
+      const listed = (await listUserToolRows(db, userId, upstreamToolRows, oracleReads())).some((r) => r.namespacedName === name);
+      expect(listed, `${name} for ${f.name}`).toBe(f.services.includes("google-workspace"));
+      expect(await gateOutcome(db, userId, name, sessionEntries, oracleReads()), `${name} gate for ${f.name}`).toBe(GATE_PASSED);
     }
   });
 

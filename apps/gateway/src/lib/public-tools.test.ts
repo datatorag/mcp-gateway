@@ -49,8 +49,8 @@ describe("public reads of the tools table (SCRUM-419)", () => {
     expect(render(captured.where).params).toContain("srv-1");
   });
 
-  it("both reads leave out every tool the restricted plugin tool table names, a staff-only one included", async () => {
-    expect(RESTRICTED_PLUGIN_TOOL_NAMES).toContain("gws-mcp__drive_delete_trashed_file");
+  it("both reads leave out every tool the restricted plugin tool table names, and no tool it does not name", async () => {
+    expect(RESTRICTED_PLUGIN_TOOL_NAMES.length).toBeGreaterThan(0);
     await publicToolCount(capturingDb([{ count: 76 }]));
     const count = render(captured.where).params;
     await publicServerTools(capturingDb([]), "srv-1");
@@ -59,8 +59,13 @@ describe("public reads of the tools table (SCRUM-419)", () => {
       expect(count, name).toContain(name);
       expect(list, name).toContain(name);
     }
-    // By name, so the plugin's other tools stay.
-    expect(count).not.toContain("gws-mcp__drive_trash_file");
+    // By name, so the plugin's other tools stay. The delete for good of a
+    // trashed Drive item is one of them: it is counted and listed.
+    for (const name of ["gws-mcp__drive_trash_file", "gws-mcp__drive_delete_trashed_file"]) {
+      expect(RESTRICTED_PLUGIN_TOOL_NAMES, name).not.toContain(name);
+      expect(count, name).not.toContain(name);
+      expect(list, name).not.toContain(name);
+    }
   });
 });
 
