@@ -39,9 +39,10 @@ describe("the status page's surfaces (SCRUM-431)", () => {
   it("leave out every plugin tool the restricted plugin tool table names, and keep its neighbors", () => {
     expect(RESTRICTED_PLUGIN_TOOL_NAMES.length).toBeGreaterThan(0);
     for (const name of RESTRICTED_PLUGIN_TOOL_NAMES) expect(isPublicTool(name), name).toBe(false);
-    // Served to staff only: no member of the public is offered it.
-    expect(isPublicTool("gws-mcp__drive_delete_trashed_file")).toBe(false);
-    for (const name of ["gws-mcp__drive_trash_file", "gws-mcp__drive_get_file"]) expect(isPublicTool(name), name).toBe(true);
+    // The delete for good of a trashed Drive item is everyone's, so it is shown like its neighbors.
+    for (const name of ["gws-mcp__drive_delete_trashed_file", "gws-mcp__drive_trash_file", "gws-mcp__drive_get_file"]) {
+      expect(isPublicTool(name), name).toBe(true);
+    }
   });
 
   it("leave out the tools of an admin-only service (SCRUM-454)", () => {

@@ -28,6 +28,8 @@ faqs:
       a new or updated Jira issue, a Confluence or Notion page, and an edit
       to a file that is already shared. Of the Google Workspace, Atlassian,
       and Notion tools, the run can call only the ones its skill names.
+      A skill run does not delete a Drive file or folder for good: that step
+      is held back, and you can do it from an ordinary conversation.
       In your own client, the client's approval settings apply.
   - q: What does a skill run count as against my plan?
     a: >-
@@ -64,7 +66,7 @@ You do not need an account to read the catalog. To use a skill, you need DataToR
 
 A run from this page differs from an ordinary dashboard Agent conversation in three ways:
 
-- **It pauses before it sends to someone else.** In an ordinary conversation the dashboard Agent stops before anything that changes your data and waits for you. A skill run works on things like your drafts, labels, documents, and tasks without stopping, so read what the skill does before you click Run. It does wait for your approval before an email to an address that is not yours, a reply that does not say who it goes to, sending a saved draft, a calendar invitation, any change to or answer on an existing event, a file share, a comment, deleting a Jira issue, or a raw Google call that changes something. Work other people can see still runs without stopping: a new or updated Jira issue, a Confluence or Notion page, and an edit to a file that is already shared.
+- **It pauses before it sends to someone else.** In an ordinary conversation the dashboard Agent stops before anything that changes your data and waits for you. A skill run works on things like your drafts, labels, documents, and tasks without stopping, so read what the skill does before you click Run. It does wait for your approval before an email to an address that is not yours, a reply that does not say who it goes to, sending a saved draft, a calendar invitation, any change to or answer on an existing event, a file share, a comment, deleting a Jira issue, or a raw Google call that changes something. Work other people can see still runs without stopping: a new or updated Jira issue, a Confluence or Notion page, and an edit to a file that is already shared. A skill run does not delete a Drive file or folder for good: that step is held back, and you can do it from an ordinary conversation.
 - **It gets a short list of tools.** The run can call the Google Workspace, Atlassian, and Notion tools its skill names and the read-only built-in tools. It cannot create download or upload links, and it cannot create, change, or delete skills.
 - **It has its own step limit.** A skill run can take up to {{run.steps.skill}} steps. [Plans and limits](/docs/plans-and-limits) explains the limits on a single run.
 

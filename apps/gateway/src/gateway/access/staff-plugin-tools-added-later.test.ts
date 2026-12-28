@@ -73,14 +73,42 @@ describe("the staff plugin tools added later", () => {
     expect(staffPluginToolProblems(STAFF_PLUGIN_TOOLS_ADDED_LATER, (name) => RESTRICTED_PLUGIN_TOOLS.get(name), SNAPSHOT, capturedNames())).toEqual([]);
   });
 
-  it("is the delete for good of a trashed Drive item, and not the raw call", () => {
-    expect(STAFF_PLUGIN_TOOLS_ADDED_LATER).toEqual([DELETE]);
+  it("is empty: no plugin tool is served to staff only, and the raw call is not on it", () => {
+    expect(STAFF_PLUGIN_TOOLS_ADDED_LATER).toEqual([]);
     expect(STAFF_PLUGIN_TOOLS_ADDED_LATER).not.toContain(GWS_RUN_TOOL);
   });
 
   it("every plugin tool the table restricts to staff alone is on the list: the two are changed together", () => {
     const staffOnly = [...RESTRICTED_PLUGIN_TOOLS].filter(([, declared]) => declaredStaffOnly(declared)).map(([name]) => name);
     expect(staffOnly.sort()).toEqual([...STAFF_PLUGIN_TOOLS_ADDED_LATER].sort());
+  });
+});
+
+/* The list is empty, so the real list proves no rule. These ask the rules of
+ * the real table, snapshot, and captured file with a name that is not on the
+ * list. */
+describe("the rules, asked of the real table, snapshot, and captured file", () => {
+  const problems = (later: readonly string[]) =>
+    staffPluginToolProblems(later, (name) => RESTRICTED_PLUGIN_TOOLS.get(name), SNAPSHOT, capturedNames());
+
+  it("refuse the delete for good of a trashed Drive item: it is a tool in the snapshot that everyone is served", () => {
+    expect(SNAPSHOT).toContain(DELETE);
+    expect(RESTRICTED_PLUGIN_TOOLS.has(DELETE)).toBe(false);
+    expect(problems([DELETE])).toEqual([`${DELETE} is not restricted to staff alone in the restricted plugin tool table`]);
+  });
+
+  it("refuse the raw call: it is restricted to its allowlist, and the captured file holds it", () => {
+    expect(problems([GWS_RUN_TOOL])).toEqual([
+      `${GWS_RUN_TOOL} is not restricted to staff alone in the restricted plugin tool table`,
+      `${GWS_RUN_TOOL} is in the captured file, so it is a tool users had and cannot be named staff only here`,
+    ]);
+  });
+
+  it("refuse a name the snapshot does not have", () => {
+    expect(problems(["gws-mcp__no_such_tool"])).toEqual([
+      "gws-mcp__no_such_tool is not a tool in the registry snapshot",
+      "gws-mcp__no_such_tool is not restricted to staff alone in the restricted plugin tool table",
+    ]);
   });
 });
 

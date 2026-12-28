@@ -12,6 +12,18 @@ const resolveUserEmail = vi.fn();
 vi.mock("../user-email", () => ({ resolveUserEmail: (...a: unknown[]) => resolveUserEmail(...a) }));
 const launchedServiceIds = vi.fn();
 vi.mock("../service-launch", () => ({ launchedServiceIds: (...a: unknown[]) => launchedServiceIds(...a) }));
+// The restricted plugin tool table restricts no tool to staff, so the view's
+// lookup is given one made-up tool that is. Every other name is answered by
+// the real table, and the table itself is the real one.
+const STAFF_ONLY_STAND_IN = vi.hoisted(() => "gws-mcp__staff_only_stand_in");
+vi.mock("./restricted-tools", async (orig) => {
+  const real = await orig<typeof import("./restricted-tools")>();
+  return {
+    ...real,
+    pluginToolVisibility: (name: string) =>
+      name === STAFF_ONLY_STAND_IN ? { visibility: "restricted" as const, entitledTo: ["staff" as const] } : real.pluginToolVisibility(name),
+  };
+});
 
 import { accessFor, usableServices } from "./access";
 import { GWS_RUN_TOOL, RESTRICTED_PLUGIN_TOOLS } from "./restricted-tools";
@@ -140,18 +152,25 @@ describe("entitlements", () => {
     expect(RESTRICTED_PLUGIN_TOOLS.get("constructor")).toBeUndefined();
   });
 
-  it("declares the delete for good of a trashed Drive item restricted to staff, and nothing else in the table", () => {
-    expect(RESTRICTED_PLUGIN_TOOLS.get(DELETE_TOOL)).toEqual({ visibility: "restricted", entitledTo: ["staff"] });
-    expect([...RESTRICTED_PLUGIN_TOOLS.keys()]).toEqual([GWS_RUN_TOOL, DELETE_TOOL]);
+  it("declares the raw call and nothing else in the table: the delete for good of a trashed Drive item is everyone's", () => {
+    expect([...RESTRICTED_PLUGIN_TOOLS.keys()]).toEqual([GWS_RUN_TOOL]);
+    expect(RESTRICTED_PLUGIN_TOOLS.get(DELETE_TOOL)).toBeUndefined();
+    expect(RESTRICTED_PLUGIN_TOOLS.get(STAFF_ONLY_STAND_IN)).toBeUndefined();
   });
 
-  it("resolves that tool by the role alone: off for a user who is not staff, though on the raw call's list", async () => {
+  it("allows the delete for good of a trashed Drive item for a user who is not staff, without reading anything", async () => {
+    expect(await accessFor(db, USER).tool(DELETE_TOOL)).toEqual({ state: "allowed" });
+    expect(isAdmin).not.toHaveBeenCalled();
+    expect(resolveUserEmail).not.toHaveBeenCalled();
+  });
+
+  it("resolves a staff-only plugin tool by the role alone: off for a user who is not staff, though on the raw call's list", async () => {
     process.env.GWS_RUN_ALLOWED_ACCOUNTS = "listed@example.com";
-    expect(await accessFor(db, USER).tool(DELETE_TOOL)).toEqual({ state: "off" });
+    expect(await accessFor(db, USER).tool(STAFF_ONLY_STAND_IN)).toEqual({ state: "off" });
     expect(resolveUserEmail).not.toHaveBeenCalled();
     expect(isAdmin).toHaveBeenCalledTimes(1);
     isAdmin.mockResolvedValue(true);
-    expect(await accessFor(db, USER).tool(DELETE_TOOL)).toEqual({ state: "allowed" });
+    expect(await accessFor(db, USER).tool(STAFF_ONLY_STAND_IN)).toEqual({ state: "allowed" });
     // Its neighbors on the same plugin are everyone's, and read nothing.
     isAdmin.mockClear();
     expect(await accessFor(db, USER).tool("gws-mcp__drive_trash_file")).toEqual({ state: "allowed" });
@@ -160,7 +179,7 @@ describe("entitlements", () => {
 
   it("lets a failed role read fail that tool's decision", async () => {
     isAdmin.mockRejectedValue(new Error("db down"));
-    await expect(accessFor(db, USER).tool(DELETE_TOOL)).rejects.toThrow("db down");
+    await expect(accessFor(db, USER).tool(STAFF_ONLY_STAND_IN)).rejects.toThrow("db down");
   });
 
   it("leaves the raw call to its allowlist: staff who are not on the list do not get it", async () => {
