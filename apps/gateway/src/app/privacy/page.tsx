@@ -49,13 +49,16 @@ export default function PrivacyPage() {
             returned, as received and capped in length, so you can diagnose it. That message can
             quote your own data, and the record is visible only to you. If you join a team, its
             owner and admins can see how many tool calls and agent runs you make, and nothing else
-            from these records. Before any error message reaches our analytics provider it is
-            redacted for emails, identifiers and quoted content.
+            from these records. Everyone on the team can see your name, your sign-in address, your
+            role, and the day you joined. Before any error message reaches our analytics provider it
+            is redacted for emails, identifiers and quoted content.
           </p>
           <p>
             <strong>Team invites.</strong> If someone invites you to a team, we store your email
             address to send the invite, and we delete the invite 90 days after it is accepted,
-            canceled, or expires.
+            canceled, or expires. Until you accept, the team&apos;s owner and admins can see the
+            invite and the address it was sent to. If you invite someone, we show them your sign-in
+            address, and their reply to the email goes to you.
           </p>
           <p>
             <strong>How you found us.</strong> We record the marketing channel, campaign
@@ -99,7 +102,8 @@ export default function PrivacyPage() {
             recordings of your dashboard sessions; a recording can show the conversation content
             we already store for you, and never shows what you type into a field or your invoice
             download links;{" "}
-            <strong>Stripe</strong>, for payments; and our hosting and database providers. We do
+            <strong>Stripe</strong>, for payments; <strong>Brevo</strong>, which sends our emails
+            and receives the address each one goes to; and our hosting and database providers. We do
             not sell, rent or share your personal information with third parties for marketing
             purposes.
           </p>

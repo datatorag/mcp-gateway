@@ -5,7 +5,7 @@ import { escapeHtml } from "../../lib/escape-html";
 
 /**
  * The invitation to a team. Outbound copy: casual structure, standard
- * capitalization, lowercase subject, one thing to do.
+ * capitalization, the subject's included, one thing to do.
  *
  * It goes to somebody who may never have heard of us, and says two things a
  * person must know before joining: they keep their own login and accounts,
@@ -44,13 +44,13 @@ export function inviteEmail(input: InviteEmailInput): { subject: string; text: s
           `${input.invitedBy} invited you to join ${input.teamName} on DataToRAG. ${what}`,
           "You keep your own login and your own connected accounts. The team's owner and admins can see how many tool calls and agent runs you make, not what's in them.",
         ];
-  const signIn = `Sign in with ${input.address}, that's the address this invite is for. The link expires on ${expires}.`;
+  const signIn = `You'll need a Google account: sign in with Google as ${input.address}, that's the address this invite is for. The link expires on ${expires}.`;
   const ignore = "If you weren't expecting this, you can ignore it.";
 
   const p = (inner: string) => `<p style="margin:0 0 16px">${inner}</p>`;
   const url = escapeHtml(input.url);
   return {
-    subject: `join ${input.teamName} on DataToRAG`,
+    subject: `Join ${input.teamName} on DataToRAG`,
     text: ["Hey,", ask, `Join the team: ${input.url}`, signIn, privacy, ignore].join("\n\n"),
     html: [
       `<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.6;color:#1C1917">`,

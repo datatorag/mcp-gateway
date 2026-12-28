@@ -59,7 +59,8 @@ email keeps his **casual sentence structure** (comma-chains, hedges, short,
 no ceremony) but uses **standard capitalization** — sentence starts, "I",
 people's names, "DataToRAG". The Slack lowercase drift does NOT carry over.
 
-Subject lines are the exception and stay lowercase.
+Subject lines are the exception and stay lowercase, but for the team invitation's, which is
+capitalized by decision (`organizations/invite-email.ts`).
 
 Shape that works, from his own rewrite:
 
