@@ -13,7 +13,8 @@ it from there.
 The tool takes the item's ID and `expected_name`, its current name. The name has to match
 exactly. When it does not, nothing is deleted, and the answer gives the name the item has, so
 your agent can check it is about to delete the right one. An item that is not in the Trash is
-refused the same way, with nothing deleted.
+refused before its name is checked: nothing is deleted, and the answer names the item and says
+to move it to the Trash first.
 
 A trashed folder can be deleted for good too. Outside a shared drive, everything in the folder that you own is deleted
 with it. Anything in it that someone else owns is not deleted and stays with its owner. The tool
