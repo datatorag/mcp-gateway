@@ -108,6 +108,10 @@ it gets written once and never re-read. `sendBrevoEmail` in `src/lib/brevo.ts`
 sends inline html/text for exactly this reason. Reach for a console template
 only when someone non-technical genuinely needs to edit without a deploy.
 
+**An email with a link meant for one person is sent as text only** (no
+`htmlContent`), as the team invitation is: Brevo rewrites every link in an HTML
+part to its click tracking, with no way to turn that off for a message.
+
 ## Pin the claims with tests — but know which claims a test can hold
 
 Where copy is in code, some rules become assertions rather than comments. The

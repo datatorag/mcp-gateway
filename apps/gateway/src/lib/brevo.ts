@@ -120,7 +120,9 @@ export async function sendBrevoEmail(input: {
   toName?: string;
   subject: string;
   textContent: string;
-  htmlContent: string;
+  /** Leave it out for an email with a link meant for one person: Brevo
+   * rewrites the links in an HTML part to its click tracking, not those in text. */
+  htmlContent?: string;
   senderEmail: string;
   senderName: string;
   replyTo?: string;

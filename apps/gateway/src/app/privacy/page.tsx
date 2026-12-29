@@ -134,7 +134,8 @@ export default function PrivacyPage() {
             <li>
               <strong>Brevo</strong>, which sends our emails and receives what is in them, including
               the addresses of the people they name. When you sign up, we also add you there as a
-              contact with your email address, first name, sign-up date, and plan
+              contact with your email address, first name, sign-up date, and plan. Brevo also
+              records when an email is opened and which links in it are clicked
             </li>
             <li>
               <strong>Amazon Web Services</strong>, which runs our servers; <strong>Neon</strong>,

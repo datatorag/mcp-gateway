@@ -24,32 +24,25 @@ beforeEach(() => {
 
 describe.each(["member", "admin", "owner"] as const)("the email to a new %s", (role) => {
   const email = inviteEmail({ ...input, role });
-  const plain = email.html.replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&");
 
-  it("names the sender, the team, the address, the link, and the day it expires, in both parts", () => {
-    for (const part of [email.text, plain]) {
-      for (const said of ["ana@example.test", "Smith & Co.", "tom@example.test", input.url, "January 1, 2027"]) {
-        expect(part).toContain(said);
-      }
+  it("names the sender, the team, the address, the link, and the day it expires", () => {
+    for (const said of ["ana@example.test", "Smith & Co.", "tom@example.test", input.url, "January 1, 2027"]) {
+      expect(email.text).toContain(said);
     }
   });
 
   it("says what the people who run the team can see, and that accounts stay the person's own", () => {
-    for (const part of [email.text, plain]) {
-      expect(part).toMatch(/how many tool calls and agent runs .+, not what's in them/);
-      expect(part).toMatch(/own login and (your|their) own connected accounts/);
-    }
+    expect(email.text).toMatch(/how many tool calls and agent runs .+, not what's in them/);
+    expect(email.text).toMatch(/own login and (your|their) own connected accounts/);
   });
 
   it("says that it takes a Google account", () => {
-    for (const part of [email.text, plain]) {
-      expect(part).toContain("You'll need a Google account: sign in with Google as tom@example.test, that's the address this invite is for.");
-    }
+    expect(email.text).toContain("You'll need a Google account: sign in with Google as tom@example.test, that's the address this invite is for.");
   });
 
   it("has a capitalized subject and no long dash", () => {
     expect(email.subject).toBe("Join Smith & Co. on DataToRAG");
-    expect(email.text + email.html).not.toMatch(/[\u2013\u2014]|&[mn]dash;/);
+    expect(email.text).not.toMatch(/[\u2013\u2014]/);
   });
 });
 
@@ -58,12 +51,6 @@ it("tells only the owner that they run the team", () => {
   for (const role of ["admin", "member"] as const) {
     expect(inviteEmail({ ...input, role }).text).not.toContain("to be the owner");
   }
-});
-
-it("escapes what came from a person", () => {
-  const { html } = inviteEmail({ ...input, teamName: `<img src=x onerror="a">`, invitedBy: `"<b>"@example.test` });
-  expect(html).not.toMatch(/<img|<b>/);
-  expect(html).toContain("&lt;img src=x onerror=&quot;a&quot;&gt;");
 });
 
 describe("sendInviteEmail", () => {
@@ -77,6 +64,13 @@ describe("sendInviteEmail", () => {
         senderName: "DataToRAG",
       })
     );
+  });
+
+  it("sends no HTML part, whose link the email provider would route through its click tracking", async () => {
+    await sendInviteEmail(input);
+    const [sent] = send.mock.calls[0];
+    expect(sent).not.toHaveProperty("htmlContent");
+    expect(sent.textContent).toContain(`Join the team: ${input.url}\n`);
   });
 
   it("says when it did not go out", async () => {
