@@ -1,7 +1,6 @@
 import { getEnv } from "@datatorag-mcp/config";
 import type { OrganizationRole } from "@datatorag-mcp/db";
 import { sendBrevoEmail } from "../../lib/brevo";
-import { escapeHtml } from "../../lib/escape-html";
 
 /**
  * The invitation to a team. Outbound copy: casual structure, standard
@@ -13,6 +12,13 @@ import { escapeHtml } from "../../lib/escape-html";
  *
  * The sender is named by the address they sign in with, which their provider
  * verified, never by their profile name, which they can set to anything.
+ *
+ * It is sent as text and never as HTML. The link is for one person, and the
+ * email provider rewrites every link in an HTML part to its click tracking,
+ * with no way to turn that off for a message. In a text email the link stays
+ * as written. The provider then makes the HTML part itself, so nothing here
+ * may hold markup: the rules for a team's name and an invited address refuse
+ * it, and the sender's address is the one their provider verified.
  */
 export type InviteEmailInput = {
   teamName: string;
@@ -26,7 +32,7 @@ export type InviteEmailInput = {
 
 export const INVITE_EMAIL_SENDER_NAME = "DataToRAG";
 
-export function inviteEmail(input: InviteEmailInput): { subject: string; text: string; html: string } {
+export function inviteEmail(input: InviteEmailInput): { subject: string; text: string } {
   const expires = input.expiresAt.toLocaleDateString("en-US", {
     month: "long",
     day: "numeric",
@@ -47,33 +53,20 @@ export function inviteEmail(input: InviteEmailInput): { subject: string; text: s
   const signIn = `You'll need a Google account: sign in with Google as ${input.address}, that's the address this invite is for. The link expires on ${expires}.`;
   const ignore = "If you weren't expecting this, you can ignore it.";
 
-  const p = (inner: string) => `<p style="margin:0 0 16px">${inner}</p>`;
-  const url = escapeHtml(input.url);
   return {
     subject: `Join ${input.teamName} on DataToRAG`,
     text: ["Hey,", ask, `Join the team: ${input.url}`, signIn, privacy, ignore].join("\n\n"),
-    html: [
-      `<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.6;color:#1C1917">`,
-      p("Hey,"),
-      p(escapeHtml(ask)),
-      p(`Join the team: <a href="${url}">${url}</a>`),
-      p(escapeHtml(signIn)),
-      p(escapeHtml(privacy)),
-      p(escapeHtml(ignore)),
-      "</div>",
-    ].join(""),
   };
 }
 
 /** Sends it. Never throws; false when it did not go out, and the caller then
  * says so and offers the link to send by hand. Replies go to the sender. */
 export async function sendInviteEmail(input: InviteEmailInput): Promise<boolean> {
-  const { subject, text, html } = inviteEmail(input);
+  const { subject, text } = inviteEmail(input);
   return sendBrevoEmail({
     to: input.address,
     subject,
     textContent: text,
-    htmlContent: html,
     senderEmail: getEnv().LEADS_CONFIRMATION_FROM,
     senderName: INVITE_EMAIL_SENDER_NAME,
     replyTo: input.invitedBy,

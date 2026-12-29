@@ -10,6 +10,7 @@ import {
   isInternalEmail,
   hasBrevoKey,
   upsertBrevoContact,
+  sendBrevoEmail,
   sendBrevoTemplate,
   BREVO_LIST_PRODUCT_USERS,
 } from "./brevo";
@@ -92,5 +93,25 @@ describe("brevo client", () => {
     fetchMock.mockRejectedValue(new Error("network down"));
     await expect(sendBrevoTemplate(2, "a@b.com", {})).resolves.toBe(false);
     warnSpy.mockRestore();
+  });
+});
+
+describe("sendBrevoEmail", () => {
+  const email = {
+    to: "someone@example.test",
+    subject: "Hello",
+    textContent: "Hello",
+    senderEmail: "sender@example.test",
+    senderName: "Sender",
+  };
+  const bodyOf = async (input: Parameters<typeof sendBrevoEmail>[0]) => {
+    fetchMock.mockReset().mockResolvedValue({ ok: true });
+    await sendBrevoEmail(input);
+    return JSON.parse(fetchMock.mock.calls[0][1].body);
+  };
+
+  it("sends an HTML part only when it is given one", async () => {
+    expect(await bodyOf({ ...email, htmlContent: "<p>Hello</p>" })).toMatchObject({ textContent: "Hello", htmlContent: "<p>Hello</p>" });
+    expect(await bodyOf(email)).not.toHaveProperty("htmlContent");
   });
 });

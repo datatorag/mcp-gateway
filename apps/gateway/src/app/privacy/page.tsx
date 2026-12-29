@@ -17,7 +17,7 @@ export default function PrivacyPage() {
         <h1 className="font-display text-3xl font-bold tracking-tight sm:text-4xl">
           Privacy Policy
         </h1>
-        <p className="mt-2 text-sm text-gray-500">Last updated: December 28, 2026</p>
+        <p className="mt-2 text-sm text-gray-500">Last updated: December 29, 2026</p>
 
         <section className="mt-10 space-y-6 text-[15px] leading-relaxed">
           <h2 className="text-xl font-semibold">1. Information We Collect</h2>
@@ -134,7 +134,8 @@ export default function PrivacyPage() {
             <li>
               <strong>Brevo</strong>, which sends our emails and receives what is in them, including
               the addresses of the people they name. When you sign up, we also add you there as a
-              contact with your email address, first name, sign-up date, and plan
+              contact with your email address, first name, sign-up date, and plan. Brevo also
+              records when an email is opened and which links in it are clicked
             </li>
             <li>
               <strong>Amazon Web Services</strong>, which runs our servers; <strong>Neon</strong>,

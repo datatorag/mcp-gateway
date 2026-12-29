@@ -13,5 +13,11 @@
  * The wording of the schedule emails (the pause email and the run summary,
  * in `src/gateway/skills/notify.ts`) and of the paused labels has not been
  * approved: review it before this is turned on.
+ *
+ * Those emails link to the person's own thread, and the email provider routes
+ * every link in an HTML part through its click tracking. Before this is turned
+ * on, send them as text only, as the team invitation is
+ * (`organizations/invite-email.ts`), and check first how the provider renders
+ * markup in a text email: these carry what a model wrote.
  */
 export const SCHEDULING_UI: boolean = false;
