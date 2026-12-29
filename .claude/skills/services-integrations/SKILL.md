@@ -5,6 +5,8 @@ description: Use when touching datatorag-mcp's third-party integrations — Brev
 
 # Services & Integrations
 
+**A company that receives data is named in the privacy policy** (`apps/gateway/src/app/privacy/page.tsx`), with what it receives, in the change that starts sending it. `recipients.test.ts` beside the page holds the list, because the security docs page says that the policy lists every one.
+
 Third-party service clients for the gateway app. See `codebase-map` for how these fit into the overall gateway request flow — this skill is the per-service detail.
 
 **The shared shape, once, so each service section below can just say "follows the pattern":** every side-channel client (Brevo, Slack) is a never-throw HTTP wrapper, reading its key through `getEnv()` (or `envValue()` for a call-time read), never `process.env` (the gate's `scripts/env-reads-check.mjs` fails on that):
