@@ -146,7 +146,7 @@ For each tool call that counts, DataToRAG stores a usage record with:
 
 The values of the arguments and the body of the response are not stored. A name the tool does not declare is recorded too. A name that does not look like a name, such as an email address, is only counted.
 
-If the call failed, the record also holds the error text as it was received, cut off at 4,000 characters. That text can quote your own data. Usage records are read by user, so yours are shown to you only.
+If the call failed, the record also holds the error text as it was received, cut off at 4,000 characters. That text can quote your own data. Usage records are read by user, so yours are shown to you only. If you join a team, its owner and admins see how many tool calls and agent runs you make, and nothing else from these records.
 
 Raw usage records are kept for 90 days and are then replaced by daily totals. [Usage & Metrics](/docs/usage) explains what counts and what the dashboard shows.
 

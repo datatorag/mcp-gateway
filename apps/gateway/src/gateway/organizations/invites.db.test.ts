@@ -5,7 +5,7 @@
  * Gated on a Docker daemon the way the other db suites are.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { randomBytes, randomUUID } from "node:crypto";
 import { hashToken } from "@datatorag-mcp/auth";
@@ -22,8 +22,6 @@ import { getTestDb, isDockerAvailable, stopTestDb } from "../../test-utils/db";
 import { untilWaitingOn } from "../../test-utils/lock-wait";
 
 // Which addresses are ours. Every fixture address is, unless a test says no.
-const internal = vi.hoisted(() => ({ is: (_: string): boolean => true }));
-vi.mock("../../lib/brevo", () => ({ isInternalEmail: (email: string) => internal.is(email) }));
 
 const {
   acceptInvite,
@@ -40,7 +38,7 @@ const {
   sweepInvites,
 } = await import("./invites");
 const { removeMember, roleIn, rosterOf } = await import("./store");
-const { MAX_INVITES_PER_DAY, MAX_TEAM_SIZE, MAX_TEAMS_OWNED } = await import("./limits");
+const { MAX_INVITES_PER_ADDRESS_PER_DAY, MAX_INVITES_PER_DAY, MAX_TEAM_SIZE, MAX_TEAMS_OWNED } = await import("./limits");
 
 const dockerAvailable = isDockerAvailable();
 
@@ -71,10 +69,6 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
     await stopTestDb();
   });
 
-  beforeEach(() => {
-    internal.is = () => true;
-  });
-
   const newAddress = () => `person-${randomUUID()}@example.test`;
 
   async function login(email = newAddress()): Promise<{ id: string; email: string }> {
@@ -99,6 +93,13 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
     await db.insert(organizationMembers).values({ organizationId, userId: person.id, role });
     return person;
   }
+
+  /** As if every invitation to `address` so far was sent yesterday. */
+  const aDayPasses = (address: string) =>
+    db
+      .update(organizationInvites)
+      .set({ createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) })
+      .where(eq(organizationInvites.email, address.toLowerCase()));
 
   /** A team staff created, whose owner has accepted. */
   async function team() {
@@ -177,8 +178,6 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
       const create = (over: object) => createTeam(db, { creatorId: staff.id, name: "Acme", ownerAddress, ...over });
       expect(await create({ name: "acme.com" })).toEqual({ refused: "bad_name" });
       expect(await create({ ownerAddress: "nobody" })).toEqual({ refused: "bad_address" });
-      internal.is = () => false;
-      expect(await create({})).toEqual({ refused: "not_open" });
       expect(await db.select().from(organizations).where(eq(organizations.createdBy, staff.id))).toEqual([]);
     });
 
@@ -195,6 +194,7 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
       expect(rest.filter((r) => "invite" in r)).toHaveLength(MAX_TEAMS_OWNED - 1);
       expect(rest.filter((r) => "refused" in r)).toEqual(Array(3).fill({ refused: "too_many_teams" }));
       await deleteTeam(first.organizationId);
+      await aDayPasses(owner.email);
       expect(await createTeam(db, { creatorId: staff.id, name: "More", ownerAddress: owner.email })).toHaveProperty("invite");
     });
   });
@@ -243,6 +243,7 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
       const ownerAddress = newAddress();
       const teams: Awaited<ReturnType<typeof made>>[] = [];
       for (let i = 0; i < MAX_TEAMS_OWNED; i++) teams.push(await made({ creatorId: staff.id, ownerAddress }));
+      await aDayPasses(ownerAddress);
       const [{ organizationId, invite }] = teams;
       expect(await reinviteOwner(db, { organizationId, actorId: staff.id, ownerAddress })).toHaveProperty("invite");
       await expire((await pendingInvitesOf(db, organizationId))[0].id);
@@ -348,8 +349,6 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
       for (let i = 0; i < MAX_TEAMS_OWNED; i++) await made({ creatorId: staff.id, ownerAddress: busy });
       expect(await reinvite(waiting.organizationId, busy)).toEqual({ refused: "too_many_teams" });
       expect(await reinvite(waiting.organizationId, "nobody")).toEqual({ refused: "bad_address" });
-      internal.is = () => false;
-      expect(await reinvite(waiting.organizationId, newAddress())).toEqual({ refused: "not_open" });
       expect(await readInvite(db, waiting.invite.token)).not.toBeNull();
     });
   });
@@ -431,16 +430,13 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
       expect(await shape(known.email)).toEqual(await shape(newAddress()));
     });
 
-    it("refuses a bad address, one that is not ours yet, a member in any case, and a deleted team", async () => {
+    it("refuses a bad address, a member in any case, and a deleted team", async () => {
       const { organizationId, owner } = await team();
       const invite = (address: string) => inviteMember(db, { organizationId, actorId: owner.id, address, role: "member" });
       expect(await invite("nobody")).toEqual({ refused: "bad_address" });
       const mixed = await login(`Person-${randomUUID()}@Example.test`);
       await db.insert(organizationMembers).values({ organizationId, userId: mixed.id, role: "member" });
       expect(await invite(mixed.email.toLowerCase())).toEqual({ refused: "already_member" });
-      internal.is = () => false;
-      expect(await invite(newAddress())).toEqual({ refused: "not_open" });
-      internal.is = () => true;
       await deleteTeam(organizationId);
       expect(await invite(newAddress())).toEqual({ refused: "not_found" });
     });
@@ -502,6 +498,119 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
         .set({ createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) })
         .where(eq(organizationInvites.organizationId, organizationId));
       expect(await invite()).toHaveProperty("invite");
+    });
+  });
+
+  describe("the limit for one address, across teams", () => {
+    const refused = { refused: "address_limit" };
+    /** An address that has had all it can get today, from as many teams. */
+    async function worn() {
+      const address = newAddress();
+      for (let i = 0; i < MAX_INVITES_PER_ADDRESS_PER_DAY; i++) {
+        const { organizationId, owner } = await team();
+        await invited({ organizationId, actorId: owner.id, address });
+      }
+      return address;
+    }
+
+    it("counts every team's invitations, and starts again a day later", async () => {
+      const address = await worn();
+      const { organizationId, owner } = await team();
+      const invite = (to: string) => inviteMember(db, { organizationId, actorId: owner.id, address: to, role: "member" });
+      expect(await invite(address)).toEqual(refused);
+      expect(await invite(` ${address.toUpperCase()} `)).toEqual(refused);
+      // Nothing was written, and the team's own invitations go on.
+      expect(await pendingInvitesOf(db, organizationId)).toEqual([]);
+      expect(await invite(newAddress())).toHaveProperty("invite");
+      await aDayPasses(address);
+      expect(await invite(address)).toHaveProperty("invite");
+    });
+
+    it("counts those canceled and those replaced, and a refusal leaves the last link working", async () => {
+      const { organizationId, owner } = await team();
+      const person = await login();
+      const input = { organizationId, actorId: owner.id, address: person.email };
+      const first = await invited(input);
+      await cancelInvite(db, { organizationId, inviteId: first.id, actorId: owner.id });
+      for (let i = 2; i < MAX_INVITES_PER_ADDRESS_PER_DAY; i++) await invited(input);
+      const last = await invited(input);
+      expect(await inviteMember(db, { ...input, role: "member" })).toEqual(refused);
+      expect((await rowOf(last.id)).cancelledAt).toBeNull();
+      expect(await acceptInvite(db, { token: last.token, userId: person.id })).toMatchObject({ organizationId });
+    });
+
+    it("counts a mailbox and not its spellings, and still sends to the address as typed", async () => {
+      const id = randomUUID().replaceAll("-", "");
+      const { organizationId, owner } = await team();
+      const invite = (address: string) => inviteMember(db, { organizationId, actorId: owner.id, address, role: "member" });
+      const [a, b] = [id.slice(0, 8), id.slice(8)];
+      for (const [spellings, another] of [
+        // A plus tag, at any domain. Dots are part of the name there.
+        [[`${id}@example.test`, `${id}+1@example.test`, `${id}+a+b@example.test`, `${id}+2@Example.test`], `${a}.${b}@example.test`],
+        // At Gmail dots are nothing either, and it has two names.
+        [[`${a}${b}@gmail.com`, `${a}.${b}@gmail.com`, `${a}.${b}+x@googlemail.com`, `${a[0]}.${id.slice(1)}@gmail.com`], `x${id}@gmail.com`],
+      ] as const) {
+        for (const address of spellings.slice(0, 3)) {
+          expect(await invite(address)).toMatchObject({ address });
+        }
+        expect(await invite(spellings[3])).toEqual(refused);
+        expect(await invite(another)).toHaveProperty("invite");
+      }
+    });
+
+    it("an invitation to an address with a tag is accepted by that address alone", async () => {
+      const id = randomUUID();
+      const { organizationId, owner } = await team();
+      const [tagged, plain] = [await login(`${id}+team@example.test`), await login(`${id}@example.test`)];
+      const { token } = await invited({ organizationId, actorId: owner.id, address: tagged.email });
+      expect(await acceptInvite(db, { token, userId: plain.id })).toHaveProperty("refused");
+      expect(await acceptInvite(db, { token, userId: tagged.id })).toMatchObject({ organizationId });
+    });
+
+    it("holds when spellings of one mailbox are invited at the same moment", async () => {
+      const id = randomUUID();
+      const { organizationId: _, ...one } = await team();
+      const results = await Promise.all(
+        Array.from({ length: 5 }, (_unused, i) =>
+          createTeam(db, { creatorId: one.staff.id, name: "Acme", ownerAddress: `${id}+${i}@example.test` })
+        )
+      );
+      expect(results.filter((r) => "invite" in r)).toHaveLength(MAX_INVITES_PER_ADDRESS_PER_DAY);
+    });
+
+    it("holds for staff too: a new team's owner, and naming the owner again", async () => {
+      const address = await worn();
+      const staff = await login();
+      expect(await createTeam(db, { creatorId: staff.id, name: "Acme", ownerAddress: address })).toEqual(refused);
+      expect(await db.select().from(organizations).where(eq(organizations.createdBy, staff.id))).toEqual([]);
+      const { organizationId, invite } = await made({ creatorId: staff.id, ownerAddress: newAddress() });
+      expect(await reinviteOwner(db, { organizationId, actorId: staff.id, ownerAddress: address })).toEqual(refused);
+      expect((await rowOf(invite.id)).cancelledAt).toBeNull();
+    });
+
+    it("holds when several teams invite the address at the same moment", async () => {
+      const address = newAddress();
+      const senders = [];
+      for (let i = 0; i < MAX_INVITES_PER_ADDRESS_PER_DAY + 3; i++) senders.push(await team());
+      const staff = await login();
+      const results = await Promise.all([
+        ...senders.map(({ organizationId, owner }) =>
+          inviteMember(db, { organizationId, actorId: owner.id, address, role: "member" })
+        ),
+        createTeam(db, { creatorId: staff.id, name: "Acme", ownerAddress: address }),
+      ]);
+      expect(results.filter((r) => "invite" in r)).toHaveLength(MAX_INVITES_PER_ADDRESS_PER_DAY);
+      expect(results.filter((r) => "refused" in r)).toEqual(Array(4).fill(refused));
+    });
+
+    it("the team's own reasons come first", async () => {
+      const address = await worn();
+      const { organizationId, owner } = await team();
+      const member = await add(organizationId, "member");
+      const invite = (actorId: string) => inviteMember(db, { organizationId, actorId, address, role: "member" });
+      expect(await invite(member.id)).toEqual({ refused: "not_allowed" });
+      while ((await rosterOf(db, organizationId)).length < MAX_TEAM_SIZE) await add(organizationId, "member");
+      expect(await invite(owner.id)).toEqual({ refused: "team_full" });
     });
   });
 

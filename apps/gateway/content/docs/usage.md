@@ -45,8 +45,10 @@ faqs:
       by that; it applies only to the dashboard's own read APIs.
   - q: Can other people see my usage data?
     a: >-
-      No. Every usage row is scoped to your own user ID and other users cannot
-      see it. Stored error messages can quote your own material and are visible
+      Not your records. Every usage row is scoped to your own user ID and other
+      users cannot see it. If you join a team, its owner and admins see two
+      totals for the month, how many tool calls and how many agent runs you
+      made, and nothing else from these records. Stored error messages can quote your own material and are visible
       only to you, and they are redacted before they reach our analytics
       provider.
   - q: What does the usage dashboard show?
@@ -160,6 +162,6 @@ Dashboard API requests are limited to 120 per minute per user. If you hit that, 
 
 - Usage records store the tool name, connected account, outcome, timing, request/response sizes, and the names of the arguments. They do not store argument values or response bodies.
 - Error messages are stored as received, capped at 4,000 characters, so you can debug them, in a row only you can see, and are redacted before they reach our analytics provider
-- Every row is scoped to your user ID, other users cannot see your data
+- Every row is scoped to your user ID, so other users cannot see it. If you join a team, its owner and admins see how many tool calls and agent runs you make this month, counted from the day you joined, and nothing else from these records.
 - Conversations with the dashboard Agent are stored separately and DO include your messages and tool results. Delete a thread to remove it.
 - To delete your account and everything with it, email support@datatorag.com

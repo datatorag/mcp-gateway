@@ -41,8 +41,14 @@ describe.each(["member", "admin", "owner"] as const)("the email to a new %s", (r
     }
   });
 
-  it("has a lowercase subject and no long dash", () => {
-    expect(email.subject).toBe("join Smith & Co. on DataToRAG");
+  it("says that it takes a Google account", () => {
+    for (const part of [email.text, plain]) {
+      expect(part).toContain("You'll need a Google account: sign in with Google as tom@example.test, that's the address this invite is for.");
+    }
+  });
+
+  it("has a capitalized subject and no long dash", () => {
+    expect(email.subject).toBe("Join Smith & Co. on DataToRAG");
     expect(email.text + email.html).not.toMatch(/[\u2013\u2014]|&[mn]dash;/);
   });
 });

@@ -12,15 +12,17 @@ export const dynamic = "force-dynamic";
  * signed-in furniture to a stranger is not a property this route should have.
  *
  * THE ENUMERATED STATE, because a count from memory got this wrong twice.
- * These seven routes under `/dashboard` render a page: this one, `agent`,
- * `skills`, `usage`, `usage/[tool]`, `connections/[service]` and
- * `connections`. All seven resolve the session before rendering anything
- * (`connections` stopped being a bare redirect here in SCRUM-482).
- * `mcp-config` became a bare redirect here in SCRUM-487 and renders nothing.
+ * These routes under `/dashboard` render a page and resolve the session before
+ * rendering anything: this one, `agent`, `billing`, `connections`,
+ * `connections/[service]`, `skills`, `team`, `usage`, and `usage/[tool]`. The
+ * admin pages, `admin`, `admin/tests`, and `admin/tests/[runId]`, ask
+ * `requireAdminPage`, which resolves it too. `api-keys` and `mcp-config` are
+ * bare redirects here and render nothing.
  *
  * The list is spelled out rather than counted because "all N routes are
  * covered" is a claim about a set, and asserting one without listing it is how
- * two unchecked routes survived a review that believed there were four.
+ * two unchecked routes survived a review that believed there were four. What
+ * holds the claim is `route-session-checks.test.ts`, which walks the directory.
  *
  * The class fix is the middleware validating the token so these per-page
  * checks can all be retired together; it is tracked separately.

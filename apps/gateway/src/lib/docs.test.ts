@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { planLimits } from "@/gateway/billing/plans";
+import { INVITE_DAYS, MAX_INVITES_PER_ADDRESS_PER_DAY, MAX_INVITES_PER_DAY, MAX_TEAM_SIZE } from "@/gateway/organizations/limits";
 import { CHAT_MAX_STEPS, SKILL_RUN_MAX_STEPS } from "@/mastra/run-steps";
 import {
   docsValues,
@@ -70,6 +71,10 @@ describe("docs value tokens", () => {
       "plan.pro.runs": count(pro.agentRuns),
       "run.steps.chat": count(CHAT_MAX_STEPS),
       "run.steps.skill": count(SKILL_RUN_MAX_STEPS),
+      "team.size": count(MAX_TEAM_SIZE),
+      "team.invites.day": count(MAX_INVITES_PER_DAY),
+      "team.invites.address": count(MAX_INVITES_PER_ADDRESS_PER_DAY),
+      "team.invite.days": count(INVITE_DAYS),
     });
   });
 

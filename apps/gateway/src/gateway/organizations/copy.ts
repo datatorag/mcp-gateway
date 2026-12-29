@@ -6,7 +6,7 @@
 import type { OrganizationRole } from "@datatorag-mcp/db";
 import type { CreateTeamResult, InviteRefusal, reinviteOwner } from "./invites";
 import type { RemoveMemberResult } from "./store";
-import { MAX_INVITES_PER_DAY, MAX_TEAM_SIZE, MAX_TEAMS_OWNED } from "./limits";
+import { MAX_INVITES_PER_ADDRESS_PER_DAY, MAX_INVITES_PER_DAY, MAX_TEAM_SIZE, MAX_TEAMS_OWNED } from "./limits";
 
 type RefusalOf<T> = Extract<T, { refused: unknown }> extends { refused: infer R } ? R : never;
 export type TeamRefusal =
@@ -23,7 +23,6 @@ export const TEAM_REFUSALS: Record<TeamRefusal, { status: number; say: (address:
     say: () => "Use 1 to 60 characters: letters, numbers, spaces, and simple punctuation. Web addresses aren't allowed.",
   },
   bad_address: { status: 400, say: () => "Enter a full email address, like name@company.com." },
-  not_open: { status: 403, say: () => "Only internal addresses can be invited for now." },
   not_found: { status: 404, say: () => "Not found" },
   not_allowed: { status: 403, say: () => "Only the team's owner and admins can do that." },
   // Also what an admin gets for the owner's invitation, when there is no owner.
@@ -38,6 +37,11 @@ export const TEAM_REFUSALS: Record<TeamRefusal, { status: number; say: (address:
   too_many_invites: {
     status: 429,
     say: () => `This team has sent ${MAX_INVITES_PER_DAY} invites in the last 24 hours. Try again tomorrow.`,
+  },
+  address_limit: {
+    status: 429,
+    // No address: the limit counts a mailbox, which may not be spelled as typed.
+    say: () => `This person has had ${MAX_INVITES_PER_ADDRESS_PER_DAY} invites in the last 24 hours. Try again tomorrow.`,
   },
   too_many_teams: {
     status: 409,
@@ -56,7 +60,7 @@ export const JOIN_COPY = {
     `${sender(invitedBy)} invited ${address} to this team as ${AS_ROLE[role]}.`,
   keeps:
     "You keep your own login, your own connected accounts, and your own plan. Nobody on the team can use your accounts.",
-  seen: "Everyone on the team can see your name, your sign-in address, and your role. The owner and admins can also see how many tool calls and agent runs you make from the day you join. They can't see what's in them.",
+  seen: "Everyone on the team can see your name, your sign-in address, your role, and the day you joined. The owner and admins can also see how many tool calls and agent runs you make from the day you join. They can't see what's in them.",
   leave: "You can leave at any time from the Team page.",
   ownerStays: "As the owner you can't leave the team yourself.",
   signIn: "Sign in with Google to join",

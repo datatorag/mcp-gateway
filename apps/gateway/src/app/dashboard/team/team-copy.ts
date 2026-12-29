@@ -21,7 +21,7 @@ export const TEAM_COPY = {
   sent: (address: string) =>
     `Invite sent to ${address}. If it doesn't arrive, send them this link yourself. It only works for that address.`,
   notSent: (address: string) =>
-    `We couldn't send the email to ${address}. Send them this link yourself, it only works for that address.`,
+    `We couldn't send the email to ${address}. Send them this link yourself. It only works for that address.`,
   copy: "Copy link",
   copied: "Copied",
   pending: "Pending invites",

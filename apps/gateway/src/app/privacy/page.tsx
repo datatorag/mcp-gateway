@@ -17,7 +17,7 @@ export default function PrivacyPage() {
         <h1 className="font-display text-3xl font-bold tracking-tight sm:text-4xl">
           Privacy Policy
         </h1>
-        <p className="mt-2 text-sm text-gray-500">Last updated: December 1, 2026</p>
+        <p className="mt-2 text-sm text-gray-500">Last updated: December 28, 2026</p>
 
         <section className="mt-10 space-y-6 text-[15px] leading-relaxed">
           <h2 className="text-xl font-semibold">1. Information We Collect</h2>
@@ -47,9 +47,24 @@ export default function PrivacyPage() {
             address, is only counted. We do not store the values of the arguments or the response
             body in these records. When a call fails we store the error message the upstream service
             returned, as received and capped in length, so you can diagnose it. That message can
-            quote your own data, and the record is visible only to you. Before any error message
-            reaches our analytics provider it is redacted for emails, identifiers and quoted
-            content.
+            quote your own data, and the record is visible only to you. If you join a team, its
+            owner and admins can see how many tool calls and agent runs you make, and nothing else
+            from these records. Everyone on the team can see your name, your sign-in address, your
+            role, and the day you joined. Before any error message reaches our analytics provider it
+            is redacted for emails, identifiers and quoted content.
+          </p>
+          <p>
+            <strong>Team invites.</strong> If someone invites you to a team, we store your email
+            address to send the invite, and we delete the invite 90 days after it is accepted,
+            canceled, or expires. Until you accept, the team&apos;s owner and admins can see the
+            invite and the address it was sent to. If you invite someone, we show them your sign-in
+            address, and their reply to the email goes to you.
+          </p>
+          <p>
+            <strong>Server logs.</strong> Our servers keep logs so that we can find problems. A
+            line can hold your email address, your account id, the name of a tool you called, and an
+            error message from a connected service, which can quote your own data. The oldest lines
+            are deleted as new ones arrive.
           </p>
           <p>
             <strong>How you found us.</strong> We record the marketing channel, campaign
@@ -87,15 +102,51 @@ export default function PrivacyPage() {
           </p>
           <p>
             <strong>Providers we use to run DataToRAG.</strong> These process data without a
-            connection step on your part: <strong>Anthropic</strong>, which receives your
-            conversation content in order to generate the agent&apos;s replies;{" "}
-            <strong>PostHog</strong>, for product analytics tied to your account, including
-            recordings of your dashboard sessions; a recording can show the conversation content
-            we already store for you, and never shows what you type into a field or your invoice
-            download links;{" "}
-            <strong>Stripe</strong>, for payments; and our hosting and database providers. We do
-            not sell, rent or share your personal information with third parties for marketing
-            purposes.
+            connection step on your part:
+          </p>
+          <ul className="list-disc space-y-1 pl-6">
+            <li>
+              <strong>Anthropic</strong>, which receives your conversation content in order to
+              generate the agent&apos;s replies
+            </li>
+            <li>
+              <strong>PostHog</strong>, for product analytics tied to your account, including
+              recordings of your dashboard sessions; a recording can show the conversation content
+              we already store for you, and never shows what you type into a field or your invoice
+              download links
+            </li>
+            <li>
+              <strong>Stripe</strong>, for payments
+            </li>
+            <li>
+              <strong>Slack</strong>, where our team gets alerts: your name, email address, and how
+              you found us when you sign up; what you enter in our contact form and the page that
+              sent you there; your email address, your comment, and up to 200 characters of the
+              message you sent when you rate one of the dashboard Agent&apos;s replies; and your
+              email address if one of our emails to you fails to send
+            </li>
+            <li>
+              <strong>Google Ads</strong>, whose tag is on our website, including the dashboard. It
+              sends Google the address and title of the pages you open and details of your browser
+              and device, and it uses cookies. We use it to learn which ads lead to sign-ups and
+              contact form messages, and Google may use what it collects to choose the ads you see
+            </li>
+            <li>
+              <strong>Brevo</strong>, which sends our emails and receives what is in them, including
+              the addresses of the people they name. When you sign up, we also add you there as a
+              contact with your email address, first name, sign-up date, and plan
+            </li>
+            <li>
+              <strong>Amazon Web Services</strong>, which runs our servers; <strong>Neon</strong>,
+              which hosts our database; <strong>Cloudflare</strong>, which carries the traffic to
+              our site and measures how pages load; <strong>Google</strong>, which hosts our own
+              mailboxes and so receives what you email us; and <strong>YouTube</strong>, which plays
+              the videos in our docs, only when you press play
+            </li>
+          </ul>
+          <p>
+            We do not sell or rent your personal information. Apart from Google Ads, we do not
+            share it with third parties for marketing purposes.
           </p>
 
           <h2 className="text-xl font-semibold">5. Data Retention</h2>
