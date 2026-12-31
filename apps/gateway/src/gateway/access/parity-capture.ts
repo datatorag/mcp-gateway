@@ -37,7 +37,7 @@ import { PARITY_ALLOWANCE, withoutLinkToken } from "./parity-capture-stubs";
 import { capturedSnapshot } from "./parity-capture-later-tools";
 
 export const CAPTURED_FROM =
-  "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts, with the scrape settings on (PARITY_SCRAPE_ENV) and the allowance open for the two users who call restricted tools by name (PARITY_OPEN_ALLOWANCE_USERS); compared byte for byte by access/parity-captured.test.ts. Recaptured for one approved change, restricted connectors hidden from users who are not entitled: a restricted connector's tools are unknown to every user who is not entitled to it, so a user who is not staff is listed none of them, and a call to one by name past the allowance answers as a name with no registered server does. Every other entry is as captured.";
+  "Captured from commit c4f88670 (main before the access view) by access/parity-capture.ts, with the scrape settings on (PARITY_SCRAPE_ENV) and the allowance open for the two users who call restricted tools by name (PARITY_OPEN_ALLOWANCE_USERS); compared byte for byte by access/parity-captured.test.ts. Recaptured for one approved change, restricted connectors hidden from users who are not entitled: a restricted connector's tools are unknown to every user who is not entitled to it, so a user who is not staff is listed none of them, and a call to one by name past the allowance answers as a name with no registered server does. Changed again for one approved line: the initialize instructions end by saying a result can hold text other people wrote. Every other entry is as captured.";
 
 
 const PUBLIC_SERVICES = ["google-workspace", "atlassian", "notion"] as const;
