@@ -107,17 +107,9 @@ describe("the home hero", () => {
     expect(signedIn.body.textContent).not.toContain("No account needed first");
   });
 
-  it("keeps one place beside the ask for a line the page may pass, and renders nothing there without one", () => {
-    const tags = (doc: Document) => [...doc.body.firstElementChild!.children].map((el) => el.tagName);
-    const without = tags(hero);
-    const withNote = parse(renderToStaticMarkup(<HomeHero getStartedHref="/auth/google" note="A line the page passes." />));
-    const slot = withNote.querySelector("[data-hero-note]")!;
-    expect(slot.textContent).toBe("A line the page passes.");
-    // After the ask and its sentence, before the trust line, and one element more than without it.
-    expect(slot.previousElementSibling!.textContent).toBe(NO_ACCOUNT_FIRST);
-    expect(slot.nextElementSibling!.textContent).toContain("Google-verified since June 2026");
-    expect(tags(withNote)).toHaveLength(without.length + 1);
-    expect(hero.querySelector("[data-hero-note]")).toBeNull();
+  it("sets the trust line directly after the sentence beside the ask, with nothing between them", () => {
+    const sentence = [...hero.querySelectorAll("p")].find((p) => p.textContent === NO_ACCOUNT_FIRST)!;
+    expect(sentence.nextElementSibling!.textContent).toContain("Google-verified since June 2026");
   });
 
   it("says the three trust facts, links the assessment and the repository, and no longer offers self-hosting", () => {
