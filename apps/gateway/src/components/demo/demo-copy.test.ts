@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FREE_MONTHLY_AGENT_RUNS } from "@/gateway/billing/plans";
+import { MCP_CLIENTS } from "@/lib/mcp-clients";
 import { DEMO_DISCLOSURE } from "./demo-bento";
 import {
   DEMO_CTA_ACTION,
@@ -61,6 +62,16 @@ describe("demo section copy", () => {
     expect(DEMO_STANDFIRST).toHaveLength(1);
     expect(DEMO_CTA_ALTERNATIVE).toContain("Claude or ChatGPT");
     expect(DEMO_CTA_ALTERNATIVE).toContain("Same tools either way.");
+  });
+
+  it("says no install and no config file, and does not say there is nothing to paste", () => {
+    expect(DEMO_STANDFIRST[0]).toBe("No install and no config file. Connect your Google account and ask.");
+    // The line sits under the block that adds DataToRAG to an agent, and that
+    // block's step tells a person to paste a URL. So no line of this section
+    // may say nothing is pasted. The step is read here, so the reason for the
+    // rule is checked with it.
+    expect(MCP_CLIENTS.some((client) => /paste the URL/.test(client.step))).toBe(true);
+    for (const line of ALL) expect(line.toLowerCase()).not.toContain("nothing to paste");
   });
 
   it("does not offer bring-your-own-key", () => {

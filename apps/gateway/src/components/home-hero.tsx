@@ -40,15 +40,11 @@ export function HomeHero({
   signedIn = false,
   tone = "dark",
   above,
-  note,
 }: {
   /** Where Get Started goes: the address that starts sign-in, or the dashboard for a visitor who is signed in. */
   getStartedHref: string;
   /** Signed in: the line saying no account is needed first is left out. */
   signedIn?: boolean;
-  /** One short line set beside the ask, after the buttons and before the trust line. Nothing is rendered, and no
-   * room is kept, without it. */
-  note?: ReactNode;
   tone?: "light" | "dark";
   /** Something small to set directly above the headline (the promo chip). It is placed out of the flow, in the
    * hero's top padding, so the headline does not move when it appears or goes. */
@@ -116,11 +112,6 @@ export function HomeHero({
       {/* Beside the first button, what makes it the first: the client step needs no account. Not said to a visitor
           who has one. */}
       {signedIn ? null : <p className={cn("mx-auto mt-3 max-w-[640px] text-balance text-sm leading-normal", soft)}>{NO_ACCOUNT_FIRST}</p>}
-      {note ? (
-        <p data-hero-note="" className={cn("mx-auto mt-2 max-w-[640px] text-balance text-sm leading-normal", soft)}>
-          {note}
-        </p>
-      ) : null}
       {/* The trust signal stays next to the ask: the objection to a hosted gateway is raised at the button, so it
           is answered there. Plain text and links, not a badge. */}
       <p className={cn("mt-3.5 text-[13px]", muted)}>

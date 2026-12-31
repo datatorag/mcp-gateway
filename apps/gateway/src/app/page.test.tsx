@@ -204,8 +204,6 @@ describe.each([
     const inHero = doc.querySelector("[data-hero-actions] + p")!.textContent === NO_ACCOUNT_FIRST;
     const inBlock = doc.querySelector("[data-add-to-agent] [data-signed-out]")?.textContent === NO_ACCOUNT_FIRST;
     expect([inHero, inBlock]).toEqual(userId === null ? [true, true] : [false, false]);
-    // Nothing is rendered in the place kept for a line beside the ask.
-    expect(doc.querySelector("[data-hero-note]")).toBeNull();
   });
 
   it("sets the two-account demo directly after the headline and the ask, before anything else", () => {
