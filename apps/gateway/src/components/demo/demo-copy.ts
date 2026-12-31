@@ -26,7 +26,7 @@ export const DEMO_HEADING = "Watch the agent do the work.";
  * {@link DEMO_CTA_ALTERNATIVE}) and the disclosure is a caption on each
  * window. Still an array, because callers and tests index it. */
 export const DEMO_STANDFIRST = [
-  "No install, no config file, nothing to paste. Connect your Google account and ask.",
+  "No install and no config file. Connect your Google account and ask.",
 ];
 
 /** Says out loud that the bring-your-own-client path is not being retired,
