@@ -1,11 +1,12 @@
 import type Stripe from "stripe";
-import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, ne } from "drizzle-orm";
 import type { Database, Tx } from "@datatorag-mcp/db";
 import { stripeEvents, subscriptions, users, type Plan } from "@datatorag-mcp/db";
 import type { SubscriptionStatus } from "@datatorag-mcp/db";
 import { EVENTS } from "../../lib/analytics";
 import { getPosthog } from "../../lib/posthog-server";
 import { getStripe } from "../../lib/stripe";
+import { lockPlan, setOwnPlan } from "./own-plan";
 
 /**
  * Stripe webhook lifecycle, in one place, IDEMPOTENT BY CONSTRUCTION.
@@ -44,6 +45,8 @@ import { getStripe } from "../../lib/stripe";
  * - invoice.payment_failed              → free, immediately. A failed payment
  *   must not silently leave someone on Pro; if a Stripe retry later collects,
  *   customer.subscription.updated (status back to `active`) restores Pro.
+ *   An invoice that is not for a subscription changes nobody's plan: nothing
+ *   would give it back before the subscription's next event.
  *
  * WHAT EACH EVENT TELLS POSTHOG (SCRUM-144), from Stripe's own
  * `previous_attributes`, so no state of ours is compared:
@@ -171,15 +174,24 @@ function subscriptionPeriod(sub: Stripe.Subscription): { start: Date; end: Date 
   };
 }
 
+/** The subscription an invoice is for, or undefined when it is for none. An
+ * event has the shape of the API version its webhook was made with: before
+ * 2025-03-31 the invoice named the subscription itself. */
+function subscriptionOf(invoice: Stripe.Invoice): string | undefined {
+  const named =
+    invoice.parent?.subscription_details?.subscription ??
+    (invoice as { subscription?: string | Stripe.Subscription | null }).subscription;
+  return typeof named === "string" ? named : named?.id;
+}
+
 /** How long a delivery waits for Stripe. It holds a database connection
  * meanwhile, and Stripe redelivers, so it makes one attempt. */
 const RETRIEVE_OPTIONS = { timeout: 10_000, maxNetworkRetries: 0 } as const;
 
-/** The subscription as Stripe holds it now, read under a lock on the user's
- * billing state that lasts until the transaction ends. An advisory lock and
- * not the user's row, which every tool call updates to count itself. */
+/** The subscription as Stripe holds it now, read under the lock on the user's
+ * plan, which lasts until the transaction ends. */
 async function currentSubscription(tx: Tx, userId: string, subscriptionId: string): Promise<Stripe.Subscription> {
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`users.plan:${userId}`}, 0))`);
+  await lockPlan(tx, userId);
   return getStripe().subscriptions.retrieve(subscriptionId, {}, RETRIEVE_OPTIONS);
 }
 
@@ -241,10 +253,7 @@ async function applySubscriptionState(
       },
     });
   const plan = planForSubscriptionStatus(sub.status);
-  await tx
-    .update(users)
-    .set({ plan, updatedAt: new Date() })
-    .where(eq(users.id, userId));
+  await setOwnPlan(tx, userId, plan);
   return `subscription ${sub.status} → plan ${plan}`;
 }
 
@@ -275,26 +284,20 @@ async function applyEvent(tx: Tx, event: Stripe.Event, captures: SubscriptionCap
       const invoice = event.data.object;
       const customerId =
         typeof invoice.customer === "string" ? invoice.customer : invoice.customer?.id;
-      const subDetails = invoice.parent?.subscription_details;
-      const subscriptionId =
-        typeof subDetails?.subscription === "string"
-          ? subDetails.subscription
-          : subDetails?.subscription?.id;
-      if (subscriptionId) {
-        await tx
-          .update(subscriptions)
-          .set({ status: "past_due", updatedAt: new Date() })
-          .where(eq(subscriptions.stripeSubscriptionId, subscriptionId));
-      }
+      const subscriptionId = subscriptionOf(invoice);
+      if (!subscriptionId) return "payment failed, not for a subscription";
       const userId = await resolveUserId(tx, customerId ?? null, undefined);
+      // The lock before either write, the order a subscription event takes.
+      if (userId) await lockPlan(tx, userId);
+      await tx
+        .update(subscriptions)
+        .set({ status: "past_due", updatedAt: new Date() })
+        .where(eq(subscriptions.stripeSubscriptionId, subscriptionId));
       if (!userId) return "payment failed for unknown customer";
       // Downgrade NOW rather than waiting for the subscription to reach
       // `unpaid`/`canceled`: a failed payment must not silently leave someone
       // on Pro. If a retry collects, subscription.updated restores Pro.
-      await tx
-        .update(users)
-        .set({ plan: "free", updatedAt: new Date() })
-        .where(eq(users.id, userId));
+      await setOwnPlan(tx, userId, "free");
       return "payment failed → plan free";
     }
     default:
