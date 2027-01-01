@@ -20,6 +20,16 @@ export type Plan = (typeof PLAN_VALUES)[number];
 export const ROLE_VALUES = ["user", "admin"] as const;
 export type Role = (typeof ROLE_VALUES)[number];
 
+/** Whether the user is asked before their own MCP client sends mail, shares a
+ * file, invites other people, or deletes for good. */
+export const ASK_FIRST_VALUES = ["off", "on"] as const;
+export type AskFirst = (typeof ASK_FIRST_VALUES)[number];
+
+/** What happens to an item an agent reads that looks like it holds planted
+ * instructions: nothing, a mark beside it, or the item is held back. */
+export const CONTENT_CHECK_VALUES = ["off", "mark", "block"] as const;
+export type ContentCheck = (typeof CONTENT_CHECK_VALUES)[number];
+
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
   email: text("email").notNull().unique(),
@@ -84,6 +94,11 @@ export const users = pgTable("users", {
   // having granted nothing: the user it was written for has just shown it is
   // needed again. A preference, never read by anything that decides access.
   connectHelperDismissedAt: timestamp("connect_helper_dismissed_at", { withTimezone: true }),
+  // Two separate choices, each off until the user turns it on. Turning one on
+  // needs a plan that includes it; a plan that ends turns neither off. Neither
+  // has a check constraint, so a new value needs no migration.
+  askFirst: text("ask_first").$type<AskFirst>().notNull().default("off"),
+  contentCheck: text("content_check").$type<ContentCheck>().notNull().default("off"),
   // First-touch acquisition snapshot, captured from the browser at signup.
   // Server-side events cannot be attributed without a session id, and a
   // session id only joins for as long as the analytics session row is
