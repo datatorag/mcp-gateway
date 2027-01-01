@@ -15,16 +15,9 @@ import type { Database } from "@datatorag-mcp/db";
 import { SESSION_COOKIE } from "@/lib/cookies";
 import { signInHref } from "../lib/sign-in";
 import { liveWebSessionUserId } from "../lib/web-session";
+import { isSameOrigin } from "./oauth/consent";
 import { answerHeldCall, HELD_CALL_TOKEN, waitingCall } from "./held-calls";
 import { renderAnswered, renderApprove, renderNothingToApprove } from "./approve-page";
-
-/** Whether a page of ours sent this form. Unlike `sameOriginRequest`, a
- * request that says nothing of where it comes from is refused: every browser
- * says one or the other on a form it posts. */
-function fromOurPage(req: Request, baseUrl: string): boolean {
-  const { origin } = req.headers;
-  return origin === undefined ? req.headers["sec-fetch-site"] === "same-origin" : origin === new URL(baseUrl).origin;
-}
 
 export function createApproveRouter(
   db: Database,
@@ -37,7 +30,7 @@ export function createApproveRouter(
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Robots-Tag", "noindex, nofollow");
     // Not no-referrer: under it a browser posts the page's form with
-    // Origin: null, which the check above refuses.
+    // Origin: null, which `isSameOrigin` refuses.
     res.setHeader("Referrer-Policy", "same-origin");
     next();
   });
@@ -55,7 +48,7 @@ export function createApproveRouter(
 
   router.post("/approve/:token/:answer", async (req, res) => {
     const { token, answer } = req.params;
-    if (!fromOurPage(req, opts.baseUrl)) return void res.status(403).end();
+    if (!isSameOrigin(req.headers, opts.baseUrl)) return void res.status(403).end();
     const userId = await userOf(req);
     if (!userId || !HELD_CALL_TOKEN.test(token) || (answer !== "yes" && answer !== "no")) return nothing(res);
     const approved = answer === "yes";
