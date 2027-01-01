@@ -110,6 +110,7 @@ const ON_DELETE_FROM_ORGANIZATIONS: Record<string, "c" | "a"> = {
   connect_links: "c",
   skill_schedules: "c",
   organization_members: "c",
+  organization_billing: "a",
   organization_invites: "c",
   access_rules: "c",
   connector_entitlements: "c",

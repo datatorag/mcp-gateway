@@ -31,6 +31,10 @@ export const users = pgTable("users", {
   // checks plan in the tier gate, and joining to subscriptions per call is too
   // expensive. Kept in sync by the Stripe webhook handlers (see billing/webhook-handlers.ts).
   plan: text("plan").$type<Plan>().notNull().default("free"),
+  // Null for everybody without a seat on a team, and `plan` is then their own.
+  // With a seat, `plan` is what the seat gives and this is their own, to go
+  // back to when they lose it.
+  planWithoutSeat: text("plan_without_seat").$type<Plan>(),
   // SCRUM-302. Set by hand for the founder accounts, never by the product:
   // nothing in the application writes this column, so there is no path that
   // grants it. See ROLE_VALUES above for why it is unconstrained.

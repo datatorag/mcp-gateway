@@ -288,6 +288,20 @@
       "when": 1798244494093,
       "tag": "0040_organization_invites",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1798778278497,
+      "tag": "0041_organization_billing",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1798778279904,
+      "tag": "0042_users_plan_without_seat",
+      "breakpoints": true
     }
   ]
 }
