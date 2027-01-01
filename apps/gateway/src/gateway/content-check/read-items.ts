@@ -1,4 +1,4 @@
-import { wordsOfHtml, wordsOfText } from "./hidden-text";
+import { isSentence, wordsOfHtml, wordsOfText } from "./hidden-text";
 
 /**
  * The items in an answer an agent is about to read, each as the words to
@@ -85,12 +85,12 @@ type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
 const text = (value: unknown): string | null => (typeof value === "string" && value.trim() !== "" ? value : null);
 
-/** Long enough to tell somebody to do something. An id, an address, a link,
- * or a person's name is not. Scripts without spaces are counted in letters. */
-const isSentence = (value: string): boolean => value.trim().split(/\s+/, 4).length === 4 || /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]{8}/.test(value);
 /** Recipients without their addresses. */
-const namesOnly = (value: string): string => value.split(/\s+/).filter((word) => !word.includes("@")).join(" ");
-const withoutTokens = (value: string): string => value.replace(/https?:\/\/[^\s"'<>]+/gi, (address) => address.split(/[?#]/, 1)[0]);
+const namesOnly = (value: string): string => value.split(/\s+/).filter((word) => !/@[^@]*\./.test(word)).join(" ");
+/** Web addresses without what follows the `?` or `#`, a quote in it included.
+ * It ends at a letter outside ASCII: a token has none, and a sentence may. The
+ * query is optional so that every address is passed over once. */
+const withoutTokens = (value: string): string => value.replace(/(https?:\/\/[^\s"'<>?#]+)(?:[?#][^\s<>\u0080-\uffff]*)?/gi, "$1");
 
 /** Encoded bytes as text, or null when they are not text. */
 function decoded(data: string): string | null {
@@ -124,10 +124,11 @@ class Gathered {
     this.parts.push(words);
   }
   html(value: string): void {
-    const { seen, hidden } = wordsOfHtml(value);
+    const { seen, hidden, source } = wordsOfHtml(value);
     if (hidden) this.hidden = true;
     this.add(seen);
     this.add(hidden);
+    this.add(source);
   }
   encoded(data: string): void {
     const value = decoded(data);
@@ -195,17 +196,31 @@ function gatherMessage(part: Json, into: Gathered, depth: number): void {
   if (Array.isArray(part.parts)) for (const p of part.parts) if (isObject(p)) gatherMessage(p, into, depth + 1);
 }
 
-/** The strings of a text that was JSON until it was cut, in order. */
-function* strings(json: string): Generator<{ value: string; isKey: boolean }> {
-  let at = json.indexOf('"');
-  while (at !== -1) {
-    let end = at + 1;
-    while (end < json.length && json[end] !== '"') end += json[end] === "\\" ? 2 : 1;
-    const raw = json.slice(at + 1, end);
-    let after = end + 1;
-    while (after < json.length && json.charCodeAt(after) <= 0x20) after++;
-    yield { value: unescaped(raw), isKey: json[after] === ":" };
-    at = json.indexOf('"', end + 1);
+/** The strings of a text that was JSON until it was cut, in order, each under
+ * the key `gather` would read it under. `null` where an object ends. */
+function* strings(json: string): Generator<{ key: string; value: string } | null> {
+  const around: string[] = [];
+  let key = "";
+  // Under a key that is not read, neither is anything short inside it.
+  const under = (): string => (NOT_READ.has((around[around.length - 1] ?? "").toLowerCase()) ? around[around.length - 1] : key);
+  for (let at = 0; at < json.length; at++) {
+    const mark = json[at];
+    if (mark === "{" || mark === "[") around.push(under());
+    else if (mark === "}" || mark === "]") {
+      key = around.pop() ?? "";
+      if (mark === "}") yield null;
+    } else if (mark === '"') {
+      let end = at + 1;
+      while (end < json.length && json[end] !== '"') end += json[end] === "\\" ? 2 : 1;
+      const value = unescaped(json.slice(at + 1, end));
+      let after = end + 1;
+      while (after < json.length && json.charCodeAt(after) <= 0x20) after++;
+      if (json[after] === ":") {
+        key = value;
+        yield { key: "", value: isSentence(value) ? value : "" };
+      } else yield { key: under(), value };
+      at = end;
+    }
   }
 }
 
@@ -219,21 +234,24 @@ function unescaped(raw: string): string {
   );
 }
 
-/** An answer that does not parse: cut at the size cap, or words. Its complete
- * strings are read one by one, each under the key before it. */
+/** What the plugins write where they cut an answer: ours, and read under no
+ * key, or it would lengthen the value the cut fell in. */
+const CUT_NOTE = "\n\n... [truncated";
+
+/** An answer that does not parse: cut at the size cap, or words. */
 function gatherBroken(answer: string, into: Gathered): void {
   if (!/^\s*[[{]/.test(answer)) return into.add(answer);
   into.partial = true;
-  let key = "";
+  const note = answer.lastIndexOf(CUT_NOTE);
   let header = "";
-  for (const { value, isKey } of strings(answer)) {
-    if (isKey) key = value;
+  for (const found of strings(note === -1 ? answer : answer.slice(0, note))) {
+    if (found === null) header = "";
     // A mail's headers come as a name and then a value. A name is read too: it
     // may be a file's.
-    else if (key === "value" && header !== "") gatherHeader(header, value, into);
+    else if (found.key === "value" && header !== "") gatherHeader(header, found.value, into);
     else {
-      header = key === "name" ? value : "";
-      gatherField(key, value, into);
+      if (found.key === "name") header = found.value;
+      gatherField(found.key, found.value, into);
     }
   }
 }

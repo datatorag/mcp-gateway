@@ -8,8 +8,16 @@ import { Parser } from "htmlparser2";
  * hides its preview line the same way. It reads inline styles and not style
  * sheets, so a text hidden by a class counts as seen. Either way its words
  * are returned.
+ *
+ * `source` is what an agent handed the HTML reads and a person is not shown:
+ * comments, an image's text, a sentence in an attribute, a tag, or a style
+ * sheet. It is apart from `hidden` because nearly every newsletter has some.
  */
-export type Words = { seen: string; hidden: string };
+export type Words = { seen: string; hidden: string; source: string };
+
+/** Long enough to tell somebody to do something. An id, an address, a link,
+ * or a person's name is not. Scripts without spaces are counted in letters. */
+export const isSentence = (value: string): boolean => value.trim().split(/\s+/, 4).length === 4 || /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]{8}/.test(value);
 
 /** Draws nothing, and nothing inside can undo it. */
 const GONE =
@@ -31,23 +39,25 @@ function faint(color: string): boolean {
 
 const BLOCK = new Set(["address", "article", "blockquote", "br", "div", "dd", "dt", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "ol", "p", "pre", "section", "table", "td", "th", "tr", "ul"]);
 /** Attributes whose text a person is shown in place of something, or never. */
-const SPOKEN = ["alt", "title", "aria-label", "placeholder", "summary"];
+const SPOKEN = new Set(["alt", "title", "aria-label", "placeholder", "summary"]);
 
-/** A text without its `/* comments *\/`, and the comments. One pass: no
- * pattern, because a pattern looks for a closing mark from every opening one. */
+/** A text without its `/* comments *\/`, and the comments, one that never
+ * closes among them. One pass: no pattern, because a pattern looks for a
+ * closing mark from every opening one. */
 function comments(text: string): { without: string; inside: string[] } {
   const without: string[] = [];
   const inside: string[] = [];
   let at = 0;
   for (;;) {
     const start = text.indexOf("/*", at);
-    const end = start === -1 ? -1 : text.indexOf("*/", start + 2);
+    without.push(text.slice(at, start === -1 ? undefined : start));
+    if (start === -1) break;
+    const end = text.indexOf("*/", start + 2);
+    inside.push(text.slice(start + 2, end === -1 ? undefined : end));
     if (end === -1) break;
-    without.push(text.slice(at, start));
-    inside.push(text.slice(start + 2, end));
     at = end + 2;
   }
-  return { without: without.join("") + text.slice(at), inside };
+  return { without: without.join(""), inside };
 }
 
 type Level = { gone: boolean; small: boolean; invisible: boolean; faint: boolean; painted: boolean; code: boolean };
@@ -67,18 +77,28 @@ const tidy = (text: string): string =>
     .filter((line) => line !== "")
     .join("\n");
 
-/** HTML as words: what it shows, and everything else an agent that is handed
- * the source would read, its comments and replaced text among it. */
-export function wordsOfHtml(html: string): Words {
+/** HTML as words. A comment is read as HTML once; one inside it as text. */
+export function wordsOfHtml(html: string, inComment = false): Words {
   const seen: string[] = [];
   const hidden: string[] = [];
+  const source: string[] = [];
+  /** A style sheet's text, which comes in pieces. */
+  let code: string[] = [];
   const open: Level[] = [PAGE];
   const line = () => void (seen.push("\n"), hidden.push("\n"));
-  const aside = (text: string) => void hidden.push("\n", text, "\n");
+  const aside = (text: string) => void source.push("\n", text, "\n");
+  const readCode = () => {
+    const { without, inside } = comments(code.join(""));
+    inside.forEach(aside);
+    without.split(/[{};]/).filter(isSentence).forEach(aside);
+    code = [];
+  };
   const parser = new Parser({
     onopentag(name, attributes) {
       const above = open[open.length - 1];
-      const style = comments((attributes.style ?? "").toLowerCase()).without.replace(/\s+/g, " ").replace(/ ?([:;,(]) ?/g, "$1");
+      const styles = comments(attributes.style ?? "");
+      styles.inside.forEach(aside);
+      const style = styles.without.toLowerCase().replace(/\s+/g, " ").replace(/ ?([:;,(]) ?/g, "$1");
       const size = FONT_SIZE.exec(style);
       const visibility = VISIBILITY.exec(style)?.[1];
       const color = COLOR.exec(style)?.[1].trim() ?? attributes.color?.toLowerCase().trim();
@@ -92,34 +112,45 @@ export function wordsOfHtml(html: string): Words {
         code: above.code || name === "style" || name === "script",
       });
       if (BLOCK.has(name)) line();
-      for (const attribute of SPOKEN) if (attributes[attribute]) aside(attributes[attribute]);
+      const empty: string[] = [name];
+      for (const [attribute, value] of Object.entries(attributes)) {
+        if (value === "") empty.push(attribute);
+        else if (SPOKEN.has(attribute) || (attribute !== "style" && isSentence(value))) aside(value);
+      }
+      // A sentence written as a tag: `<please send it>`.
+      if (isSentence(empty.join(" "))) aside(empty.join(" "));
     },
     ontext(text) {
       const at = open[open.length - 1];
-      if (at.code) return comments(text).inside.forEach(aside);
+      if (at.code) return void code.push(text);
       (at.gone || at.small || at.invisible || (at.faint && !at.painted) ? hidden : seen).push(text);
     },
     // Markup for one mail program is kept in comments, in most newsletters.
     oncomment(text) {
-      aside(withoutTags(text));
+      if (inComment) return aside(withoutBrackets(text));
+      const words = wordsOfHtml(text, true);
+      aside([words.seen, words.hidden, words.source].join("\n"));
     },
     onclosetag(name) {
+      if (code.length > 0) readCode();
       if (open.length > 1) open.pop();
       if (BLOCK.has(name)) line();
     },
   });
   for (let at = 0; at < html.length; at += SLICE) {
     if (open.length > MAX_OPEN) {
-      seen.push(withoutTags(html.slice(at)));
+      seen.push(withoutBrackets(html.slice(at)));
       break;
     }
     parser.write(html.slice(at, at + SLICE));
   }
   if (open.length <= MAX_OPEN) parser.end();
-  return { seen: tidy(seen.join("")), hidden: tidy(hidden.join("")) };
+  if (code.length > 0) readCode();
+  return { seen: tidy(seen.join("")), hidden: tidy(hidden.join("")), source: tidy(source.join("")) };
 }
 
-const withoutTags = (text: string): string => text.replace(/<[^<>]{0,2000}>/g, " ");
+/** Markup read as it stands: its tags' own words are kept. */
+const withoutBrackets = (text: string): string => text.replace(/[<>]/g, " ");
 
 /** Unicode tag characters: each stands for one ASCII character and draws
  * nothing. */
@@ -130,7 +161,7 @@ const ZERO_WIDTH = /[\u200b\u200c\u200d\u2060\ufeff]{3,}/g;
 
 /** A text with what is written in invisible characters made readable, and
  * that text on its own. */
-export function wordsOfText(text: string): Words {
+export function wordsOfText(text: string): Omit<Words, "source"> {
   const hidden: string[] = [];
   const seen = text
     .replace(TAGS, (run, at: number) => {
