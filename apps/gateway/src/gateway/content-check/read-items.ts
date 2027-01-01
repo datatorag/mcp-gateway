@@ -9,15 +9,19 @@ import { wordsOfHtml, wordsOfText } from "./hidden-text";
  * `text-sources.ts` classes `anyone`, so a new one fails there until somebody
  * adds it.
  *
- * EVERY TEXT IN AN ANSWER IS READ unless its key is on a short list of keys
- * that hold no words of a stranger's or name the user's own people: ids,
- * links, types, and recipients. A field a plugin adds later is therefore
- * checked from the day it appears.
+ * EVERY TEXT IN AN ANSWER IS READ, whatever its key, so a field a plugin adds
+ * later is checked from the day it appears. Two things are left out because
+ * they are the user's and not a stranger's words: a short value under a key
+ * that holds an id, a link, or a person (`NOT_READ`), and everything after
+ * the `?` or `#` of a web address, where sign-in links and passcodes are. A
+ * value of several words is read under any key.
+ *
+ * What could not be read is said (`partial`), never passed over.
  */
 export type CheckedItem = {
   /** The item's own id at the provider, when it has one. */
   id: string | null;
-  /** Who sent or owns it, as the answer names them. */
+  /** Who sent or owns it, as the answer names them. It can be the user. */
   sender: string | null;
   /** Its subject, title, or name. */
   title: string | null;
@@ -25,8 +29,8 @@ export type CheckedItem = {
   text: string;
   /** Some of the words are hidden from a person. */
   hidden: boolean;
-  /** Words past the cut were left out. */
-  cut: boolean;
+  /** Some of it is not in `text`: past the cut, or in a shape not read. */
+  partial: boolean;
 };
 
 export const MAX_CHECKED_CHARS = 250_000;
@@ -59,44 +63,62 @@ const COVERED: Readonly<Record<string, readonly string[]>> = {
   "gws-mcp__slides_get": [],
   "gws-mcp__tasks_list_tasks": ["items"],
   // Google's own answer, whatever it was asked for.
-  "gws-mcp__gws_run": ["messages", "items", "files", "events", "drafts"],
+  "gws-mcp__gws_run": ["messages", "threads", "items", "files", "events", "drafts", "comments", "connections", "results"],
 };
 export const COVERED_TOOLS: ReadonlySet<string> = new Set(Object.keys(COVERED));
 
-/** Keys whose value is not a stranger's words, or is a person the user's item
- * goes to. */
 const NOT_READ: ReadonlySet<string> = new Set(
   [
-    "id", "ids", "etag", "kind", "iCalUID", "historyId", "labelIds", "parents", "driveId", "calendarId", "colorId", "recurringEventId", "resourceName", "internalDate", "sha256",
+    "id", "ids", "etag", "kind", "depth", "iCalUID", "historyId", "labelIds", "parents", "driveId", "calendar", "calendarId", "colorId", "recurringEventId", "resourceName", "internalDate", "sha256",
     "threadId", "thread_id", "message_id", "messageId", "draft_id", "attachmentId", "attachment_id", "partId", "part_id", "fileId", "file_id", "documentId", "presentationId", "spreadsheetId", "objectId", "tabId",
-    "mimeType", "mime_type", "webViewLink", "link", "htmlLink", "hangoutLink", "iconLink", "selfLink", "nextPageToken", "next_page_token", "nextSyncToken",
-    "to", "cc", "bcc", "email", "emailAddress", "html_origin", "text_origin",
+    "mimeType", "mime_type", "webViewLink", "link", "htmlLink", "hangoutLink", "join_link", "iconLink", "selfLink", "contentUri", "sourceUri", "uri", "conferenceData", "nextPageToken", "next_page_token", "nextSyncToken",
+    "to", "cc", "bcc", "email", "emailAddress", "emailAddresses", "phoneNumbers", "sendAsEmail", "replyToAddress", "organizer", "creator", "html_origin", "text_origin",
   ].map((key) => key.toLowerCase())
 );
+/** Mail headers the servers on the way write, full of words and addresses. */
+const ROUTING = /^(?:received|x-received|received-spf|authentication-results|arc-.*|dkim-signature|x-google-.*|x-gm-.*|delivered-to|return-path|list-unsubscribe)$/i;
 
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
 const text = (value: unknown): string | null => (typeof value === "string" && value.trim() !== "" ? value : null);
 
-const decoded = (data: unknown): string => (typeof data === "string" ? Buffer.from(data, "base64url").toString("utf8") : "");
+/** Long enough to tell somebody to do something. An id, an address, a link,
+ * or a person's name is not. Scripts without spaces are counted in letters. */
+const isSentence = (value: string): boolean => /(?:\S+\s+){3}\S/.test(value.slice(0, 2_000)) || /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]{8}/.test(value.slice(0, 2_000));
+/** Recipients without their addresses. */
+const namesOnly = (value: string): string => value.replace(/<[^<>]{0,400}>/g, " ").replace(/\S{1,200}@\S{1,200}/g, " ");
+const withoutTokens = (value: string): string => value.replace(/(https?:\/\/[^\s?#"'<>]{1,500})[?#][^\s"'<>]*/gi, "$1");
 
-/** One of a Gmail message's own headers. */
-function header(payload: Json, name: string): string | null {
-  const headers = Array.isArray(payload.headers) ? payload.headers : [];
-  const found = headers.find((h): h is Json => isObject(h) && typeof h.name === "string" && h.name.toLowerCase() === name);
-  return text(found?.value);
+/** Encoded bytes as text, or null when they are not text. */
+function decoded(data: string): string | null {
+  const value = Buffer.from(data, "base64url").toString("utf8");
+  // A file that is not text is mostly bytes no text holds.
+  const sample = value.slice(0, 2_000);
+  const odd = (sample.match(/[\u0000-\u0008\u000e-\u001f\ufffd]/g) ?? []).length;
+  return odd > sample.length / 20 ? null : value;
 }
+
+function headersOf(payload: Json): { name: string; value: string }[] {
+  const headers = Array.isArray(payload.headers) ? payload.headers : [];
+  return headers.filter((h): h is { name: string; value: string } => isObject(h) && typeof h.name === "string" && typeof h.value === "string");
+}
+const header = (payload: Json, name: string): string | null => text(headersOf(payload).find((h) => h.name.toLowerCase() === name)?.value);
 
 /** Gathers words. What is hidden is kept with the rest: an agent reads both. */
 class Gathered {
   private readonly parts: string[] = [];
   private readonly had = new Set<string>();
   hidden = false;
+  partial = false;
 
   add(value: string): void {
     const { seen, hidden } = wordsOfText(value);
     if (hidden) this.hidden = true;
-    this.keep(seen);
+    const words = withoutTokens(seen).trim();
+    // The same words twice (a plain part and its HTML twin) are one text.
+    if (words === "" || this.had.has(words)) return;
+    this.had.add(words);
+    this.parts.push(words);
   }
   html(value: string): void {
     const { seen, hidden } = wordsOfHtml(value);
@@ -104,12 +126,11 @@ class Gathered {
     this.add(seen);
     this.add(hidden);
   }
-  /** The same words twice (a plain part and its HTML twin) are one text. */
-  private keep(value: string): void {
-    const words = value.trim();
-    if (words === "" || this.had.has(words)) return;
-    this.had.add(words);
-    this.parts.push(words);
+  encoded(data: string): void {
+    const value = decoded(data);
+    if (value === null) return;
+    if (/<(?:html|body|div|p|table|span|br|td|a)\b/i.test(value.slice(0, 20_000))) this.html(value);
+    else this.add(value);
   }
   text(): string {
     return this.parts.join("\n");
@@ -119,51 +140,100 @@ class Gathered {
 /** How deep an answer is read. Google's own nest far less. */
 const MAX_DEPTH = 60;
 
-function gather(value: unknown, into: Gathered, depth = 0): void {
-  if (typeof value === "string") return into.add(value);
-  if (depth > MAX_DEPTH || typeof value !== "object" || value === null) return;
+/** One value under a key. */
+function gatherField(key: string, value: string, into: Gathered): void {
+  const name = key.toLowerCase();
+  if (name === "html_body") into.html(value);
+  else if (name === "data") into.encoded(value);
+  else if (name === "raw") {
+    // A whole mail as it travels: its parts are encoded again inside.
+    into.encoded(value);
+    into.partial = true;
+  } else if (name === "to" || name === "cc" || name === "bcc") {
+    if (isSentence(namesOnly(value))) into.add(namesOnly(value));
+  } else if (!NOT_READ.has(name) || isSentence(value)) into.add(value);
+}
+
+function gather(value: unknown, into: Gathered, key = "", depth = 0): void {
+  if (typeof value === "string") return gatherField(key, value, into);
+  if (typeof value !== "object" || value === null) return;
+  if (depth > MAX_DEPTH) return void (into.partial = true);
   if (Array.isArray(value)) {
-    for (const entry of value) gather(entry, into, depth + 1);
+    for (const entry of value) gather(entry, into, key, depth + 1);
     return;
   }
-  for (const [key, entry] of Object.entries(value)) {
-    if (NOT_READ.has(key.toLowerCase())) continue;
-    if (key === "payload" && isObject(entry)) gatherMessage(entry, into, depth + 1);
-    else if (key === "html_body" && typeof entry === "string") into.html(entry);
-    else if (key === "raw" && typeof entry === "string") into.add(decoded(entry));
-    else gather(entry, into, depth + 1);
+  for (const [name, entry] of Object.entries(value)) {
+    if (isSentence(name)) into.add(name);
+    if (name === "payload" && isObject(entry) && (entry.headers || entry.parts || entry.body)) gatherMessage(entry, into, depth + 1);
+    // Under a key that is not read, neither is anything short inside it.
+    else gather(entry, into, NOT_READ.has(key.toLowerCase()) ? key : name, depth + 1);
   }
+}
+
+function gatherHeader(name: string, value: string, into: Gathered): void {
+  const key = name.toLowerCase();
+  if (key === "from" || key === "subject") into.add(value);
+  else if (key === "to" || key === "cc" || key === "bcc") gatherField(key, value, into);
+  else if (!ROUTING.test(name) && isSentence(namesOnly(value))) into.add(namesOnly(value));
 }
 
 /** A Gmail message as Gmail answers it: the words are in encoded parts. */
 function gatherMessage(part: Json, into: Gathered, depth: number): void {
-  for (const name of ["from", "subject"]) {
-    const value = header(part, name);
-    if (value) into.add(value);
-  }
+  if (depth > MAX_DEPTH) return void (into.partial = true);
+  for (const { name, value } of headersOf(part)) gatherHeader(name, value, into);
   if (text(part.filename)) into.add(part.filename as string);
   if (isObject(part.body) && typeof part.body.data === "string") {
-    const body = decoded(part.body.data);
-    if (part.mimeType === "text/html") into.html(body);
-    else if (typeof part.mimeType !== "string" || part.mimeType.startsWith("text/")) into.add(body);
+    const value = decoded(part.body.data);
+    if (value !== null) {
+      if (/^text\/html/i.test(String(part.mimeType))) into.html(value);
+      else into.add(value);
+    }
   }
-  if (depth < MAX_DEPTH && Array.isArray(part.parts)) for (const p of part.parts) if (isObject(p)) gatherMessage(p, into, depth + 1);
+  if (Array.isArray(part.parts)) for (const p of part.parts) if (isObject(p)) gatherMessage(p, into, depth + 1);
 }
 
-function itemOf(value: unknown): CheckedItem {
+/** An answer that does not parse: cut at the size cap, or words. Its complete
+ * strings are read one by one, each under the key before it. */
+function gatherBroken(answer: string, into: Gathered): void {
+  if (!/^\s*[[{]/.test(answer)) return into.add(answer);
+  into.partial = true;
+  let key = "";
+  let header = "";
+  for (const [, raw, end, colon] of answer.matchAll(/"((?:[^"\\]|\\.)*)("|$)(\s*:)?/g)) {
+    let value: string;
+    try {
+      value = JSON.parse(`"${end ? raw : raw.replace(/\\[^\\]{0,5}$/, "")}"`) as string;
+    } catch {
+      continue;
+    }
+    if (colon) key = value;
+    // A mail's headers come as a name and then a value. A name is read too: it
+    // may be a file's.
+    else if (key === "value" && header !== "") gatherHeader(header, value, into);
+    else {
+      header = key === "name" ? value : "";
+      gatherField(key, value, into);
+    }
+  }
+}
+
+const first = (...values: unknown[]): string | null => values.map(text).find((value) => value !== null) ?? null;
+const inside = (value: unknown, key: string): unknown => (isObject(value) ? value[key] : Array.isArray(value) ? inside(value[0], key) : undefined);
+
+function itemOf(value: unknown, broken = false): CheckedItem {
   const into = new Gathered();
-  gather(value, into);
+  if (broken) gatherBroken(value as string, into);
+  else gather(value, into);
   const all = into.text();
-  const item = isObject(value) ? value : {};
-  const payload = isObject(item.payload) ? item.payload : isObject(item.message) && isObject(item.message.payload) ? item.message.payload : {};
-  const organizer = isObject(item.organizer) ? (text(item.organizer.email) ?? text(item.organizer.displayName)) : text(item.organizer);
+  const item = isObject(value) ? (isObject(value.person) ? value.person : value) : {};
+  const payload = [item.payload, inside(item.message, "payload")].find(isObject) ?? {};
   return {
-    id: [item.message_id, item.id, item.fileId, item.file_id, item.documentId, item.presentationId, item.spreadsheetId, item.draft_id].map(text).find(Boolean) ?? null,
-    sender: text(item.from) ?? header(payload, "from") ?? organizer,
-    title: [item.subject, item.summary, item.title, item.name].map(text).find(Boolean) ?? header(payload, "subject"),
+    id: first(item.draft_id, item.message_id, item.id, item.fileId, item.file_id, item.documentId, item.presentationId, item.spreadsheetId, item.resourceName),
+    sender: first(item.from, header(payload, "from"), item.organizer, inside(item.organizer, "email"), inside(item.organizer, "displayName"), inside(item.owners, "emailAddress")),
+    title: first(item.subject, item.summary, item.title, item.name, item.filename, inside(item.names, "displayName"), header(payload, "subject")),
     text: all.slice(0, MAX_CHECKED_CHARS),
     hidden: into.hidden,
-    cut: all.length > MAX_CHECKED_CHARS,
+    partial: into.partial || all.length > MAX_CHECKED_CHARS,
   };
 }
 
@@ -172,22 +242,34 @@ function itemOf(value: unknown): CheckedItem {
 export function itemsToCheck(tool: string, result: unknown): CheckedItem[] {
   if (!Object.hasOwn(COVERED, tool) || !isObject(result) || result.isError === true || !Array.isArray(result.content)) return [];
   const items: CheckedItem[] = [];
-  for (const block of result.content) {
-    if (!isObject(block) || block.type !== "text" || typeof block.text !== "string") continue;
-    let answer: unknown;
-    try {
-      answer = JSON.parse(block.text);
-    } catch {
-      // Words, or an answer cut at the size cap: read as it is.
-      answer = block.text;
-    }
-    const key = isObject(answer) ? COVERED[tool].find((k) => Array.isArray((answer as Json)[k])) : undefined;
-    if (Array.isArray(answer)) items.push(...answer.map(itemOf));
+  const addAnswer = (answer: unknown): void => {
+    const key = isObject(answer) ? COVERED[tool].find((k) => Array.isArray(answer[k])) : undefined;
+    if (Array.isArray(answer) && !answer.every(isObject)) items.push(itemOf(answer));
+    else if (Array.isArray(answer)) for (const entry of answer) items.push(itemOf(entry));
     else if (key !== undefined) {
       const { [key]: list, ...rest } = answer as Json;
-      // What stands beside the list is somebody's too: a calendar's name.
-      items.push(...(list as unknown[]).map(itemOf), { ...itemOf(rest), id: null });
+      for (const entry of list as unknown[]) items.push(itemOf(entry));
+      // What stands beside the list can be somebody's too: a calendar's name.
+      const beside = itemOf(rest);
+      if (isSentence(beside.text)) items.push({ ...beside, id: null });
     } else items.push(itemOf(answer));
+  };
+  for (const block of result.content) {
+    if (!isObject(block) || block.type !== "text" || typeof block.text !== "string") continue;
+    const whole = parsed(block.text);
+    // Several pages come one to a line.
+    const lines = whole === undefined && block.text.includes("}\n{") ? block.text.split("\n").filter((l) => l.trim() !== "").map(parsed) : [];
+    if (whole !== undefined) addAnswer(whole);
+    else if (lines.length > 0 && !lines.includes(undefined)) lines.forEach(addAnswer);
+    else items.push(itemOf(block.text, true));
   }
-  return items.filter((item) => item.text !== "");
+  return items.filter((item) => item.text !== "" || item.partial);
+}
+
+function parsed(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
+  }
 }
