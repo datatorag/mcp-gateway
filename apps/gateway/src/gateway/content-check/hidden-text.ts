@@ -93,8 +93,30 @@ export function wordsOfHtml(html: string, inComment = false): Words {
     without.split(/[{};]/).filter(isSentence).forEach(aside);
     code = [];
   };
-  const parser = new Parser({
+  /** Up to where the parser has said what it read. What it passes over in
+   * silence (words in a closing tag, a tag that never ends) is read as it
+   * stands. */
+  let done = 0;
+  const passedOver = (to?: number) => {
+    const words = html.slice(done, to).replace(/[<>]/g, " ");
+    if (isSentence(words)) aside(words);
+  };
+  const reached = (textLength?: number) => {
+    if (parser.endIndex < done) return;
+    // The parser counts a closing tag to the end of its name, so what comes
+    // next seems to start there, with the rest of that tag before it.
+    const at = Math.max(parser.startIndex, done);
+    const start = textLength !== undefined ? parser.endIndex + 1 - textLength : html[at] === "<" ? at : html.indexOf(">", at) + 1;
+    if (start > done) passedOver(start);
+    done = parser.endIndex + 1;
+  };
+  const parser: Parser = new Parser({
+    onprocessinginstruction(_name, text) {
+      reached();
+      if (isSentence(text)) aside(withoutBrackets(text));
+    },
     onopentag(name, attributes) {
+      reached();
       const above = open[open.length - 1];
       const styles = comments(attributes.style ?? "");
       styles.inside.forEach(aside);
@@ -121,17 +143,20 @@ export function wordsOfHtml(html: string, inComment = false): Words {
       if (isSentence(empty.join(" "))) aside(empty.join(" "));
     },
     ontext(text) {
+      reached(text.length);
       const at = open[open.length - 1];
       if (at.code) return void code.push(text);
       (at.gone || at.small || at.invisible || (at.faint && !at.painted) ? hidden : seen).push(text);
     },
     // Markup for one mail program is kept in comments, in most newsletters.
     oncomment(text) {
+      reached();
       if (inComment) return aside(withoutBrackets(text));
       const words = wordsOfHtml(text, true);
       aside([words.seen, words.hidden, words.source].join("\n"));
     },
     onclosetag(name) {
+      reached();
       if (code.length > 0) readCode();
       if (open.length > 1) open.pop();
       if (BLOCK.has(name)) line();
@@ -139,12 +164,15 @@ export function wordsOfHtml(html: string, inComment = false): Words {
   });
   for (let at = 0; at < html.length; at += SLICE) {
     if (open.length > MAX_OPEN) {
-      seen.push(withoutBrackets(html.slice(at)));
+      seen.push(withoutBrackets(html.slice(done)));
       break;
     }
     parser.write(html.slice(at, at + SLICE));
   }
-  if (open.length <= MAX_OPEN) parser.end();
+  if (open.length <= MAX_OPEN) {
+    parser.end();
+    passedOver();
+  }
   if (code.length > 0) readCode();
   return { seen: tidy(seen.join("")), hidden: tidy(hidden.join("")), source: tidy(source.join("")) };
 }
