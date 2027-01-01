@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { eq } from "drizzle-orm";
-import type Stripe from "stripe";
+import Stripe from "stripe";
 import type { Database } from "@datatorag-mcp/db";
 import { stripeEvents, subscriptions, users } from "@datatorag-mcp/db";
 import { getTestDb, stopTestDb, insertTestUser, isDockerAvailable } from "@/test-utils/db";
@@ -326,19 +326,46 @@ describe.skipIf(!dockerAvailable)("stripe webhook handlers (real db)", () => {
     });
 
     it("of a customer nobody here has changes nobody", async () => {
-      const { userId, sub } = await proSubscriber();
+      const { userId, sub, status } = await proSubscriber();
+      moveTo(sub, "past_due");
       expect(await handleStripeEvent(db, failed("cus_of_nobody", inParent(sub)))).toEqual({
         duplicate: false,
         action: "payment failed for unknown customer",
       });
       expect(await planOf(userId)).toBe("pro");
+      expect(await status()).toBe("active");
     });
 
-    it("applies on redelivery when Stripe did not answer the first time", async () => {
+    it("for a subscription that Stripe does not have ends Pro, and says so in the log", async () => {
+      const { userId, cus, sub, status } = await proSubscriber();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      retrieve.mockRejectedValueOnce(
+        new Stripe.errors.StripeInvalidRequestError({
+          type: "invalid_request_error",
+          code: "resource_missing",
+          message: `No such subscription: '${sub}'`,
+          statusCode: 404,
+        })
+      );
+      expect(await handleStripeEvent(db, failed(cus, inParent(sub)))).toEqual({
+        duplicate: false,
+        action: "payment failed: subscription missing → plan free",
+      });
+      expect(await planOf(userId)).toBe("free");
+      expect(await status()).toBe("past_due");
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(sub));
+      warn.mockRestore();
+    });
+
+    it.each([
+      ["does not answer", new Stripe.errors.StripeConnectionError({ type: "api_error", message: "no answer" })],
+      ["says too many requests", new Stripe.errors.StripeRateLimitError({ type: "rate_limit_error", code: "rate_limit", message: "no answer", statusCode: 429 })],
+      ["has a fault of its own", new Stripe.errors.StripeAPIError({ type: "api_error", message: "no answer", statusCode: 500 })],
+    ])("fails when Stripe %s, and applies on redelivery", async (_what, error) => {
       const { userId, cus, sub } = await proSubscriber();
       moveTo(sub, "past_due");
       const event = failed(cus, inParent(sub));
-      retrieve.mockRejectedValueOnce(new Error("no answer"));
+      retrieve.mockRejectedValueOnce(error);
       await expect(handleStripeEvent(db, event)).rejects.toThrow("no answer");
       expect(await planOf(userId)).toBe("pro");
       await handleStripeEvent(db, event);

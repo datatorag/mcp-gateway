@@ -46,6 +46,7 @@ import { lockPlan, setOwnPlan } from "./own-plan";
  *   above. When a renewal first fails that is `past_due`, so free: a failed
  *   payment must not silently leave someone on Pro. If a Stripe retry later collects,
  *   customer.subscription.updated (status back to `active`) restores Pro.
+ *   When Stripe answers that it has no such subscription: free.
  *   An invoice that is not for a subscription changes nobody's plan: nothing
  *   would give it back before the subscription's next event.
  *
@@ -196,6 +197,11 @@ async function currentSubscription(tx: Tx, userId: string, subscriptionId: strin
   return getStripe().subscriptions.retrieve(subscriptionId, {}, RETRIEVE_OPTIONS);
 }
 
+/** Whether Stripe answered that it has no such object. */
+function isMissing(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === "resource_missing";
+}
+
 /** Writes the subscription as it was just read, and the plan it gives. */
 async function recordSubscription(tx: Tx, userId: string, sub: Stripe.Subscription): Promise<string> {
   const period = subscriptionPeriod(sub);
@@ -296,7 +302,23 @@ async function applyEvent(tx: Tx, event: Stripe.Event, captures: SubscriptionCap
       if (!userId) return "payment failed for unknown customer";
       // Usually `past_due` by now, which is not Pro. It is `active` when a
       // retry has collected before this event arrived.
-      const sub = await currentSubscription(tx, userId, subscriptionId);
+      let sub: Stripe.Subscription;
+      try {
+        sub = await currentSubscription(tx, userId, subscriptionId);
+      } catch (err) {
+        // Any other error fails the delivery, so Stripe sends it again. This
+        // answer would most likely not change, and the person would stay on
+        // Pro. The line is for the other cause, a key that is not for the
+        // account or mode the event came from.
+        if (!isMissing(err)) throw err;
+        console.warn(`[stripe-webhook] ${event.id}: Stripe has no subscription ${subscriptionId}; its person goes to free`);
+        await tx
+          .update(subscriptions)
+          .set({ status: "past_due", updatedAt: new Date() })
+          .where(eq(subscriptions.stripeSubscriptionId, subscriptionId));
+        await setOwnPlan(tx, userId, "free");
+        return "payment failed: subscription missing → plan free";
+      }
       return `payment failed: ${await recordSubscription(tx, userId, sub)}`;
     }
     default:
