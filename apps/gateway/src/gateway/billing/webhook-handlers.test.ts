@@ -5,6 +5,7 @@ import type Stripe from "stripe";
 import type { Database } from "@datatorag-mcp/db";
 import { stripeEvents, subscriptions, users } from "@datatorag-mcp/db";
 import { getTestDb, stopTestDb, insertTestUser, isDockerAvailable } from "@/test-utils/db";
+import { lockPlan } from "./own-plan";
 import { handleStripeEvent } from "./webhook-handlers";
 
 const capture = vi.fn();
@@ -235,6 +236,80 @@ describe.skipIf(!dockerAvailable)("stripe webhook handlers (real db)", () => {
       })
     );
     expect(await planOf(userId)).toBe("pro");
+  });
+
+  describe("a failed invoice", () => {
+    const failed = (customer: string, invoice: Record<string, unknown>) =>
+      ({
+        id: `evt_${randomUUID()}`,
+        type: "invoice.payment_failed",
+        data: { object: { id: "in_test", object: "invoice", customer, ...invoice } },
+      }) as unknown as Stripe.Event;
+
+    async function proSubscriber() {
+      const userId = await insertTestUser(db);
+      const cus = `cus_${randomUUID().slice(0, 8)}`;
+      const sub = `sub_${randomUUID().slice(0, 8)}`;
+      await linkCustomer(userId, cus);
+      await handleStripeEvent(
+        db,
+        subscriptionEvent({
+          eventId: `evt_${randomUUID()}`,
+          type: "customer.subscription.created",
+          subscriptionId: sub,
+          customerId: cus,
+          status: "active",
+        })
+      );
+      const status = async () => {
+        const [row] = await db
+          .select({ status: subscriptions.status })
+          .from(subscriptions)
+          .where(eq(subscriptions.stripeSubscriptionId, sub));
+        return row.status;
+      };
+      return { userId, cus, sub, status };
+    }
+
+    it.each([
+      ["no parent", { parent: null }],
+      ["a parent that is not a subscription", { parent: { type: "quote_details", subscription_details: null } }],
+    ])("for no subscription leaves the plan alone: %s", async (_what, invoice) => {
+      const { userId, cus, status } = await proSubscriber();
+      expect(await handleStripeEvent(db, failed(cus, invoice))).toEqual({
+        duplicate: false,
+        action: "payment failed, not for a subscription",
+      });
+      expect(await planOf(userId)).toBe("pro");
+      expect(await status()).toBe("active");
+    });
+
+    it("for a subscription named the way older API versions do still ends Pro", async () => {
+      const { userId, cus, sub, status } = await proSubscriber();
+      await handleStripeEvent(db, failed(cus, { subscription: sub }));
+      expect(await planOf(userId)).toBe("free");
+      expect(await status()).toBe("past_due");
+    });
+
+    it("waits for whoever is changing the person's plan", async () => {
+      const { userId, cus, sub } = await proSubscriber();
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let locked = () => {};
+      const isLocked = new Promise<void>((resolve) => (locked = resolve));
+      const other = db.transaction(async (tx) => {
+        await lockPlan(tx, userId);
+        locked();
+        await held;
+      });
+      await isLocked;
+      const delivery = handleStripeEvent(db, failed(cus, { parent: { subscription_details: { subscription: sub } } }));
+      const first = await Promise.race([delivery.then(() => "applied"), new Promise((r) => setTimeout(() => r("waiting"), 300))]);
+      release();
+      await Promise.all([other, delivery]);
+      expect(first).toBe("waiting");
+      expect(await planOf(userId)).toBe("free");
+    });
   });
 
   it("checkout.session.completed backfills the customer link and never touches plan", async () => {
