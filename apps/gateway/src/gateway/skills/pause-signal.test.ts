@@ -50,7 +50,7 @@ vi.mock("../connect-links", async (orig) => ({
 import { createMcpServer } from "../mcp-server";
 import { connectInProcess } from "../in-process-client";
 import { SKILL_RUN_CALLS_KEY, wrapMcpTools } from "@/mastra/mcp/client";
-import { ownAddresses } from "@/mastra/mcp/skill-run-gate";
+import { ownAddresses } from "../outward-targets";
 import { RequestContext } from "@mastra/core/request-context";
 import type { CallRecord } from "./call-record";
 import { NOT_CONNECTED_META_KEY } from "../not-connected";

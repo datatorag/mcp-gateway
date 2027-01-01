@@ -457,3 +457,48 @@ export function addressesNamed(rule: OwnAddressRule, args: Args): readonly strin
   }
   return named;
 }
+
+/** The object of arguments a tool call carries, and nothing dressed as one. */
+function isArguments(input: unknown): input is Readonly<Record<string, unknown>> {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return false;
+  const prototype = Object.getPrototypeOf(input);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/**
+ * Whether a write may reach someone other than the user, whose own addresses
+ * are `own` as `ownAddresses` builds them. It fails closed: a tool the table
+ * does not know may, and so may a call whose arguments cannot be read as
+ * naming only the user. A call the table classes `never` counts as one.
+ */
+export function mayReachOthers(namespacedName: string, input: unknown, own: ReadonlySet<string>): boolean {
+  const rule = outwardRuleFor(namespacedName);
+  if (rule === undefined) return true;
+  if (rule.kind === "own-work") return false;
+  if (rule.kind === "always" || rule.kind === "never") return true;
+  if (!isArguments(input)) return true;
+  try {
+    const named = addressesNamed(rule, input);
+    return named === null || named.some((address) => !own.has(address));
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The user's own addresses, in the form the rule compares: the addresses of
+ * their connected accounts and their sign-in address, trimmed and
+ * lowercased, without the empty ones. An address that cannot be compared
+ * safely is left out, so nothing matches it.
+ */
+export function ownAddresses(
+  accountAddresses: readonly (string | null | undefined)[],
+  signInAddress: string | null | undefined
+): ReadonlySet<string> {
+  const own = new Set<string>();
+  for (const value of [...accountAddresses, signInAddress]) {
+    const address = typeof value === "string" ? comparableAddress(value.trim()) : null;
+    if (address !== null) own.add(address);
+  }
+  return own;
+}
