@@ -33,6 +33,23 @@ const BLOCK = new Set(["address", "article", "blockquote", "br", "div", "dd", "d
 /** Attributes whose text a person is shown in place of something, or never. */
 const SPOKEN = ["alt", "title", "aria-label", "placeholder", "summary"];
 
+/** A text without its `/* comments *\/`, and the comments. One pass: no
+ * pattern, because a pattern looks for a closing mark from every opening one. */
+function comments(text: string): { without: string; inside: string[] } {
+  const without: string[] = [];
+  const inside: string[] = [];
+  let at = 0;
+  for (;;) {
+    const start = text.indexOf("/*", at);
+    const end = start === -1 ? -1 : text.indexOf("*/", start + 2);
+    if (end === -1) break;
+    without.push(text.slice(at, start));
+    inside.push(text.slice(start + 2, end));
+    at = end + 2;
+  }
+  return { without: without.join("") + text.slice(at), inside };
+}
+
 type Level = { gone: boolean; small: boolean; invisible: boolean; faint: boolean; painted: boolean; code: boolean };
 const PAGE: Level = { gone: false, small: false, invisible: false, faint: false, painted: false, code: false };
 
@@ -61,7 +78,7 @@ export function wordsOfHtml(html: string): Words {
   const parser = new Parser({
     onopentag(name, attributes) {
       const above = open[open.length - 1];
-      const style = (attributes.style ?? "").toLowerCase().replace(/\/\*.*?\*\//g, "").replace(/\s+/g, " ").replace(/ ?([:;,(]) ?/g, "$1");
+      const style = comments((attributes.style ?? "").toLowerCase()).without.replace(/\s+/g, " ").replace(/ ?([:;,(]) ?/g, "$1");
       const size = FONT_SIZE.exec(style);
       const visibility = VISIBILITY.exec(style)?.[1];
       const color = COLOR.exec(style)?.[1].trim() ?? attributes.color?.toLowerCase().trim();
@@ -79,10 +96,7 @@ export function wordsOfHtml(html: string): Words {
     },
     ontext(text) {
       const at = open[open.length - 1];
-      if (at.code) {
-        for (const [, comment] of text.matchAll(/\/\*([^*]{1,5000})\*\//g)) aside(comment);
-        return;
-      }
+      if (at.code) return comments(text).inside.forEach(aside);
       (at.gone || at.small || at.invisible || (at.faint && !at.painted) ? hidden : seen).push(text);
     },
     // Markup for one mail program is kept in comments, in most newsletters.

@@ -17,6 +17,9 @@ import { wordsOfHtml, wordsOfText } from "./hidden-text";
  * value of several words is read under any key.
  *
  * What could not be read is said (`partial`), never passed over.
+ *
+ * The input is a stranger's and can be 900,000 characters. Every step goes
+ * over it once, forward: no pattern here may try again from an earlier place.
  */
 export type CheckedItem = {
   /** The item's own id at the provider, when it has one. */
@@ -84,10 +87,10 @@ const text = (value: unknown): string | null => (typeof value === "string" && va
 
 /** Long enough to tell somebody to do something. An id, an address, a link,
  * or a person's name is not. Scripts without spaces are counted in letters. */
-const isSentence = (value: string): boolean => /(?:\S+\s+){3}\S/.test(value.slice(0, 2_000)) || /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]{8}/.test(value.slice(0, 2_000));
+const isSentence = (value: string): boolean => value.trim().split(/\s+/, 4).length === 4 || /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]{8}/.test(value);
 /** Recipients without their addresses. */
-const namesOnly = (value: string): string => value.replace(/<[^<>]{0,400}>/g, " ").replace(/\S{1,200}@\S{1,200}/g, " ");
-const withoutTokens = (value: string): string => value.replace(/(https?:\/\/[^\s?#"'<>]{1,500})[?#][^\s"'<>]*/gi, "$1");
+const namesOnly = (value: string): string => value.split(/\s+/).filter((word) => !word.includes("@")).join(" ");
+const withoutTokens = (value: string): string => value.replace(/https?:\/\/[^\s"'<>]+/gi, (address) => address.split(/[?#]/, 1)[0]);
 
 /** Encoded bytes as text, or null when they are not text. */
 function decoded(data: string): string | null {
@@ -192,6 +195,30 @@ function gatherMessage(part: Json, into: Gathered, depth: number): void {
   if (Array.isArray(part.parts)) for (const p of part.parts) if (isObject(p)) gatherMessage(p, into, depth + 1);
 }
 
+/** The strings of a text that was JSON until it was cut, in order. */
+function* strings(json: string): Generator<{ value: string; isKey: boolean }> {
+  let at = json.indexOf('"');
+  while (at !== -1) {
+    let end = at + 1;
+    while (end < json.length && json[end] !== '"') end += json[end] === "\\" ? 2 : 1;
+    const raw = json.slice(at + 1, end);
+    let after = end + 1;
+    while (after < json.length && json.charCodeAt(after) <= 0x20) after++;
+    yield { value: unescaped(raw), isKey: json[after] === ":" };
+    at = json.indexOf('"', end + 1);
+  }
+}
+
+/** A JSON string's contents as text. One that is cut inside an escape, or
+ * holds a line break the cut added, is still read. */
+function unescaped(raw: string): string {
+  const value = parsed(`"${raw}"`);
+  if (typeof value === "string") return value;
+  return raw.replace(/\\(?:u([\da-f]{4})|([^])|$)/gi, (_whole, code: string | undefined, one: string | undefined) =>
+    code ? String.fromCharCode(parseInt(code, 16)) : one === "n" || one === "r" || one === "t" ? "\n" : (one ?? "")
+  );
+}
+
 /** An answer that does not parse: cut at the size cap, or words. Its complete
  * strings are read one by one, each under the key before it. */
 function gatherBroken(answer: string, into: Gathered): void {
@@ -199,14 +226,8 @@ function gatherBroken(answer: string, into: Gathered): void {
   into.partial = true;
   let key = "";
   let header = "";
-  for (const [, raw, end, colon] of answer.matchAll(/"((?:[^"\\]|\\.)*)("|$)(\s*:)?/g)) {
-    let value: string;
-    try {
-      value = JSON.parse(`"${end ? raw : raw.replace(/\\[^\\]{0,5}$/, "")}"`) as string;
-    } catch {
-      continue;
-    }
-    if (colon) key = value;
+  for (const { value, isKey } of strings(answer)) {
+    if (isKey) key = value;
     // A mail's headers come as a name and then a value. A name is read too: it
     // may be a file's.
     else if (key === "value" && header !== "") gatherHeader(header, value, into);
