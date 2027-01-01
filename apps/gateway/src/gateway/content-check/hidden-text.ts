@@ -98,7 +98,7 @@ export function wordsOfHtml(html: string, inComment = false): Words {
    * stands. */
   let done = 0;
   const passedOver = (to?: number) => {
-    const words = html.slice(done, to).replace(/[<>]/g, " ");
+    const words = withoutBrackets(html.slice(done, to));
     if (isSentence(words)) aside(words);
   };
   const reached = (textLength?: number) => {
