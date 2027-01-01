@@ -258,6 +258,18 @@ describe("an answer that is cut keeps in what a whole one does", () => {
     expect(JSON.stringify(items)).not.toContain("s3cret");
     expect(items[0].title).toContain("Open https://example.com/");
   });
+  it.each([
+    "[Forgot your password?](https://example.com/reset?token=s3cret)",
+    "[Item#4](https://example.com/?token=s3cret)",
+    "Ready?https://example.com/?token=s3cret",
+    "a#b,https://example.com/?token=s3cret",
+    "Why?example.com/reset?token=s3cret",
+    "one?two#three?example.com?token=s3cret",
+  ])("nor where a question comes before the link: %s", (words) => {
+    const items = read("gmail_read", { id: "m", subject: words, body: words, html_body: `<p>Forgot your password?<a href="x">https://example.com/reset?token=s3cret</a></p>` });
+    expect(JSON.stringify(items)).not.toContain("s3cret");
+    expect(items[0].text).toContain("example.com");
+  });
   it("nor of a link with no https, and a plain question stays", () => {
     const [item] = read("gmail_read", { id: "m", body: "Open example.com/reset?token=s3cret or example.com?t=s3cret or example.com/a#s3cret now. Ready?yes #1 and v1.2?" });
     expect(item.text).toBe("Open example.com/reset or example.com or example.com/a now. Ready?yes #1 and v1.2?");
@@ -299,6 +311,9 @@ describe("time", () => {
     ["one tag of many attributes", `<p ${fill('a="b" ')}>`],
     ["links without a scheme", fill("a.b/?")],
     ["many short links", fill("a.b/?c=d ")],
+    ["questions that are almost links", fill("a.b?")],
+    ["questions that are almost links, and an equals sign first", `=${fill("a.b?")}`],
+    ["questions", fill("?#")],
     ["tags of many words", `<${fill("a b c ")}>`],
     ["a style sheet of pieces", `<style>${fill("a b c d{")}`],
     ["styles", fill('<i style="font: ( ( (">')],

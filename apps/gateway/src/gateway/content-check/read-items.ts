@@ -100,11 +100,17 @@ const hasOddNames = (value: string): boolean => value.split(/\s+/).filter(isAddr
  * none, and a sentence in a script without spaces is one. */
 const withoutTokens = (value: string): string =>
   value.replace(/\S+/g, (word) => {
-    const at = word.search(/[?#]/);
-    if (at === -1) return word;
-    const address = word.slice(0, at);
-    const isLink = address.includes("://") || (address.includes(".") && (address.includes("/") || word.includes("=", at)));
-    return isLink ? [address, ...(word.slice(at).match(/[\u0080-\uffff]{4,}/g) ?? [])].join(" ") : word;
+    const lastEquals = word.lastIndexOf("=");
+    let from = 0;
+    // A word can hold a question before its link: `password?](https://...`.
+    for (const { index } of word.matchAll(/[?#]/g)) {
+      const part = word.slice(from, index);
+      if (part.includes("://") || (part.includes(".") && (part.includes("/") || lastEquals > index))) {
+        return [word.slice(0, index), ...(word.slice(index).match(/[\u0080-\uffff]{4,}/g) ?? [])].join(" ");
+      }
+      from = index + 1;
+    }
+    return word;
   });
 
 /** Encoded bytes as text, or null when they are not text. */
