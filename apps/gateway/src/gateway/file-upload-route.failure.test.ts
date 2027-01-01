@@ -39,7 +39,7 @@ it("gives the link back and answers 500 when something of ours throws, and the l
   const app = express();
   app.use(createFileDownloadRouter({ db: {} as Database, baseUrl: "https://gw.example.test" }));
   server = await new Promise<Server>((resolve) => {
-    const s = app.listen(0, () => resolve(s));
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
   });
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const made = createUploadLink({ userId: "user-1", args: {}, baseUrl: "https://gw.example.test" });

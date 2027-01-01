@@ -217,7 +217,7 @@ describe("through the /mcp bearer gate", () => {
       res.status(404).json({ error: "session_not_found" });
     });
     const server = await new Promise<import("node:http").Server>((resolve) => {
-      const s = app.listen(0, () => resolve(s));
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
     });
     const { port } = server.address() as import("node:net").AddressInfo;
     return { url: `http://127.0.0.1:${port}/mcp`, close: () => new Promise((r) => server.close(r)) };
