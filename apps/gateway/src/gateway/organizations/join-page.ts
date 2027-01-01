@@ -14,7 +14,9 @@ export function renderJoin(invite: InviteView, opts: { action: string; signedIn:
     JOIN_COPY.title(invite.teamName),
     [
       p(JOIN_COPY.invited(invite.invitedBy, invite.address, invite.role)),
-      p(JOIN_COPY.keeps),
+      ...(invite.seat === null
+        ? [p(JOIN_COPY.keeps)]
+        : [p(JOIN_COPY.keepsWithSeats), p(invite.seat ? JOIN_COPY.seatFree : JOIN_COPY.noSeatFree)]),
       p(JOIN_COPY.seen),
       p(invite.role === "owner" ? JOIN_COPY.ownerStays : JOIN_COPY.leave),
       post(opts.action, opts.signedIn ? JOIN_COPY.join(invite.teamName) : JOIN_COPY.signIn),

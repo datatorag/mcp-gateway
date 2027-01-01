@@ -13,6 +13,7 @@ import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import {
   agentRunUsage,
+  organizationBilling,
   organizationInvites,
   organizationMembers,
   organizations,
@@ -434,6 +435,24 @@ describe.skipIf(!isDockerAvailable())("the team routes", () => {
       const { json } = await call(t.member, teams.GET, "GET");
       expect(Object.keys(json.teams[0]).sort()).toEqual(["id", "members", "name", "role"]);
       for (const row of json.teams[0].members) expect(Object.keys(row).sort()).toEqual(roster);
+    });
+
+    it("who has a seat: everybody's for the owner and an admin, and a member's own", async () => {
+      const t = await team();
+      await db.insert(organizationBilling).values({ organizationId: t.id, stripeCustomerId: `cus_${randomUUID()}`, stripeSubscriptionId: `sub_${randomUUID()}`, seats: 50, status: "active" });
+      const seated = async (who: typeof t.owner) => {
+        const { json } = await call(who, teams.GET, "GET");
+        const members = json.teams[0].members as { userId: string; hasSeat?: true }[];
+        return { on: members.filter((m) => m.hasSeat).map((m) => m.userId).sort(), all: members.map((m) => m.userId).sort() };
+      };
+      for (const who of [t.owner, t.admin]) {
+        const { on, all } = await seated(who);
+        expect(on).toEqual(all);
+      }
+      expect((await seated(t.member)).on).toEqual([t.member.id]);
+      await db.update(organizationBilling).set({ seats: 1 }).where(eq(organizationBilling.organizationId, t.id));
+      expect((await seated(t.admin)).on).toEqual([t.owner.id]);
+      expect((await seated(t.member)).on).toEqual([]);
     });
 
     it("never answers the organization's code", async () => {

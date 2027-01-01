@@ -3,7 +3,8 @@ import { PRO_RUNS_BULLET, freeAllowanceBullet, proAllowanceBullet } from "@/app/
 import { FreeCta, ProCheckout } from "@/app/pricing/pricing-ctas";
 import { PRICE_LABEL } from "@/app/pricing/price-label";
 import { PortalAction } from "@/components/portal-action";
-import { CANCEL_SENTENCE, NOT_BILLED_THROUGH_STRIPE } from "@/app/dashboard/billing/billing-copy";
+import type { Seat } from "@/gateway/billing/seats";
+import { CANCEL_SENTENCE, NOT_BILLED_THROUGH_STRIPE, OWN_PLAN_TOO, seatSentence } from "@/app/dashboard/billing/billing-copy";
 
 /**
  * The Free, Pro and Enterprise cards, shared by /pricing and the dashboard's
@@ -90,6 +91,8 @@ export interface CurrentPlan {
   plan: string;
   /** A Stripe customer exists, so the portal can open (SCRUM-81). */
   hasBillingAccount: boolean;
+  /** For somebody with a seat on a team. */
+  seat?: Seat;
 }
 
 function tierOf(plan: string): TierName {
@@ -128,7 +131,12 @@ function BillingAction({ tier, current }: { tier: Tier; current: CurrentPlan }) 
   if (tier.name === "Pro" && mine === "Free") {
     return <ProCheckout className={ctaPrimary} />;
   }
+  const { seat } = current;
   if (tier.name === "Pro" && mine === "Pro") {
+    // They have no plan of their own to cancel.
+    if (seat && !seat.hasOwn) {
+      return <p className="mt-8 text-sm text-muted-foreground">{seatSentence(seat.teams)}</p>;
+    }
     if (!current.hasBillingAccount) {
       return <p className="mt-8 text-sm text-muted-foreground">{NOT_BILLED_THROUGH_STRIPE}</p>;
     }
@@ -139,11 +147,14 @@ function BillingAction({ tier, current }: { tier: Tier; current: CurrentPlan }) 
           source="billing_plan_manage"
           className={`${ctaSecondary.replace("mt-8 ", "")} w-full`}
         />
-        <p className="mt-3 text-xs leading-relaxed text-muted-foreground">{CANCEL_SENTENCE}</p>
+        <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+          {seat ? `${seatSentence(seat.teams)} ${OWN_PLAN_TOO}` : CANCEL_SENTENCE}
+        </p>
       </div>
     );
   }
-  if (tier.name === "Free" && mine === "Pro" && current.hasBillingAccount) {
+  // With a seat, canceling their own plan would not put them on Free.
+  if (tier.name === "Free" && mine === "Pro" && current.hasBillingAccount && !seat) {
     return (
       <PortalAction label="Downgrade" source="billing_plan_downgrade" className={`${ctaSecondary} w-full`} />
     );

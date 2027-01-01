@@ -1,3 +1,5 @@
+import { listOf } from "@/lib/list-of";
+
 /* Every sentence the Billing page says (SCRUM-352), in one module so the copy
  * test can hold all of it: no em dashes, and nothing here claims a state the
  * page cannot see. In particular nothing says "cancelling": a portal
@@ -12,6 +14,11 @@ export const CANCEL_SENTENCE =
 
 export const NOT_BILLED_THROUGH_STRIPE =
   "This account's Pro plan isn't billed through Stripe, so there's nothing to manage here.";
+
+/** For somebody with a seat on a team. */
+export const seatSentence = (teams: string[]) => `Your Pro plan is paid for by ${listOf(teams)}.`;
+export const OWN_PLAN_TOO =
+  "You also have a Pro subscription of your own. If you cancel it, you stay on Pro for as long as you have a seat on a team.";
 
 export const USAGE_TITLE = "This period";
 export const CALLS_LABEL = "Tool calls";

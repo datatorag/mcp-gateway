@@ -27,7 +27,7 @@ const retrieve = vi.fn(async (id: string) => atStripe.get(id));
 vi.mock("../../lib/stripe", () => ({ getStripe: () => ({ subscriptions: { retrieve } }) }));
 
 const { handleStripeEvent } = await import("./webhook-handlers");
-const { settleEverybody } = await import("./seats");
+const { seatOf, settleEverybody } = await import("./seats");
 const { lockPlan } = await import("./own-plan");
 const { acceptInvite, createTeam, inviteMember } = await import("../organizations/invites");
 const { lockOrganization, removeMember } = await import("../organizations/store");
@@ -272,6 +272,24 @@ describe.skipIf(!isDockerAvailable())("seats on a team", () => {
       expect(await plans(userId)).toEqual(["pro, own pro"]);
       await leave(teamId, userId);
       expect(await plans(userId)).toEqual(["pro"]);
+    });
+
+    it("is told apart from what the team pays, for the Billing page", async () => {
+      const { userId, own } = await subscriber();
+      expect(await seatOf(db, userId)).toBeUndefined();
+      const { teamId, owner } = await teamOf(userId);
+      await teamPays(teamId, 2);
+      expect(await seatOf(db, userId)).toEqual({ teams: ["Fixture team"], hasOwn: true });
+      expect(await seatOf(db, owner)).toEqual({ teams: ["Fixture team"], hasOwn: false });
+      // Stripe still has it, and may still charge: they must be able to cancel.
+      for (const status of ["past_due", "unpaid", "paused", "incomplete"]) {
+        await own(status);
+        expect(await seatOf(db, userId), status).toMatchObject({ hasOwn: true });
+      }
+      await own("canceled");
+      expect(await seatOf(db, userId)).toEqual({ teams: ["Fixture team"], hasOwn: false });
+      await teamPays(teamId, 1);
+      expect(await seatOf(db, userId)).toBeUndefined();
     });
 
     it("is not touched by what the team pays, even for the owner", async () => {

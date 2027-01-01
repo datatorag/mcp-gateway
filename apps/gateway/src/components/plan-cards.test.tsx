@@ -99,3 +99,25 @@ describe("billing mode (the signed-in user's plan)", () => {
     expect(TIERS.map((t) => t.name)).toEqual(["Free", "Pro", "Enterprise"]);
   });
 });
+
+describe("billing mode, with a seat on a team", () => {
+  const seat = (hasOwn: boolean) => ({ teams: ["Acme", "Beta"], hasOwn });
+
+  it.each([true, false])("the team pays: says so, and offers nothing to manage or buy (a Stripe customer: %s)", (hasBillingAccount) => {
+    render(<PlanCards current={{ plan: "pro", hasBillingAccount, seat: seat(false) }} />);
+    const [free, pro] = cards();
+    expect(actions(free)).toEqual([]);
+    expect(actions(pro)).toEqual([]);
+    expect(pro.textContent).toContain("Your Pro plan is paid for by Acme and Beta.");
+    expect(pro.textContent).not.toContain("of your own");
+  });
+
+  it("they have a plan of their own too: says so, and lets them cancel their own, which is no downgrade", () => {
+    render(<PlanCards current={{ plan: "pro", hasBillingAccount: true, seat: seat(true) }} />);
+    const [free, pro] = cards();
+    expect(actions(free)).toEqual([]);
+    expect(actions(pro)).toEqual(["Manage or cancel"]);
+    expect(pro.textContent).toContain("You also have a Pro subscription of your own. If you cancel it, you stay on Pro for as long as you have a seat on a team.");
+    expect(pro.textContent).not.toContain("until the end of the period");
+  });
+});

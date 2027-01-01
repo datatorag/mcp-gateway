@@ -16,7 +16,7 @@ import { findChrome, launchChrome, waitForEvent, type Chrome } from "../../test-
 import { pressForm } from "../../test-utils/press-form";
 
 const signedIn = vi.hoisted(() => ({ as: null as string | null }));
-const invited = vi.hoisted(() => ({ teamName: "Acme", address: "tom@example.test", role: "member", invitedBy: "ana@example.test" }));
+const invited = vi.hoisted(() => ({ teamName: "Acme", address: "tom@example.test", role: "member", invitedBy: "ana@example.test", seat: null }));
 vi.mock("./invites", () => ({
   INVITE_TOKEN: /^[A-Za-z0-9_-]{43}$/,
   readInvite: async () => invited,

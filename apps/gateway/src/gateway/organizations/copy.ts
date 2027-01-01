@@ -60,6 +60,11 @@ export const JOIN_COPY = {
     `${sender(invitedBy)} invited ${address} to this team as ${AS_ROLE[role]}.`,
   keeps:
     "You keep your own login, your own connected accounts, and your own plan. Nobody on the team can use your accounts.",
+  keepsWithSeats:
+    "You keep your own login and your own connected accounts. Nobody on the team can use your accounts.",
+  seatFree:
+    "The team has a free Pro seat right now, so you'd join on Pro. If you already pay for Pro, that keeps renewing until you cancel it on your Billing page.",
+  noSeatFree: "The team has no free Pro seat right now, so you'd join on your own plan.",
   seen: "Everyone on the team can see your name, your sign-in address, your role, and the day you joined. The owner and admins can also see how many tool calls and agent runs you make from the day you join. They can't see what's in them.",
   leave: "You can leave at any time from the Team page.",
   ownerStays: "As the owner you can't leave the team yourself.",
