@@ -45,6 +45,7 @@ export {
 } from "./organizations";
 export { organizationMembers, ORGANIZATION_ROLES, type OrganizationRole } from "./organization-members";
 export { organizationInvites } from "./organization-invites";
+export { organizationBilling } from "./organization-billing";
 export {
   connectorEntitlements,
   ENTITLEMENT_SUBJECT_KINDS,
