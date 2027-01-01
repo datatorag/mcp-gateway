@@ -102,7 +102,7 @@ describe("the /mcp body gate (SCRUM-437)", () => {
       res.json({ state: res.locals.mcpAuth, bodyKeys: req.body && typeof req.body === "object" ? Object.keys(req.body) : null });
     });
     const server = await new Promise<import("node:http").Server>((resolve) => {
-      const s = app.listen(0, () => resolve(s));
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
     });
     const { port } = server.address() as import("node:net").AddressInfo;
     return { url: `http://127.0.0.1:${port}/mcp`, close: () => new Promise((r) => server.close(r)) };

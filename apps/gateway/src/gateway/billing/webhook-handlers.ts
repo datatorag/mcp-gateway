@@ -25,12 +25,12 @@ import { lockPlan, setOwnPlan } from "./own-plan";
  *    instead of compounding. Layer 1 is the guarantee; this is the seatbelt.
  *
  * DELIVERY ORDER DOES NOT DECIDE A SUBSCRIPTION'S STATE. Stripe does not
- * promise order, and a delivery that failed is retried later, so the state in
- * a subscription event can be older than one already applied. A subscription
- * event is therefore a signal to read the subscription from Stripe and apply
- * what it is now. The read and the write happen under a lock per user, so of
- * two deliveries at once the later write is also the later read. If Stripe
- * does not answer, the delivery fails and its retry reads again.
+ * promise order, and a delivery that failed is retried later, so what an event
+ * says can be older than what is already applied. A subscription event, or a
+ * failed payment for one, is therefore a signal to read the subscription from
+ * Stripe and apply what it is now. The read and the write happen under a lock
+ * per user, so of two deliveries at once the later write is also the later
+ * read. If Stripe does not answer, the delivery fails and its retry reads again.
  *
  * WHAT EACH EVENT DOES TO `users.plan`:
  * - checkout.session.completed          → nothing (customer id backfill only;
@@ -42,8 +42,9 @@ import { lockPlan, setOwnPlan } from "./own-plan";
  *   user keeps Pro until then — cancellation respects the paid-through date.
  * - customer.subscription.deleted       → free (fires at period end for a
  *   cancel_at_period_end cancellation, immediately for a hard cancel)
- * - invoice.payment_failed              → free, immediately. A failed payment
- *   must not silently leave someone on Pro; if a Stripe retry later collects,
+ * - invoice.payment_failed              → plan follows the current status, as
+ *   above. When a renewal first fails that is `past_due`, so free: a failed
+ *   payment must not silently leave someone on Pro. If a Stripe retry later collects,
  *   customer.subscription.updated (status back to `active`) restores Pro.
  *   An invoice that is not for a subscription changes nobody's plan: nothing
  *   would give it back before the subscription's next event.
@@ -195,6 +196,38 @@ async function currentSubscription(tx: Tx, userId: string, subscriptionId: strin
   return getStripe().subscriptions.retrieve(subscriptionId, {}, RETRIEVE_OPTIONS);
 }
 
+/** Writes the subscription as it was just read, and the plan it gives. */
+async function recordSubscription(tx: Tx, userId: string, sub: Stripe.Subscription): Promise<string> {
+  const period = subscriptionPeriod(sub);
+  const status = sub.status as SubscriptionStatus;
+  const priceId = sub.items.data[0]?.price?.id ?? "";
+  await tx
+    .insert(subscriptions)
+    .values({
+      userId,
+      stripeSubscriptionId: sub.id,
+      stripePriceId: priceId,
+      status,
+      cancelAtPeriodEnd: sub.cancel_at_period_end,
+      currentPeriodStart: period.start,
+      currentPeriodEnd: period.end,
+    })
+    .onConflictDoUpdate({
+      target: subscriptions.stripeSubscriptionId,
+      set: {
+        stripePriceId: priceId,
+        status,
+        cancelAtPeriodEnd: sub.cancel_at_period_end,
+        currentPeriodStart: period.start,
+        currentPeriodEnd: period.end,
+        updatedAt: new Date(),
+      },
+    });
+  const plan = planForSubscriptionStatus(sub.status);
+  await setOwnPlan(tx, userId, plan);
+  return `subscription ${sub.status} → plan ${plan}`;
+}
+
 async function applySubscriptionState(
   tx: Tx,
   event:
@@ -227,34 +260,7 @@ async function applySubscriptionState(
   for (const name of subscriptionTransitions(event.type, delivered, previous, !other)) {
     captures.push({ userId, event: name, plan: SUBSCRIBED_PLAN, interval: intervalOf(delivered) });
   }
-  const period = subscriptionPeriod(sub);
-  const status = sub.status as SubscriptionStatus;
-  const priceId = sub.items.data[0]?.price?.id ?? "";
-  await tx
-    .insert(subscriptions)
-    .values({
-      userId,
-      stripeSubscriptionId: sub.id,
-      stripePriceId: priceId,
-      status,
-      cancelAtPeriodEnd: sub.cancel_at_period_end,
-      currentPeriodStart: period.start,
-      currentPeriodEnd: period.end,
-    })
-    .onConflictDoUpdate({
-      target: subscriptions.stripeSubscriptionId,
-      set: {
-        stripePriceId: priceId,
-        status,
-        cancelAtPeriodEnd: sub.cancel_at_period_end,
-        currentPeriodStart: period.start,
-        currentPeriodEnd: period.end,
-        updatedAt: new Date(),
-      },
-    });
-  const plan = planForSubscriptionStatus(sub.status);
-  await setOwnPlan(tx, userId, plan);
-  return `subscription ${sub.status} → plan ${plan}`;
+  return recordSubscription(tx, userId, sub);
 }
 
 async function applyEvent(tx: Tx, event: Stripe.Event, captures: SubscriptionCapture[]): Promise<string> {
@@ -287,18 +293,11 @@ async function applyEvent(tx: Tx, event: Stripe.Event, captures: SubscriptionCap
       const subscriptionId = subscriptionOf(invoice);
       if (!subscriptionId) return "payment failed, not for a subscription";
       const userId = await resolveUserId(tx, customerId ?? null, undefined);
-      // The lock before either write, the order a subscription event takes.
-      if (userId) await lockPlan(tx, userId);
-      await tx
-        .update(subscriptions)
-        .set({ status: "past_due", updatedAt: new Date() })
-        .where(eq(subscriptions.stripeSubscriptionId, subscriptionId));
       if (!userId) return "payment failed for unknown customer";
-      // Downgrade NOW rather than waiting for the subscription to reach
-      // `unpaid`/`canceled`: a failed payment must not silently leave someone
-      // on Pro. If a retry collects, subscription.updated restores Pro.
-      await setOwnPlan(tx, userId, "free");
-      return "payment failed → plan free";
+      // Usually `past_due` by now, which is not Pro. It is `active` when a
+      // retry has collected before this event arrived.
+      const sub = await currentSubscription(tx, userId, subscriptionId);
+      return `payment failed: ${await recordSubscription(tx, userId, sub)}`;
     }
     default:
       return `unhandled event type ${event.type}`;

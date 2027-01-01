@@ -5,6 +5,7 @@ import type Stripe from "stripe";
 import type { Database } from "@datatorag-mcp/db";
 import { stripeEvents, subscriptions, users } from "@datatorag-mcp/db";
 import { getTestDb, stopTestDb, insertTestUser, isDockerAvailable } from "@/test-utils/db";
+import { untilWaitingOn } from "@/test-utils/lock-wait";
 import { lockPlan } from "./own-plan";
 import { handleStripeEvent } from "./webhook-handlers";
 
@@ -214,8 +215,9 @@ describe.skipIf(!dockerAvailable)("stripe webhook handlers (real db)", () => {
         },
       },
     } as unknown as Stripe.Event;
+    atStripe.set(sub, { ...atStripe.get(sub)!, status: "past_due" });
     const outcome = await handleStripeEvent(db, failedInvoice);
-    expect(outcome).toEqual({ duplicate: false, action: "payment failed → plan free" });
+    expect(outcome).toEqual({ duplicate: false, action: "payment failed: subscription past_due → plan free" });
     expect(await planOf(userId)).toBe("free");
     const [row] = await db
       .select({ status: subscriptions.status })
@@ -239,12 +241,16 @@ describe.skipIf(!dockerAvailable)("stripe webhook handlers (real db)", () => {
   });
 
   describe("a failed invoice", () => {
-    const failed = (customer: string, invoice: Record<string, unknown>) =>
+    const failed = (customer: unknown, invoice: Record<string, unknown>) =>
       ({
         id: `evt_${randomUUID()}`,
         type: "invoice.payment_failed",
         data: { object: { id: "in_test", object: "invoice", customer, ...invoice } },
       }) as unknown as Stripe.Event;
+
+    /** What Stripe answers about the subscription from now on. */
+    const moveTo = (sub: string, status: Stripe.Subscription.Status) =>
+      atStripe.set(sub, { ...atStripe.get(sub)!, status });
 
     async function proSubscriber() {
       const userId = await insertTestUser(db);
@@ -284,30 +290,73 @@ describe.skipIf(!dockerAvailable)("stripe webhook handlers (real db)", () => {
       expect(await status()).toBe("active");
     });
 
-    it("for a subscription named the way older API versions do still ends Pro", async () => {
+    const inParent = (subscription: unknown) => ({ parent: { subscription_details: { subscription } } });
+
+    it.each([
+      ["in its parent", (sub: string) => inParent(sub)],
+      ["in its parent, as the whole object", (sub: string) => inParent({ id: sub, object: "subscription" })],
+      ["on itself, as older API versions do", (sub: string) => ({ subscription: sub })],
+      ["in both places", (sub: string) => ({ ...inParent(sub), subscription: sub })],
+    ])("that names the subscription %s ends Pro", async (_where, invoiceFor) => {
       const { userId, cus, sub, status } = await proSubscriber();
-      await handleStripeEvent(db, failed(cus, { subscription: sub }));
+      moveTo(sub, "past_due");
+      expect(await handleStripeEvent(db, failed(cus, invoiceFor(sub)))).toEqual({
+        duplicate: false,
+        action: "payment failed: subscription past_due → plan free",
+      });
       expect(await planOf(userId)).toBe("free");
       expect(await status()).toBe("past_due");
     });
 
-    it("waits for whoever is changing the person's plan", async () => {
+    it("that carries the whole customer finds the person", async () => {
       const { userId, cus, sub } = await proSubscriber();
-      let release = () => {};
-      const held = new Promise<void>((resolve) => (release = resolve));
-      let locked = () => {};
-      const isLocked = new Promise<void>((resolve) => (locked = resolve));
-      const other = db.transaction(async (tx) => {
-        await lockPlan(tx, userId);
-        locked();
-        await held;
+      moveTo(sub, "past_due");
+      await handleStripeEvent(db, failed({ id: cus, object: "customer" }, inParent(sub)));
+      expect(await planOf(userId)).toBe("free");
+    });
+
+    it("that arrives after a retry has collected leaves Pro alone", async () => {
+      const { userId, cus, sub, status } = await proSubscriber();
+      expect(await handleStripeEvent(db, failed(cus, inParent(sub)))).toEqual({
+        duplicate: false,
+        action: "payment failed: subscription active → plan pro",
       });
-      await isLocked;
-      const delivery = handleStripeEvent(db, failed(cus, { parent: { subscription_details: { subscription: sub } } }));
-      const first = await Promise.race([delivery.then(() => "applied"), new Promise((r) => setTimeout(() => r("waiting"), 300))]);
-      release();
-      await Promise.all([other, delivery]);
-      expect(first).toBe("waiting");
+      expect(await planOf(userId)).toBe("pro");
+      expect(await status()).toBe("active");
+    });
+
+    it("of a customer nobody here has changes nobody", async () => {
+      const { userId, sub } = await proSubscriber();
+      expect(await handleStripeEvent(db, failed("cus_of_nobody", inParent(sub)))).toEqual({
+        duplicate: false,
+        action: "payment failed for unknown customer",
+      });
+      expect(await planOf(userId)).toBe("pro");
+    });
+
+    it("applies on redelivery when Stripe did not answer the first time", async () => {
+      const { userId, cus, sub } = await proSubscriber();
+      moveTo(sub, "past_due");
+      const event = failed(cus, inParent(sub));
+      retrieve.mockRejectedValueOnce(new Error("no answer"));
+      await expect(handleStripeEvent(db, event)).rejects.toThrow("no answer");
+      expect(await planOf(userId)).toBe("pro");
+      await handleStripeEvent(db, event);
+      expect(await planOf(userId)).toBe("free");
+    });
+
+    it("asks Stripe only once nobody else is changing the person's plan", async () => {
+      const { userId, cus, sub } = await proSubscriber();
+      moveTo(sub, "past_due");
+      retrieve.mockClear();
+      const delivery = await db.transaction(async (tx) => {
+        await lockPlan(tx, userId);
+        const started = handleStripeEvent(db, failed(cus, inParent(sub)));
+        await untilWaitingOn(db, tx, 1);
+        expect(retrieve).not.toHaveBeenCalled();
+        return { started };
+      });
+      await delivery.started;
       expect(await planOf(userId)).toBe("free");
     });
   });

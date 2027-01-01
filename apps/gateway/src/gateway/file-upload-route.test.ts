@@ -28,7 +28,7 @@ async function serve(limits?: { deadlineMs?: number; stallMs?: number }) {
   // path the router should have kept shows up as a 200.
   app.use((_req, res) => void res.status(200).send("the app"));
   server = await new Promise<Server>((resolve) => {
-    const s = app.listen(0, () => resolve(s));
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
   });
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
