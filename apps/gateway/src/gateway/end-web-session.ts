@@ -8,6 +8,7 @@ import { inSpace, PERSONAL_SPACE } from "./access/space";
 import { dropConnectLinksQuietly } from "./connect-links";
 import { GWS_CONNECT_HINT_COOKIE } from "./connectors/google/oauth";
 import { dropLinksForUser } from "./file-download";
+import { dropHeldCallsForUser } from "./held-calls";
 
 /** "Connect it here anyway", asked for (`armDuplicateAck` in `auth.ts`), and
  * then bound to one connect. */
@@ -51,6 +52,7 @@ async function endWebSession(db: Database, sessionToken: unknown): Promise<strin
   // Signing out takes the user's open download links with it (SCRUM-420),
   // and its connect links (SCRUM-466).
   dropLinksForUser(ended.userId);
+  dropHeldCallsForUser(ended.userId);
   await dropConnectLinksQuietly(db, ended.userId);
   return ended.userId;
 }

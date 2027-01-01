@@ -32,6 +32,9 @@ export interface ClassifyInput {
    * its connection is broken (SCRUM-466): a user error that never reached a
    * provider, so it never uses the allowance. */
   notConnected?: boolean;
+  /** The call waits for the user's approval ("Ask me first"), or they said
+   * no: it reached no provider, so it never uses the allowance. */
+  heldForUser?: boolean;
   /** What the plugin said about a failed call, read from the result's
    * `_meta` by `pluginFailureOf` (SCRUM-154). Absent for the gateway's own
    * refusals and for a result without the field: those stay user errors. */
@@ -190,7 +193,7 @@ export function classifyOutcome(input: ClassifyInput): ClassifyResult {
   }
   if (input.isError) {
     if (ourFailure(input)) return { status: "server_error", meter: false };
-    if (input.notConnected) return { status: "user_error", meter: false };
+    if (input.notConnected || input.heldForUser) return { status: "user_error", meter: false };
     // SCRUM-536: the account can never serve the call, the not-connected class.
     if (userFaultOf(input.failure)) return { status: "user_error", meter: false };
     return {
