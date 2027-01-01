@@ -106,11 +106,17 @@ export function wordsOfHtml(html: string, inComment = false): Words {
     // The parser counts a closing tag to the end of its name, so what comes
     // next seems to start there, with the rest of that tag before it.
     const at = Math.max(parser.startIndex, done);
-    const start = textLength !== undefined ? parser.endIndex + 1 - textLength : html[at] === "<" ? at : html.indexOf(">", at) + 1;
+    const start = textLength !== undefined ? parser.endIndex + 1 - textLength : html[at] === "<" ? at : html.indexOf(">", at) + 1 || parser.endIndex + 1;
     if (start > done) passedOver(start);
     done = parser.endIndex + 1;
   };
+  /** The attributes of the tag being read, every one: the parser's own list
+   * keeps one of each name. */
+  let given: [string, string][] = [];
   const parser: Parser = new Parser({
+    onattribute(name, value) {
+      given.push([name, value]);
+    },
     onprocessinginstruction(_name, text) {
       reached();
       if (isSentence(text)) aside(withoutBrackets(text));
@@ -135,10 +141,11 @@ export function wordsOfHtml(html: string, inComment = false): Words {
       });
       if (BLOCK.has(name)) line();
       const empty: string[] = [name];
-      for (const [attribute, value] of Object.entries(attributes)) {
+      for (const [attribute, value] of given) {
         if (value === "") empty.push(attribute);
         else if (SPOKEN.has(attribute) || (attribute !== "style" && isSentence(value))) aside(value);
       }
+      given = [];
       // A sentence written as a tag: `<please send it>`.
       if (isSentence(empty.join(" "))) aside(empty.join(" "));
     },
@@ -163,13 +170,11 @@ export function wordsOfHtml(html: string, inComment = false): Words {
     },
   });
   for (let at = 0; at < html.length; at += SLICE) {
-    if (open.length > MAX_OPEN) {
-      seen.push(withoutBrackets(html.slice(done)));
-      break;
-    }
+    if (open.length > MAX_OPEN) break;
     parser.write(html.slice(at, at + SLICE));
   }
-  if (open.length <= MAX_OPEN) {
+  if (open.length > MAX_OPEN) seen.push(withoutBrackets(html.slice(done)));
+  else {
     parser.end();
     passedOver();
   }

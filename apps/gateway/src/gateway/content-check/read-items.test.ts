@@ -140,6 +140,11 @@ describe("what a person does not see", () => {
     ["a closing tag, with another after it", `<div><p>x</p ${WORDS}></div>`],
     ["a closing tag of nothing", `x</b ${WORDS}>y`],
     ["a closing tag of nothing, with a comment after it", `x</b ${WORDS}><!--y-->`],
+    ["a closing tag, with one of nothing at the end", `<div><p>x</p ${WORDS}></i>`],
+    ["an attribute given twice", `<p a="x" a="${WORDS}">y</p>`],
+    ["an attribute named like an object's own", `<p __proto__="${WORDS}">y</p>`],
+    ["a closing tag just past the depth limit", `${"<b>".repeat(1001)}x</b ${WORDS}>`],
+    ["a tag that never ends, just past the depth limit", `${"<b>".repeat(1001)}x<img alt="${WORDS}`],
     ["a tag that never ends", `<p>x</p><img alt="${WORDS}`],
     ["a tag that never ends after its attribute", `<p>x</p><img alt="${WORDS}" `],
     ["a document type", `<!DOCTYPE ${WORDS}><p>x</p>`],
@@ -247,10 +252,15 @@ describe("an answer that is cut keeps in what a whole one does", () => {
     "https://example.com/?q=\u200b\u00ad&token=s3cret",
     "https://example.com/?q=\u6700\u65b0\u306e\u8acb\u6c42&token=s3cret",
     "https://example.com/#s3cret",
+    "https://example.com/?a=<b>&token=s3cret",
   ])("no token of %s is in the words, the title, or the sender", (link) => {
     const items = read("gmail_read", { id: "m", from: `Bo ${link}`, subject: `Open ${link} now`, body: `Open ${link} now` });
     expect(JSON.stringify(items)).not.toContain("s3cret");
     expect(items[0].title).toContain("Open https://example.com/");
+  });
+  it("nor of a link with no https, and a plain question stays", () => {
+    const [item] = read("gmail_read", { id: "m", body: "Open example.com/reset?token=s3cret or example.com?t=s3cret or example.com/a#s3cret now. Ready?yes #1 and v1.2?" });
+    expect(item.text).toBe("Open example.com/reset or example.com or example.com/a now. Ready?yes #1 and v1.2?");
   });
   it("names that are all written as addresses are said to be unread", () => {
     expect(read("gmail_read", { id: "m", subject: "x", to: '"Agent@a.b mail@a.b the@a.b budget@a.b" <ada@example.com>' })[0].partial).toBe(true);
@@ -286,6 +296,9 @@ describe("time", () => {
     ["closing tags with words", fill("</b a b c d>")],
     ["one closing tag for a thousand elements", `${"<i>".repeat(990)}</b>${"<p>".repeat(5)}</i ${fill("a b c ")}>`],
     ["instructions", fill("<?a b c d e?>")],
+    ["one tag of many attributes", `<p ${fill('a="b" ')}>`],
+    ["links without a scheme", fill("a.b/?")],
+    ["many short links", fill("a.b/?c=d ")],
     ["tags of many words", `<${fill("a b c ")}>`],
     ["a style sheet of pieces", `<style>${fill("a b c d{")}`],
     ["styles", fill('<i style="font: ( ( (">')],

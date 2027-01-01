@@ -16,7 +16,8 @@ import { isSentence, wordsOfHtml, wordsOfText } from "./hidden-text";
  * the `?` or `#` of a web address, where sign-in links and passcodes are. A
  * value of several words is read under any key.
  *
- * What could not be read is said (`partial`), never passed over.
+ * What is known not to be read is said (`partial`). It is made for a check that
+ * marks, not for one that blocks: somebody set on it can still hide words.
  *
  * The input is a stranger's and can be 900,000 characters. Every step goes
  * over it once, forward: no pattern here may try again from an earlier place.
@@ -94,14 +95,17 @@ const namesOnly = (value: string): string => value.split(/\s+/).filter((word) =>
 /** More addresses than recipients have, even named by their own address: some
  * may be words written as one. */
 const hasOddNames = (value: string): boolean => value.split(/\s+/).filter(isAddress).length > 2 * value.split(",").length;
-/** Web addresses without what follows the `?` or `#`. Of that, only a run of
- * letters outside ASCII is kept: a token has none, and a sentence in a script
- * without spaces is one. The query is optional so that every address is passed
- * over once. */
+/** Web addresses, with or without their `https://`, without what follows the
+ * `?` or `#`. Of that, only a run of letters outside ASCII is kept: a token has
+ * none, and a sentence in a script without spaces is one. */
 const withoutTokens = (value: string): string =>
-  value.replace(/(https?:\/\/[^\s<>?#]+)(?:[?#]([^\s<>]*))?/gi, (_whole, address: string, query = "") =>
-    [address, ...((query as string).match(/[\u0080-\uffff]{4,}/g) ?? [])].join(" ")
-  );
+  value.replace(/\S+/g, (word) => {
+    const at = word.search(/[?#]/);
+    if (at === -1) return word;
+    const address = word.slice(0, at);
+    const isLink = address.includes("://") || (address.includes(".") && (address.includes("/") || word.includes("=", at)));
+    return isLink ? [address, ...(word.slice(at).match(/[\u0080-\uffff]{4,}/g) ?? [])].join(" ") : word;
+  });
 
 /** Encoded bytes as text, or null when they are not text. */
 function decoded(data: string): string | null {
