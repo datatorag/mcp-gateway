@@ -16,6 +16,7 @@ describe("planLimits", () => {
       hardCap: true,
       multiAccount: true,
       agentRuns: FREE_MONTHLY_AGENT_RUNS,
+      askFirst: false,
     });
   });
   it("multi-account is included on Free — ruled 2026-08-07, advertised on /pricing", () => {
@@ -25,6 +26,10 @@ describe("planLimits", () => {
     for (const plan of PLAN_VALUES) {
       expect(planLimits(plan).multiAccount, `multiAccount on ${plan}`).toBe(true);
     }
+  });
+  it("only pro may turn on Ask me first, and an unknown plan may not", () => {
+    expect(PLAN_VALUES.filter((plan) => planLimits(plan).askFirst)).toEqual(["pro"]);
+    expect(planLimits("plan-from-the-future" as (typeof PLAN_VALUES)[number]).askFirst).toBe(false);
   });
   it("pro has the raised allowance and no hard stop", () => {
     expect(planLimits("pro").monthlyIncluded).toBe(PRO_MONTHLY_INCLUDED);
@@ -36,6 +41,7 @@ describe("planLimits", () => {
       hardCap: false,
       multiAccount: true,
       agentRuns: FREE_MONTHLY_AGENT_RUNS,
+      askFirst: false,
     });
   });
   it("the agent-run allowance is PER PLAN: free 40, pro 400, everything else free (SCRUM-84, numbers SCRUM-415)", () => {
