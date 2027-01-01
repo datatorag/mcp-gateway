@@ -86,6 +86,10 @@ export interface PlanLimits {
    * chat route; a run burns OUR model budget, which is why the paid tier's
    * number is set from measured cost per run, not generosity. */
   agentRuns: number;
+  /** true → the user may turn on "Ask me first". Read when it is turned on
+   * and never after: once on, it stays on until the user turns it off,
+   * whatever happens to the plan. */
+  askFirst: boolean;
 }
 
 export function planLimits(plan: Plan): PlanLimits {
@@ -99,6 +103,7 @@ export function planLimits(plan: Plan): PlanLimits {
         hardCap: true,
         multiAccount: true,
         agentRuns: FREE_MONTHLY_AGENT_RUNS,
+        askFirst: false,
       };
     case "pro":
       // 400 agent runs BY DECISION (SCRUM-415: 100 until 2026-10-11; per HQ
@@ -115,6 +120,7 @@ export function planLimits(plan: Plan): PlanLimits {
         hardCap: false,
         multiAccount: true,
         agentRuns: 400,
+        askFirst: true,
       };
     case "payg":
       // Stage 2 territory; until it exists, least privilege: the free
@@ -124,6 +130,7 @@ export function planLimits(plan: Plan): PlanLimits {
         hardCap: false,
         multiAccount: true,
         agentRuns: FREE_MONTHLY_AGENT_RUNS,
+        askFirst: false,
       };
     default:
       // The column is TEXT, so rows can carry plan values this build no longer
@@ -135,6 +142,7 @@ export function planLimits(plan: Plan): PlanLimits {
         hardCap: true,
         multiAccount: true,
         agentRuns: FREE_MONTHLY_AGENT_RUNS,
+        askFirst: false,
       };
   }
 }
