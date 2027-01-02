@@ -9,6 +9,7 @@ import { eq } from "drizzle-orm";
 import Stripe from "stripe";
 import {
   organizationBilling,
+  organizationInvites,
   organizationMembers,
   organizations,
   subscriptions,
@@ -201,6 +202,33 @@ describe.skipIf(!isDockerAvailable())("seats on a team", () => {
         currentPeriodCalls: 900,
         currentPeriodStart: before.currentPeriodStart,
       });
+    });
+
+    it("gives a fresh allowance once a month, and after that the counts stay", async () => {
+      const who = await person("free", 200);
+      const { owner, teamId } = await teamOf(who);
+      await teamPays(teamId, 2);
+      /** Takes the seat of somebody who has used it, and gives it back. */
+      const loseSeat = async () => {
+        await db.update(users).set({ currentPeriodCalls: 700, currentPeriodAgentRuns: 400 }).where(eq(users.id, who));
+        await leave(teamId, who);
+        const { currentPeriodCalls: calls, currentPeriodAgentRuns: runs, currentPeriodStart: start } = await row(who);
+        // Invitations to one address are limited by the day.
+        await db.update(organizationInvites).set({ createdAt: new Date(Date.now() - 2 * DAY * 1000) });
+        await join(teamId, owner, who);
+        expect(await plans(who)).toEqual(["pro, own free"]);
+        return { calls, runs, start };
+      };
+      const first = await loseSeat();
+      expect(first).toMatchObject({ calls: 0, runs: 0 });
+      expect(await loseSeat()).toEqual({ calls: 700, runs: 400, start: first.start });
+
+      const ago = (days: number) => db.update(users).set({ freshAllowanceAt: new Date(Date.now() - days * DAY * 1000) }).where(eq(users.id, who));
+      await ago(27);
+      expect(await loseSeat()).toMatchObject({ calls: 700, runs: 400 });
+      await ago(32);
+      expect(await loseSeat()).toMatchObject({ calls: 0, runs: 0 });
+      expect(Date.now() - (await row(who)).freshAllowanceAt!.getTime()).toBeLessThan(60_000);
     });
 
     it("keeps Pro until the last seat of two is gone", async () => {

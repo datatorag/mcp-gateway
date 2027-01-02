@@ -45,6 +45,9 @@ export const users = pgTable("users", {
   // With a seat, `plan` is what the seat gives and this is their own, to go
   // back to when they lose it.
   planWithoutSeat: text("plan_without_seat").$type<Plan>(),
+  // When losing a seat last gave them a fresh allowance, which it does once a
+  // month at most. Null when it never did.
+  freshAllowanceAt: timestamp("fresh_allowance_at", { withTimezone: true }),
   // SCRUM-302. Set by hand for the founder accounts, never by the product:
   // nothing in the application writes this column, so there is no path that
   // grants it. See ROLE_VALUES above for why it is unconstrained.

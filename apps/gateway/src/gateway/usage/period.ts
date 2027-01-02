@@ -28,7 +28,7 @@ import { planLimits } from "../billing/plans";
  * while still looking like a matched set. Every roll below goes through
  * {@link rollAndBump}, which writes both counters on every path: that is the
  * mechanism holding this up, not a rule each caller has to remember. The one
- * other writer of the start is {@link startFreshPeriod}, which sets both too.
+ * other writer of the start is {@link grantFreshPeriod}, which sets both too.
  */
 
 /** Period length. One statement's worth of SQL rather than a date library,
@@ -168,13 +168,14 @@ export async function claimAgentRun(
   return { ok: true, used, remaining: cap === null ? null : Math.max(0, cap - used) };
 }
 
-/** Starts the person's period now, with nothing used. Both counters, like
- * every roll. */
-export async function startFreshPeriod(tx: Tx, userId: string): Promise<void> {
+/** Starts the person's period now, with nothing used, unless this already did
+ * so within a month: then their counts stay. Both counters, like every roll. */
+export async function grantFreshPeriod(tx: Tx, userId: string): Promise<void> {
   await tx.execute(sql`
     UPDATE users
-    SET current_period_start = now(), current_period_agent_runs = 0, current_period_calls = 0
-    WHERE id = ${userId}
+    SET current_period_start = now(), current_period_agent_runs = 0, current_period_calls = 0,
+        fresh_allowance_at = now()
+    WHERE id = ${userId} AND (fresh_allowance_at IS NULL OR fresh_allowance_at <= now() - ${PERIOD})
   `);
 }
 
