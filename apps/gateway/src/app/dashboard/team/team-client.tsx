@@ -249,6 +249,9 @@ function MemberRows(props: { team: Team; member: Member; isMe: boolean }) {
   const { busy, error, run, forget } = useWrite();
   const offered = isMe ? member.role !== "owner" : mayManage(team.role, member.role);
   const manages = team.role !== "member";
+  const question = isMe
+    ? (member.hasSeat ? TEAM_COPY.leaveAskSeat : TEAM_COPY.leaveAsk)(team.name)
+    : (member.hasSeat ? TEAM_COPY.removeAskSeat : TEAM_COPY.removeAsk)(member.email, team.name);
   function close() {
     setAsking(false);
     forget();
@@ -292,7 +295,7 @@ function MemberRows(props: { team: Team; member: Member; isMe: boolean }) {
         <TableRow className={STACKED_ROW}>
           <TableCell colSpan={manages ? 6 : 4} className="block whitespace-normal sm:table-cell">
             <p className="text-sm text-foreground">
-              {isMe ? TEAM_COPY.leaveAsk(team.name) : TEAM_COPY.removeAsk(member.email, team.name)}
+              {question}
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <Button

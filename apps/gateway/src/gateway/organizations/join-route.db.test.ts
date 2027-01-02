@@ -13,7 +13,15 @@ import cookieParser from "cookie-parser";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { hashToken } from "@datatorag-mcp/auth";
-import { oauthAccessTokens, organizationInvites, users, type Database, type OrganizationRole } from "@datatorag-mcp/db";
+import {
+  oauthAccessTokens,
+  organizationBilling,
+  organizationInvites,
+  organizationMembers,
+  users,
+  type Database,
+  type OrganizationRole,
+} from "@datatorag-mcp/db";
 import { getTestDb, isDockerAvailable, stopTestDb } from "../../test-utils/db";
 
 const capture = vi.hoisted(() => vi.fn());
@@ -104,6 +112,23 @@ describe.skipIf(!isDockerAvailable())("the invitation link's pages", () => {
       expect(page.text).toContain(who ? escaped(JOIN_COPY.join("Smith & Co.")) : JOIN_COPY.signIn);
     }
     expect(await roleIn(db, i.organizationId, i.invited.id)).toBeNull();
+  });
+
+  it.each([
+    ["an open one", "member", 2, JOIN_COPY.seatOpen],
+    ["none open", "member", 1, JOIN_COPY.noSeatOpen],
+    ["none open, for an owner, who comes first", "owner", 1, JOIN_COPY.seatOpen],
+  ] as const)("says what joining does to their plan on a team with seats: %s", async (_which, role, seats, said) => {
+    const i = await invitation(role);
+    const customer = `cus_${randomUUID()}`;
+    await db.insert(organizationBilling).values({ organizationId: i.organizationId, stripeCustomerId: customer, stripeSubscriptionId: `sub_${randomUUID()}`, seats, status: "active" });
+    if (role === "owner") await db.insert(organizationMembers).values({ organizationId: i.organizationId, userId: (await person()).id, role: "member" });
+    const page = await ask("GET", `/join/${i.token}`);
+    for (const words of [JOIN_COPY.keepsWithSeats, said]) expect(page.text).toContain(escaped(words));
+    expect(page.text).not.toContain(escaped(JOIN_COPY.keeps));
+
+    await db.update(organizationBilling).set({ status: "canceled" }).where(eq(organizationBilling.stripeCustomerId, customer));
+    expect((await ask("GET", `/join/${i.token}`)).text).toContain(escaped(JOIN_COPY.keeps));
   });
 
   it("runs no script, is stored nowhere, and names its address to no other site", async () => {

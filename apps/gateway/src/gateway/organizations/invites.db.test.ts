@@ -726,6 +726,7 @@ describe.skipIf(!dockerAvailable)("team invitations", () => {
           role: "member",
           invitedBy: owner.email,
           expiresAt,
+          seat: null,
         });
       }
       expect(await acceptInvite(db, { token, userId: person.id })).toMatchObject({ organizationId });

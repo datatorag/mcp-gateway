@@ -34,7 +34,7 @@ import {
   MAX_TEAMS_OWNED,
 } from "./limits";
 import { mayManage } from "./rank";
-import { settleTeam } from "../billing/seats";
+import { seatForNext, settleTeam } from "../billing/seats";
 import { addMember, insertOrganization, lockOrganization, makeOwner, roleIn, teamName } from "./store";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -401,6 +401,8 @@ export type InviteView = {
   role: OrganizationRole;
   invitedBy: string | null;
   expiresAt: Date;
+  /** Whether they would get a seat; null for a team without seats. */
+  seat: boolean | null;
 };
 
 /** What a link shows, or null for one that is unknown, expired, cancelled,
@@ -409,6 +411,7 @@ export async function readInvite(db: Database, token: string): Promise<InviteVie
   if (!INVITE_TOKEN.test(token)) return null;
   const [row] = await db
     .select({
+      organizationId: organizations.id,
       teamName: organizations.name,
       address: organizationInvites.email,
       role: organizationInvites.role,
@@ -420,7 +423,9 @@ export async function readInvite(db: Database, token: string): Promise<InviteVie
     .leftJoin(users, eq(users.id, organizationInvites.invitedBy))
     .where(and(eq(organizationInvites.tokenHash, hashToken(token)), isLive, isNull(organizations.deletedAt)))
     .limit(1);
-  return row ?? null;
+  if (!row) return null;
+  const { organizationId, ...invite } = row;
+  return { ...invite, seat: await seatForNext(db, organizationId, invite.role) };
 }
 
 /** The team a used link let this person into, while they are still in it: so
