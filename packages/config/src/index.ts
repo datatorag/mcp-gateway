@@ -81,6 +81,9 @@ const envSchema = z.object({
   STRIPE_WEBHOOK_SECRET: z.string().default(""),
   STRIPE_PRO_MONTHLY_PRICE_ID: z.string().default(""),
   STRIPE_PRO_YEARLY_PRICE_ID: z.string().default(""),
+  /** The price of one seat on a team. Until both are set, no team can buy. */
+  STRIPE_SEAT_MONTHLY_PRICE_ID: z.string().default(""),
+  STRIPE_SEAT_YEARLY_PRICE_ID: z.string().default(""),
   STRIPE_PAYG_PRICE_ID: z.string().default(""),
   /** SCRUM-231: the Stripe promotion code id (promo_...) the campaign banner
    * applies at checkout. Empty = the hosted page shows the code field instead. */

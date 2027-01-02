@@ -21,6 +21,7 @@ import {
   type SubscriptionStatus,
   type Tx,
 } from "@datatorag-mcp/db";
+import { sendSlack } from "../../lib/slack";
 import { lockPlan, setSeat } from "./own-plan";
 
 /** The states in which a team's seats count. Past due is one: while Stripe is
@@ -119,17 +120,35 @@ export async function settleTeam(tx: Tx, organizationId: string, left: string[] 
   for (const userId of people) await settle(tx, userId);
 }
 
+/** How many people the nightly pass may take a seat from in one run: three, or
+ * a tenth of those who have one. Everything that ends a seat settles the team
+ * at once, so a run that would take many has found a fault, not many changes. */
+const mayLose = (seated: number) => Math.max(3, Math.floor(seated / 10));
+
 /** The nightly pass: everybody who is on a team that has paid, or is kept as
  * having a seat. It is for what no code of ours sees, such as a person's
  * account being deleted, which frees their seat. One transaction each, so one
- * failure leaves the others done. */
-export async function settleEverybody(db: Database): Promise<{ checked: number; failed: number }> {
-  const onPaidTeams = await db
-    .selectDistinct({ id: organizationMembers.userId })
-    .from(organizationMembers)
-    .innerJoin(organizationBilling, eq(organizationBilling.organizationId, organizationMembers.organizationId));
-  const kept = await db.select({ id: users.id }).from(users).where(isNotNull(users.planWithoutSeat));
+ * failure leaves the others done. When it would take the seat of more people
+ * than `mayLose`, it takes nobody's and says so, and somebody has to look. */
+export async function settleEverybody(db: Database): Promise<{ checked: number; failed: number; refused: number }> {
+  const [onPaidTeams, kept, held] = await Promise.all([
+    db
+      .selectDistinct({ id: organizationMembers.userId })
+      .from(organizationMembers)
+      .innerJoin(organizationBilling, eq(organizationBilling.organizationId, organizationMembers.organizationId)),
+    db.select({ id: users.id }).from(users).where(isNotNull(users.planWithoutSeat)),
+    db.execute<{ user_id: string }>(holders(sql`SELECT organization_id FROM organization_billing`)),
+  ]);
   const people = new Set([...onPaidTeams, ...kept].map((p) => p.id));
+  const holding = new Set(held.map((row) => row.user_id));
+  const losing = kept.filter((p) => !holding.has(p.id));
+  const refused = losing.length > mayLose(kept.length) ? losing.length : 0;
+  if (refused > 0) {
+    for (const { id } of losing) people.delete(id);
+    const text = `The nightly seat check would have taken the seat of ${refused} people out of ${kept.length}, so it took nobody's. Somebody has to look at why.`;
+    console.error(`[seats] ${text}`);
+    void sendSlack("alerts", { text });
+  }
   let failed = 0;
   for (const userId of people) {
     try {
@@ -139,5 +158,5 @@ export async function settleEverybody(db: Database): Promise<{ checked: number; 
       console.error("[seats] could not settle a person:", err instanceof Error ? err.message : err);
     }
   }
-  return { checked: people.size, failed };
+  return { checked: people.size, failed, refused };
 }

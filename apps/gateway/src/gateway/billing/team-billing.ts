@@ -9,6 +9,7 @@
  */
 import type Stripe from "stripe";
 import { eq } from "drizzle-orm";
+import { envValue } from "@datatorag-mcp/config";
 import { organizationBilling, organizations, type SubscriptionStatus, type Tx } from "@datatorag-mcp/db";
 import { isMissing, readSubscription, subscriptionPeriod } from "./read-subscription";
 import { SEATS_COUNT, settleTeam } from "./seats";
@@ -21,6 +22,11 @@ export async function teamOfCustomer(tx: Tx, customerId: string | null | undefin
     .from(organizationBilling)
     .where(eq(organizationBilling.stripeCustomerId, customerId));
   return row?.id ?? null;
+}
+
+/** The prices of a seat, where they are set. */
+function seatPrices(): string[] {
+  return [envValue("STRIPE_SEAT_MONTHLY_PRICE_ID"), envValue("STRIPE_SEAT_YEARLY_PRICE_ID")].filter(Boolean);
 }
 
 const counts = (status: string | null) => SEATS_COUNT.includes(status as SubscriptionStatus);
@@ -40,7 +46,12 @@ export async function applyTeamSubscription(tx: Tx, organizationId: string, subs
   // be charging for one.
   await tx.select({ id: organizations.id }).from(organizations).where(eq(organizations.id, organizationId)).for("update");
   const [stored] = await tx
-    .select({ subscriptionId: organizationBilling.stripeSubscriptionId, status: organizationBilling.status })
+    .select({
+      subscriptionId: organizationBilling.stripeSubscriptionId,
+      priceId: organizationBilling.stripePriceId,
+      status: organizationBilling.status,
+      seats: organizationBilling.seats,
+    })
     .from(organizationBilling)
     .where(eq(organizationBilling.organizationId, organizationId));
   const isStored = stored.subscriptionId === subscriptionId;
@@ -75,15 +86,24 @@ export async function applyTeamSubscription(tx: Tx, organizationId: string, subs
   }
   const period = subscriptionPeriod(sub);
   const item = sub.items.data[0];
+  // Only a seat's price buys seats. The one that the team bought at stays one
+  // after the configured prices change. With any other, what is recorded
+  // stands, and the subscription can still end.
+  const isSeat = seatPrices().includes(item.price.id) || (isStored && item.price.id === stored.priceId);
+  if (!isSeat) {
+    console.warn(`[stripe-webhook] ${sub.id} of team ${organizationId} has the price ${item.price.id}, which is not a seat's`);
+    if (!isStored) return "team subscription has no seat price";
+  }
+  const seats = isSeat ? (item.quantity ?? 0) : stored.seats;
   await write({
     stripeSubscriptionId: sub.id,
-    stripePriceId: item.price?.id ?? null,
+    stripePriceId: isSeat ? item.price.id : stored.priceId,
     status: sub.status as SubscriptionStatus,
-    seats: item.quantity ?? 0,
+    seats,
     currentPeriodStart: period.start,
     currentPeriodEnd: period.end,
     endsAt: endsAt(sub, period.end),
   });
   await settleTeam(tx, organizationId);
-  return `team subscription ${sub.status}, ${counts(sub.status) ? (item.quantity ?? 0) : 0} seats`;
+  return `team subscription ${sub.status}, ${counts(sub.status) ? seats : 0} seats`;
 }
