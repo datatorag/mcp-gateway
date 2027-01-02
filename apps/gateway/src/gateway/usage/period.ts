@@ -1,5 +1,5 @@
 import { sql, type SQL } from "drizzle-orm";
-import type { Database, Plan } from "@datatorag-mcp/db";
+import type { Database, Plan, Tx } from "@datatorag-mcp/db";
 
 import { isInternalEmail } from "../../lib/brevo";
 import { resolveUserEmail } from "../user-email";
@@ -25,9 +25,10 @@ import { planLimits } from "../billing/plans";
  *
  * BOTH COUNTERS ROLL TOGETHER, ALWAYS. They share one `current_period_start`,
  * so resetting either alone would leave the pair describing different windows
- * while still looking like a matched set. Every statement below goes through
- * {@link rollAndBump}, which writes both counters on every path — that is the
- * mechanism holding this up, not a rule each caller has to remember.
+ * while still looking like a matched set. Every roll below goes through
+ * {@link rollAndBump}, which writes both counters on every path: that is the
+ * mechanism holding this up, not a rule each caller has to remember. The one
+ * other writer of the start is {@link startFreshPeriod}, which sets both too.
  */
 
 /** Period length. One statement's worth of SQL rather than a date library,
@@ -165,6 +166,16 @@ export async function claimAgentRun(
     return { ok: false, used: cap ?? 0 };
   }
   return { ok: true, used, remaining: cap === null ? null : Math.max(0, cap - used) };
+}
+
+/** Starts the person's period now, with nothing used. Both counters, like
+ * every roll. */
+export async function startFreshPeriod(tx: Tx, userId: string): Promise<void> {
+  await tx.execute(sql`
+    UPDATE users
+    SET current_period_start = now(), current_period_agent_runs = 0, current_period_calls = 0
+    WHERE id = ${userId}
+  `);
 }
 
 /** Give a claimed run back, for a turn that consumed nothing.

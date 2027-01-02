@@ -11,9 +11,9 @@ export default async function UsagePage() {
   const userId = await getSessionUserId();
   if (!userId) redirect("/auth/login");
 
-  // Plan is read server-side from users.plan — the value the subscription
-  // webhooks maintain — so the billing section renders correctly on first
-  // paint with no extra client fetch and no flash of the wrong control.
+  // Plan is read server-side from users.plan, the value every limit reads, so
+  // the billing section renders correctly on first paint with no extra client
+  // fetch and no flash of the wrong control.
   const [user] = await db
     .select({ plan: users.plan })
     .from(users)

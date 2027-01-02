@@ -190,8 +190,8 @@ export const EVENTS = {
   /** A pricing-page CTA click. `cta` says which ("free" | "pro"), and for
    * "pro" the `interval` property carries the selected billing interval. A
    * click is the start of the funnel, not a subscription: the authoritative
-   * "did they subscribe" signal is `users.plan`, written only by the Stripe
-   * webhook. */
+   * "did they subscribe" signal is the person's own row in `subscriptions`.
+   * `users.plan` is Pro for somebody with a seat on a team too. */
   PRICING_CTA_CLICKED: "pricing_cta_clicked",
   /** SCRUM-231: one click on the promo banner, with the page; never a show. */
   PROMO_BANNER_CLICKED: "promo_banner_clicked",
