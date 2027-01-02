@@ -7,7 +7,7 @@
  * Gated on a Docker daemon the way the other db suites are.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
@@ -35,6 +35,10 @@ const h = vi.hoisted(() => ({
 vi.mock("@/lib/db", () => ({ get db() { return h.db; } }));
 vi.mock("@/lib/session", () => ({ getSessionUserId: async () => h.userId }));
 vi.mock("@/lib/brevo", () => ({ sendBrevoEmail: h.send }));
+const stripe = vi.hoisted(() => ({
+  billingPortal: { sessions: { create: vi.fn(async () => ({ url: "https://billing.stripe.com/p/1" })) } },
+}));
+vi.mock("@/lib/stripe", () => ({ getStripe: () => stripe }));
 vi.mock("@/lib/posthog-server", () => ({ getPosthog: () => ({ capture: h.capture }) }));
 vi.mock("@/gateway/usage/rate-limit", async (orig) => ({
   ...(await orig<typeof import("@/gateway/usage/rate-limit")>()),
@@ -50,6 +54,9 @@ const ownerInvite = await import("./[id]/owner-invite/route");
 const invites = await import("./[id]/invites/route");
 const invite = await import("./[id]/invites/[inviteId]/route");
 const member = await import("./[id]/members/[userId]/route");
+const seats = await import("./[id]/seats/route");
+const seatPreview = await import("./[id]/seats/preview/route");
+const seatPortal = await import("./[id]/seats/portal/route");
 const recent = await import("../usage/recent/route");
 const me = await import("../me/route");
 const { acceptInvite } = await import("@/gateway/organizations/invites");
@@ -132,6 +139,10 @@ describe.skipIf(!isDockerAvailable())("the team routes", () => {
       ["POST invites", invites.POST, "POST", { id }, { email: "someone@example.test" }],
       ["DELETE invite", invite.DELETE, "DELETE", { id, inviteId: other }, undefined],
       ["DELETE member", member.DELETE, "DELETE", { id, userId: other }, undefined],
+      ["POST seats", seats.POST, "POST", { id }, { seats: 3, interval: "monthly" }],
+      ["PATCH seats", seats.PATCH, "PATCH", { id }, { from: 3, to: 4, at: 1 }],
+      ["POST seats preview", seatPreview.POST, "POST", { id }, { from: 3, to: 4 }],
+      ["POST seats portal", seatPortal.POST, "POST", { id }, {}],
     ] as [string, unknown, string, Record<string, string>, unknown][];
 
   it("a signed-out caller gets 401, and a person teams are not open to gets one 404, for a real team and an invented one", async () => {
@@ -453,6 +464,51 @@ describe.skipIf(!isDockerAvailable())("the team routes", () => {
       await db.update(organizationBilling).set({ seats: 1 }).where(eq(organizationBilling.organizationId, t.id));
       expect((await seated(t.admin)).on).toEqual([t.owner.id]);
       expect((await seated(t.member)).on).toEqual([]);
+    });
+
+    describe("seats", () => {
+      const forSale = () => {
+        for (const name of ["API_KEY", "SEAT_MONTHLY_PRICE_ID", "SEAT_YEARLY_PRICE_ID", "SEAT_PORTAL_CONFIGURATION_ID"]) {
+          vi.stubEnv(`STRIPE_${name}`, "set");
+        }
+      };
+      afterEach(() => vi.unstubAllEnvs());
+      const seen = async (who: { id: string }) => (await call(who, teams.GET, "GET")).json.teams[0];
+
+      it("are offered to the owner only, and only while they are for sale", async () => {
+        const t = await team();
+        expect(await seen(t.owner)).not.toHaveProperty("mayBuySeats");
+        forSale();
+        expect((await seen(t.owner)).mayBuySeats).toBe(true);
+        for (const who of [t.admin, t.member]) expect(await seen(who)).not.toHaveProperty("mayBuySeats");
+      });
+
+      it("the owner sees what the team pays for, an admin how many there are, and a member neither", async () => {
+        const t = await team();
+        const [renews, ends] = ["2027-02-01T00:00:00.000Z", "2027-03-01T00:00:00.000Z"];
+        await db.insert(organizationBilling).values({
+          organizationId: t.id, stripeCustomerId: `cus_${randomUUID()}`, stripeSubscriptionId: `sub_${randomUUID()}`,
+          seats: 2, status: "past_due", currentPeriodEnd: new Date(renews), endsAt: new Date(ends),
+        });
+        const numbers = { paid: 2, open: 0, without: 1 };
+        expect((await seen(t.owner)).seats).toEqual({ ...numbers, billing: { pastDue: true, renewsAt: renews, endsAt: ends } });
+        expect((await seen(t.admin)).seats).toEqual(numbers);
+        expect(await seen(t.member)).not.toHaveProperty("seats");
+        await db.update(organizationBilling).set({ seats: 5, status: "active" }).where(eq(organizationBilling.organizationId, t.id));
+        expect((await seen(t.admin)).seats).toEqual({ paid: 5, open: 2, without: 0 });
+        await db.update(organizationBilling).set({ status: "canceled" }).where(eq(organizationBilling.organizationId, t.id));
+        expect(await seen(t.owner)).not.toHaveProperty("seats");
+      });
+
+      it("the portal opens for the owner, and an admin is told that it is not theirs", async () => {
+        const t = await team();
+        forSale();
+        const open = (who: { id: string }) => call(who, seatPortal.POST, "POST", { id: t.id }, {});
+        expect([(await open(t.owner)).status, (await open(t.owner)).json.code]).toEqual([409, "no_seats"]);
+        await db.insert(organizationBilling).values({ organizationId: t.id, stripeCustomerId: `cus_${randomUUID()}` });
+        expect((await open(t.owner)).json).toEqual({ url: "https://billing.stripe.com/p/1" });
+        expect([(await open(t.admin)).status, (await open(t.admin)).json.code]).toEqual([403, "owner_only"]);
+      });
     });
 
     it("never answers the organization's code", async () => {

@@ -9,9 +9,10 @@
  */
 import type Stripe from "stripe";
 import { eq } from "drizzle-orm";
+import { envValue } from "@datatorag-mcp/config";
 import { organizationBilling, organizations, type SubscriptionStatus, type Tx } from "@datatorag-mcp/db";
 import { isMissing, readSubscription, subscriptionPeriod } from "./read-subscription";
-import { SEATS_COUNT, settleTeam } from "./seats";
+import { seatsCountIn, settleTeam } from "./seats";
 
 /** The team this Stripe customer is, or null when it is not a team's. */
 export async function teamOfCustomer(tx: Tx, customerId: string | null | undefined): Promise<string | null> {
@@ -23,7 +24,10 @@ export async function teamOfCustomer(tx: Tx, customerId: string | null | undefin
   return row?.id ?? null;
 }
 
-const counts = (status: string | null) => SEATS_COUNT.includes(status as SubscriptionStatus);
+/** The prices of a seat, where they are set. */
+function seatPrices(): string[] {
+  return [envValue("STRIPE_SEAT_MONTHLY_PRICE_ID"), envValue("STRIPE_SEAT_YEARLY_PRICE_ID")].filter(Boolean);
+}
 
 /** When a cancellation takes effect. The portal schedules one with
  * `cancel_at` and leaves the boolean false. */
@@ -40,7 +44,12 @@ export async function applyTeamSubscription(tx: Tx, organizationId: string, subs
   // be charging for one.
   await tx.select({ id: organizations.id }).from(organizations).where(eq(organizations.id, organizationId)).for("update");
   const [stored] = await tx
-    .select({ subscriptionId: organizationBilling.stripeSubscriptionId, status: organizationBilling.status })
+    .select({
+      subscriptionId: organizationBilling.stripeSubscriptionId,
+      priceId: organizationBilling.stripePriceId,
+      status: organizationBilling.status,
+      seats: organizationBilling.seats,
+    })
     .from(organizationBilling)
     .where(eq(organizationBilling.organizationId, organizationId));
   const isStored = stored.subscriptionId === subscriptionId;
@@ -67,23 +76,36 @@ export async function applyTeamSubscription(tx: Tx, organizationId: string, subs
 
   // A team has one subscription. One that ended makes room for the next, and
   // its own late events must not undo that one.
-  if (!isStored && counts(stored.status)) {
-    if (counts(sub.status)) {
+  if (!isStored && seatsCountIn(stored.status)) {
+    if (seatsCountIn(sub.status)) {
       console.warn(`[stripe-webhook] team ${organizationId} pays twice: ${sub.id} beside ${stored.subscriptionId}`);
     }
     return `team subscription ${sub.status}, not the one recorded`;
   }
   const period = subscriptionPeriod(sub);
   const item = sub.items.data[0];
+  // Only a seat's price buys seats. The one that the team bought at stays one
+  // after the configured prices change. With any other, what is recorded
+  // stands, and the subscription can still end.
+  const isSeat = seatPrices().includes(item.price.id) || (isStored && item.price.id === stored.priceId);
+  if (!isSeat) {
+    console.warn(`[stripe-webhook] ${sub.id} of team ${organizationId} has the price ${item.price.id}, which is not a seat's`);
+    if (!isStored) return "team subscription has no seat price";
+  }
+  // While a payment is due, a higher number waits for it. Through our page more
+  // seats are paid for before Stripe takes them. A number raised in Stripe's
+  // dashboard counts at once when nothing is due.
+  const unpaid = isStored && sub.status === "past_due" && (item.quantity ?? 0) > stored.seats;
+  const seats = isSeat && !unpaid ? (item.quantity ?? 0) : stored.seats;
   await write({
     stripeSubscriptionId: sub.id,
-    stripePriceId: item.price?.id ?? null,
+    stripePriceId: isSeat ? item.price.id : stored.priceId,
     status: sub.status as SubscriptionStatus,
-    seats: item.quantity ?? 0,
+    seats,
     currentPeriodStart: period.start,
     currentPeriodEnd: period.end,
     endsAt: endsAt(sub, period.end),
   });
   await settleTeam(tx, organizationId);
-  return `team subscription ${sub.status}, ${counts(sub.status) ? (item.quantity ?? 0) : 0} seats`;
+  return `team subscription ${sub.status}, ${seatsCountIn(sub.status) ? seats : 0} seats`;
 }

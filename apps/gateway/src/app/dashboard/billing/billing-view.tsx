@@ -1,6 +1,7 @@
 import { Card } from "@/components/ui/card";
 import { PlanCards, type CurrentPlan } from "@/components/plan-cards";
 import { PortalAction } from "@/components/portal-action";
+import { money } from "@/lib/money";
 import type { BillingUsage } from "@/gateway/usage/period";
 import type { BillingDetails, InvoiceSummary } from "@/lib/billing-details";
 import {
@@ -108,14 +109,6 @@ function PaymentSection({ details }: { details: BillingDetails["paymentMethod"] 
       )}
     </Card>
   );
-}
-
-function money(amount: number, currency: string): string {
-  try {
-    return new Intl.NumberFormat("en-US", { style: "currency", currency: currency.toUpperCase() }).format(amount / 100);
-  } catch {
-    return `${(amount / 100).toFixed(2)} ${currency.toUpperCase()}`;
-  }
 }
 
 function InvoiceRow({ invoice }: { invoice: InvoiceSummary }) {

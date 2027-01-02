@@ -4,8 +4,8 @@
  * plan a person brought is the plan they leave with.
  */
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { eq, inArray, sql } from "drizzle-orm";
 import Stripe from "stripe";
 import {
   organizationBilling,
@@ -20,6 +20,9 @@ import {
 import { getTestDb, insertTestUser, isDockerAvailable, stopTestDb } from "@/test-utils/db";
 import { untilWaitingOn } from "@/test-utils/lock-wait";
 
+process.env.STRIPE_SEAT_MONTHLY_PRICE_ID = "price_seat";
+const sendSlack = vi.fn();
+vi.mock("../../lib/slack", () => ({ sendSlack }));
 const capture = vi.fn();
 vi.mock("../../lib/posthog-server", () => ({ getPosthog: () => ({ capture }) }));
 /** The subscriptions as Stripe holds them now. */
@@ -72,6 +75,7 @@ describe.skipIf(!isDockerAvailable())("seats on a team", () => {
   beforeEach(() => {
     capture.mockClear();
     retrieve.mockClear();
+    sendSlack.mockClear();
   });
 
   async function person(plan: Plan = "free", calls = 0): Promise<string> {
@@ -223,10 +227,15 @@ describe.skipIf(!isDockerAvailable())("seats on a team", () => {
       expect(first).toMatchObject({ calls: 0, runs: 0 });
       expect(await loseSeat()).toEqual({ calls: 700, runs: 400, start: first.start });
 
-      const ago = (days: number) => db.update(users).set({ freshAllowanceAt: new Date(Date.now() - days * DAY * 1000) }).where(eq(users.id, who));
-      await ago(27);
+      /** A minute short of a month ago, as Postgres counts one, or past it. */
+      const aMonthAgo = (minutes: number) =>
+        db
+          .update(users)
+          .set({ freshAllowanceAt: sql`now() - interval '1 month' + ${minutes} * interval '1 minute'` })
+          .where(eq(users.id, who));
+      await aMonthAgo(1);
       expect(await loseSeat()).toMatchObject({ calls: 700, runs: 400 });
-      await ago(32);
+      await aMonthAgo(-1);
       expect(await loseSeat()).toMatchObject({ calls: 0, runs: 0 });
       expect(Date.now() - (await row(who)).freshAllowanceAt!.getTime()).toBeLessThan(60_000);
     });
@@ -430,6 +439,44 @@ describe.skipIf(!isDockerAvailable())("seats on a team", () => {
       expect(await plans(owner)).toEqual(["free"]);
     });
 
+    describe("a price that is not a seat's", () => {
+      const priced = (price: string, quantity: number) => ({
+        items: {
+          data: [{ quantity, current_period_start: PERIOD_START, current_period_end: PERIOD_START + 31 * DAY, price: { id: price } }],
+        },
+      });
+      let warn: { mockRestore: () => void };
+      beforeEach(() => {
+        warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      });
+      afterEach(() => warn.mockRestore());
+
+      it("gives no seats", async () => {
+        const { owner, teamId } = await teamOf();
+        expect(await teamPays(teamId, 1, priced("price_other", 9))).toMatchObject({ action: "team subscription has no seat price" });
+        expect(await plans(owner)).toEqual(["free"]);
+        expect(await billing(teamId)).toMatchObject({ seats: 0, stripeSubscriptionId: null });
+      });
+
+      it("put on a team's subscription later leaves its seats as they were, and the subscription can still end", async () => {
+        const { owner, teamId } = await teamOf();
+        await teamPays(teamId, 1);
+        await teamPays(teamId, 1, priced("price_other", 9));
+        expect(await billing(teamId)).toMatchObject({ seats: 1, stripePriceId: "price_seat", status: "active" });
+        await teamPays(teamId, 1, { ...priced("price_other", 9), status: "canceled" });
+        expect(await plans(owner)).toEqual(["free"]);
+      });
+
+      it("that was one when the team bought still is", async () => {
+        const { teamId } = await teamOf();
+        await teamPays(teamId, 1);
+        vi.stubEnv("STRIPE_SEAT_MONTHLY_PRICE_ID", "price_new");
+        await teamPays(teamId, 4);
+        vi.unstubAllEnvs();
+        expect(await billing(teamId)).toMatchObject({ seats: 4 });
+      });
+    });
+
     it("a person whose Pro was set by hand keeps it after the seat", async () => {
       const who = await person("pro");
       const { teamId } = await teamOf(who);
@@ -462,6 +509,22 @@ describe.skipIf(!isDockerAvailable())("seats on a team", () => {
       expect(await plans(wrong)).toEqual(["free"]);
       expect(await row(owner)).toEqual(right);
       expect(await row(apart)).toEqual(before);
+    });
+
+    it("takes no seat when it would take many at once, says so, and still gives the ones that are due", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const wrong = await Promise.all(Array.from({ length: 20 }, () => person("pro")));
+      await db.update(users).set({ planWithoutSeat: "free" }).where(inArray(users.id, wrong));
+      const { owner, teamId } = await teamOf();
+      await teamPays(teamId, 1);
+      await db.update(users).set({ plan: "free", planWithoutSeat: null }).where(eq(users.id, owner));
+
+      expect(await settleEverybody(db)).toMatchObject({ failed: 0, refused: 20 });
+      expect(new Set(await plans(...wrong))).toEqual(new Set(["pro, own free"]));
+      expect(await plans(owner)).toEqual(["pro, own free"]);
+      expect(sendSlack).toHaveBeenCalledWith("alerts", { text: expect.stringContaining("20 people") });
+      error.mockRestore();
+      await db.delete(users).where(inArray(users.id, wrong));
     });
 
     it("goes on past a person it cannot settle", async () => {

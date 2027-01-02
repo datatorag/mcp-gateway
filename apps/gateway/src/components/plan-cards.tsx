@@ -133,8 +133,8 @@ function BillingAction({ tier, current }: { tier: Tier; current: CurrentPlan }) 
   }
   const { seat } = current;
   if (tier.name === "Pro" && mine === "Pro") {
-    // They have no plan of their own to cancel.
-    if (seat && !seat.hasOwn) {
+    // They have no plan of their own that the portal could cancel.
+    if (seat && !(seat.hasOwn && current.hasBillingAccount)) {
       return <p className="mt-8 text-sm text-muted-foreground">{seatSentence(seat.teams)}</p>;
     }
     if (!current.hasBillingAccount) {
