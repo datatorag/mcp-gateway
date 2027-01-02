@@ -27,7 +27,11 @@ import { lockPlan, setSeat } from "./own-plan";
 /** The states in which a team's seats count. Past due is one: while Stripe is
  * still trying to charge, one expired card does not stop a whole team. Stripe
  * ends it by moving the subscription to `unpaid` or `canceled`. */
-export const SEATS_COUNT: readonly SubscriptionStatus[] = ["active", "trialing", "past_due"];
+const SEATS_COUNT: readonly SubscriptionStatus[] = ["active", "trialing", "past_due"];
+
+/** Whether a team's seats count in this state. */
+export const seatsCountIn = (status: string | null | undefined): boolean =>
+  SEATS_COUNT.includes(status as SubscriptionStatus);
 
 /** Who holds a seat on the teams that `teams` selects by id. */
 const holders = (teams: SQL) => sql`

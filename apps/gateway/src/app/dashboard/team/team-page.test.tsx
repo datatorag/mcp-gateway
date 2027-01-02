@@ -413,13 +413,20 @@ describe("seats", () => {
 
   it("back from paying, says so in place of the form, and looks until they are there", async () => {
     vi.useFakeTimers();
-    at("?seats=bought");
+    at("?seats=t1");
     await render(ok(offered()), ok(seated("owner", { paid: 4, open: 0, without: 0, billing: billing() })));
     expect(text()).toContain(S.bought);
     expect(buttons()).not.toContain(S.buy);
     await act(async () => vi.advanceTimersByTimeAsync(3_000));
     expect(text()).toContain("4 seats, 0 open.");
     vi.useRealTimers();
+  });
+
+  it("back from paying for one team, says nothing of it on another", async () => {
+      at("?seats=another");
+      await render(ok(offered()));
+      expect(text()).not.toContain(S.bought);
+      expect(buttons()).toContain(S.buy);
   });
 
   it("an admin sees how many, and who has one, and can change nothing", async () => {

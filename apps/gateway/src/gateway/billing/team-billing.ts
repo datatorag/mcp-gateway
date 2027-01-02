@@ -12,7 +12,7 @@ import { eq } from "drizzle-orm";
 import { envValue } from "@datatorag-mcp/config";
 import { organizationBilling, organizations, type SubscriptionStatus, type Tx } from "@datatorag-mcp/db";
 import { isMissing, readSubscription, subscriptionPeriod } from "./read-subscription";
-import { SEATS_COUNT, settleTeam } from "./seats";
+import { seatsCountIn, settleTeam } from "./seats";
 
 /** The team this Stripe customer is, or null when it is not a team's. */
 export async function teamOfCustomer(tx: Tx, customerId: string | null | undefined): Promise<string | null> {
@@ -28,8 +28,6 @@ export async function teamOfCustomer(tx: Tx, customerId: string | null | undefin
 function seatPrices(): string[] {
   return [envValue("STRIPE_SEAT_MONTHLY_PRICE_ID"), envValue("STRIPE_SEAT_YEARLY_PRICE_ID")].filter(Boolean);
 }
-
-const counts = (status: string | null) => SEATS_COUNT.includes(status as SubscriptionStatus);
 
 /** When a cancellation takes effect. The portal schedules one with
  * `cancel_at` and leaves the boolean false. */
@@ -78,8 +76,8 @@ export async function applyTeamSubscription(tx: Tx, organizationId: string, subs
 
   // A team has one subscription. One that ended makes room for the next, and
   // its own late events must not undo that one.
-  if (!isStored && counts(stored.status)) {
-    if (counts(sub.status)) {
+  if (!isStored && seatsCountIn(stored.status)) {
+    if (seatsCountIn(sub.status)) {
       console.warn(`[stripe-webhook] team ${organizationId} pays twice: ${sub.id} beside ${stored.subscriptionId}`);
     }
     return `team subscription ${sub.status}, not the one recorded`;
@@ -94,8 +92,9 @@ export async function applyTeamSubscription(tx: Tx, organizationId: string, subs
     console.warn(`[stripe-webhook] ${sub.id} of team ${organizationId} has the price ${item.price.id}, which is not a seat's`);
     if (!isStored) return "team subscription has no seat price";
   }
-  // More seats count once they are paid for. Ours are paid before Stripe takes
-  // them; a number raised in its dashboard may not be.
+  // While a payment is due, a higher number waits for it. Through our page more
+  // seats are paid for before Stripe takes them. A number raised in Stripe's
+  // dashboard counts at once when nothing is due.
   const unpaid = isStored && sub.status === "past_due" && (item.quantity ?? 0) > stored.seats;
   const seats = isSeat && !unpaid ? (item.quantity ?? 0) : stored.seats;
   await write({
@@ -108,5 +107,5 @@ export async function applyTeamSubscription(tx: Tx, organizationId: string, subs
     endsAt: endsAt(sub, period.end),
   });
   await settleTeam(tx, organizationId);
-  return `team subscription ${sub.status}, ${counts(sub.status) ? seats : 0} seats`;
+  return `team subscription ${sub.status}, ${seatsCountIn(sub.status) ? seats : 0} seats`;
 }

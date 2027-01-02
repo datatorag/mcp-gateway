@@ -1,7 +1,7 @@
 /** What the Team page is told about a team's seats. */
 import { eq } from "drizzle-orm";
-import { organizationBilling, type Database, type OrganizationRole, type SubscriptionStatus } from "@datatorag-mcp/db";
-import { SEATS_COUNT } from "./seats";
+import { organizationBilling, type Database, type OrganizationRole } from "@datatorag-mcp/db";
+import { seatsCountIn } from "./seats";
 
 export type TeamSeats = {
   /** Paid for. */
@@ -21,7 +21,7 @@ export async function teamSeats(
   team: { role: OrganizationRole; people: number; held: number }
 ): Promise<TeamSeats | null> {
   const [row] = await db.select().from(organizationBilling).where(eq(organizationBilling.organizationId, organizationId));
-  if (!row || row.seats === 0 || !SEATS_COUNT.includes(row.status as SubscriptionStatus)) return null;
+  if (!row || row.seats === 0 || !seatsCountIn(row.status)) return null;
   return {
     paid: row.seats,
     open: row.seats - team.held,

@@ -22,7 +22,7 @@ vi.mock("../../lib/posthog-server", () => ({ getPosthog: () => null }));
 let sub: Record<string, unknown> & { status: string; items: { data: Record<string, unknown>[] } };
 const stripe = {
   customers: { create: vi.fn() },
-  subscriptions: { list: vi.fn(), retrieve: vi.fn(async () => structuredClone(sub)), update: vi.fn() },
+  subscriptions: { list: vi.fn(), cancel: vi.fn(), retrieve: vi.fn(async () => structuredClone(sub)), update: vi.fn() },
   checkout: { sessions: { list: vi.fn(), expire: vi.fn(), create: vi.fn() } },
   invoices: { createPreview: vi.fn() },
   billingPortal: { sessions: { create: vi.fn() } },
@@ -51,6 +51,7 @@ describe.skipIf(!isDockerAvailable())("an owner's seats", () => {
     stripe.customers.create.mockImplementation(async () => ({ id: `cus_${randomUUID()}` }));
     stripe.subscriptions.list.mockResolvedValue({ data: [] });
     stripe.checkout.sessions.list.mockResolvedValue({ data: [] });
+    stripe.checkout.sessions.expire.mockResolvedValue({});
     stripe.checkout.sessions.create.mockResolvedValue({ url: "https://checkout.stripe.com/c/1" });
     stripe.billingPortal.sessions.create.mockResolvedValue({ url: "https://billing.stripe.com/p/1" });
     stripe.subscriptions.update.mockImplementation(async (_id: string, change: { items: { quantity: number }[] }) => {
@@ -157,6 +158,7 @@ describe.skipIf(!isDockerAvailable())("an owner's seats", () => {
         customer: stripeCustomerId,
         line_items: [{ price, quantity: 4 }],
         subscription_data: { metadata: { organization_id: organizationId } },
+        success_url: `https://gw.example.test/dashboard/team?seats=${organizationId}`,
       });
       expect(stripe.customers.create.mock.calls[0][0]).toEqual({ email, metadata: { organization_id: organizationId } });
       expect(sent).not.toHaveProperty("client_reference_id");
@@ -186,6 +188,56 @@ describe.skipIf(!isDockerAvailable())("an owner's seats", () => {
       expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
     });
 
+    it("closes a page for paying left open before it asks whether the team pays, also when that one was just paid", async () => {
+      const t = await team(2);
+      const ask = { organizationId: t.organizationId, actorId: t.owner, seats: 2, interval: "monthly" };
+      stripe.checkout.sessions.list.mockResolvedValue({ data: [{ id: "cs_old" }] });
+      stripe.checkout.sessions.expire.mockRejectedValue(
+        new Stripe.errors.StripeInvalidRequestError({ type: "invalid_request_error", message: "complete", statusCode: 400 })
+      );
+      stripe.subscriptions.list.mockImplementation(async () => {
+        expect(stripe.checkout.sessions.expire).toHaveBeenCalled();
+        return { data: [{ id: "sub_new", status: "active" }] };
+      });
+      expect(await buySeats(db, ask)).toEqual({ refused: "has_seats" });
+      expect(stripe.subscriptions.cancel).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a page for paying cannot be closed, and nothing is paid yet", true, []],
+      ["a page for paying cannot be closed, and its payment is going through", true, [{ id: "sub_new", status: "incomplete" }]],
+      ["a first payment is going through", false, [{ id: "sub_new", status: "incomplete" }]],
+    ])("opens no second page for paying when %s", async (_what, refuses, data) => {
+      const t = await team(2);
+      stripe.checkout.sessions.list.mockResolvedValue({ data: [{ id: "cs_old" }] });
+      if (refuses) {
+        stripe.checkout.sessions.expire.mockRejectedValue(
+          new Stripe.errors.StripeInvalidRequestError({ type: "invalid_request_error", message: "complete", statusCode: 400 })
+        );
+      } else stripe.checkout.sessions.expire.mockResolvedValue({});
+      stripe.subscriptions.list.mockResolvedValue({ data });
+      expect(await buySeats(db, { organizationId: t.organizationId, actorId: t.owner, seats: 2, interval: "monthly" })).toEqual({ refused: "payment_pending" });
+      expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+      expect(stripe.subscriptions.cancel).not.toHaveBeenCalled();
+    });
+
+    it.each(["incomplete_expired", "paused", "canceled"])("leaves one that is %s alone", async (status) => {
+      const t = await team(2);
+      stripe.subscriptions.list.mockResolvedValue({ data: [{ id: "sub_old", status }] });
+      expect(await buySeats(db, { organizationId: t.organizationId, actorId: t.owner, seats: 2, interval: "monthly" })).toHaveProperty("url");
+      expect(stripe.subscriptions.cancel).not.toHaveBeenCalled();
+    });
+
+    it("ends what is left of an unpaid subscription, which Stripe could still charge", async () => {
+      const t = await paying(2);
+      sub.status = "unpaid";
+      await event();
+      stripe.subscriptions.list.mockResolvedValue({ data: [{ id: sub.id, status: "unpaid" }] });
+      await buySeats(db, { organizationId: t.organizationId, actorId: t.owner, seats: 2, interval: "monthly" });
+      expect(stripe.subscriptions.cancel).toHaveBeenCalledWith(sub.id);
+      expect(stripe.checkout.sessions.create).toHaveBeenCalledTimes(1);
+    });
+
     it("again after the seats ended, with the same customer, and closes a page for paying left open", async () => {
       const t = await paying(2);
       sub.status = "canceled";
@@ -213,6 +265,12 @@ describe.skipIf(!isDockerAvailable())("an owner's seats", () => {
       expect(stripe.subscriptions.update).toHaveBeenCalledWith(sub.id, { ...how, payment_behavior: "error_if_incomplete" });
       expect(await billing(t.organizationId)).toMatchObject({ seats: 3 });
       expect(await planOf(late)).toBe("pro");
+    });
+
+    it.each([{ cancel_at: AT + 1000 }, { cancel_at_period_end: true }])("promises no price for later when the seats end: %j", async (ending) => {
+      const t = await paying(2);
+      Object.assign(sub, ending);
+      expect(await previewSeats(db, { organizationId: t.organizationId, actorId: t.owner, from: 2, to: 3 }, NOW)).toMatchObject({ dueNow: 1234, each: null });
     });
 
     it.each([

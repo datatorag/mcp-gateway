@@ -7,19 +7,22 @@
  * (`team-billing.ts`). No lock is held and no transaction is open while Stripe
  * is asked, but for that one read.
  *
- * A TEAM'S CUSTOMER IS IN ITS ROW BEFORE STRIPE CAN SEND AN EVENT FOR IT, and
- * nothing sent to Stripe names a person. Either one missing, an event for the
- * team would be taken for its owner's own subscription.
+ * WHAT KEEPS A TEAM'S SUBSCRIPTION FROM BEING TAKEN FOR ITS OWNER'S OWN: the
+ * team's customer is in its row before a checkout is opened, so it is known
+ * for the team's when the first event comes. And nothing sent to Stripe
+ * carries a user id, which is how an event finds a person whose customer is
+ * not known.
  */
 import Stripe from "stripe";
 import { count, eq } from "drizzle-orm";
+import { hashToken } from "@datatorag-mcp/auth";
 import { envValue } from "@datatorag-mcp/config";
-import { organizationBilling, organizationMembers, users, type Database, type SubscriptionStatus } from "@datatorag-mcp/db";
+import { organizationBilling, organizationMembers, users, type Database } from "@datatorag-mcp/db";
 import { getStripe } from "../../lib/stripe";
 import { MAX_TEAM_SIZE } from "../organizations/limits";
 import { roleIn } from "../organizations/store";
 import { readSubscription } from "./read-subscription";
-import { SEATS_COUNT } from "./seats";
+import { seatsCountIn } from "./seats";
 import { applyTeamSubscription } from "./team-billing";
 
 export type SeatInterval = "monthly" | "yearly";
@@ -33,7 +36,8 @@ export type SeatInterval = "monthly" | "yearly";
  * - `has_seats`, `no_seats`: the team pays already, or does not.
  * - `seats_changed`: the number is not what the page showed any more.
  * - `payment_due`: a payment has failed, so nothing can be added until it is made.
- * - `declined`: the card was, and nothing changed.
+ * - `payment_pending`: a purchase may be going through right now.
+ * - `declined`: the payment did not go through, and nothing changed.
  */
 export type SeatRefusal =
   | "seats_off"
@@ -44,6 +48,7 @@ export type SeatRefusal =
   | "no_seats"
   | "seats_changed"
   | "payment_due"
+  | "payment_pending"
   | "declined";
 type Refused = { refused: SeatRefusal };
 
@@ -61,8 +66,6 @@ const settings = () => ({
  * Stripe's usual portal the owner could change the number and the price
  * without anything here being asked. */
 export const seatsForSale = (): boolean => Object.values(settings()).every(Boolean);
-
-const counts = (status: string | null) => SEATS_COUNT.includes(status as SubscriptionStatus);
 
 /** The team as its owner may act on it, or why not. */
 async function asOwner(
@@ -87,10 +90,11 @@ const isSeats = (seats: unknown, people: number): seats is number =>
 /** The team's own Stripe customer, in its row before this returns. */
 async function ensureTeamCustomer(db: Database, organizationId: string, ownerId: string): Promise<string> {
   const [owner] = await db.select({ email: users.email }).from(users).where(eq(users.id, ownerId));
-  // The key makes two purchases started at once get the same customer.
+  // The key makes two purchases started at once get the same customer. Stripe
+  // refuses a key that comes back with another address, so it is part of it.
   const customer = await getStripe().customers.create(
     { email: owner.email, metadata: { organization_id: organizationId } },
-    { idempotencyKey: `team-customer-${organizationId}` }
+    { idempotencyKey: `team-customer-${organizationId}-${hashToken(owner.email)}` }
   );
   await db.insert(organizationBilling).values({ organizationId, stripeCustomerId: customer.id }).onConflictDoNothing();
   const [row] = await db
@@ -110,18 +114,30 @@ export async function buySeats(
   const team = await asOwner(db, organizationId, actorId);
   if ("refused" in team) return { refused: team.refused };
   if (!isSeats(seats, team.people) || (interval !== "monthly" && interval !== "yearly")) return { refused: "bad_seats" };
-  if (counts(team.billing?.status ?? null)) return { refused: "has_seats" };
+  if (seatsCountIn(team.billing?.status)) return { refused: "has_seats" };
 
   const customer = team.billing?.stripeCustomerId ?? (await ensureTeamCustomer(db, organizationId, actorId));
   const stripe = getStripe();
-  // Stripe knows of a payment before its event is here. And a page for paying
-  // that was opened earlier would still take money for a second subscription.
-  const [live, open] = await Promise.all([
-    stripe.subscriptions.list({ customer, limit: 10 }),
-    stripe.checkout.sessions.list({ customer, status: "open", limit: 100 }),
-  ]);
-  if (live.data.some((sub) => counts(sub.status))) return { refused: "has_seats" };
-  for (const session of open.data) await stripe.checkout.sessions.expire(session.id);
+  // A page for paying that was opened earlier would still take money for a
+  // second subscription, so it is closed first. Stripe refuses to close one
+  // that was just paid, and knows of its payment before the event is here.
+  const open = await stripe.checkout.sessions.list({ customer, status: "open", limit: 100 });
+  let pending = false;
+  for (const session of open.data) {
+    try {
+      await stripe.checkout.sessions.expire(session.id);
+    } catch (err) {
+      if (!(err instanceof Stripe.errors.StripeInvalidRequestError)) throw err;
+      pending = true;
+    }
+  }
+  const left = await stripe.subscriptions.list({ customer, limit: 100 });
+  if (left.data.some((sub) => seatsCountIn(sub.status))) return { refused: "has_seats" };
+  if (pending || left.data.some((sub) => sub.status === "incomplete")) return { refused: "payment_pending" };
+  // It gives no seats, and if it were paid after all, the team would pay twice.
+  for (const sub of left.data) {
+    if (sub.status === "unpaid") await stripe.subscriptions.cancel(sub.id);
+  }
 
   const back = `${envValue("GATEWAY_BASE_URL")}/dashboard/team`;
   const session = await stripe.checkout.sessions.create({
@@ -129,7 +145,7 @@ export async function buySeats(
     customer,
     line_items: [{ price: settings()[interval], quantity: seats }],
     subscription_data: { metadata: { organization_id: organizationId } },
-    success_url: `${back}?seats=bought`,
+    success_url: `${back}?seats=${organizationId}`,
     cancel_url: back,
   });
   if (!session.url) throw new Error("[seats] Stripe answered a checkout without an address");
@@ -147,10 +163,10 @@ async function changeable(
   const team = await asOwner(db, organizationId, actorId);
   if ("refused" in team) return { refused: team.refused };
   const { billing, people } = team;
-  if (!billing?.stripeSubscriptionId || !counts(billing.status)) return { refused: "no_seats" };
+  if (!billing?.stripeSubscriptionId || !seatsCountIn(billing.status)) return { refused: "no_seats" };
   if (!isSeats(to, people) || to === from) return { refused: "bad_seats" };
   const sub = await readSubscription(billing.stripeSubscriptionId);
-  if (!counts(sub.status)) return { refused: "no_seats" };
+  if (!seatsCountIn(sub.status)) return { refused: "no_seats" };
   const item = sub.items.data[0];
   const now = item.quantity ?? 0;
   if (now !== from) return { refused: "seats_changed" };
@@ -161,8 +177,8 @@ async function changeable(
 export type SeatPreview = {
   /** Charged now, in the currency's smallest unit. */
   dueNow: number;
-  /** Each period from the next one on, before tax, or null when the price is
-   * not one amount a seat. */
+  /** Each period from the next one on, before tax. Null when there is none,
+   * because the seats end, or when the price is not one amount a seat. */
   each: number | null;
   currency: string;
   interval: SeatInterval;
@@ -186,9 +202,10 @@ export async function previewSeats(db: Database, input: Change, now = new Date()
       proration_date: at,
     },
   });
+  const ending = sub.cancel_at !== null || sub.cancel_at_period_end;
   return {
     dueNow: invoice.amount_due,
-    each: item.price.unit_amount === null ? null : item.price.unit_amount * to,
+    each: ending || item.price.unit_amount === null ? null : item.price.unit_amount * to,
     currency: invoice.currency,
     interval: item.price.recurring?.interval === "year" ? "yearly" : "monthly",
     at,

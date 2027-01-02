@@ -63,7 +63,7 @@ function BuySeats({ team }: { team: Team }) {
   const [interval, setInterval] = useState<SeatInterval>("monthly");
   const { busy, error, go } = useStripePage();
   const id = useId();
-  const [bought] = useState(() => new URLSearchParams(window.location.search).get("seats") === "bought");
+  const [bought] = useState(() => new URLSearchParams(window.location.search).get("seats") === team.id);
   const { reread } = useContext(PageContext);
 
   useEffect(() => {

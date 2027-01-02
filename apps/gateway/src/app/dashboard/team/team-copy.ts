@@ -64,9 +64,9 @@ export const TEAM_COPY = {
     bought: "Your payment went through. Your seats will show up here in a moment.",
     summary: (paid: number, open: number) => `${paid} ${paid === 1 ? "seat" : "seats"}, ${open} open.`,
     renews: (date: string) => `Renews ${date}.`,
-    ends: (date: string) => `Your seats end on ${date}. After that, everyone is on their own plan.`,
+    ends: (date: string) => `Your seats end on ${date}. After that, nobody has Pro from this team.`,
     pastDue:
-      "We couldn't charge your card for this team. Everyone keeps Pro while we try again. Update your card so they don't lose it.",
+      "We couldn't charge your card for this team. Everyone with a seat keeps Pro while we try again. Update your card so they don't lose it.",
     without: (n: number) =>
       n === 1
         ? "1 person on the team doesn't have a seat, so they're on their own plan. Add a seat to give them Pro."

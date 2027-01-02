@@ -58,7 +58,11 @@ export const TEAM_REFUSALS: Record<TeamRefusal, { status: number; say: (address:
   no_seats: { status: 409, say: () => "This team has no seats." },
   seats_changed: { status: 409, say: () => "The number of seats or the amount has changed. Check it and try again." },
   payment_due: { status: 409, say: () => "We couldn't charge your card for this team. Update your card first, then add seats." },
-  declined: { status: 402, say: () => "Your card was declined, so nothing changed. Update your card and try again." },
+  payment_pending: {
+    status: 409,
+    say: () => "A payment for this team may still be going through. Wait a minute, then reload this page.",
+  },
+  declined: { status: 402, say: () => "The payment didn't go through, so nothing changed. Update your card and try again." },
 };
 
 const AS_ROLE: Record<OrganizationRole, string> = { owner: "its owner", admin: "an admin", member: "a member" };
