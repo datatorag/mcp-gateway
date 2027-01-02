@@ -370,6 +370,130 @@ describe("removing and leaving", () => {
   });
 });
 
+describe("seats", () => {
+  const S = TEAM_COPY.seats;
+  const assign = vi.fn();
+  /** jsdom cannot leave a page, so what would is watched instead. */
+  function at(search = "") {
+    vi.stubGlobal("location", { ...window.location, search, assign });
+  }
+  beforeEach(() => at());
+  const seated = (role: "owner" | "admin", seats: object, over: object = {}) => {
+    const page = view(role);
+    Object.assign(page.teams[0], { seats, ...(role === "owner" ? { mayBuySeats: true } : {}), ...over });
+    return page;
+  };
+  const billing = (over: object = {}) => ({ pastDue: false, renewsAt: "2027-02-01T12:00:00.000Z", endsAt: null, ...over });
+  const offered = () => {
+    const page = view("owner");
+    Object.assign(page.teams[0], { mayBuySeats: true });
+    return page;
+  };
+  const text = () => container.textContent!;
+
+  it("says nothing about them to an owner who cannot buy any", async () => {
+    await render(ok(view("owner")));
+    expect(text()).not.toContain(S.title);
+  });
+
+  it("buys for everybody on the team, and goes to Stripe to pay", async () => {
+    await render(ok(offered()), ok({ url: "https://checkout.stripe.com/c/1" }), ok(offered()));
+    expect(text()).toContain(S.atLeast(4));
+    await type(S.billed, "yearly");
+    await submit();
+    expect(lastWrite()).toEqual(["POST", "/api/teams/t1/seats", { seats: 4, interval: "yearly" }]);
+    expect(assign).toHaveBeenCalledWith("https://checkout.stripe.com/c/1");
+  });
+
+  it("goes to no address but Stripe's", async () => {
+    await render(ok(offered()), ok({ url: "https://stripe.com.example.test/" }), ok(offered()));
+    await submit();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("back from paying, says so in place of the form, and looks until they are there", async () => {
+    vi.useFakeTimers();
+    at("?seats=bought");
+    await render(ok(offered()), ok(seated("owner", { paid: 4, open: 0, without: 0, billing: billing() })));
+    expect(text()).toContain(S.bought);
+    expect(buttons()).not.toContain(S.buy);
+    await act(async () => vi.advanceTimersByTimeAsync(3_000));
+    expect(text()).toContain("4 seats, 0 open.");
+    vi.useRealTimers();
+  });
+
+  it("an admin sees how many, and who has one, and can change nothing", async () => {
+    const page = seated("admin", { paid: 1, open: 0, without: 3 });
+    Object.assign(page.teams[0].members[0], { hasSeat: true });
+    await render(ok(page));
+    expect(text()).toContain("1 seat, 0 open.");
+    expect(rows().map((r) => r.textContent!.includes(TEAM_COPY.noSeat))).toEqual([false, true, true, true]);
+    for (const label of [S.add, S.remove, S.portal]) expect(buttons()).not.toContain(label);
+    expect(text()).not.toContain("Renews");
+  });
+
+  it("adds some: the amount first, then the same amount is paid", async () => {
+    const page = seated("owner", { paid: 2, open: 0, without: 2, billing: billing() });
+    await render(
+      ok(page),
+      ok({ dueNow: 1234, each: 2000, currency: "usd", interval: "monthly", at: 77 }),
+      ok(page),
+      { status: 402, body: { error: "Declined.", code: "declined" } },
+      ok(page)
+    );
+    expect(text()).toContain(S.without(2));
+    expect(buttons()).not.toContain(S.remove);
+    await press(S.add);
+    await type(S.howMany, "2");
+    await submit();
+    expect(lastWrite()).toEqual(["POST", "/api/teams/t1/seats/preview", { from: 2, to: 4 }]);
+    expect(text()).toContain("Add 2 seats? You'll be charged $12.34 now for the rest of this period. After that, 4 seats are $20.00 a month.");
+    await press(S.addYes);
+    expect(lastWrite()).toEqual(["PATCH", "/api/teams/t1/seats", { from: 2, to: 4, at: 77 }]);
+    expect(text()).toContain("Declined.");
+  });
+
+  it("takes open ones away once it has asked", async () => {
+    const page = seated("owner", { paid: 6, open: 2, without: 0, billing: billing() });
+    await render(ok(page));
+    await press(S.remove);
+    await submit();
+    expect(text()).toContain("Remove 1 open seat? The unused time comes off your next invoice. It isn't refunded to your card.");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await press(S.removeYes);
+    expect(lastWrite()).toEqual(["PATCH", "/api/teams/t1/seats", { from: 6, to: 5 }]);
+  });
+
+  it("says when a payment failed, and when they end", async () => {
+    await render(ok(seated("owner", { paid: 4, open: 0, without: 0, billing: billing({ pastDue: true, endsAt: "2027-03-01T12:00:00.000Z" }) })));
+    expect(text()).toContain(S.pastDue);
+    expect(text()).toContain("Your seats end on Mar 1, 2027.");
+    expect(text()).not.toContain("Renews");
+    expect(buttons()).not.toContain(S.add);
+    expect(buttons()).toContain(S.portal);
+  });
+
+  it("tells a member where their plan comes from", async () => {
+    const page = view("member");
+    Object.assign(page.teams[0].members[2], { hasSeat: true });
+    await render(ok(page));
+    expect(text()).toContain(TEAM_COPY.memberSeat);
+    expect(text()).not.toContain(TEAM_COPY.noSeat);
+  });
+
+  it("survives a translated page", async () => {
+    const page = seated("owner", { paid: 6, open: 2, without: 1, billing: billing() });
+    await render(ok(page));
+    translatePage(container);
+    await press(S.remove);
+    translatePage(container);
+    await submit();
+    translatePage(container);
+    await press(S.no);
+    expect(buttons().some((b) => b!.includes(S.portal))).toBe(true);
+  });
+});
+
 it("nothing on the page is captured, and a translated page survives its states", async () => {
   await render(ok(view("owner")), { status: 409, body: { error: "No.", code: "owner_only" } });
   expect(container.firstElementChild!.classList.contains("ph-no-capture")).toBe(true);

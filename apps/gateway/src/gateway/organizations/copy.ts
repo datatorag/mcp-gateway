@@ -4,6 +4,7 @@
  * already know of.
  */
 import type { OrganizationRole } from "@datatorag-mcp/db";
+import type { SeatRefusal } from "../billing/seat-purchase";
 import type { CreateTeamResult, InviteRefusal, reinviteOwner } from "./invites";
 import type { RemoveMemberResult } from "./store";
 import { MAX_INVITES_PER_ADDRESS_PER_DAY, MAX_INVITES_PER_DAY, MAX_TEAM_SIZE, MAX_TEAMS_OWNED } from "./limits";
@@ -13,7 +14,8 @@ export type TeamRefusal =
   | RefusalOf<CreateTeamResult>
   | RefusalOf<Awaited<ReturnType<typeof reinviteOwner>>>
   | InviteRefusal
-  | Exclude<RemoveMemberResult, "removed">;
+  | Exclude<RemoveMemberResult, "removed">
+  | SeatRefusal;
 
 /** What each refusal answers: the status, and the words. `address` is the one
  * the person typed. */
@@ -47,6 +49,16 @@ export const TEAM_REFUSALS: Record<TeamRefusal, { status: number; say: (address:
     status: 409,
     say: (address) => `${address} already owns ${MAX_TEAMS_OWNED} teams, counting invites.`,
   },
+  seats_off: { status: 404, say: () => "Not found" },
+  bad_seats: {
+    status: 400,
+    say: () => `Pick at least one seat for each person on the team, and ${MAX_TEAM_SIZE} at most.`,
+  },
+  has_seats: { status: 409, say: () => "This team already has seats." },
+  no_seats: { status: 409, say: () => "This team has no seats." },
+  seats_changed: { status: 409, say: () => "The number of seats or the amount has changed. Check it and try again." },
+  payment_due: { status: 409, say: () => "We couldn't charge your card for this team. Update your card first, then add seats." },
+  declined: { status: 402, say: () => "Your card was declined, so nothing changed. Update your card and try again." },
 };
 
 const AS_ROLE: Record<OrganizationRole, string> = { owner: "its owner", admin: "an admin", member: "a member" };

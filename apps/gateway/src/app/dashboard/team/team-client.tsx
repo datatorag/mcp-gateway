@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  createContext,
   useCallback,
   useContext,
   useEffect,
@@ -15,65 +14,29 @@ import {
 import { useRouter } from "next/navigation";
 import type { OrganizationRole } from "@datatorag-mcp/db";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { mayManage } from "@/gateway/organizations/rank";
-import type { TeamsView } from "@/gateway/organizations/view";
 import { patchCurrentUser } from "@/lib/use-current-user";
+import { SeatsSection } from "./seats-section";
 import { ROLE_LABEL, TEAM_COPY } from "./team-copy";
+import {
+  day,
+  PageContext,
+  Refusal,
+  Section,
+  send,
+  useWrite,
+  type Member,
+  type Refused,
+  type Team,
+  type View,
+  type Waiting,
+} from "./team-parts";
 
-/** What a type is once it has been through JSON. */
-type Wire<T> = T extends Date
-  ? string
-  : T extends (infer U)[]
-    ? Wire<U>[]
-    : T extends object
-      ? { [K in keyof T]: Wire<T[K]> }
-      : T;
-type View = Wire<TeamsView>;
-type Team = View["teams"][number];
-type Member = Team["members"][number];
-type Waiting = NonNullable<View["waiting"]>[number];
 type Sent = { inviteId: string; address: string; url: string; emailed: boolean };
-/** A refusal, and whether it can mean that this page is out of date. */
-type Refused = { error: string; stale: boolean };
-
-const day = (iso: string) =>
-  new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-
-/** One write. A refusal's words are the server's; anything else is ours. */
-async function send<T>(method: "POST" | "DELETE", path: string, body?: object): Promise<{ data: T } | Refused> {
-  try {
-    const res = await fetch(`/api/teams${path}`, {
-      method,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body ?? {}),
-    });
-    const data = (await res.json()) as T & { error?: string; code?: string };
-    if (res.ok) return { data };
-    const words = data.code === "not_found" ? TEAM_COPY.gone : data.code && data.error;
-    // A 400 is about what was typed, and a 429 about how often. Anything else
-    // may be about what changed.
-    return { error: words || TEAM_COPY.wentWrong, stale: res.status !== 400 && res.status !== 429 };
-  } catch {
-    return { error: TEAM_COPY.wentWrong, stale: true };
-  }
-}
-
-/** What every part of the page asks of the whole of it. */
-const PageContext = createContext<{
-  /** Reads the page again. */
-  reread: () => Promise<void>;
-  /** The number of the last read begun. */
-  now: () => number;
-  /** Whether an invitation sent at `now()` is still open. It is until a read
-   * begun after it says otherwise. */
-  isOpen: (inviteId: string, sentAt: number) => boolean;
-}>({ reread: async () => {}, now: () => 0, isOpen: () => true });
-
 /**
  * The Team page: for whoever may create a team, and for anyone in one.
  *
@@ -158,23 +121,18 @@ export function TeamClient() {
   );
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section>
-      <h3 className="text-sm font-medium text-foreground">{title}</h3>
-      <Card className="mt-3">
-        <CardContent className="space-y-4">{children}</CardContent>
-      </Card>
-    </section>
-  );
-}
-
 function TeamSection({ team, me }: { team: Team; me: string }) {
   const manages = team.role !== "member";
   return (
     <section className="space-y-6" data-team="">
       <h2 className="font-display text-base font-bold text-foreground">{team.name}</h2>
-      {!manages && <p className="text-sm text-muted-foreground">{TEAM_COPY.memberNote}</p>}
+      {!manages && (
+        <div className="space-y-1 text-sm text-muted-foreground">
+          {team.members.some((m) => m.hasSeat) && <p>{TEAM_COPY.memberSeat}</p>}
+          <p>{TEAM_COPY.memberNote}</p>
+        </div>
+      )}
+      <SeatsSection team={team} />
       <Section title={TEAM_COPY.members}>
         <Table>
           <TableHeader className="hidden sm:table-header-group">
@@ -182,6 +140,7 @@ function TeamSection({ team, me }: { team: Team; me: string }) {
               <TableHead>{TEAM_COPY.columns.name}</TableHead>
               <TableHead>{TEAM_COPY.columns.role}</TableHead>
               <TableHead>{TEAM_COPY.columns.joined}</TableHead>
+              {team.seats && <TableHead>{TEAM_COPY.columns.seat}</TableHead>}
               {manages && (
                 <>
                   <TableHead className="text-right">{TEAM_COPY.columns.toolCalls}</TableHead>
@@ -271,6 +230,12 @@ function MemberRows(props: { team: Team; member: Member; isMe: boolean }) {
           <Column name={TEAM_COPY.columns.joined} />
           <span>{day(member.joinedAt)}</span>
         </TableCell>
+        {team.seats && (
+          <TableCell className={STACKED_CELL}>
+            <Column name={TEAM_COPY.columns.seat} />
+            <span>{member.hasSeat ? TEAM_COPY.hasSeat : TEAM_COPY.noSeat}</span>
+          </TableCell>
+        )}
         {manages && (
           <>
             <TableCell className={`${STACKED_CELL} tabular-nums sm:text-right`}>
@@ -293,7 +258,7 @@ function MemberRows(props: { team: Team; member: Member; isMe: boolean }) {
       </TableRow>
       {asking && (
         <TableRow className={STACKED_ROW}>
-          <TableCell colSpan={manages ? 6 : 4} className="block whitespace-normal sm:table-cell">
+          <TableCell colSpan={(manages ? 6 : 4) + (team.seats ? 1 : 0)} className="block whitespace-normal sm:table-cell">
             <p className="text-sm text-foreground">
               {question}
             </p>
@@ -500,29 +465,3 @@ function SentNote({ sent }: { sent: Sent }) {
   );
 }
 
-function Refusal({ text }: { text: string | null }) {
-  if (text === null) return null;
-  return (
-    <p role="alert" className="text-sm text-warning-foreground">
-      {text}
-    </p>
-  );
-}
-
-/** Runs one write at a time and keeps its refusal. The page is read again
- * once it went through, or when the refusal can mean the page is stale. */
-function useWrite() {
-  const { reread } = useContext(PageContext);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  async function run<T>(write: () => Promise<{ data: T } | Refused>, done?: (data: T) => void) {
-    setBusy(true);
-    setError(null);
-    const result = await write();
-    if ("error" in result) setError(result.error);
-    else done?.(result.data);
-    if (!("error" in result) || result.stale) await reread();
-    setBusy(false);
-  }
-  return { busy, error, run, forget: () => setError(null) };
-}

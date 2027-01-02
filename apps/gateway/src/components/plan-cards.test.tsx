@@ -112,6 +112,13 @@ describe("billing mode, with a seat on a team", () => {
     expect(pro.textContent).not.toContain("of your own");
   });
 
+  it("a plan of their own that Stripe has no customer for: says where Pro comes from, and has nothing to open", () => {
+    render(<PlanCards current={{ plan: "pro", hasBillingAccount: false, seat: { teams: ["Acme"], hasOwn: true } }} />);
+    const [free, pro] = cards();
+    expect([...actions(free), ...actions(pro)]).toEqual([]);
+    expect(pro.textContent).toContain("Your Pro plan comes from your seat on Acme.");
+  });
+
   it("names one team as one seat", () => {
     render(<PlanCards current={{ plan: "pro", hasBillingAccount: false, seat: { teams: ["Acme"], hasOwn: false } }} />);
     expect(container.textContent).toContain("Your Pro plan comes from your seat on Acme.");
