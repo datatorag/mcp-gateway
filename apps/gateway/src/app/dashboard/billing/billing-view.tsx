@@ -1,5 +1,5 @@
 import { Card } from "@/components/ui/card";
-import { PlanCards } from "@/components/plan-cards";
+import { PlanCards, type CurrentPlan } from "@/components/plan-cards";
 import { PortalAction } from "@/components/portal-action";
 import type { BillingUsage } from "@/gateway/usage/period";
 import type { BillingDetails, InvoiceSummary } from "@/lib/billing-details";
@@ -178,11 +178,10 @@ function InvoicesSection({ details }: { details: BillingDetails["invoices"] }) {
 export function BillingView({
   plan,
   hasBillingAccount,
+  seat,
   usage,
   details,
-}: {
-  plan: string;
-  hasBillingAccount: boolean;
+}: CurrentPlan & {
   usage: BillingUsage | null;
   /** Read only when there is a Stripe customer; absent otherwise. */
   details?: BillingDetails;
@@ -192,7 +191,7 @@ export function BillingView({
       <h1 className="font-display text-2xl font-bold text-foreground">Billing</h1>
       <p className="mt-1 text-sm text-muted-foreground">{BILLING_SUBTITLE}</p>
 
-      <PlanCards current={{ plan, hasBillingAccount }} className="mt-6 grid gap-6 lg:grid-cols-3" />
+      <PlanCards current={{ plan, hasBillingAccount, seat }} className="mt-6 grid gap-6 lg:grid-cols-3" />
 
       {usage && <UsageSection usage={usage} />}
 

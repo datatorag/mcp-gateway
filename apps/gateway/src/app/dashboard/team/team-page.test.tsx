@@ -341,6 +341,23 @@ describe("removing and leaving", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["owner", "admin"] as const)("says that the person loses their seat, when the %s asks", async (role) => {
+    const seen = view(role);
+    seen.teams[0].members = seen.teams[0].members.map((m) => ({ ...m, hasSeat: true }));
+    await render(ok(seen));
+    await press(TEAM_COPY.remove, rows()[2]);
+    expect(container.textContent).toContain(TEAM_COPY.removeAskSeat("member@example.test", "Acme"));
+    expect(container.textContent).toContain("lose their Pro seat.");
+  });
+
+  it("says that they lose their seat, when they leave", async () => {
+    const seen = view("member");
+    seen.teams[0].members = seen.teams[0].members.map((m) => (m.userId === "member" ? { ...m, hasSeat: true } : m));
+    await render(ok(seen));
+    await press(TEAM_COPY.leave);
+    expect(container.textContent).toContain(TEAM_COPY.leaveAskSeat("Acme"));
+  });
+
   it("leaving the last team takes the page and its menu item away", async () => {
     await render(ok(view("member")), ok({ ok: true }), { status: 404, body: { error: "Not found", code: "not_found" } });
     await press(TEAM_COPY.leave);
