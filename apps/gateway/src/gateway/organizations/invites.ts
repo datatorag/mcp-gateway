@@ -34,6 +34,7 @@ import {
   MAX_TEAMS_OWNED,
 } from "./limits";
 import { mayManage } from "./rank";
+import { settleTeam } from "../billing/seats";
 import { addMember, insertOrganization, lockOrganization, makeOwner, roleIn, teamName } from "./store";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -490,6 +491,7 @@ export async function acceptInvite(
     // Somebody already in the team keeps their role, unless they were named
     // its owner.
     if (!added && role === "owner") await makeOwner(tx, { organizationId, userId, actorId: userId });
+    await settleTeam(tx, organizationId);
     return { organizationId, role, joined: added };
   });
 }

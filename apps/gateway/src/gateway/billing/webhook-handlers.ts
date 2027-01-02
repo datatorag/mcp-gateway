@@ -5,8 +5,9 @@ import { stripeEvents, subscriptions, users, type Plan } from "@datatorag-mcp/db
 import type { SubscriptionStatus } from "@datatorag-mcp/db";
 import { EVENTS } from "../../lib/analytics";
 import { getPosthog } from "../../lib/posthog-server";
-import { getStripe } from "../../lib/stripe";
 import { lockPlan, setOwnPlan } from "./own-plan";
+import { isMissing, readSubscription, subscriptionPeriod } from "./read-subscription";
+import { applyTeamSubscription, teamOfCustomer } from "./team-billing";
 
 /**
  * Stripe webhook lifecycle, in one place, IDEMPOTENT BY CONSTRUCTION.
@@ -32,7 +33,11 @@ import { lockPlan, setOwnPlan } from "./own-plan";
  * per user, so of two deliveries at once the later write is also the later
  * read. If Stripe does not answer, the delivery fails and its retry reads again.
  *
- * WHAT EACH EVENT DOES TO `users.plan`:
+ * A TEAM'S CUSTOMER is told apart first (`team-billing.ts`). None of what
+ * follows is for one, and no event of its is sent to PostHog.
+ *
+ * WHAT EACH EVENT DOES TO A PERSON'S OWN PLAN, which is `users.plan`, or kept
+ * beside it while they have a seat on a team (`own-plan.ts`):
  * - checkout.session.completed          → nothing (customer id backfill only;
  *   the subscription events own the plan, so ordering between the two
  *   deliveries cannot matter)
@@ -165,17 +170,6 @@ async function resolveUserId(
   return null;
 }
 
-function subscriptionPeriod(sub: Stripe.Subscription): { start: Date; end: Date } {
-  // Since API version 2025-03-31 (SDK v18+), the billing period lives on the
-  // subscription ITEM, not the subscription. Our subscriptions carry exactly
-  // one price, so the first item is the subscription's period.
-  const item = sub.items.data[0];
-  return {
-    start: new Date(item.current_period_start * 1000),
-    end: new Date(item.current_period_end * 1000),
-  };
-}
-
 /** The subscription an invoice is for, or undefined when it is for none. An
  * event has the shape of the API version its webhook was made with: before
  * 2025-03-31 the invoice named the subscription itself. */
@@ -186,20 +180,11 @@ function subscriptionOf(invoice: Stripe.Invoice): string | undefined {
   return typeof named === "string" ? named : named?.id;
 }
 
-/** How long a delivery waits for Stripe. It holds a database connection
- * meanwhile, and Stripe redelivers, so it makes one attempt. */
-const RETRIEVE_OPTIONS = { timeout: 10_000, maxNetworkRetries: 0 } as const;
-
 /** The subscription as Stripe holds it now, read under the lock on the user's
  * plan, which lasts until the transaction ends. */
 async function currentSubscription(tx: Tx, userId: string, subscriptionId: string): Promise<Stripe.Subscription> {
   await lockPlan(tx, userId);
-  return getStripe().subscriptions.retrieve(subscriptionId, {}, RETRIEVE_OPTIONS);
-}
-
-/** Whether Stripe answered that it has no such object. */
-function isMissing(err: unknown): boolean {
-  return (err as { code?: unknown } | null)?.code === "resource_missing";
+  return readSubscription(subscriptionId);
 }
 
 /** Writes the subscription as it was just read, and the plan it gives. */
@@ -244,6 +229,8 @@ async function applySubscriptionState(
 ): Promise<string> {
   const delivered = event.data.object;
   const customerId = typeof delivered.customer === "string" ? delivered.customer : delivered.customer.id;
+  const teamId = await teamOfCustomer(tx, customerId);
+  if (teamId) return applyTeamSubscription(tx, teamId, delivered.id);
   const userId = await resolveUserId(tx, customerId, delivered.metadata?.user_id);
   if (!userId) {
     // A subscription for a customer we don't know. Log-and-acknowledge: a 500
@@ -277,6 +264,7 @@ async function applyEvent(tx: Tx, event: Stripe.Event, captures: SubscriptionCap
       const userId = session.client_reference_id;
       const customerId =
         typeof session.customer === "string" ? session.customer : session.customer?.id;
+      if (await teamOfCustomer(tx, customerId)) return "team checkout completed";
       if (!userId || !customerId) return "checkout without user/customer reference";
       // Backfill only — never clobber an existing linkage. The checkout route
       // already persists the customer id before redirecting; this covers rows
@@ -298,6 +286,8 @@ async function applyEvent(tx: Tx, event: Stripe.Event, captures: SubscriptionCap
         typeof invoice.customer === "string" ? invoice.customer : invoice.customer?.id;
       const subscriptionId = subscriptionOf(invoice);
       if (!subscriptionId) return "payment failed, not for a subscription";
+      const teamId = await teamOfCustomer(tx, customerId);
+      if (teamId) return `payment failed: ${await applyTeamSubscription(tx, teamId, subscriptionId)}`;
       const userId = await resolveUserId(tx, customerId ?? null, undefined);
       if (!userId) return "payment failed for unknown customer";
       // Usually `past_due` by now, which is not Pro. It is `active` when a
@@ -315,7 +305,7 @@ async function applyEvent(tx: Tx, event: Stripe.Event, captures: SubscriptionCap
         await tx
           .update(subscriptions)
           .set({ status: "past_due", updatedAt: new Date() })
-          .where(eq(subscriptions.stripeSubscriptionId, subscriptionId));
+          .where(and(eq(subscriptions.stripeSubscriptionId, subscriptionId), ne(subscriptions.status, "canceled")));
         await setOwnPlan(tx, userId, "free");
         return "payment failed: subscription missing → plan free";
       }

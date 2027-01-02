@@ -3,7 +3,8 @@ import { BUILT_IN_TOOLS } from "@/gateway/mcp-server";
 import { OUTWARD_RULES } from "@/gateway/outward-targets";
 import { REGISTRY_CLASSIFICATION } from "@/gateway/playground/registry-snapshot";
 import { requireApprovalFor } from "./client";
-import { ownAddresses, skillRunApproval, skillRunNeedsPerson, skillRunNeverRuns } from "./skill-run-gate";
+import { ownAddresses } from "@/gateway/outward-targets";
+import { skillRunApproval, skillRunNeedsPerson, skillRunNeverRuns } from "./skill-run-gate";
 
 /* SCRUM-223 / SCRUM-225: by its name alone no tool asks in a skill run.
  * Consent for work on the user's own data is the Run click or the schedule

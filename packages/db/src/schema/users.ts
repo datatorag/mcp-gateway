@@ -39,7 +39,7 @@ export const users = pgTable("users", {
   stripeCustomerId: text("stripe_customer_id").unique(),
   // Denormalized from subscriptions.status for hot-path reads — every tool call
   // checks plan in the tier gate, and joining to subscriptions per call is too
-  // expensive. Kept in sync by the Stripe webhook handlers (see billing/webhook-handlers.ts).
+  // expensive. Written only in the gateway's billing/own-plan.ts.
   plan: text("plan").$type<Plan>().notNull().default("free"),
   // Null for everybody without a seat on a team, and `plan` is then their own.
   // With a seat, `plan` is what the seat gives and this is their own, to go
