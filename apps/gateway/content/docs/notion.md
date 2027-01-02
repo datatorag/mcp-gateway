@@ -9,8 +9,9 @@ faqs:
     a: >-
       Only the pages you share with it. When you connect, Notion asks which
       pages DataToRAG may use, and sharing a parent page brings its children
-      with it. You can share more later from a page's ••• menu, under
-      Connections, without reconnecting Notion.
+      with it. You can share more later without reconnecting Notion: open
+      a page's ••• menu, choose More, then under Connections choose Add
+      connections.
   - q: Why do the Notion tools say a page was not found when it exists?
     a: >-
       Because Notion gives the same answer for a page that is not shared and a
@@ -51,7 +52,7 @@ Then add the DataToRAG MCP server to your client, such as Claude, ChatGPT, Codex
 
 The Notion tools see only the pages you share. Sharing a parent page shares its children too, so sharing a few top-level pages is usually enough.
 
-To share more later, open the page in Notion, then its ••• menu, then Connections, and add DataToRAG. There is no need to reconnect.
+To share more later, open the page in Notion, then its ••• menu, then More. Under Connections, choose Add connections and add DataToRAG. There is no need to reconnect.
 
 Notion answers the same way for a page that is not shared and a page that does not exist. When a tool gets that answer, the tool says it could be either and explains how to share the page.
 
@@ -77,7 +78,7 @@ The `account` argument takes the email, or, when one email has several workspace
 
 ### Reading Notion AI meeting notes
 
-`notion_list_meeting_notes` reads the Notion AI meeting notes the DataToRAG connection can read, with the newest at the top. What it can read is set by sharing, not by who attended: a note on a private page comes back only once that page is shared with the connection (the page's ••• menu, then Connections). Give it a start date (`since`, a date such as `2026-11-18`, or `yesterday`, `today`, or `one_week_ago`; the default is yesterday), and optionally an end date (`until`) and text the title contains (`title`, at most 2,000 characters). An end date before the start date, or a day that does not exist, is refused before anything is sent.
+`notion_list_meeting_notes` reads the Notion AI meeting notes the DataToRAG connection can read, with the newest at the top. What it can read is set by sharing, not by who attended: a note on a private page comes back only once that page is shared with the connection (the page's ••• menu, then More, then under Connections choose Add connections). Give it a start date (`since`, a date such as `2026-11-18`, or `yesterday`, `today`, or `one_week_ago`; the default is yesterday), and optionally an end date (`until`) and text the title contains (`title`, at most 2,000 characters). An end date before the start date, or a day that does not exist, is refused before anything is sent.
 
 Each note comes back with its title, the meeting's start and end, how many attended (`attendee_count`), its status, the AI summary and the notes as text, and `action_items`. Notion has no separate field for action items, so the tool collects every to-do in the summary and notes, with whether it is checked, and every list item under an "Action items" or "Next steps" heading. Notion AI writes action items as to-dos in the summary, one per item, with the person's name first.
 

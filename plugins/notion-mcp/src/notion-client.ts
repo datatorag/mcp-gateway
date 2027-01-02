@@ -29,8 +29,8 @@ const REQUEST_TIMEOUT_MS = 60_000;
 export const NOT_SHARED_MESSAGE =
   "Notion did not find this page or database. Notion gives the same answer for a page that does not exist " +
   "and for one that is not shared with the DataToRAG connection, so either is possible. To share a page: " +
-  "open it in Notion, open the ••• menu at the top right, choose Connections, and add the DataToRAG " +
-  "connection. Sharing a parent page also shares every page under it.";
+  "open it in Notion, open the ••• menu at the top right, choose More, then under Connections choose " +
+  "Add connections, and add the DataToRAG connection. Sharing a parent page also shares every page under it.";
 
 export const RECONNECT_MESSAGE =
   "Notion refused the connection's access token, so the Notion connection needs reconnecting. The gateway's " +

@@ -4,8 +4,8 @@ excerpt: "DataToRAG now connects Notion. The agent that reads your inbox and fil
 searchTitle: "Notion MCP Tools Beside Gmail, Drive, and Jira | DataToRAG"
 searchDescription: "DataToRAG connects Notion: an agent can search, read, and edit the pages you share, with each workspace as its own account. Includes what it cannot do."
 date: "2026-10-22"
-updated: "2026-12-25"
-updatedNote: "December 25, 2026: a skill run now waits for your approval before it writes or edits a comment. The sentence that said a skill runs its writes without stopping to ask now names that exception. November 25, 2026: the tool list figure is marked as the launch measurement, because the connector has gained tools since and its list is larger now. Notion's rate limit is restated from its documentation, which gives a higher limit on Business and Enterprise workspaces."
+updated: "2027-01-01"
+updatedNote: "January 1, 2027: the menu path to share a page changed in Notion. December 25, 2026: a skill run now waits for your approval before it writes or edits a comment. The sentence that said a skill runs its writes without stopping to ask now names that exception. November 25, 2026: the tool list figure is marked as the launch measurement, because the connector has gained tools since and its list is larger now. Notion's rate limit is restated from its documentation, which gives a higher limit on Business and Enterprise workspaces."
 author: "Manuel Yang"
 category: "Product"
 coverImage: "/blog/notion-in-the-agent.png"
@@ -17,7 +17,7 @@ A customer asked for Notion in September. He already ran Gmail, Drive and Jira t
 
 ## What it does
 
-Connect Notion from the [connections page](https://datatorag.com/dashboard/connections). Notion asks which pages to share, and the connector sees those and their children, nothing else. You can share more later from a page's menu under Connections without reconnecting.
+Connect Notion from the [connections page](https://datatorag.com/dashboard/connections). Notion asks which pages to share, and the connector sees those and their children, nothing else. You can share more later without reconnecting: open a page's ••• menu, choose More, then under Connections choose Add connections.
 
 **Reading.** `notion_search` finds pages and databases by title. `notion_get_page` returns a page's properties as plain values and its content as markdown. `notion_query_data_source` filters, sorts and pages through a database, or runs one of its saved views. `notion_get_comments` and `notion_list_users` cover the rest of what a read needs.
 
