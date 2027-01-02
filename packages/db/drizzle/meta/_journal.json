@@ -309,6 +309,13 @@
       "when": 1798780684230,
       "tag": "0043_ask_first_and_content_check",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1798866197622,
+      "tag": "0044_users_fresh_allowance_at",
+      "breakpoints": true
     }
   ]
 }
