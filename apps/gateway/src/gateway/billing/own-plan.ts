@@ -1,6 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { users, type Plan, type Tx } from "@datatorag-mcp/db";
-import { startFreshPeriod } from "../usage/period";
+import { grantFreshPeriod } from "../usage/period";
 import { planLimits } from "./plans";
 
 /**
@@ -45,9 +45,8 @@ const SEAT_PLAN: Plan = "pro";
  *
  * Somebody who goes back to a plan with a hard stop starts a fresh period:
  * what they used on Pro would stop their agent that minute, often for
- * something the owner did. It is not limited: whoever gets a seat and loses it
- * again starts fresh each time, and takes the fresh count into the next seat.
- * That has to be ruled on before a team can buy seats. */
+ * something the owner did. Once a month at most: otherwise one seat, given and
+ * taken again and again, would be Pro's allowance many times over. */
 export async function setSeat(tx: Tx, userId: string, hasSeat: boolean): Promise<void> {
   const now = await stored(tx, userId);
   if (!now || hasSeat === (now.planWithoutSeat !== null)) return;
@@ -60,5 +59,5 @@ export async function setSeat(tx: Tx, userId: string, hasSeat: boolean): Promise
       updatedAt: new Date(),
     })
     .where(eq(users.id, userId));
-  if (!hasSeat && planLimits(own).hardCap) await startFreshPeriod(tx, userId);
+  if (!hasSeat && planLimits(own).hardCap) await grantFreshPeriod(tx, userId);
 }
