@@ -17,7 +17,7 @@ A customer asked for Notion in September. He already ran Gmail, Drive and Jira t
 
 ## What it does
 
-Connect Notion from the [connections page](https://datatorag.com/dashboard/connections). Notion asks which pages to share, and the connector sees those and their children, nothing else. You can share more later from a page's menu under Connections without reconnecting.
+Connect Notion from the [connections page](https://datatorag.com/dashboard/connections). Notion asks which pages to share, and the connector sees those and their children, nothing else. You can share more later from a page's menu, under More and then Connections, without reconnecting.
 
 **Reading.** `notion_search` finds pages and databases by title. `notion_get_page` returns a page's properties as plain values and its content as markdown. `notion_query_data_source` filters, sorts and pages through a database, or runs one of its saved views. `notion_get_comments` and `notion_list_users` cover the rest of what a read needs.
 

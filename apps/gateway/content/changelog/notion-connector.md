@@ -8,7 +8,7 @@ connector: "notion"
 Notion now works inside your DataToRAG agent, with Gmail, Drive and Jira in the same conversation.
 Connect it from the [connections page](https://datatorag.com/dashboard/connections).
 Notion asks which pages to share, and the connector sees only those, children included. You can
-share more later from a page's ••• menu, under Connections, without reconnecting.
+share more later from a page's ••• menu, under More and then Connections, without reconnecting.
 
 **Reading.** `notion_search` finds pages and databases by title, `notion_get_page` returns a page's
 properties as plain values and its content as markdown, and `notion_query_data_source` filters,
