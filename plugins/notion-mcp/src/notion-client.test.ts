@@ -125,7 +125,8 @@ describe("Notion's refusals", () => {
     expect(err.message).toContain(NOT_SHARED_MESSAGE);
     expect(err.message).toMatch(/not shared with the DataToRAG connection/);
     expect(err.message).toMatch(/does not exist/);
-    expect(err.message).toMatch(/••• menu.*Connections/);
+    // The path as Notion's own help gives it: the menu, then More, then the Connections group.
+    expect(err.message).toMatch(/••• menu at the top right, choose More, then under Connections choose Add connections/);
     expect(err.message).toMatch(/parent page also shares every page under it/);
     // Notion's own advice names its integration and an internal id; neither
     // is passed on.

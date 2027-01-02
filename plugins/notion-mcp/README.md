@@ -39,7 +39,7 @@ Every id argument takes a Notion id (with or without dashes) or a Notion URL tha
 
 ## How sharing works, and what "not found" means
 
-A Notion connection sees only the pages that were shared with it. During the connect step the person connecting picks pages; a parent page brings every page under it. More can be added at any time without reconnecting: open the page in Notion, open the `•••` menu at the top right, choose **Connections**, and add the DataToRAG connection.
+A Notion connection sees only the pages that were shared with it. During the connect step the person connecting picks pages; a parent page brings every page under it. More can be added at any time without reconnecting: open the page in Notion, open the `•••` menu at the top right, choose **More**, then under **Connections** choose **Add connections**, and add the DataToRAG connection.
 
 Notion answers a page that is not shared exactly as it answers a page that does not exist: `404 object_not_found` (observed). So when a tool says a page or database was not found, either is possible, and the error says how to share it. A page that is not shared also never appears in `notion_search`.
 
