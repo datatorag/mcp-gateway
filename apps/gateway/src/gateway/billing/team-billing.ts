@@ -94,7 +94,10 @@ export async function applyTeamSubscription(tx: Tx, organizationId: string, subs
     console.warn(`[stripe-webhook] ${sub.id} of team ${organizationId} has the price ${item.price.id}, which is not a seat's`);
     if (!isStored) return "team subscription has no seat price";
   }
-  const seats = isSeat ? (item.quantity ?? 0) : stored.seats;
+  // More seats count once they are paid for. Ours are paid before Stripe takes
+  // them; a number raised in its dashboard may not be.
+  const unpaid = isStored && sub.status === "past_due" && (item.quantity ?? 0) > stored.seats;
+  const seats = isSeat && !unpaid ? (item.quantity ?? 0) : stored.seats;
   await write({
     stripeSubscriptionId: sub.id,
     stripePriceId: isSeat ? item.price.id : stored.priceId,

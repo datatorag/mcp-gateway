@@ -5,7 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import Stripe from "stripe";
 import {
   organizationBilling,
@@ -227,10 +227,15 @@ describe.skipIf(!isDockerAvailable())("seats on a team", () => {
       expect(first).toMatchObject({ calls: 0, runs: 0 });
       expect(await loseSeat()).toEqual({ calls: 700, runs: 400, start: first.start });
 
-      const ago = (days: number) => db.update(users).set({ freshAllowanceAt: new Date(Date.now() - days * DAY * 1000) }).where(eq(users.id, who));
-      await ago(27);
+      /** A minute short of a month ago, as Postgres counts one, or past it. */
+      const aMonthAgo = (minutes: number) =>
+        db
+          .update(users)
+          .set({ freshAllowanceAt: sql`now() - interval '1 month' + ${minutes} * interval '1 minute'` })
+          .where(eq(users.id, who));
+      await aMonthAgo(1);
       expect(await loseSeat()).toMatchObject({ calls: 700, runs: 400 });
-      await ago(32);
+      await aMonthAgo(-1);
       expect(await loseSeat()).toMatchObject({ calls: 0, runs: 0 });
       expect(Date.now() - (await row(who)).freshAllowanceAt!.getTime()).toBeLessThan(60_000);
     });
