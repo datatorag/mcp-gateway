@@ -33,6 +33,7 @@ import { shutdownPosthog, trackFileDownload, trackHeldCallAnswered } from "./src
 import cron from "node-cron";
 import { runDailyRollup } from "./src/gateway/usage/rollup";
 import { dropConnectLinksQuietly, sweepConnectLinks } from "./src/gateway/connect-links";
+import { settleEverybody } from "./src/gateway/billing/seats";
 import { sweepInvites } from "./src/gateway/organizations/invites";
 import { createJoinRouter } from "./src/gateway/organizations/join-route";
 import { runDailyDigest } from "./src/gateway/digest";
@@ -122,6 +123,9 @@ async function main() {
       );
       sweepInvites(db).catch((err) =>
         console.error("[team-invites] sweep failed:", err instanceof Error ? err.message : err)
+      );
+      settleEverybody(db).catch((err) =>
+        console.error("[seats] nightly pass failed:", err instanceof Error ? err.message : err)
       );
     },
     { timezone: "UTC" }

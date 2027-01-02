@@ -357,6 +357,19 @@ describe.skipIf(!dockerAvailable)("stripe webhook handlers (real db)", () => {
       warn.mockRestore();
     });
 
+    it("for a subscription that Stripe does not have leaves a canceled one canceled", async () => {
+      const { userId, cus, sub, status } = await proSubscriber();
+      await db.update(subscriptions).set({ status: "canceled" }).where(eq(subscriptions.stripeSubscriptionId, sub));
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      retrieve.mockRejectedValueOnce(
+        new Stripe.errors.StripeInvalidRequestError({ type: "invalid_request_error", code: "resource_missing", message: "none" })
+      );
+      await handleStripeEvent(db, failed(cus, inParent(sub)));
+      warn.mockRestore();
+      expect(await status()).toBe("canceled");
+      expect(await planOf(userId)).toBe("free");
+    });
+
     it.each([
       ["does not answer", new Stripe.errors.StripeConnectionError({ type: "api_error", message: "no answer" })],
       ["says too many requests", new Stripe.errors.StripeRateLimitError({ type: "rate_limit_error", code: "rate_limit", message: "no answer", statusCode: 429 })],

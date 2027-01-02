@@ -20,6 +20,7 @@ import {
   type Tx,
   type OrganizationRole,
 } from "@datatorag-mcp/db";
+import { settleTeam } from "../billing/seats";
 import { mayManage } from "./rank";
 import { generateOrganizationCode } from "../access/organization-code";
 
@@ -233,6 +234,7 @@ export async function removeMember(
           )
         );
     }
+    await settleTeam(tx, organizationId, [memberId]);
     return "removed";
   });
 }
