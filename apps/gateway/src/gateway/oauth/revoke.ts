@@ -1,4 +1,5 @@
 import { dropLinksForUser } from "../file-download";
+import { dropHeldCallsForUser } from "../held-calls";
 import { Router } from "express";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
@@ -108,6 +109,7 @@ export function createRevokeRouter(
       // made it.
       if (revoked.familyId !== null) {
         dropLinksForUser(revoked.userId);
+        dropHeldCallsForUser(revoked.userId);
         opts?.onRevoked?.(revoked.userId);
       }
       const ph = getPosthog();

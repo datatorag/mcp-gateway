@@ -850,6 +850,25 @@ export async function trackConnectLinkEvent(
   }
 }
 
+/** "Ask me first": a call waits for the user. The tool's listed name, and
+ * nothing of the call. Never throws. */
+export async function trackCallHeldForUser(userId: string, props: { tool: string }): Promise<void> {
+  captureHeldCall(userId, EVENTS.CALL_HELD_FOR_USER, { tool: props.tool });
+}
+
+/** The user answered a call that waited: which tool, and yes or no. */
+export async function trackHeldCallAnswered(userId: string, props: { tool: string; approved: boolean }): Promise<void> {
+  captureHeldCall(userId, EVENTS.HELD_CALL_ANSWERED, { tool: props.tool, approved: props.approved });
+}
+
+function captureHeldCall(userId: string, event: string, properties: Record<string, string | boolean>): void {
+  try {
+    getPosthog()?.capture({ distinctId: userId, event, properties });
+  } catch (err) {
+    console.warn(`[track] ${event} failed:`, err instanceof Error ? err.message : err);
+  }
+}
+
 /** A skill run's call was held back because it would reach someone other
  * than the user. Under the user's id so it joins their other events; the
  * tool's listed name and the skill's slug, and nothing of the call: no

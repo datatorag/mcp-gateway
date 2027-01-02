@@ -14,7 +14,8 @@ import { argumentRefusalText, validateArguments } from "@/gateway/argument-valid
 import { BUILT_IN_TOOLS, listedTools } from "@/gateway/mcp-server";
 import { PLUGIN_SERVICE_MAP } from "@/gateway/service-token";
 import { classifyWrite, parseNamespacedName } from "@/gateway/playground/tools";
-import { ownAddresses, skillRunNeedsPerson } from "@/mastra/mcp/skill-run-gate";
+import { ownAddresses } from "@/gateway/outward-targets";
+import { skillRunNeedsPerson } from "@/mastra/mcp/skill-run-gate";
 import { providerFetch } from "./provider";
 import { USER, type Asked, type World } from "./samples";
 

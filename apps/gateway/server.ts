@@ -25,10 +25,11 @@ import { metadataReadRecorder } from "./src/gateway/oauth/funnel-events";
 import { createRevokeRouter } from "./src/gateway/oauth/revoke";
 import { oauthRateLimit } from "./src/gateway/oauth/rate-limit";
 import { createAuthRouter } from "./src/gateway/auth";
+import { createApproveRouter } from "./src/gateway/approve-route";
 import { createConnectLinkRouter } from "./src/gateway/connect-link-route";
 import { connectLinkDone } from "./src/gateway/connect-elicitation";
 import { getPluginManager } from "./src/lib/plugin-manager";
-import { shutdownPosthog, trackFileDownload } from "./src/gateway/track";
+import { shutdownPosthog, trackFileDownload, trackHeldCallAnswered } from "./src/gateway/track";
 import cron from "node-cron";
 import { runDailyRollup } from "./src/gateway/usage/rollup";
 import { dropConnectLinksQuietly, sweepConnectLinks } from "./src/gateway/connect-links";
@@ -231,6 +232,10 @@ async function main() {
   // SCRUM-466: one-click connect links, before the catch-all so the app never
   // sees a path with a token in it.
   app.use(createConnectLinkRouter(db, { baseUrl }));
+
+  // "Ask me first": where a user answers a held call. Before the catch-all
+  // for the same reason.
+  app.use(createApproveRouter(db, { baseUrl, onAnswer: (userId, answer) => void trackHeldCallAnswered(userId, answer) }));
 
   // Team invitations, before the catch-all for the same reason.
   app.use(createJoinRouter(db, { baseUrl }));
