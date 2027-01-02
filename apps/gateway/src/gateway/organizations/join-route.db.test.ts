@@ -115,9 +115,9 @@ describe.skipIf(!isDockerAvailable())("the invitation link's pages", () => {
   });
 
   it.each([
-    ["a free one", "member", 2, JOIN_COPY.seatFree],
-    ["none free", "member", 1, JOIN_COPY.noSeatFree],
-    ["none free, for an owner, who comes first", "owner", 1, JOIN_COPY.seatFree],
+    ["an open one", "member", 2, JOIN_COPY.seatOpen],
+    ["none open", "member", 1, JOIN_COPY.noSeatOpen],
+    ["none open, for an owner, who comes first", "owner", 1, JOIN_COPY.seatOpen],
   ] as const)("says what joining does to their plan on a team with seats: %s", async (_which, role, seats, said) => {
     const i = await invitation(role);
     const customer = `cus_${randomUUID()}`;

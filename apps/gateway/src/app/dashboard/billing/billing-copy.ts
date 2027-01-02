@@ -16,7 +16,7 @@ export const NOT_BILLED_THROUGH_STRIPE =
   "This account's Pro plan isn't billed through Stripe, so there's nothing to manage here.";
 
 /** For somebody with a seat on a team. */
-export const seatSentence = (teams: string[]) => `Your Pro plan is paid for by ${listOf(teams)}.`;
+export const seatSentence = (teams: string[]) => `Your Pro plan comes from your ${teams.length === 1 ? "seat" : "seats"} on ${listOf(teams)}.`;
 export const OWN_PLAN_TOO =
   "You also have a Pro subscription of your own. If you cancel it, you stay on Pro for as long as you have a seat on a team.";
 

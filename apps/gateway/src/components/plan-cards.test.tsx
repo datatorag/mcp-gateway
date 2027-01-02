@@ -108,8 +108,13 @@ describe("billing mode, with a seat on a team", () => {
     const [free, pro] = cards();
     expect(actions(free)).toEqual([]);
     expect(actions(pro)).toEqual([]);
-    expect(pro.textContent).toContain("Your Pro plan is paid for by Acme and Beta.");
+    expect(pro.textContent).toContain("Your Pro plan comes from your seats on Acme and Beta.");
     expect(pro.textContent).not.toContain("of your own");
+  });
+
+  it("names one team as one seat", () => {
+    render(<PlanCards current={{ plan: "pro", hasBillingAccount: false, seat: { teams: ["Acme"], hasOwn: false } }} />);
+    expect(container.textContent).toContain("Your Pro plan comes from your seat on Acme.");
   });
 
   it("they have a plan of their own too: says so, and lets them cancel their own, which is no downgrade", () => {

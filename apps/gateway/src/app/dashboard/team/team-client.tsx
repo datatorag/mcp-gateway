@@ -251,7 +251,7 @@ function MemberRows(props: { team: Team; member: Member; isMe: boolean }) {
   const manages = team.role !== "member";
   const question = isMe
     ? (member.hasSeat ? TEAM_COPY.leaveAskSeat : TEAM_COPY.leaveAsk)(team.name)
-    : (member.hasSeat ? TEAM_COPY.removeAskSeat : TEAM_COPY.removeAsk)(member.email, team.name, team.role);
+    : (member.hasSeat ? TEAM_COPY.removeAskSeat : TEAM_COPY.removeAsk)(member.email, team.name);
   function close() {
     setAsking(false);
     forget();

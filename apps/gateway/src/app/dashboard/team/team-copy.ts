@@ -37,8 +37,8 @@ export const TEAM_COPY = {
   remove: "Remove",
   removeAsk: (address: string, team: string) =>
     `Remove ${address} from ${team}? They keep their login, connected accounts, and plan. You'll stop seeing their totals, and any open invites they sent are canceled.`,
-  removeAskSeat: (address: string, team: string, asking: OrganizationRole) =>
-    `Remove ${address} from ${team}? They keep their login and connected accounts, and lose ${asking === "owner" ? "the Pro seat you pay for" : "their Pro seat"}. You'll stop seeing their totals, and any open invites they sent are canceled.`,
+  removeAskSeat: (address: string, team: string) =>
+    `Remove ${address} from ${team}? They keep their login and connected accounts, and lose their Pro seat. You'll stop seeing their totals, and any open invites they sent are canceled.`,
   keep: "Keep",
   leave: "Leave team",
   leaveAsk: (team: string) =>
