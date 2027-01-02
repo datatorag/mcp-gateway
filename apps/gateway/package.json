@@ -43,6 +43,7 @@
     "express": "^5.1.0",
     "framer-motion": "^12.38.0",
     "gray-matter": "^4.0.3",
+    "htmlparser2": "8.0.2",
     "lucide-react": "^1.26.0",
     "marked": "^17.0.5",
     "nanoid": "^6.0.0",

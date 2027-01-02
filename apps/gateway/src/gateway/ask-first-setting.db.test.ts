@@ -4,8 +4,8 @@
  *
  * Gated on a Docker daemon the way the other db suites are.
  */
-import { readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -74,15 +74,22 @@ describe.skipIf(!isDockerAvailable())("the Ask me first setting", () => {
 });
 
 describe("who may write it", () => {
-  // Files that may call the writer: a route a signed-in person's page uses.
-  const MAY_WRITE: readonly string[] = [];
+  // Every file that names the column or its writer, however it is written. A
+  // page's route that a signed-in person uses is added here; a tool never is.
+  const MAY_NAME = ["apps/gateway/src/gateway/ask-first-setting.ts", "apps/gateway/src/gateway/billing/plans.ts", "packages/db/src/schema/users.ts"];
 
   it("is nobody but the files named here, so no tool can turn it off", () => {
-    const src = join(__dirname, "..");
-    const own = "gateway/ask-first-setting.ts";
-    const writers = readdirSync(src, { recursive: true, encoding: "utf8" })
-      .filter((file) => /\.(ts|tsx|mts)$/.test(file) && !/\.test\.tsx?$/.test(file) && file !== own)
-      .filter((file) => /\bsetAskFirst\b|\baskFirst:\s*["'`]|\bask_first\s*=/.test(readFileSync(join(src, file), "utf8")));
-    expect(writers.map((file) => relative(src, join(src, file)))).toEqual(MAY_WRITE);
+    const root = join(__dirname, "../../../..");
+    const sources = [
+      "apps/gateway/server.ts",
+      ...["apps", "packages", "plugins"].flatMap((group) =>
+        readdirSync(join(root, group)).flatMap((name) => {
+          const src = join(root, group, name, "src");
+          return existsSync(src) ? readdirSync(src, { recursive: true, encoding: "utf8" }).map((file) => join(group, name, "src", file)) : [];
+        })
+      ),
+    ].filter((file) => /\.(ts|tsx|mts)$/.test(file) && !/\.test\.tsx?$/.test(file));
+    expect(sources.length).toBeGreaterThan(500);
+    expect(sources.filter((file) => /\b(askFirst|ask_first|setAskFirst)\b/.test(readFileSync(join(root, file), "utf8"))).sort()).toEqual(MAY_NAME);
   });
 });
