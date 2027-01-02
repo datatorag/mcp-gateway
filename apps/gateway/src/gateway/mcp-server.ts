@@ -21,7 +21,7 @@ import {
   echoName,
   topResultKind,
 } from "./skills-catalogue";
-import { trackConnectLinkEvent, trackSkillApplied, trackSkillEvent, trackSkillSearched } from "./track";
+import { trackCallHeldForUser, trackConnectLinkEvent, trackSkillApplied, trackSkillEvent, trackSkillSearched } from "./track";
 import { gwsRunFields } from "./usage/gws-run-fields";
 import { argumentNames } from "./usage/argument-names";
 import { EVENTS } from "../lib/analytics";
@@ -31,6 +31,7 @@ import { eq, and } from "drizzle-orm";
 import type { Database } from "@datatorag-mcp/db";
 import { mcpServers, tools } from "@datatorag-mcp/db";
 import { argumentRefusalText, validateArguments } from "./argument-validation";
+import { holdForUser } from "./ask-first";
 import { PoolTimeoutError, type ConnectionPool } from "./pool";
 import { NAMESPACE_SEPARATOR } from "./plugin-manager";
 import { callUpstreamTool, upstreamErrorNote } from "./upstream-call";
@@ -1202,6 +1203,8 @@ const TOOL_TESTER_DISPATCH: TesterDispatch = {
  * never the error's own words, which can carry a host, a port or a driver's
  * message. The server log keeps those. */
 export const INTERNAL_ERROR_MARKER = "[internal-error]";
+/** The note a call that waits for the user ("Ask me first") is tracked with. */
+const HELD_FOR_USER_MARKER = "[held-for-user]";
 
 /** The tool name a thrown call is tracked under while the dispatch has not
  * yet found the tool's server: the name is still only the caller's text. */
@@ -1947,6 +1950,45 @@ function buildMcpServer(
         const text = `${vendor.displayName} does not offer a tool named ${JSON.stringify(echoName(toolName))}.`;
         // Not recorded: the name is the caller's own text, not a tool's.
         return { content: [{ type: "text" as const, text }], isError: true };
+      }
+    }
+
+    // "Ask me first": a call that would reach somebody else, or delete for
+    // good, waits for the user when they chose that. Here, once everything
+    // that could refuse the call has passed and before anything is sent, so a
+    // call that moves a file waits too. The user's own client only: the
+    // dashboard agent and skill runs have their own approvals.
+    if (surface === "mcp" && !tester && !testRunId && userToken) {
+      const token = userToken;
+      const held = await holdForUser({
+        db,
+        userId,
+        tool: name,
+        args,
+        account: resolvedAccount,
+        clientName: clientName(),
+        baseUrl: opts?.baseUrl ?? "",
+        read: async (readTool, readArgs, otherAccount) => {
+          // A file reference may name another of the user's accounts.
+          const other = otherAccount && requiredService ? await resolveServiceToken(db, userId, requiredService, otherAccount) : null;
+          if (otherAccount && !(other && "token" in other && other.token)) return null;
+          const readToken = other && "token" in other && other.token ? other.token : token;
+          return callPluginToolOnce({ serverUrl, userToken: readToken, toolName: readTool, args: readArgs, clientName: pluginClientName });
+        },
+      });
+      if (held) {
+        void trackCallHeldForUser(userId, { tool: name });
+        void track({
+          toolName: usageName,
+          connectorType: requiredService ?? null,
+          accountEmail,
+          ...runFields,
+          latencyMs: 0,
+          responseSizeBytes: null,
+          errorMessage: HELD_FOR_USER_MARKER,
+          outcome: { thrown: false, isError: true, errorMessage: HELD_FOR_USER_MARKER, source: surface, toolName: name, heldForUser: true },
+        });
+        return held;
       }
     }
 

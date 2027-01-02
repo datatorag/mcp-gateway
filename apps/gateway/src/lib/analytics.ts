@@ -44,6 +44,8 @@ export const EVENTS = {
    * result or the connect tool (`path: tool_result`) or a URL elicitation
    * (`path: elicitation`). `provider`, `path`, `client_name`; no email. */
   CONNECT_LINK_ISSUED: "connect_link_issued",
+  CALL_HELD_FOR_USER: "call_held_for_user",
+  HELD_CALL_ANSWERED: "held_call_answered",
   /** SCRUM-466: a connect stored its account. `path` is the link's, or
    * `website` for a connect that did not start from a link, which is the
    * baseline the chat paths are read against. `provider`, `path`,

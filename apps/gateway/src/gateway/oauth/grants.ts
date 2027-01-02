@@ -5,6 +5,7 @@ import { WEB_SESSION_CLIENT_ID } from "@/lib/web-session";
 import { inSpace, PERSONAL_SPACE, type Space } from "../access/space";
 import { dropConnectLinksQuietly } from "../connect-links";
 import { dropLinksForUser } from "../file-download";
+import { dropHeldCallsForUser } from "../held-calls";
 import { closeLiveSessionsForUser } from "../mcp-session";
 
 /**
@@ -216,6 +217,7 @@ export async function endGrantForClient(
   if (!removed) return { removed, ...counts, sessionsClosed: 0 };
 
   dropLinksForUser(userId);
+  dropHeldCallsForUser(userId);
   await dropConnectLinksQuietly(db, userId);
   const sessionsClosed = await closeLiveSessionsForUser(userId);
   return { removed, ...counts, sessionsClosed };

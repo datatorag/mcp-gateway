@@ -13,8 +13,7 @@ import { hasUpstreamCallRule, upstreamCallMayChangeData } from "@/gateway/upstre
 import { capToolOutput } from "@/gateway/playground/cap";
 import { callRecordOf, type CallRecord } from "@/gateway/skills/call-record";
 import { heldForApprovalResult, unmatchedApprovalResult, withoutHeldForApprovalMark } from "@/gateway/held-for-approval";
-import { listConnectedAccounts } from "@/gateway/connected-accounts";
-import { resolveUserEmail } from "@/gateway/user-email";
+import { readOwnAddresses } from "@/gateway/own-addresses";
 import { trackPlaygroundCallHeld, trackSkillCallHeld, trackUnapprovedCall, type CallRefusalReason } from "@/gateway/track";
 import { EPHEMERAL_CACHE_OPTIONS } from "@/mastra/agents/datatorag";
 import { getDb } from "@/lib/db";
@@ -22,7 +21,7 @@ import { getEnv } from "@datatorag-mcp/config";
 import type { Database } from "@datatorag-mcp/db";
 import { buildIntrospectionTools } from "@/mastra/tools/introspection";
 import { offeredServiceIdsFor } from "@/gateway/service-launch";
-import { ownAddresses, skillRunApproval, skillRunApprovalCardOn, skillRunNeedsPerson, skillRunNeverRuns } from "./skill-run-gate";
+import { skillRunApproval, skillRunApprovalCardOn, skillRunNeedsPerson, skillRunNeverRuns } from "./skill-run-gate";
 import { skillRunIntrospection, skillRunTools } from "./skill-run-tools";
 
 /**
@@ -394,32 +393,6 @@ export function wrapMcpTools(
   return applyPromptCacheBreakpoint(resolved);
 }
 
-/**
- * A skill run's own addresses, read once for the request: the addresses of
- * every account the user has connected in their personal space, and the
- * address they sign in with.
- *
- * It fails closed and never fails the turn. If the accounts cannot be read
- * the set is empty, so the run keeps working on the user's own things and
- * every send is refused. The sign-in reader answers null when it cannot
- * read, which leaves that one address out.
- */
-async function skillRunOwnAddresses(db: Database, userId: string): Promise<ReadonlySet<string>> {
-  try {
-    const [accounts, signIn] = await Promise.all([listConnectedAccounts(db, userId), resolveUserEmail(db, userId)]);
-    return ownAddresses(
-      accounts.map((account) => account.accountEmail),
-      signIn
-    );
-  } catch (err) {
-    // The message only: an error from a query can carry the values it was given.
-    console.warn(
-      `[skill-run] own addresses could not be read for user=${userId}: ${err instanceof Error ? err.message : "unknown error"}`
-    );
-    return NO_ADDRESSES;
-  }
-}
-
 /** What the model is told when a call that asks for approval is refused
  * because none was verified for it. A draft, kept in this one place. It
  * carries nothing of the call. */
@@ -707,7 +680,7 @@ export async function resolveUserPluginTools({
           asksPerson,
           // Read once here, for every call of the request. An ordinary turn
           // reads nothing.
-          own: await skillRunOwnAddresses(db, userId),
+          own: await readOwnAddresses(db, userId),
           onHeld: (tool) => void trackSkillCallHeld(userId, { tool, skill: skillSlug }),
         }
       : // Not a skill run: whether this leg may take a step a skill run

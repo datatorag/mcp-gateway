@@ -75,6 +75,7 @@ services:
       # call that reaches someone else. On only for exactly "true"; every
       # other value is off. The fallback is the schema's default.
       SKILL_RUN_APPROVAL_CARD: ${SKILL_RUN_APPROVAL_CARD:-false}
+      ASK_FIRST: ${ASK_FIRST:-false}
       # Scraping (SCRUM-510). Without the token or the hash key the scrape
       # tools are not served. The ceiling's fallback is the schema's default:
       # an empty value would not parse, and the gateway would not start.

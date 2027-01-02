@@ -175,6 +175,13 @@ const envSchema = z.object({
     .string()
     .default("false")
     .transform((value) => value === "true"),
+  /** Whether the "Ask me first" setting exists: a call from the user's own
+   * client that would reach somebody else waits for their approval, for a
+   * user who turned it on. Exactly the text `true` turns it on. */
+  ASK_FIRST: z
+    .string()
+    .default("false")
+    .transform((value) => value === "true"),
   /** The keys provider OAuth tokens are sealed with (SCRUM-442). Required,
    * with no default: a gateway that cannot seal must not start, and one
    * that cannot open would refuse every connected service. The format is

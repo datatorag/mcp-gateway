@@ -1,6 +1,6 @@
 import { getEnv } from "@datatorag-mcp/config";
 import { BUILT_IN_TOOLS } from "@/gateway/mcp-server";
-import { addressesNamed, comparableAddress, neverInSkillRun, outwardRuleFor } from "@/gateway/outward-targets";
+import { mayReachOthers, neverInSkillRun } from "@/gateway/outward-targets";
 import { classifyWrite } from "@/gateway/playground/tools";
 
 /**
@@ -63,13 +63,6 @@ const BUILTIN_APPROVAL: ReadonlyMap<string, "read" | "write"> = new Map(
   BUILT_IN_TOOLS.map((t) => [t.definition.name, t.approval])
 );
 
-/** The object of arguments a tool call carries, and nothing dressed as one. */
-function isArguments(input: unknown): input is Readonly<Record<string, unknown>> {
-  if (typeof input !== "object" || input === null || Array.isArray(input)) return false;
-  const prototype = Object.getPrototypeOf(input);
-  return prototype === Object.prototype || prototype === null;
-}
-
 /**
  * Whether a call in a skill run needs a person's approval before it runs.
  *
@@ -85,19 +78,8 @@ export function skillRunNeedsPerson(name: string, input: unknown, own: ReadonlyS
   // What the ordinary write gate lets through is a read here too.
   if (!classifyWrite(name)) return false;
 
-  const rule = outwardRuleFor(name);
-  if (rule === undefined) return true;
-  if (rule.kind === "own-work") return false;
   // A call a skill run never makes is not one it makes on its own either.
-  if (rule.kind === "always" || rule.kind === "never") return true;
-
-  if (!isArguments(input)) return true;
-  try {
-    const named = addressesNamed(rule, input);
-    return named === null || named.some((address) => !own.has(address));
-  } catch {
-    return true;
-  }
+  return mayReachOthers(name, input, own);
 }
 
 /**
@@ -113,22 +95,4 @@ export function skillRunNeedsPerson(name: string, input: unknown, own: ReadonlyS
  */
 export function skillRunNeverRuns(name: string, input?: unknown): boolean {
   return neverInSkillRun(name, input);
-}
-
-/**
- * The user's own addresses, in the form the rule compares: the addresses of
- * their connected accounts and their sign-in address, trimmed and
- * lowercased, without the empty ones. An address that cannot be compared
- * safely is left out, so nothing matches it.
- */
-export function ownAddresses(
-  accountAddresses: readonly (string | null | undefined)[],
-  signInAddress: string | null | undefined
-): ReadonlySet<string> {
-  const own = new Set<string>();
-  for (const value of [...accountAddresses, signInAddress]) {
-    const address = typeof value === "string" ? comparableAddress(value.trim()) : null;
-    if (address !== null) own.add(address);
-  }
-  return own;
 }

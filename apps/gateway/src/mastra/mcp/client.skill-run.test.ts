@@ -45,7 +45,8 @@ import {
   wrapMcpTools,
 } from "./client";
 import { dispatchedBefore, resetRunRegistry } from "@/gateway/playground/run-registry";
-import { ownAddresses, skillRunApprovalCardOn, skillRunNeedsPerson } from "./skill-run-gate";
+import { ownAddresses } from "@/gateway/outward-targets";
+import { skillRunApprovalCardOn, skillRunNeedsPerson } from "./skill-run-gate";
 import { capToolOutput } from "@/gateway/playground/cap";
 import {
   APPROVAL_NOT_MATCHED_MESSAGE,
